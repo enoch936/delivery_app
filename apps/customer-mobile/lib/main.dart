@@ -503,7 +503,6 @@ class ApiClient {
         method,
         Uri.parse('$apiBaseUrl$path'),
       );
-      request.headers.contentType = ContentType.json;
       request.headers.set('x-device-id', storage.ensureDeviceId());
       if (headers != null) {
         headers.forEach(request.headers.set);
@@ -511,7 +510,10 @@ class ApiClient {
       if (auth && session != null) {
         request.headers.set('authorization', 'Bearer ${session!.accessToken}');
       }
-      if (body != null) request.write(jsonEncode(body));
+      if (body != null) {
+        request.headers.contentType = ContentType.json;
+        request.write(jsonEncode(body));
+      }
       final response = await request.close();
       final text = await utf8.decoder.bind(response).join();
       dynamic decoded;
