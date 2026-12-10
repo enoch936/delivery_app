@@ -99,12 +99,13 @@ export class CheckoutService {
     const deliveryInstructions = input.deliveryInstructions?.trim().slice(0, 500) || null;
 
     const cartResult = await this.database.query<{ id: string; merchant_id: string }>(
-      "SELECT id, merchant_id FROM carts WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1",
-      [input.userId]
+      input.merchantId
+        ? "SELECT id, merchant_id FROM carts WHERE user_id = $1 AND merchant_id = $2 ORDER BY updated_at DESC LIMIT 1"
+        : "SELECT id, merchant_id FROM carts WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1",
+      input.merchantId ? [input.userId, input.merchantId] : [input.userId]
     );
     const cart = cartResult.rows[0];
     if (!cart) throw new BadRequestException("Your cart is empty.");
-    if (input.merchantId && input.merchantId !== cart.merchant_id) throw new ConflictException("The cart belongs to another merchant.");
 
     if (fulfillmentType === "delivery" && input.deliveryAddressId) {
       const addressResult = await this.database.query<{ id: string; has_location: boolean }>(

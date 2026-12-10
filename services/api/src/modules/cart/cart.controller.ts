@@ -1,10 +1,10 @@
-import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiHeader, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { ArrayMaxSize, IsArray, IsInt, IsOptional, IsUUID, Max, Min } from "class-validator";
 import { OptionalSessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { CartService } from "./cart.service.js";
-import type { CartOwner } from "./cart.types.js";
+import type { CartOwner, CartSelector } from "./cart.types.js";
 
 class AddItemDto {
   @IsUUID() productId!: string;
@@ -29,8 +29,18 @@ export class CartController {
   constructor(private readonly service: CartService) {}
 
   @Get()
-  get(@Req() request: AuthenticatedRequest, @Headers("x-device-id") deviceId?: string) {
-    return this.service.get(owner(request, deviceId));
+  get(
+    @Req() request: AuthenticatedRequest,
+    @Headers("x-device-id") deviceId?: string,
+    @Query("cartId") cartId?: string,
+    @Query("merchantId") merchantId?: string
+  ) {
+    return this.service.get(owner(request, deviceId), selector(cartId, merchantId));
+  }
+
+  @Get("all")
+  list(@Req() request: AuthenticatedRequest, @Headers("x-device-id") deviceId?: string) {
+    return this.service.list(owner(request, deviceId));
   }
 
   @Post("items")
@@ -59,13 +69,23 @@ export class CartController {
 
   @Delete()
   @HttpCode(HttpStatus.NO_CONTENT)
-  async clear(@Req() request: AuthenticatedRequest, @Headers("x-device-id") deviceId?: string): Promise<void> {
-    await this.service.clear(owner(request, deviceId));
+  async clear(
+    @Req() request: AuthenticatedRequest,
+    @Headers("x-device-id") deviceId?: string,
+    @Query("cartId") cartId?: string,
+    @Query("merchantId") merchantId?: string
+  ): Promise<void> {
+    await this.service.clear(owner(request, deviceId), selector(cartId, merchantId));
   }
 
   @Post("reconcile")
-  reconcile(@Req() request: AuthenticatedRequest, @Headers("x-device-id") deviceId?: string) {
-    return this.service.reconcile(owner(request, deviceId));
+  reconcile(
+    @Req() request: AuthenticatedRequest,
+    @Headers("x-device-id") deviceId?: string,
+    @Query("cartId") cartId?: string,
+    @Query("merchantId") merchantId?: string
+  ) {
+    return this.service.reconcile(owner(request, deviceId), selector(cartId, merchantId));
   }
 
   @Post("merge")
@@ -81,6 +101,13 @@ function owner(request: AuthenticatedRequest, deviceId: string | undefined): Car
   const device = normalizeDeviceId(deviceId);
   if (!session && !device) throw new BadRequestException("Provide a bearer session or an x-device-id header to use a cart.");
   return { userId: session?.user.id ?? null, deviceId: session ? null : device };
+}
+
+function selector(cartId: string | undefined, merchantId: string | undefined): CartSelector {
+  return {
+    cartId: cartId?.trim() || null,
+    merchantId: merchantId?.trim() || null
+  };
 }
 
 function normalizeDeviceId(value: string | undefined): string | null {

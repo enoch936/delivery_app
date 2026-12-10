@@ -1,5 +1,7 @@
 export type CartOwner = Readonly<{ userId: string | null; deviceId: string | null }>;
 
+export type CartSelector = Readonly<{ cartId?: string | null; merchantId?: string | null }>;
+
 export type CartItemOptionRecord = Readonly<{
   optionId: string;
   displayName: string;
@@ -56,4 +58,8 @@ export type CartRecord = Readonly<{
   owner: Readonly<{ type: "account" | "device"; deviceId: string | null }>;
 }>;
 
-export type ReconcileResult = Readonly<{ cart: CartRecord; issues: readonly CartIssueRecord[] }>;
+export type ReconcileResult = Readonly<{
+  cart: CartRecord;
+  carts: readonly CartRecord[];
+  issues: readonly CartIssueRecord[];
+}>;

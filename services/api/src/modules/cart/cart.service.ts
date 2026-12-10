@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
-import type { CartIssueRecord, CartItemRecord, CartOwner, CartRecord, CartItemOptionRecord, ReconcileResult } from "./cart.types.js";
+import type { CartIssueRecord, CartItemRecord, CartOwner, CartRecord, CartItemOptionRecord, CartSelector, ReconcileResult } from "./cart.types.js";
 
 type QueryClient = Pick<DatabaseService, "query">;
 
@@ -64,10 +64,22 @@ type OptionRow = {
 export class CartService {
   constructor(private readonly database: DatabaseService) {}
 
-  async get(owner: CartOwner): Promise<CartRecord> {
-    const cart = await this.findCartRow(this.database, owner);
+  async get(owner: CartOwner, selector: CartSelector = {}): Promise<CartRecord> {
+    const cart = await this.findCartRow(this.database, owner, false, selector);
     if (!cart) return emptyCart(owner);
     return this.loadCart(this.database, cart.id, owner);
+  }
+
+  async list(owner: CartOwner): Promise<CartRecord[]> {
+    const rows = await this.database.query<{ id: string }>(
+      `SELECT c.id FROM carts c WHERE ${ownerPredicate(owner, "$1")} ORDER BY c.updated_at DESC`,
+      [ownerValue(owner)]
+    );
+    const carts: CartRecord[] = [];
+    for (const row of rows.rows) {
+      carts.push(await this.loadCart(this.database, row.id, owner));
+    }
+    return carts;
   }
 
   async addItem(owner: CartOwner, input: Readonly<{ productId: string; quantity: number; optionIds?: readonly string[] }>): Promise<CartRecord> {
@@ -164,101 +176,143 @@ export class CartService {
     });
   }
 
-  async clear(owner: CartOwner): Promise<void> {
+  async clear(owner: CartOwner, selector: CartSelector = {}): Promise<void> {
+    if (selector.cartId) {
+      await this.database.query(
+        `DELETE FROM carts c WHERE c.id = $2 AND ${ownerPredicate(owner, "$1")}`,
+        [ownerValue(owner), selector.cartId]
+      );
+      return;
+    }
+    if (selector.merchantId) {
+      await this.database.query(
+        `DELETE FROM carts c WHERE c.merchant_id = $2 AND ${ownerPredicate(owner, "$1")}`,
+        [ownerValue(owner), selector.merchantId]
+      );
+      return;
+    }
     await this.database.query(`DELETE FROM carts c WHERE ${ownerPredicate(owner, "$1")}`, [ownerValue(owner)]);
   }
 
   /**
-   * Brings a stored cart back in line with live catalogue data: drops lines whose
-   * product or chosen option disappeared, and trims quantities that exceed stock.
+   * Brings every stored cart back in line with live catalogue data: drops lines
+   * whose product or chosen option disappeared, and trims quantities that
+   * exceed stock.
    */
-  async reconcile(owner: CartOwner): Promise<ReconcileResult> {
+  async reconcile(owner: CartOwner, selector: CartSelector = {}): Promise<ReconcileResult> {
     return this.database.withTransaction(async (client) => {
-      const cart = await this.findCartRow(client, owner, true);
-      if (!cart) return { cart: emptyCart(owner), issues: [] };
-      const lines = await client.query<{
-        id: string;
-        product_id: string;
-        display_name: string;
-        quantity: number;
-        is_available: boolean;
-        merchant_active: boolean;
-        quantity_available: number | null;
-        unavailable_options: number;
-        base_price_minor: string;
-        unit_price_minor: string;
-        option_delta_minor: string;
-      }>(
-        `SELECT ci.id, ci.product_id, p.display_name, ci.quantity, p.is_available, (m.status = 'active') AS merchant_active,
-                i.quantity_available, p.base_price_minor, ci.unit_price_minor,
-                (SELECT COALESCE(sum(cio.price_delta_minor), 0)::text FROM cart_item_options cio WHERE cio.cart_item_id = ci.id) AS option_delta_minor,
-                (SELECT count(*)::int FROM cart_item_options cio
-                  JOIN product_options o ON o.id = cio.option_id
-                  WHERE cio.cart_item_id = ci.id AND o.is_available = false) AS unavailable_options
-         FROM cart_items ci
-         JOIN products p ON p.id = ci.product_id
-         JOIN merchants m ON m.id = p.merchant_id
-         LEFT JOIN inventory i ON i.product_id = p.id
-         WHERE ci.cart_id = $1
-         FOR UPDATE OF ci`,
-        [cart.id]
+      const params: string[] = [ownerValue(owner)];
+      let extra = "";
+      if (selector.cartId) {
+        params.push(selector.cartId);
+        extra += ` AND c.id = $${params.length}`;
+      }
+      if (selector.merchantId) {
+        params.push(selector.merchantId);
+        extra += ` AND c.merchant_id = $${params.length}`;
+      }
+      const rows = await client.query<{ id: string }>(
+        `SELECT c.id FROM carts c WHERE ${ownerPredicate(owner, "$1")}${extra} ORDER BY c.updated_at DESC`,
+        params
       );
       const issues: CartIssueRecord[] = [];
-      for (const line of lines.rows) {
-        const removedReason = !line.is_available || !line.merchant_active || line.unavailable_options > 0
-          ? line.unavailable_options > 0 ? "option_unavailable" : "removed_out_of_stock"
-          : line.quantity_available !== null && line.quantity_available <= 0
-            ? "removed_out_of_stock"
-            : null;
-        if (removedReason) {
-          await client.query("DELETE FROM cart_items WHERE id = $1", [line.id]);
-          issues.push({
-            code: removedReason,
-            productId: line.product_id,
-            displayName: line.display_name,
-            message: removedReason === "option_unavailable"
-              ? `${line.display_name} was removed because one of its options is no longer available.`
-              : `${line.display_name} was removed because it is no longer available.`,
-            previousQuantity: line.quantity,
-            quantity: 0
-          });
-          continue;
-        }
-        const expectedUnitPrice = Number(line.base_price_minor) + Number(line.option_delta_minor);
-        if (expectedUnitPrice !== Number(line.unit_price_minor)) {
-          await client.query("UPDATE cart_items SET unit_price_minor = $2 WHERE id = $1", [line.id, expectedUnitPrice]);
-          issues.push({
-            code: "price_changed",
-            productId: line.product_id,
-            displayName: line.display_name,
-            message: `The price of ${line.display_name} was updated to ${(expectedUnitPrice / 100).toFixed(2)}.`,
-            previousQuantity: line.quantity,
-            quantity: line.quantity
-          });
-        }
-        if (line.quantity_available !== null && line.quantity > line.quantity_available) {
-          await client.query("UPDATE cart_items SET quantity = $2 WHERE id = $1", [line.id, line.quantity_available]);
-          issues.push({
-            code: "quantity_reduced",
-            productId: line.product_id,
-            displayName: line.display_name,
-            message: `${line.display_name} was reduced to ${line.quantity_available} because only that many are left.`,
-            previousQuantity: line.quantity,
-            quantity: line.quantity_available
-          });
-        }
+      const surviving: string[] = [];
+      for (const row of rows.rows) {
+        const cartIssues = await this.reconcileCart(client, row.id);
+        issues.push(...cartIssues);
+        const stillThere = await client.query("SELECT 1 FROM carts WHERE id = $1", [row.id]);
+        if (stillThere.rowCount) surviving.push(row.id);
       }
-      if (issues.length > 0) await client.query("UPDATE carts SET updated_at = now() WHERE id = $1", [cart.id]);
-      await this.releaseEmptyCart(client, cart.id);
-      const refreshed = await this.findCartRow(client, owner);
-      if (!refreshed) return { cart: emptyCart(owner), issues };
-      return { cart: await this.loadCart(client, refreshed.id, owner), issues };
+      const carts: CartRecord[] = [];
+      for (const cartId of surviving) {
+        carts.push(await this.loadCart(client, cartId, owner));
+      }
+      return { cart: carts[0] ?? emptyCart(owner), carts, issues };
     });
   }
 
+  private async reconcileCart(client: QueryClient, cartId: string): Promise<CartIssueRecord[]> {
+    const lines = await client.query<{
+      id: string;
+      product_id: string;
+      display_name: string;
+      quantity: number;
+      is_available: boolean;
+      merchant_active: boolean;
+      quantity_available: number | null;
+      unavailable_options: number;
+      base_price_minor: string;
+      unit_price_minor: string;
+      option_delta_minor: string;
+    }>(
+      `SELECT ci.id, ci.product_id, p.display_name, ci.quantity, p.is_available, (m.status = 'active') AS merchant_active,
+              i.quantity_available, p.base_price_minor, ci.unit_price_minor,
+              (SELECT COALESCE(sum(cio.price_delta_minor), 0)::text FROM cart_item_options cio WHERE cio.cart_item_id = ci.id) AS option_delta_minor,
+              (SELECT count(*)::int FROM cart_item_options cio
+                JOIN product_options o ON o.id = cio.option_id
+                WHERE cio.cart_item_id = ci.id AND o.is_available = false) AS unavailable_options
+       FROM cart_items ci
+       JOIN products p ON p.id = ci.product_id
+       JOIN merchants m ON m.id = p.merchant_id
+       LEFT JOIN inventory i ON i.product_id = p.id
+       WHERE ci.cart_id = $1
+       FOR UPDATE OF ci`,
+      [cartId]
+    );
+    const issues: CartIssueRecord[] = [];
+    for (const line of lines.rows) {
+      const removedReason = !line.is_available || !line.merchant_active || line.unavailable_options > 0
+        ? line.unavailable_options > 0 ? "option_unavailable" : "removed_out_of_stock"
+        : line.quantity_available !== null && line.quantity_available <= 0
+          ? "removed_out_of_stock"
+          : null;
+      if (removedReason) {
+        await client.query("DELETE FROM cart_items WHERE id = $1", [line.id]);
+        issues.push({
+          code: removedReason,
+          productId: line.product_id,
+          displayName: line.display_name,
+          message: removedReason === "option_unavailable"
+            ? `${line.display_name} was removed because one of its options is no longer available.`
+            : `${line.display_name} was removed because it is no longer available.`,
+          previousQuantity: line.quantity,
+          quantity: 0
+        });
+        continue;
+      }
+      const expectedUnitPrice = Number(line.base_price_minor) + Number(line.option_delta_minor);
+      if (expectedUnitPrice !== Number(line.unit_price_minor)) {
+        await client.query("UPDATE cart_items SET unit_price_minor = $2 WHERE id = $1", [line.id, expectedUnitPrice]);
+        issues.push({
+          code: "price_changed",
+          productId: line.product_id,
+          displayName: line.display_name,
+          message: `The price of ${line.display_name} was updated to ${(expectedUnitPrice / 100).toFixed(2)}.`,
+          previousQuantity: line.quantity,
+          quantity: line.quantity
+        });
+      }
+      if (line.quantity_available !== null && line.quantity > line.quantity_available) {
+        await client.query("UPDATE cart_items SET quantity = $2 WHERE id = $1", [line.id, line.quantity_available]);
+        issues.push({
+          code: "quantity_reduced",
+          productId: line.product_id,
+          displayName: line.display_name,
+          message: `${line.display_name} was reduced to ${line.quantity_available} because only that many are left.`,
+          previousQuantity: line.quantity,
+          quantity: line.quantity_available
+        });
+      }
+    }
+    if (issues.length > 0) await client.query("UPDATE carts SET updated_at = now() WHERE id = $1", [cartId]);
+    await this.releaseEmptyCart(client, cartId);
+    return issues;
+  }
+
   /**
-   * On sign-in the device cart is folded into the account cart. The account cart
-   * wins when both exist for different merchants; identical lines are combined.
+   * On sign-in every device cart is folded into the matching account cart for
+   * the same merchant. Identical lines are combined; a device cart with no
+   * account counterpart simply moves over.
    */
   async merge(owner: Readonly<{ userId: string }> & { deviceId: string | null }): Promise<CartRecord> {
     return this.database.withTransaction(async (client) => {
@@ -267,17 +321,27 @@ export class CartService {
         const existing = await this.findCartRow(client, accountOwner);
         return existing ? this.loadCart(client, existing.id, accountOwner) : emptyCart(accountOwner);
       }
-      const deviceCart = await this.findCartRow(client, { userId: null, deviceId: owner.deviceId }, true);
-      if (!deviceCart) {
-        const existing = await this.findCartRow(client, accountOwner);
-        return existing ? this.loadCart(client, existing.id, accountOwner) : emptyCart(accountOwner);
-      }
-      const accountCart = await this.findCartRow(client, accountOwner, true);
-      if (!accountCart) {
-        await client.query("UPDATE carts SET user_id = $1, device_id = NULL, updated_at = now() WHERE id = $2", [owner.userId, deviceCart.id]);
-        return this.loadCart(client, deviceCart.id, accountOwner);
-      }
-      if (accountCart.merchant_id === deviceCart.merchant_id) {
+      const deviceCarts = await client.query<{ id: string; merchant_id: string }>(
+        `SELECT c.id, c.merchant_id FROM carts c
+         WHERE c.user_id IS NULL AND c.device_id = $1
+         ORDER BY c.updated_at DESC FOR UPDATE OF c`,
+        [owner.deviceId]
+      );
+      for (const deviceCart of deviceCarts.rows) {
+        const accountCart = await client.query<{ id: string }>(
+          `SELECT c.id FROM carts c
+           WHERE c.user_id = $1 AND c.merchant_id = $2
+           ORDER BY c.updated_at DESC LIMIT 1 FOR UPDATE OF c`,
+          [owner.userId, deviceCart.merchant_id]
+        );
+        const target = accountCart.rows[0];
+        if (!target) {
+          await client.query(
+            "UPDATE carts SET user_id = $1, device_id = NULL, updated_at = now() WHERE id = $2",
+            [owner.userId, deviceCart.id]
+          );
+          continue;
+        }
         const deviceLines = await client.query<{ id: string; product_id: string; quantity: number; unit_price_minor: string; currency: string; option_signature: string }>(
           "SELECT id, product_id, quantity, unit_price_minor, currency, option_signature FROM cart_items WHERE cart_id = $1 FOR UPDATE",
           [deviceCart.id]
@@ -289,22 +353,23 @@ export class CartService {
              ON CONFLICT (cart_id, product_id, option_signature)
                DO UPDATE SET quantity = LEAST(99, cart_items.quantity + EXCLUDED.quantity)
              RETURNING id`,
-            [accountCart.id, line.product_id, line.quantity, line.unit_price_minor, line.currency, line.option_signature]
+            [target.id, line.product_id, line.quantity, line.unit_price_minor, line.currency, line.option_signature]
           );
-          const target = moved.rows[0];
-          if (target) {
+          const movedLine = moved.rows[0];
+          if (movedLine) {
             await client.query(
               `INSERT INTO cart_item_options (cart_item_id, option_id, display_name, price_delta_minor)
                SELECT $1, option_id, display_name, price_delta_minor FROM cart_item_options WHERE cart_item_id = $2
                ON CONFLICT (cart_item_id, option_id) DO NOTHING`,
-              [target.id, line.id]
+              [movedLine.id, line.id]
             );
           }
         }
-        await client.query("UPDATE carts SET updated_at = now() WHERE id = $1", [accountCart.id]);
+        await client.query("UPDATE carts SET updated_at = now() WHERE id = $1", [target.id]);
+        await client.query("DELETE FROM carts WHERE id = $1", [deviceCart.id]);
       }
-      await client.query("DELETE FROM carts WHERE id = $1", [deviceCart.id]);
-      return this.loadCart(client, accountCart.id, accountOwner);
+      const latest = await this.findCartRow(client, accountOwner);
+      return latest ? this.loadCart(client, latest.id, accountOwner) : emptyCart(accountOwner);
     });
   }
 
@@ -382,33 +447,55 @@ export class CartService {
 
   private async ensureCart(client: QueryClient, owner: CartOwner, merchantId: string): Promise<{ id: string; merchant_id: string }> {
     const existing = await client.query<{ id: string; merchant_id: string }>(
-      `SELECT c.id, c.merchant_id FROM carts c WHERE ${ownerPredicate(owner, "$1")} ORDER BY c.updated_at DESC LIMIT 1 FOR UPDATE`,
-      [ownerValue(owner)]
+      `SELECT c.id, c.merchant_id FROM carts c
+       WHERE ${ownerPredicate(owner, "$1")} AND c.merchant_id = $2
+       ORDER BY c.updated_at DESC LIMIT 1 FOR UPDATE`,
+      [ownerValue(owner), merchantId]
     );
     const cart = existing.rows[0];
-    if (cart && cart.merchant_id !== merchantId) {
-      throw new ConflictException("Your cart contains items from another merchant. Clear it before adding this product.");
-    }
     if (cart) return cart;
+    const conflictClause = owner.userId
+      ? "ON CONFLICT (user_id, merchant_id) WHERE user_id IS NOT NULL DO NOTHING"
+      : "ON CONFLICT (device_id, merchant_id) WHERE device_id IS NOT NULL DO NOTHING";
     const created = await client.query<{ id: string; merchant_id: string }>(
-      "INSERT INTO carts (user_id, device_id, merchant_id) VALUES ($1, $2, $3) RETURNING id, merchant_id",
+      `INSERT INTO carts (user_id, device_id, merchant_id) VALUES ($1, $2, $3)
+       ${conflictClause}
+       RETURNING id, merchant_id`,
       [owner.userId, owner.userId ? null : owner.deviceId, merchantId]
     );
     const row = created.rows[0];
-    if (!row) throw new Error("Cart creation failed.");
-    return row;
+    if (row) return row;
+    const raced = await client.query<{ id: string; merchant_id: string }>(
+      `SELECT c.id, c.merchant_id FROM carts c
+       WHERE ${ownerPredicate(owner, "$1")} AND c.merchant_id = $2
+       ORDER BY c.updated_at DESC LIMIT 1`,
+      [ownerValue(owner), merchantId]
+    );
+    const racedRow = raced.rows[0];
+    if (!racedRow) throw new Error("Cart creation failed.");
+    return racedRow;
   }
 
-  private async findCartRow(client: QueryClient, owner: CartOwner, forUpdate = false): Promise<CartRow | null> {
+  private async findCartRow(client: QueryClient, owner: CartOwner, forUpdate = false, selector: CartSelector = {}): Promise<CartRow | null> {
+    const params: string[] = [ownerValue(owner)];
+    let extra = "";
+    if (selector.cartId) {
+      params.push(selector.cartId);
+      extra += ` AND c.id = $${params.length}`;
+    }
+    if (selector.merchantId) {
+      params.push(selector.merchantId);
+      extra += ` AND c.merchant_id = $${params.length}`;
+    }
     const result = await client.query<CartRow>(
       `SELECT c.id, c.merchant_id, m.display_name AS merchant_name, m.slug AS merchant_slug,
               m.cover_image_url AS merchant_cover_image_url, m.supports_pickup, m.pickup_instructions,
               m.allows_scheduling, m.min_schedule_lead_minutes, m.max_schedule_days,
               m.cancellation_policy, m.refund_policy, c.updated_at
        FROM carts c JOIN merchants m ON m.id = c.merchant_id
-       WHERE ${ownerPredicate(owner, "$1")}
+       WHERE ${ownerPredicate(owner, "$1")}${extra}
        ORDER BY c.updated_at DESC LIMIT 1${forUpdate ? " FOR UPDATE OF c" : ""}`,
-      [ownerValue(owner)]
+      params
     );
     return result.rows[0] ?? null;
   }
