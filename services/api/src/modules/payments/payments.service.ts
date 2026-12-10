@@ -106,11 +106,12 @@ export class PaymentsService {
       );
       const paymentRow = payment.rows[0];
       if (!paymentRow) throw new Error("Payment creation failed.");
+      const { returnUrl, cancelUrl } = this.checkoutReturnUrls(order);
       const session = await provider.createCheckout({
         paymentId: paymentRow.id, orderId: order.id, amountMinor: Number(order.total_minor), currency: order.currency,
         customerEmail: user.rows[0]?.email ?? null, customerPhone: user.rows[0]?.phone_e164 ?? "+251000000000",
-        returnUrl: this.config.paymentReturnUrl ?? this.config.publicApiBaseUrl,
-        cancelUrl: this.config.paymentCancelUrl ?? this.config.paymentReturnUrl ?? this.config.publicApiBaseUrl,
+        returnUrl,
+        cancelUrl,
         idempotencyKey: `checkout-${paymentRow.id}`
       });
       const updated = await client.query<PaymentRow>(
@@ -137,6 +138,44 @@ export class PaymentsService {
     await this.expirePending(userId, orderId);
     const result = await this.database.query<PaymentRow>("SELECT * FROM payments WHERE order_id = $1 AND user_id = $2 ORDER BY created_at DESC", [orderId, userId]);
     return { items: result.rows.map((row) => this.toPaymentView(row)) };
+  }
+
+  /**
+   * Verifies any still-pending provider payment for the customer's order. Called
+   * when the app comes back from the hosted checkout so the confirmation shows
+   * immediately instead of waiting for the provider webhook.
+   */
+  async syncOrderPayments(userId: string, orderId: string, requestId: string | null) {
+    const pending = await this.database.query<PaymentRow>(
+      `SELECT * FROM payments
+       WHERE order_id = $1 AND user_id = $2 AND provider <> 'cash' AND status = 'PENDING'
+         AND provider_reference IS NOT NULL AND (expires_at IS NULL OR expires_at > now())
+       ORDER BY created_at DESC`,
+      [orderId, userId]
+    );
+    let confirmed = false;
+    for (const payment of pending.rows) {
+      const method = paymentMethodFromProvider(payment.provider);
+      if (!method) continue;
+      try {
+        const remote = await this.providerFor(method).fetchStatus({
+          providerReference: payment.provider_reference ?? "",
+          amountMinor: Number(payment.amount_minor),
+          currency: payment.currency
+        });
+        if (remote.status !== "succeeded") continue;
+        if (remote.amountMinor !== undefined && remote.amountMinor !== Number(payment.amount_minor)) continue;
+        await this.markSucceeded(payment, requestId);
+        confirmed = true;
+        await this.audit.record({
+          actorUserId: userId, action: "payment.synced_succeeded", entityType: "payment",
+          entityId: payment.id, requestId, metadata: { provider: payment.provider, source: "mobile_return" }
+        });
+      } catch {
+        // A provider hiccup must not break the customer's return flow.
+      }
+    }
+    return { confirmed };
   }
 
   private async expirePending(userId: string, orderId?: string): Promise<void> {
@@ -520,6 +559,25 @@ export class PaymentsService {
         { accountCode: "discount_expense", side: "credit", amountMinor: Number(order.discount_minor), currency: order.currency }
       ]
     }, client);
+  }
+
+  private checkoutReturnUrls(order: Readonly<{ id: string; order_number: string }>): { returnUrl: string; cancelUrl: string } {
+    const fallback = `${this.config.publicApiBaseUrl.replace(/\/$/, "")}/api/v1/payments/return`;
+    const build = (base: string, result: "success" | "cancelled"): string => {
+      try {
+        const url = new URL(base);
+        url.searchParams.set("orderId", order.id);
+        url.searchParams.set("orderNumber", order.order_number);
+        url.searchParams.set("result", result);
+        return url.toString();
+      } catch {
+        return base;
+      }
+    };
+    return {
+      returnUrl: build(this.config.paymentReturnUrl ?? fallback, "success"),
+      cancelUrl: build(this.config.paymentCancelUrl ?? this.config.paymentReturnUrl ?? fallback, "cancelled")
+    };
   }
 
   private providerFor(method: PaymentMethod): PaymentProvider {

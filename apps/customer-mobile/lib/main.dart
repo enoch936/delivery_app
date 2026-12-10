@@ -3715,7 +3715,8 @@ class CheckoutScreen extends StatefulWidget {
   State<CheckoutScreen> createState() => _CheckoutScreenState();
 }
 
-class _CheckoutScreenState extends State<CheckoutScreen> {
+class _CheckoutScreenState extends State<CheckoutScreen>
+    with WidgetsBindingObserver {
   List<Map<String, dynamic>> addresses = [];
   String? selectedAddress;
   Map<String, dynamic>? quote;
@@ -3742,14 +3743,24 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   String? paymentMethod;
   late final String _orderKey;
   List<Map<String, dynamic>> payments = [];
+  bool _awaitingProviderReturn = false;
+  bool _verifyingPayment = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _orderKey =
         'mobile-${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}';
     _loadAddresses();
     _loadMerchant();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _awaitingProviderReturn) {
+      _confirmReturnedPayment();
+    }
   }
 
   Future<void> _loadMerchant() async {
@@ -3803,6 +3814,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     labelController.dispose();
     recipientController.dispose();
     phoneController.dispose();
@@ -3975,13 +3987,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           mode: LaunchMode.externalApplication,
         );
         if (!launched) throw StateError('Could not open the payment page.');
+        _awaitingProviderReturn = true;
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               method == 'telebirr'
-                  ? 'Complete the Telebirr payment, then return and refresh the status.'
-                  : 'Complete the card payment in your browser, then return and refresh the status.',
+                  ? "Complete the Telebirr payment. We'll confirm it automatically when you come back."
+                  : "Complete the card payment. We'll confirm it automatically when you come back.",
             ),
           ),
         );
@@ -4019,22 +4032,49 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     }
   }
 
-  Future<void> _refreshOrder() async {
+  /// Runs when the customer comes back from the hosted checkout. It asks the
+  /// API to verify the provider payment (so we don't wait on a webhook) and
+  /// then refreshes the order until the confirmation state is visible.
+  Future<void> _confirmReturnedPayment() async {
     final currentOrder = order;
-    if (currentOrder == null) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    if (currentOrder == null || _verifyingPayment) return;
+    if (currentOrder['status'] != 'AWAITING_PAYMENT') return;
+    _verifyingPayment = true;
+    setState(() => busy = true);
     try {
-      final refreshed = await widget.client.get(
-        '/v1/orders/${currentOrder['id']}',
-      );
-      if (mounted) setState(() => order = asMap(refreshed));
-      await _loadPayments(currentOrder['id'].toString());
+      final orderId = currentOrder['id'].toString();
+      for (var attempt = 0; attempt < 8; attempt++) {
+        if (!mounted) return;
+        try {
+          await widget.client.post(
+            '/v1/payments/orders/$orderId/sync',
+            const <String, dynamic>{},
+          );
+        } catch (_) {
+          // The order refresh below still helps if the provider check fails.
+        }
+        final refreshed = asMap(await widget.client.get('/v1/orders/$orderId'));
+        if (!mounted) return;
+        setState(() => order = refreshed);
+        if (refreshed['status'] != 'AWAITING_PAYMENT') {
+          _awaitingProviderReturn = false;
+          await _loadPayments(orderId);
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Payment confirmed. Your order is in.'),
+            ),
+          );
+          return;
+        }
+        if (attempt < 7) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+        }
+      }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
+      _verifyingPayment = false;
       if (mounted) setState(() => busy = false);
     }
   }
@@ -4579,7 +4619,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final totals = asMap(current['totals']);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Order placed'),
+        title: Text(awaitingPayment ? 'Complete payment' : 'Order confirmed'),
         automaticallyImplyLeading: false,
       ),
       body: ListView(
@@ -4616,6 +4656,35 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             ),
           ),
           const SizedBox(height: 18),
+          if (!awaitingPayment && current['paymentStatus'] == 'PAID') ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE6F4EA),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFB7DCC6)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.verified_rounded,
+                    color: Color(0xFF2F6B4F),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Payment confirmed — your order is being prepared.',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: const Color(0xFF23553D),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
           if (error != null) ...[
             ErrorBanner(message: error!),
             const SizedBox(height: 12),
@@ -4669,9 +4738,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             const SizedBox(height: 12),
             Center(
               child: TextButton.icon(
-                onPressed: busy ? null : _refreshOrder,
+                onPressed: busy ? null : _confirmReturnedPayment,
                 icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('Refresh payment status'),
+                label: const Text('Check payment status'),
               ),
             ),
           ],

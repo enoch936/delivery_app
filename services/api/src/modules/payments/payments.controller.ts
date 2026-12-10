@@ -1,6 +1,6 @@
-import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiHeader, ApiTags } from "@nestjs/swagger";
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { Type } from "class-transformer";
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
 import { requireUser, requestId } from "../../common/auth-context.js";
@@ -8,6 +8,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { PaymentsService } from "./payments.service.js";
+import { renderPaymentReturnPage } from "./payments.return-page.js";
 import type { PaymentMethod } from "./payments.types.js";
 
 class InitiatePaymentDto {
@@ -69,6 +70,11 @@ export class PaymentsController {
     return this.service.get(requireUser(request).id, paymentId);
   }
 
+  @Post("payments/orders/:orderId/sync")
+  sync(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string) {
+    return this.service.syncOrderPayments(requireUser(request).id, orderId, requestId(request));
+  }
+
   @Post("payments/sandbox/:paymentId/complete")
   sandboxComplete(@Req() request: AuthenticatedRequest, @Param("paymentId", ParseUUIDPipe) paymentId: string, @Body() body: SandboxCompleteDto) {
     const user = requireUser(request);
@@ -113,6 +119,27 @@ export class PaymentsController {
       actorUserId: requireUser(request).id, requestId: requestId(request),
       paymentId: body.paymentId, limit: body.limit ?? 25
     });
+  }
+}
+
+@ApiTags("payments")
+@Controller("v1/payments")
+export class PaymentReturnController {
+  @Get("return")
+  checkoutReturn(
+    @Query("result") result: string | undefined,
+    @Query("orderNumber") orderNumber: string | undefined,
+    @Query("orderId") orderId: string | undefined,
+    @Res() reply: FastifyReply
+  ): void {
+    const cancelled = ["cancelled", "cancel", "failed", "error"].includes((result ?? "").toLowerCase());
+    reply.type("text/html; charset=utf-8").send(
+      renderPaymentReturnPage({
+        result: cancelled ? "cancelled" : "success",
+        orderNumber: orderNumber?.slice(0, 40) ?? null,
+        orderId: orderId?.slice(0, 64) ?? null
+      })
+    );
   }
 }
 
