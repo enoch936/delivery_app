@@ -91,38 +91,86 @@ class _DeliveryAppState extends State<DeliveryApp> {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: scheme,
-        scaffoldBackgroundColor: const Color(0xFFF4F1E7),
+        scaffoldBackgroundColor: const Color(0xFFF6F3EA),
+        splashFactory: InkSparkle.splashFactory,
+        visualDensity: VisualDensity.adaptivePlatformDensity,
+        textTheme: const TextTheme(
+          displaySmall: TextStyle(
+            fontSize: 30,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -1,
+          ),
+          headlineSmall: TextStyle(
+            fontSize: 24,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.7,
+          ),
+          titleLarge: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.5,
+          ),
+          titleMedium: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.3,
+          ),
+          titleSmall: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+          bodyMedium: TextStyle(fontSize: 14, height: 1.35),
+          bodySmall: TextStyle(fontSize: 12, height: 1.35),
+          labelLarge: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          labelSmall: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.2,
+          ),
+        ),
         appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFFF4F1E7),
+          backgroundColor: Color(0xFFF6F3EA),
           surfaceTintColor: Colors.transparent,
           elevation: 0,
+          scrolledUnderElevation: 0,
           centerTitle: false,
+          iconTheme: IconThemeData(color: Color(0xFF20261F)),
           titleTextStyle: TextStyle(
             color: Color(0xFF20261F),
             fontSize: 22,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.6,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.7,
           ),
         ),
         cardTheme: const CardThemeData(
           color: Color(0xFFFFFDF7),
-          elevation: 0,
+          surfaceTintColor: Colors.transparent,
+          elevation: 1,
+          shadowColor: Color(0x14000000),
           margin: EdgeInsets.zero,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(18)),
-            side: BorderSide(color: Color(0xFFD9D5C7)),
+            borderRadius: BorderRadius.all(Radius.circular(20)),
+            side: BorderSide(color: Color(0xFFEDE8DA)),
           ),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: Colors.white,
+          fillColor: const Color(0xFFFFFDF7),
+          hintStyle: const TextStyle(color: Color(0xFF8A928B)),
+          prefixIconColor: const Color(0xFF6B7468),
+          suffixIconColor: const Color(0xFF6B7468),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 15,
+          ),
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFFD9D5C7)),
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: Color(0xFFE6E1D3)),
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFFD9D5C7)),
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: Color(0xFFE6E1D3)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: Color(0xFFE8613D), width: 1.6),
           ),
         ),
         filledButtonTheme: FilledButtonThemeData(
@@ -130,25 +178,95 @@ class _DeliveryAppState extends State<DeliveryApp> {
             backgroundColor: const Color(0xFF20261F),
             foregroundColor: Colors.white,
             minimumSize: const Size(0, 50),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 14,
+            ),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
             ),
           ),
         ),
         outlinedButtonTheme: OutlinedButtonThemeData(
           style: OutlinedButton.styleFrom(
             foregroundColor: const Color(0xFF20261F),
-            side: const BorderSide(color: Color(0xFFD9D5C7)),
+            side: const BorderSide(color: Color(0xFFE6E1D3)),
+            minimumSize: const Size(0, 46),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 13,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+        ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            foregroundColor: const Color(0xFFE8613D),
+            textStyle: const TextStyle(fontWeight: FontWeight.w700),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
           ),
         ),
         chipTheme: const ChipThemeData(
-          side: BorderSide(color: Color(0xFFD9D5C7)),
-          backgroundColor: Colors.transparent,
+          side: BorderSide(color: Color(0xFFE6E1D3)),
+          backgroundColor: Color(0xFFFFFDF7),
           selectedColor: Color(0xFF20261F),
-          labelStyle: TextStyle(fontSize: 12),
+          secondarySelectedColor: Color(0xFF20261F),
+          checkmarkColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(12)),
+          ),
+          labelStyle: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF20261F),
+          ),
+          secondaryLabelStyle: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: Colors.white,
+          ),
+          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        ),
+        snackBarTheme: SnackBarThemeData(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFF20261F),
+          actionTextColor: const Color(0xFFE8613D),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        bottomSheetTheme: const BottomSheetThemeData(
+          backgroundColor: Color(0xFFFFFDF7),
+          surfaceTintColor: Colors.transparent,
+          showDragHandle: true,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+          ),
+        ),
+        dividerTheme: const DividerThemeData(
+          color: Color(0xFFEDE8DA),
+          thickness: 1,
+          space: 1,
+        ),
+        progressIndicatorTheme: const ProgressIndicatorThemeData(
+          color: Color(0xFFE8613D),
+        ),
+        listTileTheme: const ListTileThemeData(
+          iconColor: Color(0xFF6B7468),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(14)),
+          ),
+        ),
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: {
+            TargetPlatform.android: ZoomPageTransitionsBuilder(),
+          },
         ),
       ),
       builder: (context, child) =>
@@ -1880,24 +1998,42 @@ class MerchantCard extends StatelessWidget {
         .whereType<String>()
         .take(2)
         .toList();
+    final subtitle = [
+      if (categoryList.isNotEmpty) categoryList,
+      if (merchant['primaryLocationName'] != null)
+        merchant['primaryLocationName'].toString(),
+    ].join(' · ');
+
+    final statusColor = !deliverable
+        ? const Color(0xFF6B7468)
+        : isOpen
+        ? const Color(0xFF2E7D32)
+        : const Color(0xFFC62828);
+    final statusBackground = !deliverable
+        ? const Color(0xFFF0EEE8)
+        : isOpen
+        ? const Color(0xFFE8F5E9)
+        : const Color(0xFFFFEBEE);
 
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(14),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    width: 62,
-                    height: 62,
+                    width: 66,
+                    height: 66,
                     decoration: BoxDecoration(
                       color: const Color(0xFFF0EAD9),
-                      borderRadius: BorderRadius.circular(15),
+                      borderRadius: BorderRadius.circular(16),
                     ),
                     clipBehavior: Clip.antiAlias,
                     child:
@@ -1907,14 +2043,16 @@ class MerchantCard extends StatelessWidget {
                             (merchant['logoUrl'] ?? merchant['coverImageUrl'])
                                 as String,
                             fit: BoxFit.cover,
+                            cacheWidth: 200,
                             errorBuilder: (context, error, stack) =>
-                                const Icon(Icons.storefront),
+                                const Icon(Icons.storefront_rounded),
                           )
                         : Center(
                             child: Text(
                               (merchant['displayName']?.toString() ?? 'S')
                                   .characters
-                                  .first,
+                                  .first
+                                  .toUpperCase(),
                               style: const TextStyle(
                                 fontSize: 26,
                                 fontWeight: FontWeight.w800,
@@ -1923,93 +2061,96 @@ class MerchantCard extends StatelessWidget {
                             ),
                           ),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
                               child: Text(
                                 merchant['displayName']?.toString() ??
-                                    'Merchant',
+                                    'Store',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleMedium?.copyWith(
                                   fontWeight: FontWeight.w800,
+                                  fontSize: 15,
                                 ),
                               ),
                             ),
-                            IconButton(
-                              constraints: const BoxConstraints(),
-                              padding: EdgeInsets.zero,
-                              icon: Icon(
-                                isFavorite ? Icons.star : Icons.star_border,
-                                color: isFavorite
-                                    ? const Color(0xFFE8613D)
-                                    : const Color(0xFF9E9E9E),
-                                size: 22,
+                            Semantics(
+                              button: true,
+                              label: isFavorite
+                                  ? 'Remove from favorites'
+                                  : 'Add to favorites',
+                              child: IconButton(
+                                constraints: const BoxConstraints(
+                                  minWidth: 34,
+                                  minHeight: 34,
+                                ),
+                                padding: EdgeInsets.zero,
+                                visualDensity: VisualDensity.compact,
+                                tooltip: isFavorite
+                                    ? 'Remove from favorites'
+                                    : 'Add to favorites',
+                                icon: Icon(
+                                  isFavorite
+                                      ? Icons.favorite_rounded
+                                      : Icons.favorite_border_rounded,
+                                  color: isFavorite
+                                      ? const Color(0xFFE8613D)
+                                      : const Color(0xFF9E9E9E),
+                                  size: 20,
+                                ),
+                                onPressed: onFavoriteToggle,
                               ),
-                              onPressed: onFavoriteToggle,
                             ),
                           ],
                         ),
-                        if (merchant['description'] != null) ...[
-                          const SizedBox(height: 2),
+                        if (subtitle.isNotEmpty)
                           Text(
-                            merchant['description'].toString(),
-                            maxLines: 2,
+                            subtitle,
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: const Color(0xFF6B7468),
                             ),
                           ),
-                        ],
                         const SizedBox(height: 8),
-                        Row(
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: isOpen
-                                    ? const Color(0xFFE8F5E9)
-                                    : const Color(0xFFFFEBEE),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                !deliverable
-                                    ? 'UNAVAILABLE'
-                                    : isOpen
-                                    ? 'OPEN'
-                                    : 'CLOSED',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  color: !deliverable
-                                      ? const Color(0xFF6B7468)
-                                      : isOpen
-                                      ? const Color(0xFF2E7D32)
-                                      : const Color(0xFFC62828),
-                                ),
-                              ),
+                            _MetaPill(
+                              label: !deliverable
+                                  ? 'Unavailable'
+                                  : isOpen
+                                  ? 'Open'
+                                  : 'Closed',
+                              background: statusBackground,
+                              foreground: statusColor,
+                              icon: Icons.circle,
+                              iconSize: 7,
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                [
-                                  if (categoryList.isNotEmpty) categoryList,
-                                  if (merchant['primaryLocationName'] != null)
-                                    merchant['primaryLocationName'].toString(),
-                                  merchantHoursLabel(merchant),
-                                ].join(' · '),
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: const Color(0xFF6B7468),
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                            _MetaPill(
+                              label: rating,
+                              icon: Icons.star_rounded,
+                              foreground: const Color(0xFFB26500),
+                              background: const Color(0xFFFFF4E0),
                             ),
+                            _MetaPill(
+                              label: estTime,
+                              icon: Icons.schedule_rounded,
+                            ),
+                            if (distance is num)
+                              _MetaPill(
+                                label: '${distance.toStringAsFixed(1)} km',
+                                icon: Icons.near_me_outlined,
+                              ),
                           ],
                         ),
                       ],
@@ -2017,89 +2158,82 @@ class MerchantCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const Divider(height: 20),
+              const SizedBox(height: 10),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.star,
-                          size: 16,
-                          color: Color(0xFFE8613D),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          rating,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        const Icon(
-                          Icons.access_time,
-                          size: 16,
-                          color: Color(0xFF6B7468),
-                        ),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            estTime,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Color(0xFF6B7468),
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (distance is num) ...[
-                          const SizedBox(width: 8),
-                          const Icon(
-                            Icons.near_me_outlined,
-                            size: 16,
-                            color: Color(0xFF6B7468),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '${distance.toStringAsFixed(1)} km',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Color(0xFF6B7468),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+                  _MetaPill(
+                    label: fee,
+                    icon: Icons.delivery_dining_rounded,
+                    foreground: const Color(0xFFE8613D),
+                    background: const Color(0xFFFBEAE7),
                   ),
-                  const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        fee,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 12,
-                          color: Color(0xFF20261F),
+                  const SizedBox(width: 6),
+                  if (tags.isNotEmpty)
+                    Expanded(
+                      child: Text(
+                        tags.join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: const Color(0xFF6B7468),
                         ),
                       ),
-                      if (tags.isNotEmpty)
-                        Text(
-                          tags.join(' · '),
-                          style: const TextStyle(
-                            fontSize: 10,
-                            color: Color(0xFF6B7468),
-                          ),
-                        ),
-                    ],
+                    )
+                  else
+                    const Spacer(),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: Color(0xFFB7B3AB),
                   ),
                 ],
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _MetaPill extends StatelessWidget {
+  const _MetaPill({
+    required this.label,
+    required this.icon,
+    this.foreground = const Color(0xFF6B7468),
+    this.background = const Color(0xFFF4F1E7),
+    this.iconSize = 13,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color foreground;
+  final Color background;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: iconSize, color: foreground),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+              color: foreground,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2462,77 +2596,9 @@ class _MerchantScreenState extends State<MerchantScreen> {
                                 Navigator.of(context).pop(true);
                               } catch (cause) {
                                 if (!mounted) return;
-                                final message = cause.toString();
-                                if (message.toLowerCase().contains(
-                                      'another merchant',
-                                    ) ||
-                                    message.contains('409')) {
-                                  final clearAndAdd = await showDialog<bool>(
-                                    context: context,
-                                    builder: (dialogContext) => AlertDialog(
-                                      title: const Text('Start new basket?'),
-                                      content: Text(
-                                        'Your cart contains items from another merchant. Clear your cart and add ${product['displayName']} from ${merchant?['displayName'] ?? 'this store'}?',
-                                      ),
-                                      actions: [
-                                        TextButton(
-                                          onPressed: () => Navigator.pop(
-                                            dialogContext,
-                                            false,
-                                          ),
-                                          child: const Text('Cancel'),
-                                        ),
-                                        FilledButton(
-                                          onPressed: () => Navigator.pop(
-                                            dialogContext,
-                                            true,
-                                          ),
-                                          child: const Text('Clear cart & add'),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                  if (clearAndAdd == true && mounted) {
-                                    try {
-                                      await widget.client.delete('/v1/cart');
-                                      await widget.client.post(
-                                        '/v1/cart/items',
-                                        {
-                                          'productId': product['id'],
-                                          'quantity': quantity,
-                                          'optionIds': selected.values
-                                              .expand((value) => value)
-                                              .toList(),
-                                        },
-                                      );
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              '${product['displayName']} added to cart',
-                                            ),
-                                          ),
-                                        );
-                                        Navigator.of(context).pop(true);
-                                      }
-                                    } catch (err) {
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                              SnackBar(
-                                                content: Text(err.toString()),
-                                              ),
-                                            );
-                                      }
-                                    }
-                                  }
-                                } else {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text(message)),
-                                  );
-                                }
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(cause.toString())),
+                                );
                               } finally {
                                 if (mounted) setState(() => addingId = null);
                               }
@@ -3143,10 +3209,39 @@ class CartScreen extends StatefulWidget {
 }
 
 class _CartScreenState extends State<CartScreen> {
-  Map<String, dynamic>? cart;
+  List<Map<String, dynamic>> carts = [];
+  int selected = 0;
   bool loading = true;
   String? error;
   bool updating = false;
+
+  Map<String, dynamic>? get cart =>
+      carts.isEmpty ? null : carts[_safeIndex(selected, carts.length)];
+
+  static int _safeIndex(int index, int length) {
+    if (length <= 0) return 0;
+    if (index < 0) return 0;
+    if (index >= length) return length - 1;
+    return index;
+  }
+
+  int _indexOfId(String? id) {
+    if (id == null || carts.isEmpty) return 0;
+    final index = carts.indexWhere((entry) => entry['id']?.toString() == id);
+    return _safeIndex(index < 0 ? 0 : index, carts.length);
+  }
+
+  List<Map<String, dynamic>> _extractCarts(Map<String, dynamic> result) {
+    final list = asList(result['carts'])
+        .map(asMap)
+        .where((entry) => asList(entry['items']).isNotEmpty)
+        .toList();
+    if (list.isNotEmpty) return list;
+    final single = asMap(result['cart']);
+    return asList(single['items']).isEmpty
+        ? <Map<String, dynamic>>[]
+        : [single];
+  }
 
   @override
   void initState() {
@@ -3155,32 +3250,55 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   Future<void> _load() async {
+    if (mounted) setState(() => loading = true);
     try {
-      final result = asMap(await widget.client.reconcileCart());
+      Map<String, dynamic> result;
+      try {
+        result = asMap(await widget.client.reconcileCart());
+      } on ApiException catch (cause) {
+        if (cause.statusCode != 404) rethrow;
+        final single = asMap(await widget.client.get('/v1/cart'));
+        result = {
+          'cart': single,
+          'carts': <dynamic>[],
+          'issues': <dynamic>[],
+        };
+      }
       final issues = asList(result['issues']);
       if (!mounted) return;
+      final previousId = cart?['id']?.toString();
+      final next = _extractCarts(result);
       setState(() {
-        cart = asMap(result['cart']);
+        carts = next;
+        selected = _indexOfId(previousId);
         error = null;
       });
-      if (issues.isNotEmpty && mounted) {
-        final messages = issues
-            .map((issue) => issue['message']?.toString() ?? '')
-            .where((message) => message.isNotEmpty);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(messages.join('\n')),
-            duration: const Duration(seconds: 5),
-          ),
-        );
-      }
+      _showIssues(issues);
     } on ApiException catch (cause) {
-      // A stale offline cache must not hide an empty cart.
+      // A stale offline cache must not hide the latest server carts.
       if (cause.statusCode == 0) {
         try {
-          final result = await widget.client.get('/v1/cart');
+          dynamic raw;
+          try {
+            raw = await widget.client.get('/v1/cart/all');
+          } on ApiException catch (inner) {
+            if (inner.statusCode != 404) rethrow;
+            raw = await widget.client.get('/v1/cart');
+          }
+          final next = raw is List
+              ? asList(raw)
+                    .map(asMap)
+                    .where((entry) => asList(entry['items']).isNotEmpty)
+                    .toList()
+              : _extractCarts({'cart': asMap(raw)});
           if (!mounted) return;
-          return setState(() => cart = asMap(result));
+          final previousId = cart?['id']?.toString();
+          setState(() {
+            carts = next;
+            selected = _indexOfId(previousId);
+            error = null;
+          });
+          return;
         } catch (_) {
           if (mounted) setState(() => error = cause.toString());
         }
@@ -3194,38 +3312,132 @@ class _CartScreenState extends State<CartScreen> {
     }
   }
 
+  void _showIssues(List<dynamic> issues) {
+    if (issues.isEmpty || !mounted) return;
+    final messages = issues
+        .map((issue) => issue['message']?.toString() ?? '')
+        .where((message) => message.isNotEmpty);
+    if (messages.isEmpty) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(messages.join('\n')),
+        duration: const Duration(seconds: 5),
+      ),
+    );
+  }
+
+  void _applyUpdatedCart(Map<String, dynamic> updated, String? previousId) {
+    final id = updated['id']?.toString() ?? previousId;
+    final hasItems = asList(updated['items']).isNotEmpty;
+    setState(() {
+      if (!hasItems) {
+        carts.removeWhere((entry) => entry['id']?.toString() == id);
+        selected = _safeIndex(selected, carts.length);
+        return;
+      }
+      final index = carts.indexWhere(
+        (entry) => entry['id']?.toString() == id,
+      );
+      if (index >= 0) {
+        carts[index] = updated;
+        selected = index;
+      } else {
+        carts.insert(0, updated);
+        selected = 0;
+      }
+    });
+  }
+
   Future<void> _update(Map<String, dynamic> item, int quantity) async {
+    final previousId = cart?['id']?.toString();
     setState(() => updating = true);
     try {
-      final result = await widget.client.patch('/v1/cart/items/${item['id']}', {
-        'quantity': quantity,
-      });
+      final result = asMap(
+        await widget.client.patch('/v1/cart/items/${item['id']}', {
+          'quantity': quantity,
+        }),
+      );
       if (!mounted) return;
-      setState(() => cart = asMap(result));
-      if (asList(cart?['items']).isEmpty) {
-        Navigator.of(context).pop(true);
-      }
+      _applyUpdatedCart(result, previousId);
     } catch (cause) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(cause.toString())));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(cause.toString())));
     } finally {
       if (mounted) setState(() => updating = false);
     }
   }
 
   Future<void> _clear() async {
+    final id = cart?['id']?.toString();
+    if (id == null) return;
     setState(() => updating = true);
     try {
-      await widget.client.delete('/v1/cart');
+      await widget.client.delete(
+        '/v1/cart?cartId=${Uri.encodeQueryComponent(id)}',
+      );
       if (!mounted) return;
-      setState(() => cart = null);
-      Navigator.of(context).pop(true);
+      setState(() {
+        carts.removeWhere((entry) => entry['id']?.toString() == id);
+        selected = _safeIndex(selected, carts.length);
+      });
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
       if (mounted) setState(() => updating = false);
     }
+  }
+
+  Future<void> _clearAll() async {
+    setState(() => updating = true);
+    try {
+      await widget.client.delete('/v1/cart');
+      if (!mounted) return;
+      setState(() {
+        carts = [];
+        selected = 0;
+      });
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => updating = false);
+    }
+  }
+
+  Widget _cartSwitcher() {
+    return SizedBox(
+      height: 42,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: carts.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final entry = carts[index];
+          final count =
+              (entry['itemCount'] as num?)?.toInt() ??
+              asList(entry['items']).length;
+          final isSelected = index == selected;
+          return ChoiceChip(
+            selected: isSelected,
+            onSelected: (_) => setState(() => selected = index),
+            avatar: Icon(
+              isSelected ? Icons.check_rounded : Icons.storefront_outlined,
+              size: 16,
+              color: isSelected ? Colors.white : const Color(0xFF6B7468),
+            ),
+            label: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 190),
+              child: Text(
+                '${entry['merchantName'] ?? 'Store'} · $count',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -3236,13 +3448,27 @@ class _CartScreenState extends State<CartScreen> {
     final fulfillment = asMap(cart?['fulfillment']);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Your cart'),
+        title: Text(carts.length > 1 ? 'Your carts (${carts.length})' : 'Your cart'),
         actions: [
           if (!empty)
             IconButton(
-              tooltip: 'Clear cart',
+              tooltip: 'Clear this cart',
               onPressed: updating ? null : _clear,
               icon: const Icon(Icons.delete_outline),
+            ),
+          if (carts.length > 1)
+            PopupMenuButton<String>(
+              enabled: !updating,
+              tooltip: 'Cart options',
+              onSelected: (value) {
+                if (value == 'clear_all') _clearAll();
+              },
+              itemBuilder: (context) => const [
+                PopupMenuItem(
+                  value: 'clear_all',
+                  child: Text('Clear all carts'),
+                ),
+              ],
             ),
         ],
       ),
@@ -3267,12 +3493,17 @@ class _CartScreenState extends State<CartScreen> {
           : empty
           ? const EmptyState(
               icon: Icons.shopping_bag_outlined,
-              title: 'Your cart is empty',
-              message: 'Add something delicious from a nearby merchant.',
+              title: 'Your carts are empty',
+              message:
+                  'Add something from any store and it will start a separate cart you can switch between.',
             )
           : ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 140),
               children: [
+                if (carts.length > 1) ...[
+                  _cartSwitcher(),
+                  const SizedBox(height: 14),
+                ],
                 Text(
                   cart!['merchantName']?.toString() ?? '',
                   style: theme.textTheme.titleLarge?.copyWith(
@@ -5415,35 +5646,54 @@ class EmptyState extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.message,
+    this.action,
   });
 
   final IconData icon;
   final String title;
   final String message;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 70, horizontal: 24),
+      padding: const EdgeInsets.symmetric(vertical: 56, horizontal: 24),
       child: Column(
         children: [
-          Icon(icon, size: 48, color: const Color(0xFFB7B3AB)),
-          const SizedBox(height: 14),
+          Container(
+            width: 84,
+            height: 84,
+            decoration: const BoxDecoration(
+              color: Color(0xFFF1ECDD),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 40, color: const Color(0xFF9C9484)),
+          ),
+          const SizedBox(height: 16),
           Text(
             title,
+            textAlign: TextAlign.center,
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.w800,
             ),
           ),
-          const SizedBox(height: 5),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: const Color(0xFF6B7468),
+          const SizedBox(height: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Text(
+              message,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: const Color(0xFF6B7468),
+                height: 1.4,
+              ),
             ),
           ),
+          if (action != null) ...[
+            const SizedBox(height: 16),
+            action!,
+          ],
         ],
       ),
     );
