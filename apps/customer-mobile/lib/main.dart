@@ -5216,6 +5216,7 @@ class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
           orderId: widget.orderId,
           title: 'Order chat',
           subtitle: order?['orderNumber']?.toString(),
+          channel: 'courier',
         ),
       ),
     );

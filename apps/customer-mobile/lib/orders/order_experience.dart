@@ -907,18 +907,74 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
     }
   }
 
-  void _openChat({required String title}) {
+  Future<void> _openChat({
+    required String title,
+    required String channel,
+  }) async {
     final order = _order;
     if (order == null) return;
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => OrderChatScreen(
           client: widget.client,
           orderId: widget.orderId,
           title: title,
           subtitle: order['orderNumber']?.toString(),
+          channel: channel,
         ),
       ),
+    );
+  }
+
+  Future<void> _openChatChooser() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.forum_rounded, color: theme.colorScheme.primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Who do you want to message?',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.storefront_rounded),
+                title: const Text('Chat with merchant'),
+                subtitle: const Text(
+                  'Order questions, substitutions and store updates',
+                ),
+                onTap: () => Navigator.pop(sheetContext, 'merchant'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.delivery_dining_rounded),
+                title: const Text('Chat with courier'),
+                subtitle: const Text('Delivery instructions and live updates'),
+                onTap: () => Navigator.pop(sheetContext, 'courier'),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (choice == null || !mounted) return;
+    await _openChat(
+      title: choice == 'merchant' ? 'Message merchant' : 'Message courier',
+      channel: choice,
     );
   }
 
@@ -944,8 +1000,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
         actions: [
           if (order != null)
             IconButton(
-              tooltip: 'Message the store',
-              onPressed: () => _openChat(title: 'Order chat'),
+              tooltip: 'Message merchant or courier',
+              onPressed: _openChatChooser,
               icon: const Icon(Icons.chat_bubble_outline_rounded),
             ),
         ],
@@ -996,7 +1052,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                           _OxCourierCard(
                             delivery: asMap(order['delivery']),
                             tracking: _tracking,
-                            onChat: () => _openChat(title: 'Message courier'),
+                            onChat: () => _openChat(
+                              title: 'Message courier',
+                              channel: 'courier',
+                            ),
                             onCall: () => _callCourier(
                               asMap(
                                 asMap(order['delivery'])['courier'],
@@ -1043,7 +1102,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
           icon: Icons.chat_bubble_outline_rounded,
           label: 'Message',
         ),
-        () async => _openChat(title: 'Order chat'),
+        () async => _openChatChooser(),
       ),
       if (capabilities['canCancel'] == true)
         (
@@ -2815,12 +2874,14 @@ class OrderChatScreen extends StatefulWidget {
     required this.orderId,
     required this.title,
     this.subtitle,
+    this.channel = 'merchant',
   });
 
   final ApiClient client;
   final String orderId;
   final String title;
   final String? subtitle;
+  final String channel;
 
   @override
   State<OrderChatScreen> createState() => _OrderChatScreenState();
@@ -2857,7 +2918,9 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   Future<void> _open() async {
     try {
       final conversation = asMap(
-        await widget.client.post('/v1/conversations/orders/${widget.orderId}'),
+        await widget.client.post(
+          '/v1/conversations/orders/${widget.orderId}?channel=${widget.channel}',
+        ),
       );
       final id = conversation['id']?.toString();
       if (id == null) throw ApiException('Conversation is not available yet.');
@@ -2948,7 +3011,10 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     final member = _members[userId];
     final name = member?['displayName']?.toString();
     if (name != null && name.trim().isNotEmpty) return name;
-    return userId != null && userId == _currentUserId ? 'You' : 'Participant';
+    if (userId != null && userId == _currentUserId) return 'You';
+    final role = member?['role']?.toString();
+    if (role != null && role != 'participant') return label(role);
+    return 'Participant';
   }
 
   String? _senderRole(Map<String, dynamic> message) {
@@ -2956,6 +3022,22 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     if (userId == _currentUserId) return null;
     final role = _members[userId]?['role']?.toString();
     return role == null ? null : label(role);
+  }
+
+  String get _chatSubtitle {
+    final parts = <String>[];
+    final order = widget.subtitle?.trim();
+    if (order != null && order.isNotEmpty) parts.add(order);
+    final participants = <String>[];
+    for (final member in _members.values) {
+      if (member['userId']?.toString() == _currentUserId) continue;
+      final role = member['role']?.toString();
+      if (role == null || role == 'participant') continue;
+      final text = label(role);
+      if (!participants.contains(text)) participants.add(text);
+    }
+    if (participants.isNotEmpty) parts.add(participants.join(' & '));
+    return parts.isEmpty ? 'Order conversation' : parts.join(' · ');
   }
 
   Widget _quickReplyChip(IconData icon, String label, String message) {
@@ -3125,7 +3207,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                     ),
                   ),
                   Text(
-                    widget.subtitle ?? 'Order conversation',
+                    _chatSubtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelSmall?.copyWith(

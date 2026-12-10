@@ -1,10 +1,10 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { IsInt, IsOptional, IsString, Length, Max, Min } from "class-validator";
+import { IsIn, IsInt, IsOptional, IsString, Length, Max, Min } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
-import { ChatService } from "./chat.service.js";
+import { ChatService, type OrderChatChannel } from "./chat.service.js";
 
 class MessageDto {
   @IsString() @Length(1, 4000) body!: string;
@@ -21,6 +21,10 @@ class MessageQuery {
   @IsOptional() @IsString() before?: string;
 }
 
+class OrderConversationQuery {
+  @IsOptional() @IsIn(["merchant", "courier"]) channel?: OrderChatChannel;
+}
+
 @ApiTags("chat")
 @ApiBearerAuth()
 @UseGuards(SessionGuard)
@@ -34,8 +38,12 @@ export class ChatController {
   }
 
   @Post("orders/:orderId")
-  orderConversation(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string) {
-    return this.service.ensureOrderConversation(requireUser(request).id, orderId);
+  orderConversation(
+    @Req() request: AuthenticatedRequest,
+    @Param("orderId", ParseUUIDPipe) orderId: string,
+    @Query() query: OrderConversationQuery
+  ) {
+    return this.service.ensureOrderConversation(requireUser(request).id, orderId, query.channel ?? "merchant");
   }
 
   @Get(":conversationId/messages")
