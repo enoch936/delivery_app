@@ -95,24 +95,75 @@ Color _oxStatusColor(String? status) {
   }
 }
 
-double _oxProgress(String? status) {
-  const pipeline = [
-    'PENDING_CONFIRMATION',
-    'CONFIRMED',
-    'ACCEPTED_BY_MERCHANT',
-    'PREPARING',
-    'READY_FOR_PICKUP',
-    'COURIER_ASSIGNED',
-    'COURIER_ARRIVING_PICKUP',
-    'PICKED_UP',
-    'IN_TRANSIT',
-    'DELIVERED',
-  ];
-  if (status == 'DELIVERED') return 1;
-  if (status == 'CANCELLED' || status == 'FAILED') return 0;
-  final index = pipeline.indexOf(status ?? '');
-  if (index < 0) return 0.08;
-  return (index + 1) / pipeline.length;
+const _oxStages = ['Confirmed', 'Preparing', 'On the way', 'Delivered'];
+
+int _oxStageIndex(String? status) {
+  switch (status) {
+    case 'PENDING_CONFIRMATION':
+    case 'AWAITING_PAYMENT':
+    case 'CONFIRMED':
+    case 'ACCEPTED_BY_MERCHANT':
+      return 0;
+    case 'PREPARING':
+    case 'READY_FOR_PICKUP':
+      return 1;
+    case 'COURIER_ASSIGNED':
+    case 'COURIER_ARRIVING_PICKUP':
+    case 'PICKED_UP':
+    case 'IN_TRANSIT':
+      return 2;
+    case 'DELIVERED':
+      return 3;
+    default:
+      return -1;
+  }
+}
+
+bool _oxIsTerminal(String? status) =>
+    status == 'DELIVERED' ||
+    status == 'CANCELLED' ||
+    status == 'FAILED' ||
+    status == 'REFUND_PENDING' ||
+    status == 'REFUNDED';
+
+IconData _oxStatusIcon(String? status) {
+  switch (status) {
+    case 'DELIVERED':
+      return Icons.check_circle_rounded;
+    case 'CANCELLED':
+      return Icons.cancel_rounded;
+    case 'FAILED':
+      return Icons.error_rounded;
+    case 'REFUND_PENDING':
+    case 'REFUNDED':
+      return Icons.currency_exchange_rounded;
+    case 'IN_TRANSIT':
+    case 'PICKED_UP':
+    case 'COURIER_ARRIVING_PICKUP':
+      return Icons.delivery_dining_rounded;
+    case 'COURIER_ASSIGNED':
+      return Icons.person_pin_circle_rounded;
+    case 'PREPARING':
+    case 'READY_FOR_PICKUP':
+      return Icons.restaurant_rounded;
+    default:
+      return Icons.receipt_long_rounded;
+  }
+}
+
+String _oxDayLabel(DateTime time) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(time.year, time.month, time.day);
+  final difference = today.difference(day).inDays;
+  if (difference == 0) return 'Today';
+  if (difference == 1) return 'Yesterday';
+  return shortDate(time.toIso8601String());
+}
+
+bool _oxSameDay(DateTime? a, DateTime? b) {
+  if (a == null || b == null) return false;
+  return a.year == b.year && a.month == b.month && a.day == b.day;
 }
 
 DateTime? _oxDate(dynamic value) {
@@ -1058,22 +1109,37 @@ class _OxHero extends StatelessWidget {
     final stale = etaMap?['stale'] == true;
     final merchant = asMap(order['merchant']);
     final created = _oxDate(order['createdAt']);
+    final stage = _oxStageIndex(status);
+    final terminal = _oxIsTerminal(status);
+    final distance = etaMap != null && etaMap['distanceMeters'] is num
+        ? '${((etaMap['distanceMeters'] as num) / 1000).toStringAsFixed(1)} km remaining'
+        : null;
     return Card(
       child: Container(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
           gradient: LinearGradient(
-            colors: [color.withValues(alpha: 0.16), theme.colorScheme.surface],
+            colors: [color.withValues(alpha: 0.18), theme.colorScheme.surface],
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
         ),
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(15),
+                  ),
+                  child: Icon(_oxStatusIcon(status), color: color, size: 24),
+                ),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1083,11 +1149,14 @@ class _OxHero extends StatelessWidget {
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w900,
                           color: color,
+                          letterSpacing: -0.4,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2),
                       Text(
                         merchant['displayName']?.toString() ?? 'Merchant',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -1097,13 +1166,14 @@ class _OxHero extends StatelessWidget {
                 ),
                 if (etaMap != null)
                   Container(
+                    margin: const EdgeInsets.only(left: 8),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
                       color: theme.colorScheme.surface,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                         color: _oxEtaColor(etaMap['confidence']?.toString())
                             .withValues(alpha: 0.35),
@@ -1121,7 +1191,7 @@ class _OxHero extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          stale ? 'Location is stale' : 'Live ETA',
+                          stale ? 'Stale' : 'Live ETA',
                           style: theme.textTheme.labelSmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
@@ -1131,19 +1201,31 @@ class _OxHero extends StatelessWidget {
                   ),
               ],
             ),
-            const SizedBox(height: 16),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                value: _oxProgress(status),
-                minHeight: 8,
-                backgroundColor: color.withValues(alpha: 0.14),
-                valueColor: AlwaysStoppedAnimation<Color>(color),
+            if (!terminal && stage >= 0) ...[
+              const SizedBox(height: 18),
+              _OxStageStepper(stage: stage, color: color),
+            ],
+            if (terminal) ...[
+              const SizedBox(height: 14),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  value: status == 'DELIVERED' ? 1 : 0,
+                  minHeight: 6,
+                  backgroundColor: color.withValues(alpha: 0.14),
+                  valueColor: AlwaysStoppedAnimation<Color>(color),
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
+            ],
+            const SizedBox(height: 14),
             Row(
               children: [
+                Icon(
+                  Icons.schedule_rounded,
+                  size: 14,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
                 Expanded(
                   child: Text(
                     created == null
@@ -1154,9 +1236,9 @@ class _OxHero extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (etaMap != null && etaMap['distanceMeters'] is num)
+                if (distance != null)
                   Text(
-                    '${((etaMap['distanceMeters'] as num) / 1000).toStringAsFixed(1)} km remaining',
+                    distance,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -1176,6 +1258,82 @@ class _OxHero extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _OxStageStepper extends StatelessWidget {
+  const _OxStageStepper({required this.stage, required this.color});
+
+  final int stage;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final inactive = theme.colorScheme.outlineVariant;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var index = 0; index < _oxStages.length; index++) ...[
+          if (index > 0)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 240),
+                  height: 3,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: index <= stage
+                        ? color
+                        : inactive.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+              ),
+            ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 240),
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: index <= stage ? color : theme.colorScheme.surface,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: index <= stage ? color : inactive,
+                    width: 2,
+                  ),
+                ),
+                child: index < stage
+                    ? const Icon(
+                        Icons.check_rounded,
+                        size: 13,
+                        color: Colors.white,
+                      )
+                    : index == stage
+                    ? const Icon(Icons.circle, size: 8, color: Colors.white)
+                    : null,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _oxStages[index],
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: index <= stage
+                      ? theme.colorScheme.onSurface
+                      : theme.colorScheme.onSurfaceVariant,
+                  fontWeight: index == stage
+                      ? FontWeight.w800
+                      : FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 }
@@ -1589,59 +1747,129 @@ class _OxCourierCard extends StatelessWidget {
     final stale = tracking == null
         ? false
         : asMap(asMap(tracking!['eta']))['stale'] == true;
+    final name = courier['displayName']?.toString() ?? 'Courier assigned';
+    final trimmed = name.trim();
+    final initial = trimmed.isEmpty ? 'C' : trimmed[0].toUpperCase();
+    final lastSeen = live?['location'] is Map
+        ? asMap(live!['location'])['lastSeenAt']
+        : null;
+    final online = live != null && !stale;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            CircleAvatar(
-              radius: 26,
-              backgroundColor: theme.colorScheme.primaryContainer,
-              child: const Icon(Icons.person_rounded),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    courier['displayName']?.toString() ?? 'Courier assigned',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    [
-                      if (courier['vehicleType'] != null)
-                        label(courier['vehicleType']?.toString()),
-                      if (rating is num) '★ ${rating.toStringAsFixed(1)}',
-                      if (eta is num) 'ETA ~${eta.round()} min',
-                    ].join(' · '),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  if (stale)
-                    Text(
-                      'Last seen ${_oxRelative(_oxDate(live?['location'] is Map ? asMap(live!['location'])['lastSeenAt'] : null))}',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: const Color(0xFFB26A00),
+            Row(
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    CircleAvatar(
+                      radius: 26,
+                      backgroundColor: theme.colorScheme.primaryContainer,
+                      child: Text(
+                        initial,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          color: theme.colorScheme.onPrimaryContainer,
+                        ),
                       ),
                     ),
-                ],
-              ),
+                    Positioned(
+                      right: 1,
+                      bottom: 1,
+                      child: Container(
+                        width: 14,
+                        height: 14,
+                        decoration: BoxDecoration(
+                          color: online
+                              ? const Color(0xFF2E7D5B)
+                              : theme.colorScheme.outline,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: theme.colorScheme.surface,
+                            width: 2,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        stale
+                            ? 'Last seen ${_oxRelative(_oxDate(lastSeen))}'
+                            : online
+                            ? 'Online · sharing live location'
+                            : 'Your delivery partner',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: stale
+                              ? const Color(0xFFB26A00)
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            IconButton.filledTonal(
-              tooltip: 'Chat with courier',
-              onPressed: onChat,
-              icon: const Icon(Icons.chat_bubble_outline_rounded),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (courier['vehicleType'] != null)
+                  _MetaPill(
+                    label: label(courier['vehicleType']?.toString()),
+                    icon: Icons.two_wheeler_rounded,
+                  ),
+                if (rating is num)
+                  _MetaPill(
+                    label: rating.toStringAsFixed(1),
+                    icon: Icons.star_rounded,
+                    foreground: const Color(0xFFB26A00),
+                    background: const Color(0xFFFFF3D6),
+                  ),
+                if (eta is num)
+                  _MetaPill(
+                    label: 'ETA ~${eta.round()} min',
+                    icon: Icons.schedule_rounded,
+                    foreground: const Color(0xFF0B6E99),
+                    background: const Color(0xFFE3F2F8),
+                  ),
+              ],
             ),
-            const SizedBox(width: 6),
-            IconButton(
-              tooltip: 'Call courier',
-              onPressed: onCall,
-              icon: const Icon(Icons.call_outlined),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: onChat,
+                    icon: const Icon(Icons.chat_bubble_rounded, size: 18),
+                    label: const Text('Chat'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onCall,
+                    icon: const Icon(Icons.call_rounded, size: 18),
+                    label: const Text('Call'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -2730,23 +2958,192 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     return role == null ? null : label(role);
   }
 
+  Widget _quickReplyChip(IconData icon, String label, String message) {
+    return ActionChip(
+      avatar: Icon(icon, size: 16),
+      label: Text(label),
+      onPressed: _sending ? null : () => _sendQuick(message),
+    );
+  }
+
+  Widget _composer(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border(
+          top: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+          ),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _quickReplyChip(
+                      Icons.directions_bike_rounded,
+                      'On my way',
+                      'On my way',
+                    ),
+                    const SizedBox(width: 8),
+                    _quickReplyChip(
+                      Icons.phone_in_talk_outlined,
+                      'Call me',
+                      'Please call me when you arrive',
+                    ),
+                    const SizedBox(width: 8),
+                    _quickReplyChip(
+                      Icons.favorite_outline_rounded,
+                      'Thank you',
+                      'Thank you!',
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      textCapitalization: TextCapitalization.sentences,
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      decoration: InputDecoration(
+                        hintText: 'Write a message…',
+                        filled: true,
+                        fillColor: theme.colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.55),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 12,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide(
+                            color: theme.colorScheme.primary,
+                            width: 1.4,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _input,
+                    builder: (context, value, _) {
+                      final canSend = value.text.trim().isNotEmpty && !_sending;
+                      return AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        decoration: BoxDecoration(
+                          color: canSend
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.surfaceContainerHighest,
+                          shape: BoxShape.circle,
+                        ),
+                        child: IconButton(
+                          tooltip: 'Send message',
+                          onPressed: canSend ? _send : null,
+                          icon: _sending
+                              ? SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.arrow_upward_rounded,
+                                  color: canSend
+                                      ? theme.colorScheme.onPrimary
+                                      : theme.colorScheme.onSurfaceVariant,
+                                ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final reversed = _messages.reversed.toList();
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        titleSpacing: 0,
+        title: Row(
           children: [
-            Text(
-              widget.title,
-              style: const TextStyle(fontWeight: FontWeight.w800),
+            CircleAvatar(
+              radius: 18,
+              backgroundColor: theme.colorScheme.primaryContainer,
+              child: Icon(
+                Icons.forum_rounded,
+                size: 20,
+                color: theme.colorScheme.onPrimaryContainer,
+              ),
             ),
-            if (widget.subtitle != null)
-              Text(widget.subtitle!, style: theme.textTheme.labelSmall),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 16,
+                    ),
+                  ),
+                  Text(
+                    widget.subtitle ?? 'Order conversation',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh messages',
+            onPressed: () => _loadMessages(),
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -2755,36 +3152,6 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: ErrorBanner(message: _error!),
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: FloatingCategoryBar(
-              semanticsLabel: 'Quick replies',
-              selectedIndex: -1,
-              minItemWidth: 104,
-              onSelected: (index) {
-                const replies = [
-                  'On my way',
-                  'Please call me when you arrive',
-                  'Thank you!',
-                ];
-                _sendQuick(replies[index]);
-              },
-              items: const [
-                FloatingBarItem(
-                  icon: Icons.directions_bike_rounded,
-                  label: 'On my way',
-                ),
-                FloatingBarItem(
-                  icon: Icons.phone_in_talk_outlined,
-                  label: 'Call me',
-                ),
-                FloatingBarItem(
-                  icon: Icons.favorite_outline_rounded,
-                  label: 'Thank you',
-                ),
-              ],
-            ),
-          ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
@@ -2795,12 +3162,20 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
-                            Icons.chat_bubble_outline_rounded,
-                            size: 42,
-                            color: theme.colorScheme.primary,
+                          Container(
+                            width: 76,
+                            height: 76,
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.primaryContainer,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.chat_bubble_rounded,
+                              size: 34,
+                              color: theme.colorScheme.onPrimaryContainer,
+                            ),
                           ),
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 14),
                           const Text(
                             'Start the conversation',
                             style: TextStyle(
@@ -2809,10 +3184,16 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                             ),
                           ),
                           const SizedBox(height: 5),
-                          Text(
-                            'Ask about your order, substitutions or delivery updates.',
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodySmall,
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 300),
+                            child: Text(
+                              'Ask about your order, substitutions or delivery updates.',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                                height: 1.4,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -2830,62 +3211,65 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                       final previous = index + 1 < reversed.length
                           ? reversed[index + 1]
                           : null;
+                      final createdAt = _oxDate(message['createdAt']);
+                      final previousAt = previous == null
+                          ? null
+                          : _oxDate(previous['createdAt']);
+                      final newDay =
+                          createdAt != null &&
+                          (previousAt == null ||
+                              !_oxSameDay(createdAt, previousAt));
                       final showSender =
-                          previous == null ||
-                          previous['senderUserId'] != message['senderUserId'];
-                      return _OxChatBubble(
-                        message: message,
-                        mine: mine,
-                        sender: showSender ? _senderName(message) : null,
-                        role: showSender ? _senderRole(message) : null,
+                          !mine &&
+                          (newDay ||
+                              previous == null ||
+                              previous['senderUserId'] !=
+                                  message['senderUserId']);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (newDay)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Center(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: theme
+                                        .colorScheme
+                                        .surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(99),
+                                  ),
+                                  child: Text(
+                                    _oxDayLabel(createdAt),
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color:
+                                          theme.colorScheme.onSurfaceVariant,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          _OxChatBubble(
+                            message: message,
+                            mine: mine,
+                            sender: showSender
+                                ? _senderName(message)
+                                : null,
+                            role: showSender ? _senderRole(message) : null,
+                            avatarLabel: mine ? null : _senderName(message),
+                            showAvatar: showSender,
+                          ),
+                        ],
                       );
                     },
                   ),
           ),
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _input,
-                      textCapitalization: TextCapitalization.sentences,
-                      minLines: 1,
-                      maxLines: 4,
-                      decoration: InputDecoration(
-                        hintText: 'Write a message…',
-                        filled: true,
-                        fillColor: theme.colorScheme.surfaceContainerHighest
-                            .withValues(alpha: 0.6),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide.none,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
-                        ),
-                      ),
-                      onSubmitted: (_) => _send(),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    onPressed: _sending ? null : _send,
-                    icon: _sending
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send_rounded),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          _composer(context),
         ],
       ),
     );
@@ -2898,69 +3282,120 @@ class _OxChatBubble extends StatelessWidget {
     required this.mine,
     this.sender,
     this.role,
+    this.avatarLabel,
+    this.showAvatar = false,
   });
 
   final Map<String, dynamic> message;
   final bool mine;
   final String? sender;
   final String? role;
+  final String? avatarLabel;
+  final bool showAvatar;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final created = _oxDate(message['createdAt']);
+    final body = message['body']?.toString() ?? '';
+    final label = avatarLabel?.trim() ?? '';
+    final initial = label.isEmpty ? 'C' : label[0].toUpperCase();
+    final bubble = Container(
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.sizeOf(context).width * 0.74,
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: mine
+            ? theme.colorScheme.primary
+            : theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(mine ? 18 : 6),
+          topRight: Radius.circular(mine ? 6 : 18),
+          bottomLeft: const Radius.circular(18),
+          bottomRight: const Radius.circular(18),
+        ),
+      ),
+      child: Text(
+        body,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: mine ? theme.colorScheme.onPrimary : theme.colorScheme.onSurface,
+          height: 1.35,
+        ),
+      ),
+    );
+    final meta = Padding(
+      padding: const EdgeInsets.only(top: 3, left: 4, right: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (created != null)
+            Text(
+              formatClockTime(created),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          if (mine) ...[
+            const SizedBox(width: 4),
+            Icon(
+              Icons.done_rounded,
+              size: 13,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ],
+        ],
+      ),
+    );
+    if (mine) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10, left: 40),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [bubble, meta],
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Column(
-        crossAxisAlignment: mine
-            ? CrossAxisAlignment.end
-            : CrossAxisAlignment.start,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (sender != null)
-            Padding(
-              padding: const EdgeInsets.only(left: 4, right: 4, bottom: 3),
+          if (showAvatar)
+            CircleAvatar(
+              radius: 16,
+              backgroundColor: theme.colorScheme.primaryContainer,
               child: Text(
-                role == null ? sender! : '$sender · $role',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                initial,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  color: theme.colorScheme.onPrimaryContainer,
                 ),
               ),
-            ),
-          Container(
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width * 0.78,
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: mine
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.only(
-                topLeft: const Radius.circular(16),
-                topRight: const Radius.circular(16),
-                bottomLeft: Radius.circular(mine ? 16 : 4),
-                bottomRight: Radius.circular(mine ? 4 : 16),
-              ),
-            ),
-            child: Text(
-              message['body']?.toString() ?? '',
-              style: TextStyle(
-                color: mine
-                    ? theme.colorScheme.onPrimary
-                    : theme.colorScheme.onSurface,
-              ),
+            )
+          else
+            const SizedBox(width: 40),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (sender != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 2, bottom: 3),
+                    child: Text(
+                      role == null ? sender! : '$sender · $role',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                bubble,
+                meta,
+              ],
             ),
           ),
-          if (created != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 3, left: 4, right: 4),
-              child: Text(
-                formatClockTime(created),
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
         ],
       ),
     );

@@ -5207,88 +5207,16 @@ class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
   }
 
   Future<void> _openChat() async {
-    final chatController = TextEditingController();
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => OrderChatScreen(
+          client: widget.client,
+          orderId: widget.orderId,
+          title: 'Order chat',
+          subtitle: order?['orderNumber']?.toString(),
+        ),
       ),
-      builder: (sheetContext) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            20,
-            20,
-            20 + MediaQuery.of(sheetContext).viewInsets.bottom,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(
-                    Icons.chat_bubble_outline,
-                    color: Color(0xFFE8613D),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Customer-Courier Chat',
-                    style: Theme.of(sheetContext).textTheme.titleLarge
-                        ?.copyWith(fontWeight: FontWeight.w800),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'Send instructions or notes directly to your assigned courier.',
-                style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: chatController,
-                decoration: InputDecoration(
-                  hintText: 'Type a message to your courier…',
-                  suffixIcon: IconButton(
-                    icon: const Icon(Icons.send, color: Color(0xFFE8613D)),
-                    onPressed: () async {
-                      final msg = chatController.text.trim();
-                      if (msg.isEmpty) return;
-                      try {
-                        await widget.client.post('/v1/support/tickets', {
-                          'subject':
-                              'Courier message regarding order ${order?['orderNumber'] ?? ''}',
-                          'category': 'delivery_instructions',
-                          'orderId': widget.orderId,
-                          'message': msg,
-                        });
-                        chatController.clear();
-                        if (mounted) {
-                          if (sheetContext.mounted) Navigator.pop(sheetContext);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Message sent to courier.'),
-                            ),
-                          );
-                        }
-                      } catch (err) {
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(err.toString())),
-                          );
-                        }
-                      }
-                    },
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
-    chatController.dispose();
   }
 
   @override
