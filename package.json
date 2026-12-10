@@ -27,6 +27,7 @@
     "db:migrate:remote": "node scripts/apply-sql.mjs migrations",
     "db:seed:remote": "node scripts/apply-sql.mjs seeds",
     "db:migrate:one": "node scripts/apply-one-sql.mjs",
+    "demo:grant-access": "node scripts/grant-demo-access.mjs",
     "geo:extract-buildings": "node scripts/extract-osm-buildings.mjs",
     "geo:import-buildings": "node scripts/import-geojson-buildings.mjs"
   },

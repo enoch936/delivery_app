@@ -33,7 +33,7 @@ Hosted Neon was verified against migrations `0001`–`0031` and demo seeds `0001
 - Batches move `PENDING → APPROVED → PAID` (or `FAILED`). Marking paid requires a payment reference and posts the payable release against `platform_bank` in the ledger.
 - Cash orders are excluded until a cash-collection workflow exists, and partial-refund treatment in settlements is still a finance policy decision.
 
-Demo login: phone `+251918184887`, OTP `123456`. This account has customer, merchant-staff and admin roles plus owner membership in both seeded merchants so all three clients can be exercised. OTP requests are rate-limited; use the development code and wait if the limit is reached. Both Vercel portals were loaded in a browser against the deployed API with this session and rendered their live merchant/admin data.
+Demo login: phone `+251918184887`, OTP `123456`. Sign in once, then run `npm run demo:grant-access` to give the account customer, merchant-staff and admin roles plus owner membership in both seeded merchants so all three clients can be exercised. OTP requests are rate-limited; use the development code and wait if the limit is reached. Both Vercel portals were loaded in a browser against the deployed API with this session and rendered their live merchant/admin data.
 
 ## API on Render
 

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ApiError,
   api,
   apiRaw,
   loadSession,
@@ -158,13 +159,17 @@ export default function MerchantHome() {
     setReady(true);
   }, []);
 
+  const signOut = useCallback(() => {
+    void logout().finally(() => setSession(null));
+  }, []);
+
   if (!ready) return <div className="boot">Loading workspace…</div>;
   if (!session) return <Login onAuthenticated={setSession} />;
-  return <Workspace session={session} onSignOut={() => { void logout().finally(() => setSession(null)); }} />;
+  return <Workspace session={session} onSignOut={signOut} />;
 }
 
 function Login({ onAuthenticated }: { onAuthenticated: (session: Session) => void }) {
-  const [phone, setPhone] = useState("+251911000001");
+  const [phone, setPhone] = useState("+251918184887");
   const [code, setCode] = useState("");
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -211,7 +216,7 @@ function Login({ onAuthenticated }: { onAuthenticated: (session: Session) => voi
       <p className="eyebrow">STAFF SIGN IN</p>
       <h2>{challengeId ? "Enter the six-digit code" : "Start with your phone"}</h2>
       {!challengeId ? <form onSubmit={sendCode}>
-        <label>Phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} inputMode="tel" autoComplete="tel" placeholder="+251911000001" required /></label>
+        <label>Phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} inputMode="tel" autoComplete="tel" placeholder="+251918184887" required /></label>
         <button disabled={busy}>{busy ? "Requesting…" : "Send verification code"}</button>
       </form> : <form onSubmit={submitCode}>
         <label>Verification code<input value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" pattern="\d{6}" required /></label>
@@ -237,11 +242,15 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
     try {
       setMe(await api<MerchantMe>("/v1/merchant/me"));
     } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 403) {
+        onSignOut();
+        return;
+      }
       setError(cause instanceof Error ? cause.message : "Could not load the merchant account.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onSignOut]);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {

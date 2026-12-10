@@ -91,6 +91,7 @@ export function LiveMap({ session }: { session: Session }) {
       return;
     }
     activeStyleRef.current = initialStyle;
+    maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: styleUrl,

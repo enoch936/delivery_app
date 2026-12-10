@@ -3,7 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "scripts": {
+    "predev": "node ../../scripts/copy-maplibre-worker.mjs",
     "dev": "next dev --port 3001",
+    "prebuild": "node ../../scripts/copy-maplibre-worker.mjs",
     "build": "next build",
     "start": "next start --port 3001",
     "typecheck": "tsc --noEmit"

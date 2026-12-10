@@ -13,6 +13,13 @@ export type Session = {
   user: SessionUser;
 };
 
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:3000/api").replace(/\/$/, "");
 const STORAGE_KEY = "delivery.merchant.session";
 
@@ -45,7 +52,7 @@ async function parse<T>(response: Response): Promise<T> {
     const message = body && typeof body === "object" && "message" in body
       ? Array.isArray(body.message) ? body.message.join(", ") : String(body.message)
       : `Request failed (${response.status})`;
-    throw new Error(message);
+    throw new ApiError(response.status, message);
   }
   return body as T;
 }
@@ -104,7 +111,7 @@ export async function apiRaw(path: string, init: RequestInit = {}, retry = true)
     } catch {
       // Keep the fallback message for non-JSON error bodies.
     }
-    throw new Error(message);
+    throw new ApiError(response.status, message);
   }
   return text;
 }

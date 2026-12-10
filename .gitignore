@@ -29,6 +29,9 @@ infrastructure/geo/data/sources/
 infrastructure/geo/data/downloads/
 infrastructure/geo/data/tile_weights.tsv.gz
 
+# Generated map assets
+apps/*-web/public/maplibre-gl-worker.mjs
+
 # Mobile tooling
 .dart_tool/
 .flutter-plugins
