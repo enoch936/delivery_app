@@ -930,6 +930,61 @@ export class OrdersService {
     return /^[A-Za-z0-9][A-Za-z0-9._/-]{2,499}$/.test(value) && !value.includes("..");
   }
 
+  async confirmHandoff(input: Readonly<{ orderId: string; userId: string; requestId: string | null; ipHash: string | null }>): Promise<OrderDetailRecord> {
+    await this.database.withTransaction(async (client) => {
+      const row = await this.lockOrder(client, input.orderId);
+      if (row.user_id !== input.userId) throw new ForbiddenException("You do not have access to this order.");
+      if (row.status === "DELIVERED") return;
+      if (row.status !== "IN_TRANSIT" && row.status !== "PICKED_UP") {
+        throw new ConflictException("This order is not ready for delivery confirmation yet.");
+      }
+      const assignment = await client.query<{ id: string; courier_user_id: string; status: string }>(
+        `SELECT id, courier_user_id, status FROM delivery_assignments
+         WHERE order_id = $1 AND status IN ('accepted','arrived_pickup','picked_up')
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [row.id]
+      );
+      const active = assignment.rows[0];
+      if (!active) throw new ConflictException("No active courier assignment was found for this order.");
+      const fromStatus = row.status as OrderStatus;
+      if (fromStatus === "PICKED_UP") {
+        if (!canTransition(row.kind, fromStatus, "IN_TRANSIT") || !canTransition(row.kind, "IN_TRANSIT", "DELIVERED")) {
+          throw new ConflictException("This order cannot be confirmed in its current state.");
+        }
+        await client.query(`UPDATE orders SET status = 'IN_TRANSIT', version = version + 1, courier_user_id = $2 WHERE id = $1`, [row.id, active.courier_user_id]);
+        await client.query(`UPDATE delivery_assignments SET status = 'picked_up', updated_at = now() WHERE id = $1`, [active.id]);
+        await this.insertEvent(client, row.id, fromStatus, "IN_TRANSIT", input.userId, "Customer confirmed handoff (in transit)");
+      } else if (!canTransition(row.kind, fromStatus, "DELIVERED")) {
+        throw new ConflictException("This order cannot be confirmed in its current state.");
+      }
+      await client.query(
+        `UPDATE orders SET status = 'DELIVERED', version = version + 1, delivered_at = now(), courier_user_id = $2 WHERE id = $1`,
+        [row.id, active.courier_user_id]
+      );
+      await client.query(`UPDATE delivery_assignments SET status = 'delivered', delivered_at = now(), updated_at = now() WHERE id = $1`, [active.id]);
+      await client.query(
+        `INSERT INTO delivery_proofs (order_id, assignment_id, proof_type, storage_key, recipient_name, notes, captured_by)
+         VALUES ($1,$2,'customer_handoff',NULL,NULL,$3,$4)`,
+        [row.id, active.id, "Customer confirmed receipt in app", input.userId]
+      );
+      await client.query("UPDATE courier_profiles SET completed_deliveries = completed_deliveries + 1 WHERE user_id = $1", [active.courier_user_id]);
+      await client.query("UPDATE courier_availability SET active_order_id = NULL, updated_at = now() WHERE courier_user_id = $1", [active.courier_user_id]);
+      await this.awardLoyaltyPoints(client, row.user_id, Number(row.items_subtotal_minor), `order:${row.id}`);
+      await this.insertEvent(client, row.id, fromStatus === "PICKED_UP" ? "IN_TRANSIT" : fromStatus, "DELIVERED", input.userId, "Customer confirmed delivery");
+      await this.notifications.create({
+        userId: row.user_id, type: "order.delivered", title: "Delivery confirmed",
+        body: `Order ${row.order_number} was confirmed as delivered.`, data: { orderId: row.id, status: "DELIVERED" }
+      }, client);
+      await this.notifications.create({
+        userId: active.courier_user_id, type: "order.delivered", title: "Customer confirmed delivery",
+        body: `Customer confirmed order ${row.order_number} was delivered.`, data: { orderId: row.id, status: "DELIVERED" }
+      }, client);
+      await client.query("INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) VALUES ('order.status_changed','order',$1,$2)", [row.id, JSON.stringify({ orderId: row.id, status: "DELIVERED", confirmedBy: "customer" })]);
+      await this.audit.record({ actorUserId: input.userId, action: "customer.confirm_handoff", entityType: "order", entityId: row.id, requestId: input.requestId, ipHash: input.ipHash, metadata: { from: fromStatus, to: "DELIVERED", assignmentId: active.id } }, client);
+    });
+    return this.detail(input.orderId, { userId: input.userId, roles: ["customer"] });
+  }
+
   async markPaymentSucceeded(orderId: string, paymentId: string, requestId: string | null, existingClient?: PoolClient): Promise<void> {
     if (existingClient) return this.markPaymentSucceededInTransaction(existingClient, orderId, paymentId, requestId);
     await this.database.withTransaction((client) => this.markPaymentSucceededInTransaction(client, orderId, paymentId, requestId));
@@ -971,6 +1026,18 @@ export class OrdersService {
         body: `Payment for order ${order.order_number} was confirmed.`, data: { orderId: order.id, paymentId }
       }, client);
       await this.audit.record({ actorUserId: null, action: "payment.confirmed", entityType: "order", entityId: order.id, requestId, metadata: { paymentId } }, client);
+  }
+
+  private async lockOrder(client: PoolClient, orderId: string): Promise<OrderRow> {
+    const result = await client.query<OrderRow>(
+      `SELECT o.*, COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name
+       FROM orders o JOIN merchants m ON m.id = o.merchant_id
+       WHERE o.id = $1 FOR UPDATE OF o`,
+      [orderId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Order not found.");
+    return row;
   }
 
   private async lockMerchantOrder(client: PoolClient, orderId: string, actorUserId: string): Promise<OrderRow> {
@@ -1149,6 +1216,7 @@ export class OrdersService {
         canRate: isOwner && order.status === "DELIVERED" && review.rowCount === 0,
         canRequestRefund,
         canReportIssue,
+        canConfirmHandoff: isOwner && ["PICKED_UP", "IN_TRANSIT"].includes(order.status),
         isOwner, isMerchant, isCourier, isAdmin
       },
       deliveryCode,

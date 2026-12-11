@@ -162,4 +162,10 @@ export class OrdersController {
     const user = requireUser(request);
     return this.service.cancel({ orderId, userId: user.id, reason: body.reason, requestId: requestId(request), ipHash: hashIp(request.ip) });
   }
+
+  @Post(":orderId/confirm-handoff")
+  confirmHandoff(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string) {
+    const user = requireUser(request);
+    return this.service.confirmHandoff({ orderId, userId: user.id, requestId: requestId(request), ipHash: hashIp(request.ip) });
+  }
 }

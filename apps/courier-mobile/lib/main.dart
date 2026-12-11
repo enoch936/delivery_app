@@ -355,12 +355,13 @@ class ApiClient {
         method,
         Uri.parse('$apiBaseUrl$path'),
       );
-      request.headers.contentType = ContentType.json;
+      final hasBody = body != null;
+      if (hasBody) request.headers.contentType = ContentType.json;
       if (headers != null) headers.forEach(request.headers.set);
       if (auth && session != null) {
         request.headers.set('authorization', 'Bearer ${session!.accessToken}');
       }
-      if (body != null) request.write(jsonEncode(body));
+      if (hasBody) request.write(jsonEncode(body));
       final response = await request.close();
       final text = await utf8.decoder.bind(response).join();
       dynamic decoded;

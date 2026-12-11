@@ -97,6 +97,7 @@ export type OrderDetailRecord = Readonly<{
     canRate: boolean;
     canRequestRefund: boolean;
     canReportIssue: boolean;
+    canConfirmHandoff: boolean;
     isOwner: boolean;
     isMerchant: boolean;
     isCourier: boolean;

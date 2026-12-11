@@ -95,7 +95,13 @@ Color _oxStatusColor(String? status) {
   }
 }
 
-const _oxStages = ['Confirmed', 'Preparing', 'On the way', 'Delivered'];
+const _oxStages = [
+  'Confirmed',
+  'Preparing',
+  'Courier',
+  'On the way',
+  'Delivered',
+];
 
 int _oxStageIndex(String? status) {
   switch (status) {
@@ -109,13 +115,50 @@ int _oxStageIndex(String? status) {
       return 1;
     case 'COURIER_ASSIGNED':
     case 'COURIER_ARRIVING_PICKUP':
+      return 2;
     case 'PICKED_UP':
     case 'IN_TRANSIT':
-      return 2;
-    case 'DELIVERED':
       return 3;
+    case 'DELIVERED':
+      return 4;
     default:
       return -1;
+  }
+}
+
+String _oxStatusDetail(String? status) {
+  switch (status) {
+    case 'PENDING_CONFIRMATION':
+      return 'We received your order and are waiting for confirmation.';
+    case 'AWAITING_PAYMENT':
+      return 'Complete payment to confirm this order.';
+    case 'CONFIRMED':
+    case 'ACCEPTED_BY_MERCHANT':
+      return 'The merchant has your order and will start preparing it.';
+    case 'PREPARING':
+      return 'Your order is being prepared.';
+    case 'READY_FOR_PICKUP':
+      return 'Your order is ready. Choose a courier to start delivery.';
+    case 'COURIER_ASSIGNED':
+      return 'A courier accepted your order and is heading to the store.';
+    case 'COURIER_ARRIVING_PICKUP':
+      return 'The courier is at the store for pickup.';
+    case 'PICKED_UP':
+      return 'Your order was picked up and is getting ready to leave.';
+    case 'IN_TRANSIT':
+      return 'Your courier is on the way to you.';
+    case 'DELIVERED':
+      return 'Order delivered. Enjoy your meal.';
+    case 'CANCELLED':
+      return 'This order was cancelled.';
+    case 'FAILED':
+      return 'Delivery could not be completed.';
+    case 'REFUND_PENDING':
+      return 'A refund is being processed for this order.';
+    case 'REFUNDED':
+      return 'This order was refunded.';
+    default:
+      return 'We will show live updates here.';
   }
 }
 
@@ -630,6 +673,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   List<Map<String, dynamic>> _selectableCouriers = const [];
   Map<String, dynamic>? _pendingCourierRequest;
   bool _courierBusy = false;
+  bool _confirmingHandoff = false;
 
   @override
   void initState() {
@@ -805,6 +849,34 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
       _showMessage(cause.toString());
     } finally {
       if (mounted) setState(() => _courierBusy = false);
+    }
+  }
+
+  Future<void> _confirmHandoff() async {
+    if (_confirmingHandoff) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Confirm delivery'),
+        content: const Text('Confirm only if you have received this order. This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Not yet')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('I received it')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() => _confirmingHandoff = true);
+    try {
+      final detail = asMap(await widget.client.post('/v1/orders/${widget.orderId}/confirm-handoff'));
+      if (!mounted) return;
+      setState(() => _order = detail);
+      _showMessage('Delivery confirmed. Thank you.');
+      await _refreshOrder();
+    } catch (cause) {
+      _showMessage(cause.toString());
+    } finally {
+      if (mounted) setState(() => _confirmingHandoff = false);
     }
   }
 
@@ -1122,6 +1194,18 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                         const SizedBox(height: 12),
                         _OxItemsCard(order: order),
                         const SizedBox(height: 12),
+                        if ((order['status'] == 'IN_TRANSIT' ||
+                                order['status'] == 'PICKED_UP') &&
+                            (order['deliveryCode']?.toString().trim().isNotEmpty ?? false)) ...[
+                          _OxHandoffCard(
+                            order: order,
+                            confirming: _confirmingHandoff,
+                            onConfirm: (order['capabilities'] is Map && asMap(order['capabilities'])['canConfirmHandoff'] == true)
+                                ? _confirmHandoff
+                                : null,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
                         _OxDeliveryCard(order: order),
                         if (asList(order['proofOfDelivery']).isNotEmpty) ...[
                           const SizedBox(height: 12),
@@ -1272,6 +1356,14 @@ class _OxHero extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _oxStatusDetail(status),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          height: 1.35,
                         ),
                       ),
                     ],
@@ -2161,18 +2253,18 @@ class _OxCourierCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Text(
-                        stale
-                            ? 'Last seen ${_oxRelative(_oxDate(lastSeen))}'
-                            : online
-                            ? 'Online · sharing live location'
-                            : 'Your delivery partner',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: stale
-                              ? const Color(0xFFB26A00)
-                              : theme.colorScheme.onSurfaceVariant,
+                        Text(
+                          stale
+                              ? 'Last seen ${_oxRelative(_oxDate(lastSeen))}'
+                              : online
+                              ? 'Online · sharing live location'
+                              : 'Courier accepted · waiting for pickup updates',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: stale
+                                ? const Color(0xFFB26A00)
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -2516,6 +2608,90 @@ class _OxMoneyRow extends StatelessWidget {
           Expanded(child: Text(label)),
           Text(value),
         ],
+      ),
+    );
+  }
+}
+
+class _OxHandoffCard extends StatelessWidget {
+  const _OxHandoffCard({required this.order, required this.confirming, this.onConfirm});
+
+  final Map<String, dynamic> order;
+  final bool confirming;
+  final Future<void> Function()? onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final code = order['deliveryCode']?.toString().trim() ?? '';
+    final status = order['status']?.toString();
+    final arriving = status == 'IN_TRANSIT';
+    return Card(
+      color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  arriving ? Icons.doorbell_rounded : Icons.inventory_2_outlined,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    arriving ? 'Your courier is arriving' : 'Order picked up',
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              arriving
+                  ? 'When the courier arrives, show this code to confirm you received the order.'
+                  : 'Your courier has the order. Keep this code ready for handoff.',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.4),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: theme.colorScheme.primary.withValues(alpha: 0.25)),
+              ),
+              child: Column(
+                children: [
+                  Text('DELIVERY CODE', style: theme.textTheme.labelSmall?.copyWith(letterSpacing: 1.2, color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 6),
+                  Text(code, style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w900, letterSpacing: 6, color: theme.colorScheme.primary)),
+                ],
+              ),
+            ),
+            if (onConfirm != null) ...[
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: confirming ? null : () => onConfirm!(),
+                  icon: confirming
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.check_circle_outline_rounded),
+                  label: Text(confirming ? 'Confirming…' : 'I received this order'),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'You can also share the code with your courier for PIN confirmation.',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
