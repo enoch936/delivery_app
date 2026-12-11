@@ -106,7 +106,7 @@ type CourierSelection = {
 type MerchantOrderDetail = {
   id: string; orderNumber: string; status: string; paymentStatus: string; currency: string;
   fulfillmentType: string; deliveryAddress: Record<string, unknown>; deliveryInstructions: string | null;
-  scheduledFor: string | null; deliveryEstimateMinutes: number | null; deliveryCode: string | null;
+  scheduledFor: string | null; deliveryEstimateMinutes: number | null; deliveryCode: string | null; createdAt: string;
   totals: { itemsSubtotalMinor: number; deliveryFeeMinor: number; serviceFeeMinor: number; discountMinor: number; taxMinor: number; tipMinor: number; totalMinor: number; currency: string };
   items: Array<{ displayName: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number }>;
   timeline: OrderEventRecord[];
@@ -463,10 +463,6 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<MerchantOrderDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [couriers, setCouriers] = useState<CourierSelection | null>(null);
-  const [courierBusy, setCourierBusy] = useState(false);
   const seenRef = useRef<string[]>([]);
   const loadedOnceRef = useRef(false);
 
@@ -511,7 +507,7 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
       await api(`/v1/merchant/orders/${order.id}/${action}`, { method: "POST", body: JSON.stringify(reason ? { reason } : {}) });
       notify(`Order ${order.orderNumber} updated.`);
       await load();
-      if (action === "ready") await openOrder(order);
+      if (action === "ready") setSelectedId(order.id);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not update the order.");
     } finally {
@@ -519,143 +515,14 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
     }
   }
 
-  async function refreshCouriers(orderId: string) {
-    try {
-      const selection = await api<CourierSelection>(`/v1/orders/${orderId}/couriers`);
-      setCouriers(selection);
-    } catch {
-      setCouriers(null);
-    }
-  }
-
-  async function loadDetail(id: string) {
-    setDetailLoading(true);
-    try {
-      const fetched = (await api(`/v1/merchant/orders/${id}`)) as MerchantOrderDetail;
-      setDetail(fetched);
-      if (fetched.status === "READY_FOR_PICKUP" && !fetched.delivery?.courier) {
-        await refreshCouriers(fetched.id);
-      } else {
-        setCouriers(null);
-      }
-    } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "Could not load the order.");
-    } finally {
-      setDetailLoading(false);
-    }
-  }
-
-  async function openOrder(order: MerchantOrder) {
-    setSelectedId(order.id);
-    await loadDetail(order.id);
-  }
-
-  async function requestCourier(courier: AvailableCourier) {
-    if (!detail) return;
-    setCourierBusy(true);
-    try {
-      await api(`/v1/orders/${detail.id}/courier-requests`, {
-        method: "POST",
-        body: JSON.stringify({ courierId: courier.courierId })
-      });
-      notify(`Request sent to ${courier.displayName ?? "the courier"}. They can accept or decline.`);
-      await refreshCouriers(detail.id);
-    } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "Could not request the courier.");
-    } finally {
-      setCourierBusy(false);
-    }
-  }
-
   const visibleOrders = orders.filter((order) => !search.trim() || order.orderNumber.toLowerCase().includes(search.trim().toLowerCase()));
+
+  if (selectedId) {
+    return <OrderDetail orderId={selectedId} onBack={() => setSelectedId(null)} notify={notify} />;
+  }
 
   return (
     <>
-      {selectedId && detail ? (
-        <section className="panel stack">
-          <div className="panel-head">
-            <div><p className="eyebrow">ORDER DETAIL</p><h2>{detail.orderNumber}</h2></div>
-            <button className="ghost" onClick={() => { setSelectedId(null); setDetail(null); setCouriers(null); }}>Close</button>
-          </div>
-          <div className="order-meta">
-            <span>Status</span><span>{detail.status.replaceAll("_", " ")}</span>
-            <span>Payment</span><span>{detail.paymentStatus.replaceAll("_", " ")}</span>
-            <span>Fulfillment</span><span>{detail.fulfillmentType}</span>
-            <span>Delivery estimate</span><span>{detail.deliveryEstimateMinutes ? `~${detail.deliveryEstimateMinutes} min` : "—"}</span>
-            <span>Scheduled</span><span>{detail.scheduledFor ? new Date(detail.scheduledFor).toLocaleString() : "—"}</span>
-          </div>
-          <div className="metric-grid">
-            <article className="metric"><span>Items subtotal</span><strong>{money(detail.totals.itemsSubtotalMinor, detail.totals.currency)}</strong></article>
-            <article className="metric"><span>Delivery fee</span><strong>{money(detail.totals.deliveryFeeMinor, detail.totals.currency)}</strong></article>
-            <article className="metric"><span>Service fee</span><strong>{money(detail.totals.serviceFeeMinor, detail.totals.currency)}</strong></article>
-            <article className="metric"><span>Discount</span><strong>{money(detail.totals.discountMinor, detail.totals.currency)}</strong></article>
-            <article className="metric"><span>Tax</span><strong>{money(detail.totals.taxMinor, detail.totals.currency)}</strong></article>
-            <article className="metric"><span>Tip</span><strong>{money(detail.totals.tipMinor, detail.totals.currency)}</strong></article>
-            <article className="metric accent"><span>Total</span><strong>{money(detail.totals.totalMinor, detail.totals.currency)}</strong></article>
-          </div>
-          <section className="panel">
-            <div className="panel-head"><div><p className="eyebrow">ITEMS</p><h2>Line items</h2></div></div>
-            <div className="stack">
-              {detail.items.map((item) => (
-                <div className="flag-row" key={`${item.displayName}-${item.quantity}`}>
-                  <div><strong>{item.displayName}</strong><small className="block">×{item.quantity}</small></div>
-                  <span>{money(item.lineTotalMinor, detail.totals.currency)}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-          <section className="panel">
-            <div className="panel-head"><div><p className="eyebrow">DELIVERY</p><h2>Courier & handoff</h2></div></div>
-            <div className="order-meta">
-              <span>Assignment</span><span>{detail.delivery?.status ? detail.delivery.status.replaceAll("_", " ") : "—"}</span>
-              <span>Courier</span><span>{detail.delivery?.courier ? `${detail.delivery.courier.displayName ?? "Unknown"}${detail.delivery.courier.phoneE164 ? ` · ${detail.delivery.courier.phoneE164}` : ""}` : "—"}</span>
-              <span>Picked up</span><span>{detail.delivery?.pickedUpAt ? new Date(detail.delivery.pickedUpAt).toLocaleString() : "—"}</span>
-              <span>Delivered</span><span>{detail.delivery?.deliveredAt ? new Date(detail.delivery.deliveredAt).toLocaleString() : "—"}</span>
-            </div>
-            {detail.status === "READY_FOR_PICKUP" && !detail.delivery?.courier ? (
-              <div className="stack" style={{ marginTop: 12 }}>
-                <div className="flag-row">
-                  <div>
-                    <strong>Choose a courier</strong>
-                    <small className="block">The order is ready. Pick a nearby courier — they can accept or decline.</small>
-                  </div>
-                  <button className="ghost" disabled={courierBusy} onClick={() => void refreshCouriers(detail.id)}>Refresh</button>
-                </div>
-                {couriers?.pendingRequest ? (
-                  <p className="muted">Waiting for {couriers.pendingRequest.displayName ?? "the courier"} to accept…</p>
-                ) : couriers && couriers.items.length > 0 ? (
-                  <div className="stack">
-                    {couriers.items.map((courier) => (
-                      <div className="flag-row" key={courier.courierId}>
-                        <div>
-                          <strong>{courier.displayName ?? "Courier"}</strong>
-                          <small className="block">
-                            {[courier.vehicleType?.replaceAll("_", " "), `${(courier.distanceToPickupMeters / 1000).toFixed(1)} km away`, `~${courier.estimatedPickupMinutes} min`].filter(Boolean).join(" · ")}
-                          </small>
-                          <small className="block">★ {courier.rating.toFixed(1)} · {courier.completedDeliveries} deliveries</small>
-                        </div>
-                        <button disabled={courierBusy} onClick={() => void requestCourier(courier)}>Ask to deliver</button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="muted">No couriers are available right now. Refresh to check again.</p>
-                )}
-              </div>
-            ) : null}
-          </section>
-          <section className="panel">
-            <div className="panel-head"><div><p className="eyebrow">HISTORY</p><h2>Order timeline</h2></div></div>
-            <div className="stack">
-              {detail.timeline.length === 0 ? <p className="muted">No status events recorded yet.</p> : detail.timeline.map((event) => (
-                <div className="flag-row" key={event.id}>
-                  <div><strong>{event.toStatus.replaceAll("_", " ")}</strong><small className="block">{event.fromStatus ? `from ${event.fromStatus.replaceAll("_", " ")}` : "initial"}</small><small className="block">{new Date(event.createdAt).toLocaleString()}</small></div>
-                </div>
-              ))}
-            </div>
-          </section>
-        </section>
-      ) : null}
       <section className="panel">
         <div className="panel-head">
           <div><p className="eyebrow">FULFILMENT</p><h2>{total} orders</h2></div>
@@ -677,7 +544,7 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
           {order.deliveryEstimateMinutes ? <span>~{order.deliveryEstimateMinutes} min</span> : null}
         </div>
         <div className="order-actions">
-          <button className="ghost" onClick={() => void openOrder(order)}>{order.status === "READY_FOR_PICKUP" ? "Choose courier" : "View"}</button>
+          <button className="ghost" onClick={() => setSelectedId(order.id)}>{order.status === "READY_FOR_PICKUP" ? "Choose courier" : "View"}</button>
           {["PENDING_CONFIRMATION", "AWAITING_PAYMENT", "CONFIRMED"].includes(order.status) ? <button disabled={busyId === order.id} onClick={() => void transition(order, "accept")}>Accept</button> : null}
           {order.status === "ACCEPTED_BY_MERCHANT" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "prepare")}>Start preparing</button> : null}
           {order.status === "PREPARING" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "ready")}>Mark ready</button> : null}
@@ -688,6 +555,208 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
       </section>
     </>
   );
+}
+
+function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () => void; notify: (message: string) => void }) {
+  const [detail, setDetail] = useState<MerchantOrderDetail | null>(null);
+  const [couriers, setCouriers] = useState<CourierSelection | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [courierBusy, setCourierBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  const readyForCourier = detail?.status === "READY_FOR_PICKUP" && !detail.delivery?.courier;
+
+  const loadCouriers = useCallback(async () => {
+    try {
+      setCouriers(await api<CourierSelection>(`/v1/orders/${orderId}/couriers`));
+    } catch {
+      setCouriers(null);
+    }
+  }, [orderId]);
+
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    try {
+      const fetched = (await api(`/v1/merchant/orders/${orderId}`)) as MerchantOrderDetail;
+      setDetail(fetched);
+      setError(null);
+      if (fetched.status === "READY_FOR_PICKUP" && !fetched.delivery?.courier) {
+        await loadCouriers();
+      } else {
+        setCouriers(null);
+      }
+    } catch (cause) {
+      if (!quiet) setError(cause instanceof Error ? cause.message : "Could not load the order.");
+    } finally {
+      if (!quiet) setLoading(false);
+    }
+  }, [orderId, loadCouriers]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!readyForCourier) return;
+    const timer = window.setInterval(() => void load(true), 15000);
+    return () => window.clearInterval(timer);
+  }, [readyForCourier, load]);
+
+  useEffect(() => {
+    if (!couriers?.pendingRequest) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [couriers?.pendingRequest]);
+
+  async function requestCourier(courier: AvailableCourier) {
+    setCourierBusy(true);
+    try {
+      await api(`/v1/orders/${orderId}/courier-requests`, {
+        method: "POST",
+        body: JSON.stringify({ courierId: courier.courierId })
+      });
+      notify(`Request sent to ${courier.displayName ?? "the courier"}. They can accept or decline.`);
+      setNow(Date.now());
+      await load(true);
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not request the courier.");
+    } finally {
+      setCourierBusy(false);
+    }
+  }
+
+  async function manualRefresh() {
+    setRefreshing(true);
+    await load(true);
+    setRefreshing(false);
+  }
+
+  const pending = couriers?.pendingRequest ?? null;
+  const pendingSeconds = pending ? Math.max(0, Math.ceil((new Date(pending.expiresAt).getTime() - now) / 1000)) : 0;
+
+  if (loading) {
+    return <section className="panel empty"><p className="muted">Loading order…</p></section>;
+  }
+
+  if (error || !detail) {
+    return <section className="panel empty">
+      <h2>Order unavailable</h2>
+      <p>{error ?? "The order could not be loaded."}</p>
+      <div className="detail-topbar">
+        <button className="ghost" onClick={onBack}>← Back to orders</button>
+        <button onClick={() => void load()}>Try again</button>
+      </div>
+    </section>;
+  }
+
+  return <section className="panel stack order-detail">
+    <div className="detail-topbar">
+      <button className="ghost" onClick={onBack}>← Back to orders</button>
+      <button className="ghost" disabled={refreshing} onClick={() => void manualRefresh()}>{refreshing ? "Refreshing…" : "Refresh"}</button>
+    </div>
+
+    <div className="detail-heading">
+      <div>
+        <p className="eyebrow">ORDER {detail.orderNumber}</p>
+        <h2>{readyForCourier ? "Choose a courier" : "Order detail"}</h2>
+        <p className="muted">{new Date(detail.createdAt).toLocaleString()} · {detail.fulfillmentType.replaceAll("_", " ")} · {detail.paymentStatus.replaceAll("_", " ")}</p>
+      </div>
+      <span className={`status-pill ${detail.status === "READY_FOR_PICKUP" ? "active" : ""}`}>{detail.status.replaceAll("_", " ")}</span>
+    </div>
+
+    {readyForCourier ? <section className="courier-panel">
+      <div className="panel-head">
+        <div>
+          <p className="eyebrow">DISPATCH</p>
+          <h3>Nearby couriers</h3>
+          <p className="muted">Live availability within your delivery radius. Refreshes automatically every 15 seconds.</p>
+        </div>
+      </div>
+      {pending ? (
+        <div className="pending-card">
+          <span className="courier-avatar">{(pending.displayName ?? "C").trim().charAt(0).toUpperCase()}</span>
+          <div>
+            <strong>Waiting for {pending.displayName ?? "the courier"} to respond</strong>
+            <p className="muted">{pendingSeconds > 0 ? `${pendingSeconds}s left. If they ignore it, the request expires and the order opens for another courier.` : "The request is expiring now. A fresh list will appear shortly."}</p>
+          </div>
+        </div>
+      ) : couriers && couriers.items.length > 0 ? <div className="courier-grid">
+        {couriers.items.map((courier) => {
+          const name = courier.displayName ?? "Courier";
+          const distanceKm = (courier.distanceToPickupMeters / 1000).toFixed(1);
+          return <article className="courier-card" key={courier.courierId}>
+            <div className="courier-identity">
+              <span className="courier-avatar">{name.trim().charAt(0).toUpperCase()}</span>
+              <div>
+                <strong>{name}</strong>
+                <small className="block">{courier.vehicleType?.replaceAll("_", " ") ?? "Courier"} · ★ {courier.rating.toFixed(1)} · {courier.completedDeliveries} deliveries</small>
+              </div>
+            </div>
+            <div className="courier-metrics">
+              <span><strong>{distanceKm} km</strong><small>away</small></span>
+              <span><strong>~{courier.estimatedPickupMinutes} min</strong><small>to pickup</small></span>
+            </div>
+            <button disabled={courierBusy} onClick={() => void requestCourier(courier)}>{courierBusy ? "Sending…" : "Ask to deliver"}</button>
+          </article>;
+        })}
+      </div> : <div className="empty compact">
+        <h3>No courier is online nearby</h3>
+        <p>Couriers show up here when they go online within 8 km of the store. Keep this page open — it checks again automatically.</p>
+        <button className="ghost" onClick={() => void manualRefresh()}>Check again</button>
+      </div>}
+    </section> : null}
+
+    <div className="order-meta">
+      <span>Status</span><span>{detail.status.replaceAll("_", " ")}</span>
+      <span>Payment</span><span>{detail.paymentStatus.replaceAll("_", " ")}</span>
+      <span>Fulfillment</span><span>{detail.fulfillmentType}</span>
+      <span>Delivery estimate</span><span>{detail.deliveryEstimateMinutes ? `~${detail.deliveryEstimateMinutes} min` : "—"}</span>
+      <span>Scheduled</span><span>{detail.scheduledFor ? new Date(detail.scheduledFor).toLocaleString() : "—"}</span>
+    </div>
+
+    <div className="metric-grid">
+      <article className="metric"><span>Items subtotal</span><strong>{money(detail.totals.itemsSubtotalMinor, detail.totals.currency)}</strong></article>
+      <article className="metric"><span>Delivery fee</span><strong>{money(detail.totals.deliveryFeeMinor, detail.totals.currency)}</strong></article>
+      <article className="metric"><span>Service fee</span><strong>{money(detail.totals.serviceFeeMinor, detail.totals.currency)}</strong></article>
+      <article className="metric"><span>Discount</span><strong>{money(detail.totals.discountMinor, detail.totals.currency)}</strong></article>
+      <article className="metric"><span>Tax</span><strong>{money(detail.totals.taxMinor, detail.totals.currency)}</strong></article>
+      <article className="metric"><span>Tip</span><strong>{money(detail.totals.tipMinor, detail.totals.currency)}</strong></article>
+      <article className="metric accent"><span>Total</span><strong>{money(detail.totals.totalMinor, detail.totals.currency)}</strong></article>
+    </div>
+
+    <section className="panel">
+      <div className="panel-head"><div><p className="eyebrow">ITEMS</p><h2>Line items</h2></div></div>
+      <div className="stack">
+        {(detail.items ?? []).length === 0 ? <p className="muted">No line items recorded.</p> : (detail.items ?? []).map((item) => (
+          <div className="flag-row" key={`${item.displayName}-${item.quantity}`}>
+            <div><strong>{item.displayName}</strong><small className="block">×{item.quantity}</small></div>
+            <span>{money(item.lineTotalMinor, detail.totals.currency)}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+
+    <section className="panel">
+      <div className="panel-head"><div><p className="eyebrow">DELIVERY</p><h2>Courier & handoff</h2></div></div>
+      <div className="order-meta">
+        <span>Assignment</span><span>{detail.delivery?.status ? detail.delivery.status.replaceAll("_", " ") : "—"}</span>
+        <span>Courier</span><span>{detail.delivery?.courier ? `${detail.delivery.courier.displayName ?? "Unknown"}${detail.delivery.courier.phoneE164 ? ` · ${detail.delivery.courier.phoneE164}` : ""}` : "—"}</span>
+        <span>Picked up</span><span>{detail.delivery?.pickedUpAt ? new Date(detail.delivery.pickedUpAt).toLocaleString() : "—"}</span>
+        <span>Delivered</span><span>{detail.delivery?.deliveredAt ? new Date(detail.delivery.deliveredAt).toLocaleString() : "—"}</span>
+      </div>
+    </section>
+
+    <section className="panel">
+      <div className="panel-head"><div><p className="eyebrow">HISTORY</p><h2>Order timeline</h2></div></div>
+      <div className="stack">
+        {(detail.timeline ?? []).length === 0 ? <p className="muted">No status events recorded yet.</p> : (detail.timeline ?? []).map((event) => (
+          <div className="flag-row" key={event.id}>
+            <div><strong>{event.toStatus.replaceAll("_", " ")}</strong><small className="block">{event.fromStatus ? `from ${event.fromStatus.replaceAll("_", " ")}` : "initial"}</small><small className="block">{new Date(event.createdAt).toLocaleString()}</small></div>
+          </div>
+        ))}
+      </div>
+    </section>
+  </section>;
 }
 
 function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<void>; notify: (message: string) => void }) {

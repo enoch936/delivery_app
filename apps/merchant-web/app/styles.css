@@ -268,3 +268,36 @@ tr:last-child td { border-bottom: 0; }
 @media (max-width: 760px) {
   .live-map-canvas { min-height: 300px; height: 54vh; }
 }
+
+/* Order detail */
+.order-detail { gap: 1.1rem; }
+.detail-topbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.detail-topbar .ghost { border: 1px solid var(--line); background: transparent; color: var(--ink); }
+.detail-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.detail-heading h2 { margin: .1rem 0 .3rem; font-size: clamp(1.6rem, 3vw, 2.3rem); }
+.detail-heading p { margin: 0; }
+.courier-panel { border: 1px solid rgba(232, 97, 61, .28); border-radius: var(--radius); background: linear-gradient(180deg, #fff7ef, #fffdf8); padding: 1.25rem; }
+.courier-panel h3 { margin: .15rem 0 .25rem; font-size: 1.25rem; }
+.courier-panel .panel-head { margin-bottom: .9rem; }
+.courier-grid { display: grid; gap: .7rem; }
+.courier-card { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 1rem; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: .85rem 1rem; }
+.courier-identity { display: flex; align-items: center; gap: .7rem; min-width: 0; }
+.courier-identity strong { display: block; font-size: .92rem; }
+.courier-identity small { color: var(--muted); font-size: .74rem; }
+.courier-avatar { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--sidebar); color: #fff; font-weight: 800; font-size: .9rem; }
+.courier-metrics { display: flex; gap: 1.1rem; }
+.courier-metrics span { display: grid; justify-items: end; }
+.courier-metrics strong { font-size: .9rem; }
+.courier-metrics small { color: var(--muted); font-size: .68rem; text-transform: uppercase; letter-spacing: .05em; }
+.pending-card { display: flex; align-items: center; gap: .85rem; background: #fff; border: 1px dashed rgba(232, 97, 61, .55); border-radius: 12px; padding: .95rem 1rem; }
+.pending-card strong { display: block; }
+.pending-card p { margin: .2rem 0 0; }
+.empty.compact { padding: 1.2rem; }
+.empty.compact h3 { margin: 0 0 .35rem; }
+.empty.compact p { margin: 0 0 .8rem; max-width: 52ch; }
+@media (max-width: 760px) {
+  .courier-card { grid-template-columns: 1fr; gap: .7rem; }
+  .courier-metrics { justify-content: flex-start; }
+  .courier-metrics span { justify-items: start; }
+  .courier-card button { width: 100%; }
+}
