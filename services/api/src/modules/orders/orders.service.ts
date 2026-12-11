@@ -1113,7 +1113,32 @@ export class OrdersService {
        FROM order_issues WHERE order_id = $1 ORDER BY created_at DESC`,
       [orderId]
     );
-    const review = await executor.query("SELECT 1 FROM reviews WHERE order_id = $1", [orderId]);
+    const reviewAuthorRole: "customer" | "merchant" | "courier" | null = isOwner
+      ? "customer"
+      : isMerchant
+        ? "merchant"
+        : isCourier
+          ? "courier"
+          : null;
+    const reviewSubjects: Array<"customer" | "merchant" | "courier"> = reviewAuthorRole === "customer"
+      ? ["merchant", "courier"]
+      : reviewAuthorRole === "merchant"
+        ? ["customer", "courier"]
+        : reviewAuthorRole === "courier"
+          ? ["customer", "merchant"]
+          : [];
+    const submittedReviews = reviewAuthorRole
+      ? await executor.query<{ subject_type: string }>(
+          "SELECT subject_type FROM party_reviews WHERE order_id = $1 AND author_role = $2",
+          [orderId, reviewAuthorRole]
+        )
+      : { rows: [] as Array<{ subject_type: string }> };
+    const submittedSubjects = new Set(submittedReviews.rows.map((row) => row.subject_type));
+    const pendingReviewTargets = reviewSubjects.filter((subject) => {
+      if (subject === "courier" && !assignment?.courier_user_id) return false;
+      return !submittedSubjects.has(subject);
+    });
+    const canReview = order.status === "DELIVERED" && reviewAuthorRole !== null && pendingReviewTargets.length > 0;
     const assignmentPickedUp = assignment?.picked_up_at ?? null;
     const decision = decideCancellation({
       status: order.status as OrderStatus,
@@ -1212,12 +1237,18 @@ export class OrdersService {
       cancellationReason: order.cancellation_reason ?? null,
       capabilities: {
         canCancel: isOwner && decision.allowed,
-        canReview: isOwner && order.status === "DELIVERED" && review.rowCount === 0,
-        canRate: isOwner && order.status === "DELIVERED" && review.rowCount === 0,
+        canReview,
+        canRate: canReview,
         canRequestRefund,
         canReportIssue,
         canConfirmHandoff: isOwner && ["PICKED_UP", "IN_TRANSIT"].includes(order.status),
         isOwner, isMerchant, isCourier, isAdmin
+      },
+      reviews: {
+        authorRole: reviewAuthorRole,
+        canReview,
+        pendingTargets: pendingReviewTargets,
+        submittedTargets: Array.from(submittedSubjects)
       },
       deliveryCode,
       version: order.version,

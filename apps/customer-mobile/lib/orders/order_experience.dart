@@ -942,31 +942,36 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
     final order = _order;
     if (order == null) return;
     final capabilities = asMap(order['capabilities']);
-    final canReview = capabilities['canReview'] == true;
-    final canRate = capabilities['canRate'] == true;
-    if (!canReview) {
+    if (capabilities['canReview'] != true) {
       _showMessage('This order cannot be rated yet.');
       return;
     }
-    final result = await showDialog<Map<String, dynamic>>(
-      context: context,
-      builder: (_) => _OxReviewDialog(canRate: canRate),
-    );
-    if (result == null) return;
     setState(() => _busy = true);
+    Map<String, dynamic> reviewContext;
     try {
-      await widget.client.post('/v1/reviews', {
-        'orderId': widget.orderId,
-        'merchantRating': result['merchantRating'],
-        'courierRating': result['courierRating'],
-        'comment': result['comment'],
-      });
-      _showMessage('Thanks! Your review was submitted.');
-      await _refreshOrder();
+      reviewContext = asMap(
+        await widget.client.get('/v1/reviews/order/${widget.orderId}'),
+      );
     } catch (cause) {
       _showMessage(cause.toString());
-    } finally {
       if (mounted) setState(() => _busy = false);
+      return;
+    }
+    if (mounted) setState(() => _busy = false);
+    if (!mounted) return;
+    final submitted = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _OxReviewSheet(
+        client: widget.client,
+        orderId: widget.orderId,
+        reviewContext: reviewContext,
+      ),
+    );
+    if (submitted == true) {
+      _showMessage('Thanks! Your review was submitted.');
+      await _refreshOrder();
     }
   }
 
@@ -3159,120 +3164,380 @@ class _OxIssueDialogState extends State<_OxIssueDialog> {
   }
 }
 
-class _OxReviewDialog extends StatefulWidget {
-  const _OxReviewDialog({required this.canRate});
+class _OxStarRating extends StatelessWidget {
+  const _OxStarRating({
+    required this.value,
+    this.onChanged,
+    this.size = 34,
+  });
 
-  final bool canRate;
-
-  @override
-  State<_OxReviewDialog> createState() => _OxReviewDialogState();
-}
-
-class _OxReviewDialogState extends State<_OxReviewDialog> {
-  int _merchantRating = 0;
-  int? _courierRating;
-  final TextEditingController _comment = TextEditingController();
-  String? _error;
+  final int value;
+  final ValueChanged<int>? onChanged;
+  final double size;
 
   @override
-  void dispose() {
-    _comment.dispose();
-    super.dispose();
-  }
-
-  Widget _stars(int value, ValueChanged<int> onChanged) {
+  Widget build(BuildContext context) {
+    final interactive = onChanged != null;
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
       children: [
         for (var index = 1; index <= 5; index++) ...[
-          if (index > 1) const SizedBox(width: 8),
-          IconButton(
-            icon: Icon(
-              value >= index ? Icons.star_rounded : Icons.star_border_rounded,
-              size: 40,
-              color: const Color(0xFFE8613D),
+          if (index > 1) const SizedBox(width: 4),
+          InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: interactive ? () => onChanged!(index) : null,
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Icon(
+                value >= index ? Icons.star_rounded : Icons.star_border_rounded,
+                size: size,
+                color: const Color(0xFFE8613D),
+              ),
             ),
-            onPressed: () => onChanged(index),
           ),
         ],
       ],
     );
   }
+}
 
-  void _submit() {
-    if (_merchantRating < 1) {
-      setState(() => _error = 'Please select a star rating for the merchant.');
+class _OxReviewAvatar extends StatelessWidget {
+  const _OxReviewAvatar({required this.name, required this.avatarUrl, this.radius = 22});
+
+  final String? name;
+  final String? avatarUrl;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final label = (name ?? '').trim();
+    final initial = label.isEmpty ? '?' : label[0].toUpperCase();
+    final url = avatarUrl?.trim();
+    if (url != null && url.isNotEmpty) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: theme.colorScheme.primaryContainer,
+        backgroundImage: NetworkImage(url),
+        onBackgroundImageError: (_, _) {},
+        child: const SizedBox.shrink(),
+      );
+    }
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: theme.colorScheme.primaryContainer,
+      child: Text(
+        initial,
+        style: TextStyle(
+          fontWeight: FontWeight.w800,
+          color: theme.colorScheme.onPrimaryContainer,
+          fontSize: radius * 0.8,
+        ),
+      ),
+    );
+  }
+}
+
+class _OxReviewSheet extends StatefulWidget {
+  const _OxReviewSheet({
+    required this.client,
+    required this.orderId,
+    required this.reviewContext,
+  });
+
+  final ApiClient client;
+  final String orderId;
+  final Map<String, dynamic> reviewContext;
+
+  @override
+  State<_OxReviewSheet> createState() => _OxReviewSheetState();
+}
+
+class _OxReviewSheetState extends State<_OxReviewSheet> {
+  final Map<String, int> _ratings = {};
+  final Map<String, TextEditingController> _comments = {};
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final target in asList(widget.reviewContext['targets'])) {
+      final map = asMap(target);
+      final type = map['subjectType']?.toString();
+      if (type == null) continue;
+      _ratings[type] = 0;
+      _comments[type] = TextEditingController();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _comments.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final targets = asList(widget.reviewContext['targets'])
+        .map(asMap)
+        .where((target) => target['canReview'] == true)
+        .toList();
+    final selected = targets.where((target) {
+      final type = target['subjectType']?.toString();
+      return type != null && (_ratings[type] ?? 0) > 0;
+    }).toList();
+    if (selected.isEmpty) {
+      setState(() => _error = 'Select a star rating before submitting.');
       return;
     }
-    Navigator.of(context).pop({
-      'merchantRating': _merchantRating,
-      'courierRating': _courierRating,
-      'comment': _comment.text.trim().isEmpty ? null : _comment.text.trim(),
+    setState(() {
+      _submitting = true;
+      _error = null;
     });
+    try {
+      for (final target in selected) {
+        final type = target['subjectType']!.toString();
+        final comment = _comments[type]?.text.trim();
+        await widget.client.post('/v1/reviews', {
+          'orderId': widget.orderId,
+          'subjectType': type,
+          'rating': _ratings[type],
+          'comment': (comment == null || comment.isEmpty) ? null : comment,
+        });
+      }
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (cause) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _error = cause.toString();
+        });
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Rate this order'),
-      content: SingleChildScrollView(
+    final theme = Theme.of(context);
+    final targets = asList(widget.reviewContext['targets']).map(asMap).toList();
+    final pending = targets
+        .where((target) => target['canReview'] == true)
+        .toList();
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                child: Row(
+                  children: [
+                    Icon(Icons.rate_review_rounded, color: theme.colorScheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Rate this order',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    pending.isEmpty
+                        ? 'You have reviewed everyone on this order.'
+                        : 'Share your experience with the people involved.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  children: [
+                    for (final target in targets) _targetCard(target),
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _error!,
+                        style: TextStyle(
+                          color: theme.colorScheme.error,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _submitting
+                            ? null
+                            : () => Navigator.of(context).pop(),
+                        child: const Text('Close'),
+                      ),
+                    ),
+                    if (pending.isNotEmpty) ...[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: _submitting ? null : _submit,
+                          child: _submitting
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Text('Submit'),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _targetCard(Map<String, dynamic> target) {
+    final theme = Theme.of(context);
+    final type = target['subjectType']?.toString() ?? '';
+    final canReview = target['canReview'] == true;
+    final hasReview = target['reviewId'] != null;
+    final existingRating = (target['rating'] as num?)?.toInt();
+    final existingComment = target['comment']?.toString();
+    final average = (target['ratingAverage'] as num?)?.toDouble() ?? 0;
+    final count = (target['ratingCount'] as num?)?.toInt() ?? 0;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'How was the merchant and the delivery?',
-              style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            _stars(
-              _merchantRating,
-              (value) => setState(() => _merchantRating = value),
-            ),
-            const SizedBox(height: 12),
-            if (widget.canRate)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Courier rating (optional)',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            Row(
+              children: [
+                _OxReviewAvatar(
+                  name: target['name']?.toString(),
+                  avatarUrl: target['avatarUrl']?.toString(),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        target['name']?.toString() ?? label(type),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          Text(
+                            label(type),
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (count > 0) ...[
+                            const SizedBox(width: 8),
+                            const Icon(
+                              Icons.star_rounded,
+                              size: 14,
+                              color: Color(0xFFE8613D),
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              '${average.toStringAsFixed(1)} ($count)',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  _stars(
-                    (_courierRating ?? 0),
-                    (value) => setState(() => _courierRating = value),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (canReview) ...[
+              _OxStarRating(
+                value: _ratings[type] ?? 0,
+                onChanged: (value) => setState(() => _ratings[type] = value),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _comments[type],
+                maxLines: 3,
+                maxLength: 1000,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Comment (optional)',
+                  hintText: 'Tell others about your experience',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ] else if (hasReview) ...[
+              Row(
+                children: [
+                  _OxStarRating(value: existingRating ?? 0, size: 22),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Reviewed',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ],
               ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _comment,
-              maxLines: 3,
-              maxLength: 1000,
-              decoration: InputDecoration(
-                labelText: 'Comment (optional)',
-                hintText: 'Tell others about your experience',
-                border: const OutlineInputBorder(),
-              ),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _error!,
-                style: const TextStyle(color: Color(0xFFA63A32), fontSize: 13),
-              ),
+              if (existingComment != null && existingComment.trim().isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '"${existingComment.trim()}"',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontStyle: FontStyle.italic,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ],
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(onPressed: _submit, child: const Text('Submit review')),
-      ],
     );
   }
 }
@@ -3362,6 +3627,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   final ScrollController _scroll = ScrollController();
   final List<Map<String, dynamic>> _messages = [];
   final Map<String, Map<String, dynamic>> _members = {};
+  Map<String, dynamic>? _context;
   String? _conversationId;
   String? _error;
   bool _loading = true;
@@ -3398,6 +3664,8 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
         final userId = member['userId']?.toString();
         if (userId != null) _members[userId] = member;
       }
+      final context = conversation['context'];
+      _context = context is Map ? asMap(context) : null;
       _conversationId = id;
       await _loadMessages();
       _poll?.cancel();
@@ -3492,6 +3760,149 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     if (userId == _currentUserId) return null;
     final role = _members[userId]?['role']?.toString();
     return role == null ? null : label(role);
+  }
+
+  String? _senderAvatarUrl(Map<String, dynamic> message) {
+    final userId = message['senderUserId']?.toString();
+    final url = _members[userId]?['avatarUrl']?.toString();
+    return (url == null || url.trim().isEmpty) ? null : url;
+  }
+
+  Widget _profileHeader() {
+    final data = _context;
+    if (data == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final orderNumber = data['orderNumber']?.toString();
+    final status = data['status']?.toString();
+    final entries = <(String, Map<String, dynamic>)>[];
+    final merchant = asMap(data['merchant']);
+    if (merchant['id'] != null) entries.add(('merchant', merchant));
+    final customer = asMap(data['customer']);
+    if (customer['id'] != null) entries.add(('customer', customer));
+    final courier = asMap(data['courier']);
+    if (courier['id'] != null) entries.add(('courier', courier));
+    if (entries.isEmpty && orderNumber == null) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.receipt_long_rounded,
+                size: 16,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  [
+                    if (orderNumber != null && orderNumber.trim().isNotEmpty)
+                      orderNumber,
+                    if (status != null && status.trim().isNotEmpty)
+                      _oxStatusText(status),
+                  ].join(' · '),
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (entries.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final entry in entries) ...[
+                    _profileChip(entry.$1, entry.$2),
+                    const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _profileChip(String role, Map<String, dynamic> profile) {
+    final theme = Theme.of(context);
+    final name = profile['name']?.toString();
+    final average = (profile['ratingAverage'] as num?)?.toDouble() ?? 0;
+    final count = (profile['ratingCount'] as num?)?.toInt() ?? 0;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _OxReviewAvatar(
+            name: name,
+            avatarUrl: profile['avatarUrl']?.toString(),
+            radius: 16,
+          ),
+          const SizedBox(width: 8),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                (name == null || name.trim().isEmpty) ? label(role) : name,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label(role),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (count > 0) ...[
+                    const SizedBox(width: 6),
+                    const Icon(
+                      Icons.star_rounded,
+                      size: 12,
+                      color: Color(0xFFE8613D),
+                    ),
+                    const SizedBox(width: 1),
+                    Text(
+                      average.toStringAsFixed(1),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   String get _chatSubtitle {
@@ -3699,6 +4110,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       ),
       body: Column(
         children: [
+          _profileHeader(),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -3814,6 +4226,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                                 : null,
                             role: showSender ? _senderRole(message) : null,
                             avatarLabel: mine ? null : _senderName(message),
+                            avatarUrl: mine ? null : _senderAvatarUrl(message),
                             showAvatar: showSender,
                           ),
                         ],
@@ -3835,6 +4248,7 @@ class _OxChatBubble extends StatelessWidget {
     this.sender,
     this.role,
     this.avatarLabel,
+    this.avatarUrl,
     this.showAvatar = false,
   });
 
@@ -3843,6 +4257,7 @@ class _OxChatBubble extends StatelessWidget {
   final String? sender;
   final String? role;
   final String? avatarLabel;
+  final String? avatarUrl;
   final bool showAvatar;
 
   @override
@@ -3850,8 +4265,6 @@ class _OxChatBubble extends StatelessWidget {
     final theme = Theme.of(context);
     final created = _oxDate(message['createdAt']);
     final body = message['body']?.toString() ?? '';
-    final label = avatarLabel?.trim() ?? '';
-    final initial = label.isEmpty ? 'C' : label[0].toUpperCase();
     final bubble = Container(
       constraints: BoxConstraints(
         maxWidth: MediaQuery.sizeOf(context).width * 0.74,
@@ -3914,16 +4327,10 @@ class _OxChatBubble extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (showAvatar)
-            CircleAvatar(
+            _OxReviewAvatar(
+              name: avatarLabel,
+              avatarUrl: avatarUrl,
               radius: 16,
-              backgroundColor: theme.colorScheme.primaryContainer,
-              child: Text(
-                initial,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  color: theme.colorScheme.onPrimaryContainer,
-                ),
-              ),
             )
           else
             const SizedBox(width: 40),

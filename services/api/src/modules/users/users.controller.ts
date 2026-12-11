@@ -14,6 +14,11 @@ class UpdateProfileDto {
   displayName?: string;
 
   @IsOptional()
+  @IsString()
+  @Length(0, 500)
+  avatarUrl?: string;
+
+  @IsOptional()
   @IsEmail()
   email?: string;
 
@@ -56,6 +61,12 @@ export class UsersController {
   @RateLimit({ points: 60, durationSeconds: 60 })
   me(@Req() request: AuthenticatedRequest) {
     return this.service.profile(requireUser(request).id);
+  }
+
+  @Get(":userId/public")
+  @RateLimit({ points: 120, durationSeconds: 60 })
+  publicProfile(@Param("userId", ParseUUIDPipe) userId: string) {
+    return this.service.publicProfile(userId);
   }
 
   @Patch("me")

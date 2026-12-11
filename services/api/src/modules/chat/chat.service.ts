@@ -94,13 +94,89 @@ export class ChatService {
     const row = result.rows[0];
     if (!row) throw new ForbiddenException("Conversation not found.");
     const members = await this.database.query(
-      `SELECT cm.user_id, cm.member_role, u.display_name, u.phone_e164 FROM conversation_members cm JOIN users u ON u.id = cm.user_id WHERE cm.conversation_id = $1`,
+      `SELECT cm.user_id, cm.member_role, u.display_name, u.phone_e164, u.avatar_url,
+              u.rating_average, u.rating_count, cp.rating_average AS courier_rating_average,
+              (SELECT count(*)::int FROM party_reviews pr WHERE pr.subject_type = 'courier' AND pr.subject_user_id = u.id AND pr.is_hidden = false) AS courier_rating_count
+         FROM conversation_members cm
+         JOIN users u ON u.id = cm.user_id
+         LEFT JOIN courier_profiles cp ON cp.user_id = u.id
+        WHERE cm.conversation_id = $1`,
       [conversationId]
     );
+    const context = row.order_id ? await this.orderContext(row.order_id) : null;
     return {
       id: row.id, orderId: row.order_id, kind: row.kind, channel: row.channel,
       lastReadAt: row.last_read_at?.toISOString() ?? null,
-      members: members.rows.map((member) => ({ userId: member.user_id, role: member.member_role, displayName: member.display_name, phoneE164: member.phone_e164 }))
+      context,
+      members: members.rows.map((member) => ({
+        userId: member.user_id,
+        role: member.member_role,
+        displayName: member.display_name,
+        phoneE164: member.phone_e164,
+        avatarUrl: member.avatar_url ?? null,
+        ratingAverage: member.member_role === "courier" ? Number(member.courier_rating_average ?? 0) : Number(member.rating_average ?? 0),
+        ratingCount: member.member_role === "courier" ? Number(member.courier_rating_count ?? 0) : Number(member.rating_count ?? 0)
+      }))
+    };
+  }
+
+  private async orderContext(orderId: string) {
+    const order = await this.database.query<{
+      order_number: string; status: string; user_id: string; merchant_id: string; courier_user_id: string | null;
+      merchant_name: string; merchant_logo_url: string | null; merchant_rating: string; merchant_rating_count: number;
+    }>(
+      `SELECT o.order_number, o.status, o.user_id, o.merchant_id, o.courier_user_id,
+              COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name, m.logo_url AS merchant_logo_url,
+              m.rating_average AS merchant_rating, m.rating_count AS merchant_rating_count
+         FROM orders o JOIN merchants m ON m.id = o.merchant_id WHERE o.id = $1`,
+      [orderId]
+    );
+    const row = order.rows[0];
+    if (!row) return null;
+    const customer = await this.database.query<{ display_name: string | null; avatar_url: string | null; rating_average: string; rating_count: number }>(
+      "SELECT display_name, avatar_url, rating_average, rating_count FROM users WHERE id = $1",
+      [row.user_id]
+    );
+    const courierUserId = row.courier_user_id
+      ?? (await this.database.query<{ courier_user_id: string }>(
+        "SELECT courier_user_id FROM delivery_assignments WHERE order_id = $1 AND status IN ('accepted','arrived_pickup','picked_up','delivered') ORDER BY created_at DESC LIMIT 1",
+        [orderId]
+      )).rows[0]?.courier_user_id
+      ?? null;
+    const courier = courierUserId
+      ? await this.database.query<{ display_name: string | null; avatar_url: string | null; rating_average: string; rating_count: number }>(
+        `SELECT u.display_name, COALESCE(u.avatar_url, cp.avatar_url) AS avatar_url, cp.rating_average,
+                (SELECT count(*)::int FROM party_reviews pr WHERE pr.subject_type = 'courier' AND pr.subject_user_id = u.id AND pr.is_hidden = false) AS rating_count
+           FROM users u LEFT JOIN courier_profiles cp ON cp.user_id = u.id WHERE u.id = $1`,
+        [courierUserId]
+      )
+      : { rows: [] };
+    return {
+      orderNumber: row.order_number,
+      status: row.status,
+      merchant: {
+        id: row.merchant_id,
+        name: row.merchant_name,
+        avatarUrl: row.merchant_logo_url,
+        ratingAverage: Number(row.merchant_rating ?? 0),
+        ratingCount: Number(row.merchant_rating_count ?? 0)
+      },
+      customer: {
+        id: row.user_id,
+        name: customer.rows[0]?.display_name ?? null,
+        avatarUrl: customer.rows[0]?.avatar_url ?? null,
+        ratingAverage: Number(customer.rows[0]?.rating_average ?? 0),
+        ratingCount: Number(customer.rows[0]?.rating_count ?? 0)
+      },
+      courier: courier.rows[0]
+        ? {
+            id: courierUserId,
+            name: courier.rows[0].display_name ?? null,
+            avatarUrl: courier.rows[0].avatar_url ?? null,
+            ratingAverage: Number(courier.rows[0].rating_average ?? 0),
+            ratingCount: Number(courier.rows[0].rating_count ?? 0)
+          }
+        : null
     };
   }
 

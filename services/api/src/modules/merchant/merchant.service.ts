@@ -944,15 +944,22 @@ export class MerchantService {
     const membership = await this.membership(userId);
     const [summary, items] = await Promise.all([
       this.database.query<{ average: string; count: number; distribution: Record<string, unknown> }>(
-        `SELECT COALESCE(round(avg(merchant_rating)::numeric,2),0)::text AS average, count(*)::int AS count,
-                jsonb_object_agg(merchant_rating, cnt) AS distribution
-           FROM (SELECT merchant_rating, count(*)::int AS cnt FROM reviews WHERE merchant_id = $1 GROUP BY merchant_rating) x`,
+        `SELECT COALESCE(round(sum(pr.rating * pr.cnt)::numeric / NULLIF(sum(pr.cnt), 0), 2), 0)::text AS average,
+                COALESCE(sum(pr.cnt), 0)::int AS count,
+                jsonb_object_agg(pr.rating, pr.cnt) AS distribution
+           FROM (SELECT rating, count(*)::int AS cnt FROM party_reviews
+                  WHERE subject_type = 'merchant' AND subject_merchant_id = $1 AND is_hidden = false
+                  GROUP BY rating) pr`,
         [membership.merchantId]
       ),
       this.database.query(
-        `SELECT r.id, r.merchant_rating, r.courier_rating, r.comment, r.created_at, u.display_name AS customer_name
-           FROM reviews r JOIN users u ON u.id = r.user_id
-          WHERE r.merchant_id = $1 ORDER BY r.created_at DESC LIMIT $2 OFFSET $3`,
+        `SELECT pr.id, pr.author_role, pr.rating, pr.comment, pr.created_at,
+                u.display_name AS author_name, u.avatar_url AS author_avatar_url, o.order_number
+           FROM party_reviews pr
+           JOIN users u ON u.id = pr.author_user_id
+           JOIN orders o ON o.id = pr.order_id
+          WHERE pr.subject_type = 'merchant' AND pr.subject_merchant_id = $1 AND pr.is_hidden = false
+          ORDER BY pr.created_at DESC LIMIT $2 OFFSET $3`,
         [membership.merchantId, limit, offset]
       )
     ]);
@@ -965,9 +972,10 @@ export class MerchantService {
     return {
       average: Number(summaryRow?.average ?? 0), count: summaryRow?.count ?? 0, distribution,
       items: items.rows.map((row) => ({
-        id: row.id as string, merchantRating: row.merchant_rating as number, courierRating: row.courier_rating as number | null,
-        comment: row.comment as string | null, customerName: row.customer_name as string | null,
-        createdAt: (row.created_at as Date).toISOString()
+        id: row.id as string, authorRole: row.author_role as string, authorName: row.author_name as string | null,
+        authorAvatarUrl: row.author_avatar_url as string | null, orderNumber: row.order_number as string,
+        customerName: row.author_name as string | null, merchantRating: row.rating as number, courierRating: null,
+        comment: row.comment as string | null, createdAt: (row.created_at as Date).toISOString()
       }))
     };
   }

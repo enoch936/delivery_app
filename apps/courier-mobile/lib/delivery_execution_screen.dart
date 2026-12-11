@@ -313,6 +313,53 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     if (submitted && mounted) _close();
   }
 
+  Future<void> _openReviews() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    Map<String, dynamic> reviewContext;
+    try {
+      reviewContext = asMap(
+        await widget.client.get('/v1/reviews/order/${widget.orderId}'),
+      );
+    } on ApiException catch (cause) {
+      if (mounted) {
+        setState(() => _busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(cause.message)),
+        );
+      }
+      return;
+    } catch (cause) {
+      if (mounted) {
+        setState(() => _busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(cause.toString())),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    final submitted = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => _CourierReviewSheet(
+        client: widget.client,
+        orderId: widget.orderId,
+        reviewContext: reviewContext,
+      ),
+    );
+    if (submitted == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Thanks! Your review was submitted.')),
+      );
+    }
+  }
+
   void _close() {
     Navigator.of(context).pop(true);
   }
@@ -971,6 +1018,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     final primary = _primaryAction();
     final canFail = _can('failed');
     final failure = asMap(delivery['failure']);
+    final delivered = delivery['assignmentStatus']?.toString() == 'delivered' ||
+        delivery['orderStatus']?.toString() == 'DELIVERED';
     final closed = _allowed.isEmpty;
     return Card(
       child: Padding(
@@ -1000,6 +1049,15 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                     foregroundColor: const Color(0xFFA63A32),
                     side: const BorderSide(color: Color(0xFFEFC7C1)),
                   ),
+                ),
+              ),
+            if (delivered)
+              Padding(
+                padding: EdgeInsets.only(top: primary == null ? 0 : 8),
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : _openReviews,
+                  icon: const Icon(Icons.star_outline_rounded),
+                  label: const Text('Rate customer & merchant'),
                 ),
               ),
             if (closed && failure['reasonCode'] == null)
@@ -1857,4 +1915,383 @@ class _SignaturePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SignaturePainter oldDelegate) => true;
+}
+
+class _CourierStarRating extends StatelessWidget {
+  const _CourierStarRating({required this.value, this.onChanged, this.size = 32});
+
+  final int value;
+  final ValueChanged<int>? onChanged;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final interactive = onChanged != null;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var index = 1; index <= 5; index++) ...[
+          if (index > 1) const SizedBox(width: 4),
+          InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: interactive ? () => onChanged!(index) : null,
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Icon(
+                value >= index ? Icons.star_rounded : Icons.star_border_rounded,
+                size: size,
+                color: const Color(0xFFE8613D),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _CourierReviewAvatar extends StatelessWidget {
+  const _CourierReviewAvatar({
+    required this.name,
+    required this.avatarUrl,
+  });
+
+  final String? name;
+  final String? avatarUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final label = (name ?? '').trim();
+    final initial = label.isEmpty ? '?' : label[0].toUpperCase();
+    final url = avatarUrl?.trim();
+    const radius = 22.0;
+    if (url != null && url.isNotEmpty) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: theme.colorScheme.primaryContainer,
+        backgroundImage: NetworkImage(url),
+        onBackgroundImageError: (_, _) {},
+        child: const SizedBox.shrink(),
+      );
+    }
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: theme.colorScheme.primaryContainer,
+      child: Text(
+        initial,
+        style: TextStyle(
+          fontWeight: FontWeight.w800,
+          color: theme.colorScheme.onPrimaryContainer,
+          fontSize: radius * 0.8,
+        ),
+      ),
+    );
+  }
+}
+
+class _CourierReviewSheet extends StatefulWidget {
+  const _CourierReviewSheet({
+    required this.client,
+    required this.orderId,
+    required this.reviewContext,
+  });
+
+  final ApiClient client;
+  final String orderId;
+  final Map<String, dynamic> reviewContext;
+
+  @override
+  State<_CourierReviewSheet> createState() => _CourierReviewSheetState();
+}
+
+class _CourierReviewSheetState extends State<_CourierReviewSheet> {
+  final Map<String, int> _ratings = {};
+  final Map<String, TextEditingController> _comments = {};
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final target in asList(widget.reviewContext['targets'])) {
+      final type = target['subjectType']?.toString();
+      if (type == null) continue;
+      _ratings[type] = 0;
+      _comments[type] = TextEditingController();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _comments.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final targets = asList(widget.reviewContext['targets'])
+        .where((target) => target['canReview'] == true)
+        .toList();
+    final selected = targets.where((target) {
+      final type = target['subjectType']?.toString();
+      return type != null && (_ratings[type] ?? 0) > 0;
+    }).toList();
+    if (selected.isEmpty) {
+      setState(() => _error = 'Select a star rating before submitting.');
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      for (final target in selected) {
+        final type = target['subjectType']!.toString();
+        final comment = _comments[type]?.text.trim();
+        await widget.client.post('/v1/reviews', {
+          'orderId': widget.orderId,
+          'subjectType': type,
+          'rating': _ratings[type],
+          'comment': (comment == null || comment.isEmpty) ? null : comment,
+        });
+      }
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (cause) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _error = cause.toString();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final targets = asList(widget.reviewContext['targets']);
+    final pending = targets
+        .where((target) => target['canReview'] == true)
+        .toList();
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.rate_review_rounded,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Rate this delivery',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    pending.isEmpty
+                        ? 'You have reviewed everyone on this order.'
+                        : 'Share your experience with the customer and merchant.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  children: [
+                    for (final target in targets) _targetCard(target),
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _error!,
+                        style: TextStyle(
+                          color: theme.colorScheme.error,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _submitting
+                            ? null
+                            : () => Navigator.of(context).pop(),
+                        child: const Text('Close'),
+                      ),
+                    ),
+                    if (pending.isNotEmpty) ...[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: _submitting ? null : _submit,
+                          child: _submitting
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('Submit'),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _targetCard(Map<String, dynamic> target) {
+    final theme = Theme.of(context);
+    final type = target['subjectType']?.toString() ?? '';
+    final canReview = target['canReview'] == true;
+    final hasReview = target['reviewId'] != null;
+    final existingRating = (target['rating'] as num?)?.toInt();
+    final existingComment = target['comment']?.toString();
+    final average = (target['ratingAverage'] as num?)?.toDouble() ?? 0;
+    final count = (target['ratingCount'] as num?)?.toInt() ?? 0;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                _CourierReviewAvatar(
+                  name: target['name']?.toString(),
+                  avatarUrl: target['avatarUrl']?.toString(),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        target['name']?.toString() ?? label(type),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          Text(
+                            label(type),
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (count > 0) ...[
+                            const SizedBox(width: 8),
+                            const Icon(
+                              Icons.star_rounded,
+                              size: 14,
+                              color: Color(0xFFE8613D),
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              '${average.toStringAsFixed(1)} ($count)',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (canReview) ...[
+              _CourierStarRating(
+                value: _ratings[type] ?? 0,
+                onChanged: (value) => setState(() => _ratings[type] = value),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _comments[type],
+                maxLines: 3,
+                maxLength: 1000,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Comment (optional)',
+                  hintText: 'Tell others about your experience',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ] else if (hasReview) ...[
+              Row(
+                children: [
+                  _CourierStarRating(value: existingRating ?? 0, size: 22),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Reviewed',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              if (existingComment != null &&
+                  existingComment.trim().isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '"${existingComment.trim()}"',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontStyle: FontStyle.italic,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }

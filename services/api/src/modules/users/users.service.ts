@@ -8,6 +8,7 @@ const DELETION_GRACE_DAYS = 30;
 
 export type UpdateProfileInput = Readonly<{
   displayName?: string;
+  avatarUrl?: string;
   email?: string;
   preferredLocale?: string;
   marketingConsent?: boolean;
@@ -29,13 +30,15 @@ export class UsersService {
 
   async profile(userId: string) {
     const result = await this.database.query<{
-      id: string; phone_e164: string | null; email: string | null; display_name: string | null; account_status: string;
+      id: string; phone_e164: string | null; email: string | null; display_name: string | null; avatar_url: string | null; account_status: string;
       preferred_locale: string | null; marketing_consent: boolean | null; analytics_consent: boolean | null;
       deletion_requested_at: Date | null; created_at: Date; email_verified_at: Date | null;
       text_scale: string | null; reduce_motion: boolean | null; high_contrast: boolean | null; screen_reader_hints: boolean | null;
       terms_accepted_at: Date | null; privacy_accepted_at: Date | null;
+      rating_average: string; rating_count: number;
     }>(
-      `SELECT u.id, u.phone_e164, u.email, u.display_name, u.account_status, u.created_at, u.email_verified_at,
+      `SELECT u.id, u.phone_e164, u.email, u.display_name, u.avatar_url, u.account_status, u.created_at, u.email_verified_at,
+              u.rating_average, u.rating_count,
               p.preferred_locale, p.marketing_consent, p.analytics_consent, p.deletion_requested_at,
               p.text_scale, p.reduce_motion, p.high_contrast, p.screen_reader_hints,
               p.terms_accepted_at, p.privacy_accepted_at
@@ -61,6 +64,9 @@ export class UsersService {
       phoneE164: user.phone_e164,
       email: user.email,
       displayName: user.display_name,
+      avatarUrl: user.avatar_url,
+      ratingAverage: Number(user.rating_average ?? 0),
+      ratingCount: user.rating_count ?? 0,
       accountStatus: user.account_status,
       preferredLocale: user.preferred_locale === "am" ? "am" : "en",
       marketingConsent: user.marketing_consent ?? false,
@@ -89,6 +95,61 @@ export class UsersService {
     };
   }
 
+  async publicProfile(userId: string) {
+    const result = await this.database.query<{
+      id: string; display_name: string | null; avatar_url: string | null; account_status: string; created_at: Date;
+      rating_average: string; rating_count: number; courier_status: string | null; vehicle_type: string | null;
+      courier_rating_average: string | null; courier_rating_count: number;
+    }>(
+      `SELECT u.id, u.display_name, u.avatar_url, u.account_status, u.created_at, u.rating_average, u.rating_count,
+              cp.status AS courier_status, cp.vehicle_type, cp.rating_average AS courier_rating_average,
+              (SELECT count(*)::int FROM party_reviews pr
+                WHERE pr.subject_type = 'courier' AND pr.subject_user_id = u.id AND pr.is_hidden = false) AS courier_rating_count
+         FROM users u LEFT JOIN courier_profiles cp ON cp.user_id = u.id WHERE u.id = $1`,
+      [userId]
+    );
+    const user = result.rows[0];
+    if (!user) throw new NotFoundException("User not found.");
+    const merchant = await this.database.query<{
+      id: string; slug: string; display_name: string; logo_url: string | null; cover_image_url: string | null;
+      rating_average: string; rating_count: number; role: string;
+    }>(
+      `SELECT m.id, m.slug, m.display_name, m.logo_url, m.cover_image_url, m.rating_average, m.rating_count, mm.role
+         FROM merchant_members mm JOIN merchants m ON m.id = mm.merchant_id
+        WHERE mm.user_id = $1 AND mm.is_active = true ORDER BY mm.created_at ASC LIMIT 1`,
+      [userId]
+    );
+    const membership = merchant.rows[0] ?? null;
+    return {
+      id: user.id,
+      displayName: user.display_name,
+      avatarUrl: user.avatar_url,
+      accountStatus: user.account_status,
+      createdAt: user.created_at.toISOString(),
+      customer: { ratingAverage: Number(user.rating_average ?? 0), ratingCount: user.rating_count ?? 0 },
+      courier: user.courier_status
+        ? {
+            status: user.courier_status,
+            vehicleType: user.vehicle_type,
+            ratingAverage: Number(user.courier_rating_average ?? 0),
+            ratingCount: user.courier_rating_count ?? 0
+          }
+        : null,
+      merchant: membership
+        ? {
+            id: membership.id,
+            slug: membership.slug,
+            displayName: membership.display_name,
+            logoUrl: membership.logo_url,
+            coverImageUrl: membership.cover_image_url,
+            role: membership.role,
+            ratingAverage: Number(membership.rating_average ?? 0),
+            ratingCount: membership.rating_count ?? 0
+          }
+        : null
+    };
+  }
+
   async update(userId: string, input: UpdateProfileInput, requestId: string | null = null) {
     await this.database.withTransaction(async (client) => {
       const existing = await client.query<{ email: string | null; email_verified_at: Date | null }>(
@@ -103,14 +164,17 @@ export class UsersService {
         if ((conflict.rowCount ?? 0) > 0) throw new ConflictException("That email address is already in use.");
       }
       const emailChanged = nextEmail !== current.email;
+      const avatarProvided = input.avatarUrl !== undefined;
+      const avatarUrl = avatarProvided ? (input.avatarUrl?.trim() || null) : null;
       await client.query(
         `UPDATE users SET
            display_name = COALESCE($2, display_name),
+           avatar_url = CASE WHEN $5 THEN $6 ELSE avatar_url END,
            email = $3,
            email_verified_at = CASE WHEN $4 THEN NULL ELSE email_verified_at END,
            updated_at = now()
          WHERE id = $1`,
-        [userId, input.displayName?.trim() ?? null, nextEmail, emailChanged]
+        [userId, input.displayName?.trim() ?? null, nextEmail, emailChanged, avatarProvided, avatarUrl]
       );
       await client.query(
         `INSERT INTO user_profiles (user_id, preferred_locale, marketing_consent, analytics_consent,

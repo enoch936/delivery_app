@@ -155,7 +155,93 @@ type MerchantProductPerformance = {
 
 type MerchantReviewSummary = {
   average: number; count: number; distribution: Record<string, number>;
-  items: Array<{ id: string; merchantRating: number; courierRating: number | null; comment: string | null; customerName: string | null; createdAt: string }>;
+  items: Array<{
+    id: string;
+    authorRole: "customer" | "merchant" | "courier";
+    rating: number;
+    comment: string | null;
+    authorName: string | null;
+    authorAvatarUrl: string | null;
+    orderNumber: string;
+    createdAt: string;
+  }>;
+};
+
+type ReviewTarget = {
+  subjectType: "customer" | "merchant" | "courier";
+  subjectId: string | null;
+  name: string | null;
+  avatarUrl: string | null;
+  role: string;
+  ratingAverage: number;
+  ratingCount: number;
+  canReview: boolean;
+  reviewId: string | null;
+  rating: number | null;
+  comment: string | null;
+  reviewedAt: string | null;
+};
+
+type OrderReviewContext = {
+  orderId: string;
+  orderNumber: string;
+  status: string;
+  authorRole: string;
+  canReview: boolean;
+  targets: ReviewTarget[];
+  participants: Array<{ id: string; role: string; name: string | null; avatarUrl: string | null }>;
+  reviews: Array<{
+    id: string;
+    authorRole: string;
+    subjectType: string;
+    authorName: string | null;
+    authorAvatarUrl: string | null;
+    subjectName: string | null;
+    subjectAvatarUrl: string | null;
+    rating: number;
+    comment: string | null;
+    createdAt: string;
+  }>;
+};
+
+type ChatMember = {
+  userId: string;
+  role: string;
+  displayName: string | null;
+  phoneE164: string | null;
+  avatarUrl: string | null;
+  ratingAverage: number;
+  ratingCount: number;
+};
+
+type ChatProfile = {
+  id: string;
+  name: string | null;
+  avatarUrl: string | null;
+  ratingAverage: number;
+  ratingCount: number;
+};
+
+type ChatContext = {
+  orderNumber: string;
+  status: string;
+  merchant: ChatProfile;
+  customer: ChatProfile;
+  courier: ChatProfile | null;
+};
+
+type Conversation = {
+  id: string;
+  orderId: string | null;
+  members: ChatMember[];
+  context: ChatContext | null;
+};
+
+type ChatMessage = {
+  id: string;
+  senderUserId: string;
+  body: string;
+  createdAt: string;
 };
 
 const MERCHANT_DOCUMENT_TYPES = ["business_registration", "tax_identification", "trading_license", "operating_permit", "insurance", "profile_photo"];
@@ -756,6 +842,293 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
         ))}
       </div>
     </section>
+
+    <OrderChatPanel orderId={orderId} notify={notify} />
+
+    {detail.status === "DELIVERED" ? <OrderReviewPanel orderId={orderId} notify={notify} /> : null}
+  </section>;
+}
+
+function StarPicker({ value, onChange }: { value: number; onChange?: (value: number) => void }) {
+  return <div style={{ display: "flex", gap: 2 }}>
+    {[1, 2, 3, 4, 5].map((star) => (
+      <button
+        key={star}
+        type="button"
+        aria-label={`${star} star${star === 1 ? "" : "s"}`}
+        disabled={!onChange}
+        onClick={() => onChange?.(star)}
+        style={{
+          background: "transparent",
+          border: 0,
+          padding: 0,
+          lineHeight: 1,
+          fontSize: "1.5rem",
+          cursor: onChange ? "pointer" : "default",
+          color: value >= star ? "#E8613D" : "#c9cfc8"
+        }}
+      >★</button>
+    ))}
+  </div>;
+}
+
+function roleLabel(role: string | null | undefined): string {
+  switch (role) {
+    case "customer": return "Customer";
+    case "courier": return "Courier";
+    case "merchant": return "Merchant";
+    default: return (role ?? "Participant").replaceAll("_", " ");
+  }
+}
+
+function ProfileAvatar({ name, url, size = 40 }: { name: string | null; url: string | null; size?: number }) {
+  const initial = (name ?? "").trim().charAt(0).toUpperCase() || "?";
+  const trimmed = url?.trim();
+  const style: React.CSSProperties = {
+    width: size,
+    height: size,
+    borderRadius: "50%",
+    display: "grid",
+    placeItems: "center",
+    background: "#3b4a40",
+    color: "#fff",
+    fontWeight: 800,
+    fontSize: size * 0.38,
+    flex: "0 0 auto",
+    backgroundSize: "cover",
+    backgroundPosition: "center",
+    ...(trimmed ? { backgroundImage: `url(${trimmed})`, color: "transparent" } : {})
+  };
+  return <span style={style}>{trimmed ? null : initial}</span>;
+}
+
+function OrderReviewPanel({ orderId, notify }: { orderId: string; notify: (message: string) => void }) {
+  const [context, setContext] = useState<OrderReviewContext | null>(null);
+  const [ratings, setRatings] = useState<Record<string, number>>({});
+  const [comments, setComments] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setContext(await api<OrderReviewContext>(`/v1/reviews/order/${orderId}`));
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load reviews.");
+    }
+  }, [orderId]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const pendingTargets = (context?.targets ?? []).filter((target) => target.canReview);
+
+  async function submit() {
+    const selected = pendingTargets.filter((target) => (ratings[target.subjectType] ?? 0) > 0);
+    if (selected.length === 0) {
+      setError("Select a star rating before submitting.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      for (const target of selected) {
+        await api("/v1/reviews", {
+          method: "POST",
+          body: JSON.stringify({
+            orderId,
+            subjectType: target.subjectType,
+            rating: ratings[target.subjectType],
+            comment: comments[target.subjectType]?.trim() || null
+          })
+        });
+      }
+      notify("Thanks! Your review was submitted.");
+      setRatings({});
+      setComments({});
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not submit the review.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!context) {
+    return error ? <section className="panel"><p className="form-error">{error}</p></section> : null;
+  }
+
+  return <section className="panel">
+    <div className="panel-head">
+      <div>
+        <p className="eyebrow">REVIEWS</p>
+        <h2>Rate the customer & courier</h2>
+        <p className="muted">Your feedback is visible to the delivery network.</p>
+      </div>
+    </div>
+    {pendingTargets.length === 0 ? <p className="muted">You have reviewed everyone on this order.</p> : <div className="stack">
+      {context.targets.map((target) => (
+        <div className="flag-row" key={target.subjectType}>
+          <div style={{ flex: 1 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: ".6rem" }}>
+              <ProfileAvatar name={target.name} url={target.avatarUrl} size={36} />
+              <div>
+                <strong>{target.name ?? roleLabel(target.subjectType)}</strong>
+                <small className="block">{roleLabel(target.subjectType)}{target.ratingCount > 0 ? ` · ★ ${target.ratingAverage.toFixed(1)} (${target.ratingCount})` : ""}</small>
+              </div>
+            </div>
+            {target.canReview ? <div className="stack" style={{ marginTop: ".5rem" }}>
+              <StarPicker value={ratings[target.subjectType] ?? 0} onChange={(value) => setRatings((prev) => ({ ...prev, [target.subjectType]: value }))} />
+              <textarea
+                rows={2}
+                placeholder="Comment (optional)"
+                value={comments[target.subjectType] ?? ""}
+                onChange={(event) => setComments((prev) => ({ ...prev, [target.subjectType]: event.target.value }))}
+              />
+            </div> : target.reviewId ? <small className="block" style={{ marginTop: ".35rem" }}>Reviewed ★ {target.rating}{target.comment ? ` · "${target.comment}"` : ""}</small> : null}
+          </div>
+        </div>
+      ))}
+      <div className="toolbar-inline">
+        <button disabled={busy} onClick={() => void submit()}>{busy ? "Submitting…" : "Submit review"}</button>
+      </div>
+      {error ? <p className="form-error">{error}</p> : null}
+    </div>}
+  </section>;
+}
+
+function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const currentUserId = useMemo(() => loadSession()?.user.id ?? null, []);
+
+  const loadMessages = useCallback(async () => {
+    const id = conversation?.id;
+    if (!id) return;
+    try {
+      const result = await api<{ items: ChatMessage[] }>(`/v1/conversations/${id}/messages?limit=100`);
+      setMessages(result.items);
+      void api(`/v1/conversations/${id}/read`, { method: "POST" }).catch(() => undefined);
+    } catch {
+      // Keep the last messages when a poll fails.
+    }
+  }, [conversation?.id]);
+
+  const openChat = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api<Conversation>(`/v1/conversations/orders/${orderId}?channel=merchant`, { method: "POST" });
+      setConversation(result);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not open the conversation.");
+    } finally {
+      setBusy(false);
+    }
+  }, [orderId]);
+
+  useEffect(() => {
+    if (open && !conversation && !busy) void openChat();
+  }, [open, conversation, busy, openChat]);
+
+  useEffect(() => {
+    if (!conversation) return;
+    void loadMessages();
+    const timer = window.setInterval(() => void loadMessages(), 5000);
+    return () => window.clearInterval(timer);
+  }, [conversation, loadMessages]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length]);
+
+  async function send() {
+    const id = conversation?.id;
+    const body = draft.trim();
+    if (!id || !body || busy) return;
+    setBusy(true);
+    try {
+      await api(`/v1/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ body }) });
+      setDraft("");
+      await loadMessages();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not send the message.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const customer = conversation?.context?.customer ?? null;
+  const customerMember = conversation?.members.find((member) => member.role === "customer") ?? null;
+  const memberName = (userId: string) => conversation?.members.find((member) => member.userId === userId)?.displayName ?? null;
+  const memberAvatar = (userId: string) => conversation?.members.find((member) => member.userId === userId)?.avatarUrl ?? null;
+
+  return <section className="panel">
+    <div className="panel-head">
+      <div>
+        <p className="eyebrow">MESSAGES</p>
+        <h2>Customer conversation</h2>
+        <p className="muted">Chat about substitutions, handoff and delivery updates.</p>
+      </div>
+      <button className="ghost" onClick={() => setOpen((value) => !value)}>{open ? "Close chat" : "Open chat"}</button>
+    </div>
+    {open ? <div className="stack">
+      {error ? <p className="form-error">{error}</p> : null}
+      {customer || customerMember ? <div className="pending-card">
+        <ProfileAvatar name={customer?.name ?? customerMember?.displayName ?? null} url={customer?.avatarUrl ?? customerMember?.avatarUrl ?? null} />
+        <div>
+          <strong>{customer?.name ?? customerMember?.displayName ?? "Customer"}</strong>
+          <small className="block">
+            Customer
+            {(customer?.ratingCount ?? customerMember?.ratingCount ?? 0) > 0 ? ` · ★ ${(customer?.ratingAverage ?? customerMember?.ratingAverage ?? 0).toFixed(1)} (${customer?.ratingCount ?? customerMember?.ratingCount})` : ""}
+            {customerMember?.phoneE164 ? ` · ${customerMember.phoneE164}` : ""}
+          </small>
+        </div>
+      </div> : null}
+      {!conversation ? <p className="muted">{busy ? "Connecting…" : "Chat is unavailable right now."}</p> : <>
+        <div className="stack" style={{ maxHeight: 360, overflowY: "auto", paddingRight: 4 }}>
+          {messages.length === 0 ? <p className="muted">No messages yet. Say hello to the customer.</p> : messages.map((message) => {
+            const mine = message.senderUserId === currentUserId;
+            return <div key={message.id} style={{ display: "flex", gap: ".5rem", alignItems: "flex-start", justifyContent: mine ? "flex-end" : "flex-start" }}>
+              {!mine ? <ProfileAvatar name={memberName(message.senderUserId)} url={memberAvatar(message.senderUserId)} size={30} /> : null}
+              <div style={{ maxWidth: "70%" }}>
+                {!mine ? <small className="block" style={{ marginBottom: 2 }}>{memberName(message.senderUserId) ?? "Customer"}</small> : null}
+                <div style={{
+                  background: mine ? "#2F6B4F" : "#eef1ea",
+                  color: mine ? "#fff" : "#20261F",
+                  padding: ".55rem .8rem",
+                  borderRadius: 12,
+                  whiteSpace: "pre-wrap"
+                }}>{message.body}</div>
+                <small className="block" style={{ marginTop: 2, textAlign: mine ? "right" : "left" }}>{new Date(message.createdAt).toLocaleTimeString()}</small>
+              </div>
+              {mine ? <ProfileAvatar name={memberName(message.senderUserId)} url={memberAvatar(message.senderUserId)} size={30} /> : null}
+            </div>;
+          })}
+          <div ref={bottomRef} />
+        </div>
+        <div style={{ display: "flex", gap: ".5rem", alignItems: "flex-end" }}>
+          <textarea
+            rows={2}
+            placeholder="Write a message…"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+            style={{ flex: 1 }}
+          />
+          <button disabled={busy || draft.trim().length === 0} onClick={() => void send()}>{busy ? "Sending…" : "Send"}</button>
+        </div>
+      </>}
+    </div> : null}
   </section>;
 }
 
@@ -1369,8 +1742,13 @@ function Sales({ notify }: { notify: (message: string) => void }) {
               <div className="stack">
                 {reviews.items.map((review) => (
                   <div className="flag-row" key={review.id}>
-                    <div><strong>{review.customerName ?? "Customer"}</strong><small className="block">{review.comment ?? "No comment provided."}</small><small className="block">{new Date(review.createdAt).toLocaleDateString()}</small></div>
-                    <span>★ {review.merchantRating}</span>
+                    <div>
+                      <strong>{review.authorName ?? review.authorRole}</strong>
+                      <small className="block">{review.authorRole.replaceAll("_", " ")} · {review.orderNumber}</small>
+                      <small className="block">{review.comment ?? "No comment provided."}</small>
+                      <small className="block">{new Date(review.createdAt).toLocaleDateString()}</small>
+                    </div>
+                    <span>★ {review.rating}</span>
                   </div>
                 ))}
               </div>

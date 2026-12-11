@@ -103,6 +103,12 @@ export type OrderDetailRecord = Readonly<{
     isCourier: boolean;
     isAdmin: boolean;
   }>;
+  reviews: Readonly<{
+    authorRole: "customer" | "merchant" | "courier" | null;
+    canReview: boolean;
+    pendingTargets: readonly ("customer" | "merchant" | "courier")[];
+    submittedTargets: readonly string[];
+  }>;
   deliveryCode: string | null;
   version: number;
   createdAt: string;
