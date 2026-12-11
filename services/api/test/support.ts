@@ -38,12 +38,23 @@ export async function api(
   app: NestFastifyApplication,
   method: Method,
   path: string,
-  options: Readonly<{ token?: string; payload?: Record<string, unknown>; headers?: Record<string, string> }> = {}
+  options: Readonly<{
+    token?: string;
+    payload?: Record<string, unknown>;
+    headers?: Record<string, string>;
+    remoteAddress?: string;
+  }> = {}
 ) {
   const headers: Record<string, string> = { ...options.headers };
   if (options.token) headers.authorization = `Bearer ${options.token}`;
   if (options.payload !== undefined) headers["content-type"] ??= "application/json";
-  return app.inject({ method, url: path, headers, payload: options.payload as never });
+  return app.inject({
+    method,
+    url: path,
+    headers,
+    payload: options.payload as never,
+    ...(options.remoteAddress ? { remoteAddress: options.remoteAddress } : {})
+  });
 }
 
 export function randomPhone(): string {
@@ -51,10 +62,12 @@ export function randomPhone(): string {
 }
 
 export async function createSession(app: NestFastifyApplication, phoneE164: string): Promise<Session> {
-  const challenge = await api(app, "POST", "/api/v1/auth/otp/request", { payload: { phoneE164 } });
+  const remoteAddress = `10.${randomInt(0, 256)}.${randomInt(0, 256)}.${randomInt(1, 255)}`;
+  const challenge = await api(app, "POST", "/api/v1/auth/otp/request", { payload: { phoneE164 }, remoteAddress });
   assert.equal(challenge.statusCode, 202, challenge.body);
   const verification = await api(app, "POST", "/api/v1/auth/otp/verify", {
-    payload: { phoneE164, challengeId: challenge.json().challengeId, code: process.env.OTP_DEVELOPMENT_CODE ?? "123456" }
+    payload: { phoneE164, challengeId: challenge.json().challengeId, code: process.env.OTP_DEVELOPMENT_CODE ?? "123456" },
+    remoteAddress
   });
   assert.equal(verification.statusCode, 201, verification.body);
   return verification.json() as Session;

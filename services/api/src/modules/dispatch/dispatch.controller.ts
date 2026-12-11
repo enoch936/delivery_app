@@ -16,6 +16,10 @@ class RejectOfferDto {
   @IsOptional() @IsString() @Length(0, 300) reason?: string;
 }
 
+class ChooseCourierDto {
+  @IsUUID() courierId!: string;
+}
+
 @ApiTags("dispatch")
 @ApiBearerAuth()
 @Controller("v1")
@@ -42,6 +46,32 @@ export class DispatchController {
     const user = requireUser(request);
     await this.service.reassign({ orderId, courierId: body.courierId, actorUserId: user.id, reason: body.reason, requestId: requestId(request) });
     return { reassigned: true };
+  }
+
+  @Get("orders/:orderId/couriers")
+  @Roles("customer", "merchant_staff", "admin", "operations", "support")
+  couriers(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string) {
+    const user = requireUser(request);
+    return this.service.listSelectableCouriers(orderId, { userId: user.id, roles: user.roles });
+  }
+
+  @Post("orders/:orderId/courier-requests")
+  @Roles("customer", "merchant_staff", "admin", "operations")
+  async requestCourier(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string, @Body() body: ChooseCourierDto) {
+    const user = requireUser(request);
+    const requestedAs = user.roles.includes("admin") || user.roles.includes("operations")
+      ? "operations"
+      : user.roles.includes("merchant_staff")
+        ? "merchant"
+        : "customer";
+    return this.service.requestCourier({
+      orderId,
+      courierId: body.courierId,
+      actorUserId: user.id,
+      roles: user.roles,
+      requestedAs,
+      requestId: requestId(request)
+    });
   }
 
   @Get("courier/offers")

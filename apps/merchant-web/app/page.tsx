@@ -92,6 +92,17 @@ type MerchantOrder = {
 
 type OrderEventRecord = { id: string; fromStatus: string | null; toStatus: string; actorUserId: string | null; metadata: Record<string, unknown>; createdAt: string };
 
+type AvailableCourier = {
+  courierId: string; displayName: string | null; vehicleType: string | null;
+  rating: number; completedDeliveries: number; distanceToPickupMeters: number; estimatedPickupMinutes: number;
+};
+
+type CourierSelection = {
+  orderStatus: string;
+  items: AvailableCourier[];
+  pendingRequest: { courierId: string; displayName: string | null; expiresAt: string } | null;
+};
+
 type MerchantOrderDetail = {
   id: string; orderNumber: string; status: string; paymentStatus: string; currency: string;
   fulfillmentType: string; deliveryAddress: Record<string, unknown>; deliveryInstructions: string | null;
@@ -454,6 +465,8 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MerchantOrderDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [couriers, setCouriers] = useState<CourierSelection | null>(null);
+  const [courierBusy, setCourierBusy] = useState(false);
   const seenRef = useRef<string[]>([]);
   const loadedOnceRef = useRef(false);
 
@@ -505,16 +518,51 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
     }
   }
 
-  async function openOrder(order: MerchantOrder) {
-    setSelectedId(order.id);
+  async function refreshCouriers(orderId: string) {
+    try {
+      const selection = await api<CourierSelection>(`/v1/orders/${orderId}/couriers`);
+      setCouriers(selection);
+    } catch {
+      setCouriers(null);
+    }
+  }
+
+  async function loadDetail(id: string) {
     setDetailLoading(true);
     try {
-      const fetched = (await api(`/v1/merchant/orders/${order.id}`)) as MerchantOrderDetail;
+      const fetched = (await api(`/v1/merchant/orders/${id}`)) as MerchantOrderDetail;
       setDetail(fetched);
+      if (fetched.status === "READY_FOR_PICKUP" && !fetched.delivery?.courier) {
+        await refreshCouriers(fetched.id);
+      } else {
+        setCouriers(null);
+      }
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not load the order.");
     } finally {
       setDetailLoading(false);
+    }
+  }
+
+  async function openOrder(order: MerchantOrder) {
+    setSelectedId(order.id);
+    await loadDetail(order.id);
+  }
+
+  async function requestCourier(courier: AvailableCourier) {
+    if (!detail) return;
+    setCourierBusy(true);
+    try {
+      await api(`/v1/orders/${detail.id}/courier-requests`, {
+        method: "POST",
+        body: JSON.stringify({ courierId: courier.courierId })
+      });
+      notify(`Request sent to ${courier.displayName ?? "the courier"}. They can accept or decline.`);
+      await refreshCouriers(detail.id);
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not request the courier.");
+    } finally {
+      setCourierBusy(false);
     }
   }
 
@@ -526,7 +574,7 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
         <section className="panel stack">
           <div className="panel-head">
             <div><p className="eyebrow">ORDER DETAIL</p><h2>{detail.orderNumber}</h2></div>
-            <button className="ghost" onClick={() => { setSelectedId(null); setDetail(null); }}>Close</button>
+            <button className="ghost" onClick={() => { setSelectedId(null); setDetail(null); setCouriers(null); }}>Close</button>
           </div>
           <div className="order-meta">
             <span>Status</span><span>{detail.status.replaceAll("_", " ")}</span>
@@ -563,6 +611,37 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
               <span>Picked up</span><span>{detail.delivery?.pickedUpAt ? new Date(detail.delivery.pickedUpAt).toLocaleString() : "—"}</span>
               <span>Delivered</span><span>{detail.delivery?.deliveredAt ? new Date(detail.delivery.deliveredAt).toLocaleString() : "—"}</span>
             </div>
+            {detail.status === "READY_FOR_PICKUP" && !detail.delivery?.courier ? (
+              <div className="stack" style={{ marginTop: 12 }}>
+                <div className="flag-row">
+                  <div>
+                    <strong>Choose a courier</strong>
+                    <small className="block">The order is ready. Pick a nearby courier — they can accept or decline.</small>
+                  </div>
+                  <button className="ghost" disabled={courierBusy} onClick={() => void refreshCouriers(detail.id)}>Refresh</button>
+                </div>
+                {couriers?.pendingRequest ? (
+                  <p className="muted">Waiting for {couriers.pendingRequest.displayName ?? "the courier"} to accept…</p>
+                ) : couriers && couriers.items.length > 0 ? (
+                  <div className="stack">
+                    {couriers.items.map((courier) => (
+                      <div className="flag-row" key={courier.courierId}>
+                        <div>
+                          <strong>{courier.displayName ?? "Courier"}</strong>
+                          <small className="block">
+                            {[courier.vehicleType?.replaceAll("_", " "), `${(courier.distanceToPickupMeters / 1000).toFixed(1)} km away`, `~${courier.estimatedPickupMinutes} min`].filter(Boolean).join(" · ")}
+                          </small>
+                          <small className="block">★ {courier.rating.toFixed(1)} · {courier.completedDeliveries} deliveries</small>
+                        </div>
+                        <button disabled={courierBusy} onClick={() => void requestCourier(courier)}>Ask to deliver</button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted">No couriers are available right now. Refresh to check again.</p>
+                )}
+              </div>
+            ) : null}
           </section>
           <section className="panel">
             <div className="panel-head"><div><p className="eyebrow">HISTORY</p><h2>Order timeline</h2></div></div>

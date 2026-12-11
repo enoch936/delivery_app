@@ -627,6 +627,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   Timer? _pollTimer;
   Timer? _reconnectTimer;
   bool _disposed = false;
+  List<Map<String, dynamic>> _selectableCouriers = const [];
+  Map<String, dynamic>? _pendingCourierRequest;
+  bool _courierBusy = false;
 
   @override
   void initState() {
@@ -676,11 +679,34 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
       } catch (_) {
         tracking = null;
       }
+      final status = detail['status']?.toString();
+      var selectableCouriers = _selectableCouriers;
+      Map<String, dynamic>? pendingCourierRequest = _pendingCourierRequest;
+      if (status == 'READY_FOR_PICKUP') {
+        try {
+          final selection = asMap(
+            await widget.client.get('/v1/orders/${widget.orderId}/couriers'),
+          );
+          selectableCouriers = asList(
+            selection['items'],
+          ).map((item) => asMap(item)).toList(growable: false);
+          pendingCourierRequest = selection['pendingRequest'] is Map
+              ? asMap(selection['pendingRequest'])
+              : null;
+        } catch (_) {
+          // Keep the last known courier list when the lookup fails.
+        }
+      } else {
+        selectableCouriers = const [];
+        pendingCourierRequest = null;
+      }
       if (!mounted) return;
-      _handleStatus(detail['status']?.toString());
+      _handleStatus(status);
       setState(() {
         _order = detail;
         _tracking = tracking;
+        _selectableCouriers = selectableCouriers;
+        _pendingCourierRequest = pendingCourierRequest;
         _error = null;
         _loading = false;
       });
@@ -763,6 +789,23 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
 
   Future<void> _refreshOrder() async {
     await _load(silent: true);
+  }
+
+  Future<void> _requestCourier(String courierId, String displayName) async {
+    if (_courierBusy) return;
+    setState(() => _courierBusy = true);
+    try {
+      await widget.client.post(
+        '/v1/orders/${widget.orderId}/courier-requests',
+        {'courierId': courierId},
+      );
+      _showMessage('Request sent to $displayName. They can accept or decline.');
+      await _refreshOrder();
+    } catch (cause) {
+      _showMessage(cause.toString());
+    } finally {
+      if (mounted) setState(() => _courierBusy = false);
+    }
   }
 
   Future<void> _cancel() async {
@@ -1048,6 +1091,17 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                           client: widget.client,
                         ),
                         const SizedBox(height: 12),
+                        if (order['status'] == 'READY_FOR_PICKUP' &&
+                            asMap(order['delivery'])['courier'] is! Map) ...[
+                          _OxCourierPicker(
+                            couriers: _selectableCouriers,
+                            pendingRequest: _pendingCourierRequest,
+                            busy: _courierBusy,
+                            onChoose: _requestCourier,
+                            onRefresh: _refreshOrder,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
                         if (asMap(order['delivery'])['courier'] is Map) ...[
                           _OxCourierCard(
                             delivery: asMap(order['delivery']),
@@ -1778,6 +1832,246 @@ class _OxLiveMapState extends State<_OxLiveMap> {
               ),
             ),
           ),
+      ],
+    );
+  }
+}
+
+class _OxCourierPicker extends StatelessWidget {
+  const _OxCourierPicker({
+    required this.couriers,
+    required this.pendingRequest,
+    required this.busy,
+    required this.onChoose,
+    required this.onRefresh,
+  });
+
+  final List<Map<String, dynamic>> couriers;
+  final Map<String, dynamic>? pendingRequest;
+  final bool busy;
+  final void Function(String courierId, String displayName) onChoose;
+  final Future<void> Function() onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final pendingName = pendingRequest?['displayName']?.toString();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.person_search_rounded,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Choose your courier',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Refresh couriers',
+                  onPressed: busy ? null : () => onRefresh(),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text(
+              'Your order is ready. Pick a nearby courier and they can accept or decline.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (pendingRequest != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer.withValues(
+                    alpha: 0.45,
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            pendingName == null || pendingName.isEmpty
+                                ? 'Waiting for a courier to respond'
+                                : 'Waiting for $pendingName to accept',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'We will update this page automatically once they respond.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else if (couriers.isEmpty)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'No couriers are available right now.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'We keep checking nearby couriers. Pull to refresh for the latest list.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : () => onRefresh(),
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('Check again'),
+                  ),
+                ],
+              )
+            else
+              Column(
+                children: [
+                  for (var index = 0; index < couriers.length; index++) ...[
+                    if (index > 0) const Divider(height: 20),
+                    _OxCourierPickerRow(
+                      courier: couriers[index],
+                      busy: busy,
+                      onChoose: onChoose,
+                    ),
+                  ],
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OxCourierPickerRow extends StatelessWidget {
+  const _OxCourierPickerRow({
+    required this.courier,
+    required this.busy,
+    required this.onChoose,
+  });
+
+  final Map<String, dynamic> courier;
+  final bool busy;
+  final void Function(String courierId, String displayName) onChoose;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final name = courier['displayName']?.toString().trim();
+    final displayName = name == null || name.isEmpty ? 'Courier' : name;
+    final initial = displayName[0].toUpperCase();
+    final distance = courier['distanceToPickupMeters'];
+    final eta = courier['estimatedPickupMinutes'];
+    final rating = courier['rating'];
+    final vehicle = courier['vehicleType']?.toString();
+    final meta = <String>[
+      if (vehicle != null && vehicle.isNotEmpty) label(vehicle),
+      if (distance is num)
+        '${(distance / 1000).toStringAsFixed(1)} km away',
+      if (eta is num) '~${eta.round()} min',
+    ];
+    return Row(
+      children: [
+        CircleAvatar(
+          radius: 22,
+          backgroundColor: theme.colorScheme.primaryContainer,
+          child: Text(
+            initial,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+              color: theme.colorScheme.onPrimaryContainer,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      displayName,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (rating is num) ...[
+                    const SizedBox(width: 6),
+                    const Icon(
+                      Icons.star_rounded,
+                      size: 15,
+                      color: Color(0xFFB26A00),
+                    ),
+                    Text(
+                      rating.toStringAsFixed(1),
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: const Color(0xFFB26A00),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (meta.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  meta.join(' · '),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        FilledButton.tonal(
+          onPressed: busy
+              ? null
+              : () => onChoose(courier['courierId'].toString(), displayName),
+          child: const Text('Ask'),
+        ),
       ],
     );
   }
