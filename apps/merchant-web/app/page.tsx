@@ -511,6 +511,7 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
       await api(`/v1/merchant/orders/${order.id}/${action}`, { method: "POST", body: JSON.stringify(reason ? { reason } : {}) });
       notify(`Order ${order.orderNumber} updated.`);
       await load();
+      if (action === "ready") await openOrder(order);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not update the order.");
     } finally {
@@ -676,6 +677,7 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
           {order.deliveryEstimateMinutes ? <span>~{order.deliveryEstimateMinutes} min</span> : null}
         </div>
         <div className="order-actions">
+          <button className="ghost" onClick={() => void openOrder(order)}>{order.status === "READY_FOR_PICKUP" ? "Choose courier" : "View"}</button>
           {["PENDING_CONFIRMATION", "AWAITING_PAYMENT", "CONFIRMED"].includes(order.status) ? <button disabled={busyId === order.id} onClick={() => void transition(order, "accept")}>Accept</button> : null}
           {order.status === "ACCEPTED_BY_MERCHANT" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "prepare")}>Start preparing</button> : null}
           {order.status === "PREPARING" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "ready")}>Mark ready</button> : null}
