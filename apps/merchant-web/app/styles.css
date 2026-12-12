@@ -391,3 +391,7 @@ tr:last-child td { border-bottom: 0; }
   .store-grid { grid-template-columns: 1fr; }
 }
 
+
+.store-topbar { display: flex; align-items: center; }
+.store-back { border: 0; background: transparent; color: var(--muted); font-size: .84rem; font-weight: 700; padding: .2rem 0; cursor: pointer; }
+.store-back:hover { color: var(--ink); }

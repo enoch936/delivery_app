@@ -212,6 +212,11 @@ export default function StorePage() {
   return (
     <main className="storefront">
       <div className="store-shell">
+        <div className="store-topbar">
+          <a className="store-back" href="/">
+            <span aria-hidden="true">←</span> Back to menu
+          </a>
+        </div>
         <header className="store-hero">
           {merchant.coverImageUrl ? (
             <div
