@@ -126,7 +126,7 @@ int _oxStageIndex(String? status) {
   }
 }
 
-String _oxStatusDetail(String? status) {
+String _oxStatusDetail(String? status, {String? fulfillmentType}) {
   switch (status) {
     case 'PENDING_CONFIRMATION':
       return 'We received your order and are waiting for confirmation.';
@@ -138,7 +138,9 @@ String _oxStatusDetail(String? status) {
     case 'PREPARING':
       return 'Your order is being prepared.';
     case 'READY_FOR_PICKUP':
-      return 'Your order is ready. Choose a courier to start delivery.';
+      return fulfillmentType == 'pickup'
+          ? 'Your order is ready. Show the pickup code when you collect it.'
+          : 'Your order is ready. Choose a courier to start delivery.';
     case 'COURIER_ASSIGNED':
       return 'A courier accepted your order and is heading to the store.';
     case 'COURIER_ARRIVING_PICKUP':
@@ -238,7 +240,8 @@ String _oxEtaLabel(Map<String, dynamic> eta) {
 String _resolveApiUrl(String value) {
   if (value.startsWith('http://') || value.startsWith('https://')) return value;
   final base = Uri.parse(apiBaseUrl);
-  final origin = '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
+  final origin =
+      '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
   return '$origin$value';
 }
 
@@ -733,14 +736,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
       final status = detail['status']?.toString();
       var selectableCouriers = _selectableCouriers;
       Map<String, dynamic>? pendingCourierRequest = _pendingCourierRequest;
-      if (status == 'READY_FOR_PICKUP') {
+      if (status == 'READY_FOR_PICKUP' &&
+          detail['fulfillmentType'] == 'delivery') {
         try {
           final selection = asMap(
             await widget.client.get('/v1/orders/${widget.orderId}/couriers'),
           );
-          selectableCouriers = asList(
-            selection['items'],
-          ).map((item) => asMap(item)).toList(growable: false);
+          selectableCouriers = asList(selection['items'])
+              .map((item) => asMap(item))
+              .toList(growable: false);
           pendingCourierRequest = selection['pendingRequest'] is Map
               ? asMap(selection['pendingRequest'])
               : null;
@@ -865,17 +869,29 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Confirm delivery'),
-        content: const Text('Confirm only if you have received this order. This cannot be undone.'),
+        content: const Text(
+          'Confirm only if you have received this order. This cannot be undone.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Not yet')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('I received it')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Not yet'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('I received it'),
+          ),
         ],
       ),
     );
     if (confirmed != true) return;
     setState(() => _confirmingHandoff = true);
     try {
-      final detail = asMap(await widget.client.post('/v1/orders/${widget.orderId}/confirm-handoff'));
+      final detail = asMap(
+        await widget.client.post(
+          '/v1/orders/${widget.orderId}/confirm-handoff',
+        ),
+      );
       if (!mounted) return;
       setState(() => _order = detail);
       _showMessage('Delivery confirmed. Thank you.');
@@ -1168,7 +1184,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
                       children: [
                         _OxHero(order: order, tracking: _tracking),
-                        if (asMap(order['capabilities'])['canReview'] == true) ...[
+                        if (asMap(order['capabilities'])['canReview'] ==
+                            true) ...[
                           const SizedBox(height: 12),
                           _OxReviewPrompt(busy: _busy, onRate: _rateOrder),
                         ],
@@ -1180,6 +1197,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                         ),
                         const SizedBox(height: 12),
                         if (order['status'] == 'READY_FOR_PICKUP' &&
+                            order['fulfillmentType'] == 'delivery' &&
                             asMap(order['delivery'])['courier'] is! Map) ...[
                           _OxCourierPicker(
                             couriers: _selectableCouriers,
@@ -1212,11 +1230,20 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                         const SizedBox(height: 12),
                         if ((order['status'] == 'IN_TRANSIT' ||
                                 order['status'] == 'PICKED_UP') &&
-                            (order['deliveryCode']?.toString().trim().isNotEmpty ?? false)) ...[
+                            (order['deliveryCode']
+                                    ?.toString()
+                                    .trim()
+                                    .isNotEmpty ??
+                                false)) ...[
                           _OxHandoffCard(
                             order: order,
                             confirming: _confirmingHandoff,
-                            onConfirm: (order['capabilities'] is Map && asMap(order['capabilities'])['canConfirmHandoff'] == true)
+                            onConfirm:
+                                (order['capabilities'] is Map &&
+                                    asMap(
+                                          order['capabilities'],
+                                        )['canConfirmHandoff'] ==
+                                        true)
                                 ? _confirmHandoff
                                 : null,
                           ),
@@ -1376,7 +1403,10 @@ class _OxHero extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        _oxStatusDetail(status),
+                        _oxStatusDetail(
+                          status,
+                          fulfillmentType: order['fulfillmentType']?.toString(),
+                        ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                           height: 1.35,
@@ -2171,8 +2201,7 @@ class _OxCourierPickerRow extends StatelessWidget {
     final vehicle = courier['vehicleType']?.toString();
     final meta = <String>[
       if (vehicle != null && vehicle.isNotEmpty) label(vehicle),
-      if (distance is num)
-        '${(distance / 1000).toStringAsFixed(1)} km away',
+      if (distance is num) '${(distance / 1000).toStringAsFixed(1)} km away',
       if (eta is num) '~${eta.round()} min',
     ];
     return Row(
@@ -2335,18 +2364,18 @@ class _OxCourierCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                        Text(
-                          stale
-                              ? 'Last seen ${_oxRelative(_oxDate(lastSeen))}'
-                              : online
-                              ? 'Online · sharing live location'
-                              : 'Courier accepted · waiting for pickup updates',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: stale
-                                ? const Color(0xFFB26A00)
-                                : theme.colorScheme.onSurfaceVariant,
-                          ),
+                      Text(
+                        stale
+                            ? 'Last seen ${_oxRelative(_oxDate(lastSeen))}'
+                            : online
+                            ? 'Online · sharing live location'
+                            : 'Courier accepted · waiting for pickup updates',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: stale
+                              ? const Color(0xFFB26A00)
+                              : theme.colorScheme.onSurfaceVariant,
                         ),
+                      ),
                     ],
                   ),
                 ),
@@ -2696,7 +2725,11 @@ class _OxMoneyRow extends StatelessWidget {
 }
 
 class _OxHandoffCard extends StatelessWidget {
-  const _OxHandoffCard({required this.order, required this.confirming, this.onConfirm});
+  const _OxHandoffCard({
+    required this.order,
+    required this.confirming,
+    this.onConfirm,
+  });
 
   final Map<String, dynamic> order;
   final bool confirming;
@@ -2718,14 +2751,18 @@ class _OxHandoffCard extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  arriving ? Icons.doorbell_rounded : Icons.inventory_2_outlined,
+                  arriving
+                      ? Icons.doorbell_rounded
+                      : Icons.inventory_2_outlined,
                   color: theme.colorScheme.primary,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     arriving ? 'Your courier is arriving' : 'Order picked up',
-                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
               ],
@@ -2735,7 +2772,10 @@ class _OxHandoffCard extends StatelessWidget {
               arriving
                   ? 'When the courier arrives, show this code to confirm you received the order.'
                   : 'Your courier has the order. Keep this code ready for handoff.',
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.4),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.4,
+              ),
             ),
             const SizedBox(height: 14),
             Container(
@@ -2744,13 +2784,29 @@ class _OxHandoffCard extends StatelessWidget {
               decoration: BoxDecoration(
                 color: theme.colorScheme.surface,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: theme.colorScheme.primary.withValues(alpha: 0.25)),
+                border: Border.all(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.25),
+                ),
               ),
               child: Column(
                 children: [
-                  Text('DELIVERY CODE', style: theme.textTheme.labelSmall?.copyWith(letterSpacing: 1.2, color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w700)),
+                  Text(
+                    'DELIVERY CODE',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      letterSpacing: 1.2,
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                   const SizedBox(height: 6),
-                  Text(code, style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w900, letterSpacing: 6, color: theme.colorScheme.primary)),
+                  Text(
+                    code,
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 6,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -2761,15 +2817,23 @@ class _OxHandoffCard extends StatelessWidget {
                 child: FilledButton.icon(
                   onPressed: confirming ? null : () => onConfirm!(),
                   icon: confirming
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
                       : const Icon(Icons.check_circle_outline_rounded),
-                  label: Text(confirming ? 'Confirming…' : 'I received this order'),
+                  label: Text(
+                    confirming ? 'Confirming…' : 'I received this order',
+                  ),
                 ),
               ),
               const SizedBox(height: 6),
               Text(
                 'You can also share the code with your courier for PIN confirmation.',
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
           ],
@@ -2787,14 +2851,18 @@ class _OxDeliveryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isPickup = order['fulfillmentType'] == 'pickup';
+    final pickup = asMap(order['pickupLocation']);
     final address = asMap(order['deliveryAddress']);
     final lines =
-        [
-              address['label'],
-              address['recipientName'],
-              address['addressLine'],
-              address['phoneE164'],
-            ]
+        (isPickup
+                ? [pickup['name'], pickup['addressLine']]
+                : [
+                    address['label'],
+                    address['recipientName'],
+                    address['addressLine'],
+                    address['phoneE164'],
+                  ])
             .where(
               (value) => value != null && value.toString().trim().isNotEmpty,
             )
@@ -2815,9 +2883,7 @@ class _OxDeliveryCard extends StatelessWidget {
                 const Icon(Icons.location_on_outlined, size: 20),
                 const SizedBox(width: 8),
                 Text(
-                  order['fulfillmentType'] == 'pickup'
-                      ? 'Pickup details'
-                      : 'Delivery details',
+                  isPickup ? 'Pickup details' : 'Delivery details',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w800,
                   ),
@@ -2858,7 +2924,10 @@ class _OxDeliveryCard extends StatelessWidget {
                   children: [
                     const Icon(Icons.pin_outlined, size: 18),
                     const SizedBox(width: 8),
-                    Text('Delivery code: ', style: theme.textTheme.bodySmall),
+                    Text(
+                      isPickup ? 'Pickup code: ' : 'Delivery code: ',
+                      style: theme.textTheme.bodySmall,
+                    ),
                     Text(
                       code,
                       style: const TextStyle(
@@ -3242,11 +3311,7 @@ class _OxIssueDialogState extends State<_OxIssueDialog> {
 }
 
 class _OxStarRating extends StatelessWidget {
-  const _OxStarRating({
-    required this.value,
-    this.onChanged,
-    this.size = 34,
-  });
+  const _OxStarRating({required this.value, this.onChanged, this.size = 34});
 
   final int value;
   final ValueChanged<int>? onChanged;
@@ -3279,7 +3344,11 @@ class _OxStarRating extends StatelessWidget {
 }
 
 class _OxReviewAvatar extends StatelessWidget {
-  const _OxReviewAvatar({required this.name, required this.avatarUrl, this.radius = 22});
+  const _OxReviewAvatar({
+    required this.name,
+    required this.avatarUrl,
+    this.radius = 22,
+  });
 
   final String? name;
   final String? avatarUrl;
@@ -3403,9 +3472,7 @@ class _OxReviewSheetState extends State<_OxReviewSheet> {
         .where((target) => target['canReview'] == true)
         .toList();
     return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
         top: false,
         child: ConstrainedBox(
@@ -3419,7 +3486,10 @@ class _OxReviewSheetState extends State<_OxReviewSheet> {
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
                 child: Row(
                   children: [
-                    Icon(Icons.rate_review_rounded, color: theme.colorScheme.primary),
+                    Icon(
+                      Icons.rate_review_rounded,
+                      color: theme.colorScheme.primary,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -3486,7 +3556,9 @@ class _OxReviewSheetState extends State<_OxReviewSheet> {
                               ? const SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 )
                               : const Text('Submit'),
                         ),
@@ -3601,7 +3673,8 @@ class _OxReviewSheetState extends State<_OxReviewSheet> {
                   ),
                 ],
               ),
-              if (existingComment != null && existingComment.trim().isNotEmpty) ...[
+              if (existingComment != null &&
+                  existingComment.trim().isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
                   '"${existingComment.trim()}"',
@@ -4287,8 +4360,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                                   child: Text(
                                     _oxDayLabel(createdAt),
                                     style: theme.textTheme.labelSmall?.copyWith(
-                                      color:
-                                          theme.colorScheme.onSurfaceVariant,
+                                      color: theme.colorScheme.onSurfaceVariant,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
@@ -4298,9 +4370,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                           _OxChatBubble(
                             message: message,
                             mine: mine,
-                            sender: showSender
-                                ? _senderName(message)
-                                : null,
+                            sender: showSender ? _senderName(message) : null,
                             role: showSender ? _senderRole(message) : null,
                             avatarLabel: mine ? null : _senderName(message),
                             avatarUrl: mine ? null : _senderAvatarUrl(message),
@@ -4361,7 +4431,9 @@ class _OxChatBubble extends StatelessWidget {
       child: Text(
         body,
         style: theme.textTheme.bodyMedium?.copyWith(
-          color: mine ? theme.colorScheme.onPrimary : theme.colorScheme.onSurface,
+          color: mine
+              ? theme.colorScheme.onPrimary
+              : theme.colorScheme.onSurface,
           height: 1.35,
         ),
       ),
@@ -4404,11 +4476,7 @@ class _OxChatBubble extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (showAvatar)
-            _OxReviewAvatar(
-              name: avatarLabel,
-              avatarUrl: avatarUrl,
-              radius: 16,
-            )
+            _OxReviewAvatar(name: avatarLabel, avatarUrl: avatarUrl, radius: 16)
           else
             const SizedBox(width: 40),
           const SizedBox(width: 8),

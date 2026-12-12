@@ -667,6 +667,8 @@ export class MerchantService {
     const membership = await this.membership(userId);
     const result = await this.database.query(
       `SELECT o.id, o.order_number, o.status, o.payment_status, o.total_minor, o.currency, o.created_at, o.delivery_estimate_minutes,
+              o.fulfillment_type, o.pickup_location_id, COALESCE(to_jsonb(o)->>'checkout_channel', 'app') AS checkout_channel,
+              (SELECT ml.name FROM merchant_locations ml WHERE ml.id = o.pickup_location_id) AS pickup_location_name,
               COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name,
               COALESCE(o.delivery_address_snapshot->>'addressLine', ca.address_line) AS delivery_address,
               (SELECT count(*)::int FROM order_items oi WHERE oi.order_id = o.id) AS item_count
@@ -682,7 +684,12 @@ export class MerchantService {
         id: row.id as string, orderNumber: row.order_number as string, status: row.status as string,
         paymentStatus: row.payment_status as string, totalMinor: Number(row.total_minor), currency: row.currency as string,
         deliveryAddress: row.delivery_address as string | null, itemCount: row.item_count as number,
-        deliveryEstimateMinutes: row.delivery_estimate_minutes as number | null, createdAt: (row.created_at as Date).toISOString()
+        deliveryEstimateMinutes: row.delivery_estimate_minutes as number | null,
+        fulfillmentType: row.fulfillment_type as "delivery" | "pickup",
+        pickupLocationId: row.pickup_location_id as string | null,
+        pickupLocationName: row.pickup_location_name as string | null,
+        checkoutChannel: row.checkout_channel as string,
+        createdAt: (row.created_at as Date).toISOString()
       })),
       total: total.rows[0]?.count ?? 0
     };
@@ -693,11 +700,11 @@ export class MerchantService {
     return this.orders.detail(orderId, { userId, roles: ["merchant_staff"] });
   }
 
-  async transition(userId: string, orderId: string, action: "accept" | "prepare" | "ready" | "reject", reason: string | undefined, requestIdValue: string | null) {
-    const membership = await this.membership(userId);
+  async transition(userId: string, orderId: string, action: "accept" | "prepare" | "ready" | "reject" | "collected", reason: string | undefined, requestIdValue: string | null, pickupCode?: string) {
+    const membership = await this.requirePermission(userId, "orders:manage");
     const owned = await this.database.query("SELECT 1 FROM orders WHERE id = $1 AND merchant_id = $2", [orderId, membership.merchantId]);
     if ((owned.rowCount ?? 0) === 0) throw new NotFoundException("Order not found.");
-    return this.orders.merchantTransition({ orderId, actorUserId: userId, action, reason, requestId: requestIdValue, ipHash: null });
+    return this.orders.merchantTransition({ orderId, actorUserId: userId, action, reason, pickupCode, requestId: requestIdValue, ipHash: null });
   }
 
   async menu(userId: string) {

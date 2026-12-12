@@ -7,7 +7,7 @@ import {
   Injectable,
   NotFoundException
 } from "@nestjs/common";
-import { createHmac, randomInt, randomUUID } from "node:crypto";
+import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
 import {
   allowedCourierActions,
@@ -81,6 +81,8 @@ type OrderRow = {
   delivery_address_snapshot: Record<string, unknown> | null;
   fulfillment_type: "delivery" | "pickup";
   pickup_location_id: string | null;
+  checkout_channel: "app" | "web_storefront" | "qr_table" | "qr_pickup";
+  menu_qr_code_id: string | null;
   scheduled_for: Date | null;
   delivery_estimate_minutes: number | null;
   distance_meters: number | null;
@@ -119,6 +121,8 @@ type QuoteRow = {
   delivery_estimate_minutes: number | null;
   promotion_id: string | null;
   pricing_rule_id: string | null;
+  checkout_channel: "app" | "web_storefront" | "qr_table" | "qr_pickup";
+  menu_qr_code_id: string | null;
 };
 
 type QuoteLineRow = {
@@ -172,6 +176,27 @@ export class OrdersService {
       if (!quote) throw new NotFoundException("Checkout quote not found.");
       if (quote.consumed_at) throw new ConflictException("This checkout quote has already been used.");
       if (quote.expires_at <= new Date()) throw new GoneException("This checkout quote has expired. Please request a new quote.");
+      const hasCheckoutProvenance = Object.prototype.hasOwnProperty.call(quote, "checkout_channel")
+        && Object.prototype.hasOwnProperty.call(quote, "menu_qr_code_id");
+      if (!hasCheckoutProvenance && (quote.menu_qr_code_id || quote.checkout_channel === "qr_pickup")) {
+        throw new ConflictException("QR pickup checkout is not available until its additive database migration is applied.");
+      }
+      if (quote.checkout_channel === "qr_table") throw new ConflictException("Table ordering is not available yet.");
+      if (quote.checkout_channel === "qr_pickup" && (!quote.menu_qr_code_id || quote.fulfillment_type !== "pickup")) {
+        throw new ConflictException("This QR pickup quote is incomplete. Scan the store code and request a new quote.");
+      }
+      if (quote.menu_qr_code_id) {
+        const activeQr = await client.query(
+          `SELECT q.id FROM menu_qr_codes q
+           JOIN merchant_locations ml ON ml.id = q.location_id AND ml.merchant_id = q.merchant_id AND ml.is_active = true
+           WHERE q.id = $1 AND q.merchant_id = $2 AND q.location_id = $3 AND q.is_active = true
+           FOR SHARE OF q, ml`,
+          [quote.menu_qr_code_id, quote.merchant_id, quote.pickup_location_id]
+        );
+        if ((activeQr.rowCount ?? 0) === 0) {
+          throw new ConflictException("This pickup QR code is no longer active. Scan the current store code and request a new quote.");
+        }
+      }
 
       const isPickup = quote.fulfillment_type === "pickup";
       const addressResult = isPickup
@@ -224,30 +249,47 @@ export class OrdersService {
             longitude: address.longitude === null ? null : Number(address.longitude)
           }
         : null;
-      const insert = await client.query<OrderRow>(
-        `INSERT INTO orders (
-           order_number, user_id, merchant_id, merchant_location_id, delivery_address_id, quote_id, kind, status, currency,
-           items_subtotal_minor, delivery_fee_minor, service_fee_minor, discount_minor, total_minor, idempotency_key,
-           tip_minor, tax_minor, payment_status, delivery_instructions, delivery_lat, delivery_lng,
-           delivery_address_snapshot, merchant_name_snapshot, scheduled_for, distance_meters,
-           delivery_estimate_minutes, delivery_otp_hash, delivery_proof_required, promotion_id,
-           fulfillment_type, pickup_location_id
-         ) VALUES (
-           'D-' || to_char(now(), 'YYMMDD') || '-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
-           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
-           $22,$23,$24,$25,NULL,$26,$27,$28,$29
-         ) RETURNING *`,
-        [
-          input.userId, quote.merchant_id, isPickup ? quote.pickup_location_id : merchant.location_id, quote.delivery_address_id, quote.id,
-          "MERCHANT_DELIVERY", initialStatus, quote.currency,
-          quote.items_subtotal_minor, quote.delivery_fee_minor, quote.service_fee_minor, quote.discount_minor, quote.total_minor,
-          input.idempotencyKey, quote.tip_minor, quote.tax_minor,
-          paymentRequired ? "PENDING" : "UNPAID", quote.delivery_instructions ?? snapshot?.deliveryInstructions ?? null, snapshot?.latitude ?? null, snapshot?.longitude ?? null,
-          snapshot ? JSON.stringify(snapshot) : null, merchant.display_name,
-          quote.scheduled_for, quote.distance_meters, quote.delivery_estimate_minutes, this.config.deliveryProofOtpRequired, quote.promotion_id,
-          quote.fulfillment_type ?? "delivery", isPickup ? quote.pickup_location_id : null
-        ]
-      );
+      const orderValues = [
+        input.userId, quote.merchant_id, isPickup ? quote.pickup_location_id : merchant.location_id, quote.delivery_address_id, quote.id,
+        "MERCHANT_DELIVERY", initialStatus, quote.currency,
+        quote.items_subtotal_minor, quote.delivery_fee_minor, quote.service_fee_minor, quote.discount_minor, quote.total_minor,
+        input.idempotencyKey, quote.tip_minor, quote.tax_minor,
+        paymentRequired ? "PENDING" : "UNPAID", quote.delivery_instructions ?? snapshot?.deliveryInstructions ?? null, snapshot?.latitude ?? null, snapshot?.longitude ?? null,
+        snapshot ? JSON.stringify(snapshot) : null, merchant.display_name,
+        quote.scheduled_for, quote.distance_meters, quote.delivery_estimate_minutes, this.config.deliveryProofOtpRequired, quote.promotion_id,
+        quote.fulfillment_type ?? "delivery", isPickup ? quote.pickup_location_id : null
+      ];
+      const insert = hasCheckoutProvenance
+        ? await client.query<OrderRow>(
+            `INSERT INTO orders (
+               order_number, user_id, merchant_id, merchant_location_id, delivery_address_id, quote_id, kind, status, currency,
+               items_subtotal_minor, delivery_fee_minor, service_fee_minor, discount_minor, total_minor, idempotency_key,
+               tip_minor, tax_minor, payment_status, delivery_instructions, delivery_lat, delivery_lng,
+               delivery_address_snapshot, merchant_name_snapshot, scheduled_for, distance_meters,
+               delivery_estimate_minutes, delivery_otp_hash, delivery_proof_required, promotion_id,
+               fulfillment_type, pickup_location_id, checkout_channel, menu_qr_code_id
+             ) VALUES (
+               'D-' || to_char(now(), 'YYMMDD') || '-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
+               $22,$23,$24,$25,NULL,$26,$27,$28,$29,$30,$31
+             ) RETURNING *`,
+            [...orderValues, quote.checkout_channel ?? "app", quote.menu_qr_code_id ?? null]
+          )
+        : await client.query<OrderRow>(
+            `INSERT INTO orders (
+               order_number, user_id, merchant_id, merchant_location_id, delivery_address_id, quote_id, kind, status, currency,
+               items_subtotal_minor, delivery_fee_minor, service_fee_minor, discount_minor, total_minor, idempotency_key,
+               tip_minor, tax_minor, payment_status, delivery_instructions, delivery_lat, delivery_lng,
+               delivery_address_snapshot, merchant_name_snapshot, scheduled_for, distance_meters,
+               delivery_estimate_minutes, delivery_otp_hash, delivery_proof_required, promotion_id,
+               fulfillment_type, pickup_location_id
+             ) VALUES (
+               'D-' || to_char(now(), 'YYMMDD') || '-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
+               $22,$23,$24,$25,NULL,$26,$27,$28,$29
+             ) RETURNING *`,
+            orderValues
+          );
       const order = insert.rows[0];
       if (!order) throw new Error("Order insert did not return a row.");
       await client.query("UPDATE orders SET delivery_otp_hash = $2 WHERE id = $1", [order.id, this.hashCode(this.deliveryCodeForOrder(order))]);
@@ -675,9 +717,39 @@ export class OrdersService {
     });
   }
 
-  async merchantTransition(input: Readonly<{ orderId: string; actorUserId: string; action: "accept" | "prepare" | "ready" | "reject"; reason?: string | undefined; requestId: string | null; ipHash: string | null }>): Promise<OrderDetailRecord> {
+  async merchantTransition(input: Readonly<{ orderId: string; actorUserId: string; action: "accept" | "prepare" | "ready" | "reject" | "collected"; reason?: string | undefined; pickupCode?: string | undefined; requestId: string | null; ipHash: string | null }>): Promise<OrderDetailRecord> {
     await this.database.withTransaction(async (client) => {
       const order = await this.lockMerchantOrder(client, input.orderId, input.actorUserId);
+      if (input.action === "collected") {
+        if (order.fulfillment_type !== "pickup") throw new ConflictException("Only a pickup order can be marked collected by the merchant.");
+        if (order.status === "DELIVERED") return;
+        if (!canTransition("MERCHANT_DELIVERY", order.status as OrderStatus, "DELIVERED", "pickup")) {
+          throw new ConflictException("This pickup order is not ready to be collected.");
+        }
+        const pickupCode = input.pickupCode?.trim() ?? "";
+        if (!/^\d{6}$/.test(pickupCode) || !order.delivery_otp_hash || !this.matchesCode(pickupCode, order.delivery_otp_hash)) {
+          throw new BadRequestException("Enter the correct 6-digit pickup code shown in the customer's app.");
+        }
+        await client.query(
+          "UPDATE orders SET status = 'DELIVERED', delivered_at = now(), version = version + 1 WHERE id = $1",
+          [order.id]
+        );
+        await this.awardLoyaltyPoints(client, order.user_id, Number(order.items_subtotal_minor), `order:${order.id}`);
+        await this.insertEvent(client, order.id, order.status, "DELIVERED", input.actorUserId, "Merchant confirmed customer pickup");
+        await this.notifications.create({
+          userId: order.user_id, type: "order.delivered", title: "Order collected",
+          body: `You collected order ${order.order_number} from the merchant.`, data: { orderId: order.id, status: "DELIVERED", fulfillmentType: "pickup" }
+        }, client);
+        await client.query(
+          "INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) VALUES ('order.status_changed','order',$1,$2)",
+          [order.id, JSON.stringify({ orderId: order.id, status: "DELIVERED", fulfillmentType: "pickup" })]
+        );
+        await this.audit.record({
+          actorUserId: input.actorUserId, action: "merchant.order_collected", entityType: "order", entityId: order.id,
+          requestId: input.requestId, ipHash: input.ipHash, metadata: { from: order.status, to: "DELIVERED", fulfillmentType: "pickup" }
+        }, client);
+        return;
+      }
       const target: OrderStatus = input.action === "accept" ? "ACCEPTED_BY_MERCHANT" : input.action === "prepare" ? "PREPARING" : input.action === "ready" ? "READY_FOR_PICKUP" : "CANCELLED";
       if (input.action === "reject") {
         if (["PICKED_UP", "IN_TRANSIT", "DELIVERED", "CANCELLED", "REFUNDED", "REFUND_PENDING"].includes(order.status)) throw new ConflictException("This order can no longer be rejected.");
@@ -1157,7 +1229,8 @@ export class OrdersService {
         )).rows[0] ?? null
       : null;
     const locationFresh = assignment?.last_seen_at ? Date.now() - assignment.last_seen_at.getTime() < 120_000 : false;
-    const deliveryCode = isOwner && ["COURIER_ASSIGNED", "COURIER_ARRIVING_PICKUP", "PICKED_UP", "IN_TRANSIT"].includes(order.status)
+    const pickupReadyForCollection = order.fulfillment_type === "pickup" && order.status === "READY_FOR_PICKUP";
+    const deliveryCode = isOwner && (pickupReadyForCollection || ["COURIER_ASSIGNED", "COURIER_ARRIVING_PICKUP", "PICKED_UP", "IN_TRANSIT"].includes(order.status))
       ? this.deliveryCodeForOrder(order)
       : null;
     const refundInFlight = refunds.rows.some((refund) =>
@@ -1173,6 +1246,8 @@ export class OrdersService {
       orderNumber: order.order_number,
       status: order.status,
       kind: order.kind,
+      checkoutChannel: order.checkout_channel ?? "app",
+      menuQrCodeId: order.menu_qr_code_id ?? null,
       paymentStatus: order.payment_status,
       paymentMethod: order.payment_method ?? null,
       currency: order.currency,
@@ -1272,6 +1347,12 @@ export class OrdersService {
   private hashCode(code: string): string {
     const secret = this.config.authTokenSecret ?? "development-delivery-code-secret";
     return createHmac("sha256", secret).update(`verify:${code}`).digest("hex");
+  }
+
+  private matchesCode(code: string, expectedHash: string): boolean {
+    const expected = Buffer.from(expectedHash, "hex");
+    const actual = Buffer.from(this.hashCode(code), "hex");
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
   }
 
   private async insertEvent(client: Queryable, orderId: string, fromStatus: string | null, toStatus: string, actorUserId: string | null, note: string): Promise<void> {

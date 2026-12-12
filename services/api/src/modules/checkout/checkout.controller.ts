@@ -15,6 +15,8 @@ class CreateQuoteDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1_000_000) tipMinor?: number;
   @IsOptional() @IsString() @Length(0, 500) deliveryInstructions?: string;
   @IsOptional() @IsISO8601() scheduledFor?: string;
+  @IsOptional() @IsIn(["app", "web_storefront", "qr_table", "qr_pickup"]) channel?: "app" | "web_storefront" | "qr_table" | "qr_pickup";
+  @IsOptional() @IsString() @Length(6, 128) menuQrCode?: string;
 }
 
 @ApiTags("checkout")

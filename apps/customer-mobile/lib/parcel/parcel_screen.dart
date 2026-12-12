@@ -1,0 +1,627 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+
+import '../account/address_map_picker.dart';
+import '../main.dart';
+
+class ParcelScreen extends StatefulWidget {
+  const ParcelScreen({super.key, required this.client});
+
+  final ApiClient client;
+
+  @override
+  State<ParcelScreen> createState() => _ParcelScreenState();
+}
+
+class _ParcelScreenState extends State<ParcelScreen> {
+  final _recipientName = TextEditingController();
+  final _recipientPhone = TextEditingController(text: '+251');
+  final _description = TextEditingController();
+  final _notes = TextEditingController();
+  AddressLocation? _pickup;
+  AddressLocation? _dropoff;
+  String _size = 'small';
+  bool _busy = false;
+  String? _error;
+  String? _success;
+  String? _pendingIdempotencyKey;
+  String? _pendingRequestFingerprint;
+  List<Map<String, dynamic>> _recent = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRecent();
+  }
+
+  @override
+  void dispose() {
+    _recipientName.dispose();
+    _recipientPhone.dispose();
+    _description.dispose();
+    _notes.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadRecent() async {
+    if (widget.client.session == null) return;
+    try {
+      final result = await widget.client.listParcelRequests(
+        limit: 10,
+        offset: 0,
+      );
+      if (mounted) setState(() => _recent = asList(result['items']));
+    } catch (_) {
+      // Keep the draft usable if the history endpoint is temporarily unavailable.
+    }
+  }
+
+  Future<void> _pickLocation({required bool pickup}) async {
+    final current = pickup ? _pickup : _dropoff;
+    final selected = await Navigator.of(context).push<AddressLocation>(
+      MaterialPageRoute(
+        builder: (_) => AddressMapPickerScreen(
+          client: widget.client,
+          initialLatitude: current?.latitude,
+          initialLongitude: current?.longitude,
+          initialAddress: current?.addressLine,
+        ),
+      ),
+    );
+    if (selected == null || !mounted) return;
+    setState(() {
+      if (pickup) {
+        _pickup = selected;
+      } else {
+        _dropoff = selected;
+      }
+      _error = null;
+    });
+  }
+
+  Future<void> _cancelParcel(String id) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _success = null;
+    });
+    try {
+      await widget.client.cancelParcelRequest(id);
+      if (!mounted) return;
+      setState(() => _success = 'Parcel request cancelled.');
+      await _loadRecent();
+    } catch (cause) {
+      if (mounted) setState(() => _error = _message(cause));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (widget.client.session == null) {
+      setState(() => _error = 'Sign in to request a courier.');
+      return;
+    }
+    final pickup = _pickup;
+    final dropoff = _dropoff;
+    final phone = _recipientPhone.text.trim().replaceAll(
+      RegExp(r'[\s()-]'),
+      '',
+    );
+    if (pickup == null || dropoff == null) {
+      setState(
+        () => _error = 'Pin both pickup and drop-off locations on the map.',
+      );
+      return;
+    }
+    if (_recipientName.text.trim().length < 2 ||
+        !RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(phone)) {
+      setState(
+        () => _error = 'Add the recipient name and phone number in international format (for example, +251…).',
+      );
+      return;
+    }
+    if (_description.text.trim().length < 3) {
+      setState(
+        () => _error =
+            'Describe the parcel so your courier can handle it safely.',
+      );
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _success = null;
+    });
+    final requestBody = <String, dynamic>{
+      'pickupAddressLine': pickup.addressLine,
+      'pickupLatitude': pickup.latitude,
+      'pickupLongitude': pickup.longitude,
+      'dropoffAddressLine': dropoff.addressLine,
+      'dropoffLatitude': dropoff.latitude,
+      'dropoffLongitude': dropoff.longitude,
+      'recipientName': _recipientName.text.trim(),
+      'recipientPhoneE164': phone,
+      'packageSize': _size,
+      'packageDescription': _description.text.trim(),
+      if (_notes.text.trim().isNotEmpty) 'notes': _notes.text.trim(),
+    };
+    final fingerprint = jsonEncode(requestBody);
+    if (_pendingIdempotencyKey == null ||
+        _pendingRequestFingerprint != fingerprint) {
+      _pendingIdempotencyKey = _newIdempotencyKey();
+      _pendingRequestFingerprint = fingerprint;
+    }
+    try {
+      final created = await widget.client.createParcelRequest(
+        requestBody,
+        idempotencyKey: _pendingIdempotencyKey!,
+      );
+      if (!mounted) return;
+      final price = (created['estimatedPriceMinor'] as num?)?.toInt();
+      final currency = created['currency']?.toString() ?? 'ETB';
+      setState(() {
+        _success =
+            'Request created. Estimated fee: ${price == null ? 'pending' : '$currency ${(price / 100).toStringAsFixed(2)}'}. You can view your recipient code in the request details.';
+        _pendingIdempotencyKey = null;
+        _pendingRequestFingerprint = null;
+        _pickup = null;
+        _dropoff = null;
+      });
+      _recipientName.clear();
+      _recipientPhone.text = '+251';
+      _description.clear();
+      _notes.clear();
+      await _loadRecent();
+      final id = created['id']?.toString();
+      if (id != null && id.isNotEmpty && mounted) await _openDetails(id);
+    } catch (cause) {
+      if (mounted) setState(() => _error = _message(cause));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _newIdempotencyKey() {
+    final random = Random.secure();
+    return List.generate(
+      24,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
+  String _message(Object cause) => cause is ApiException
+      ? cause.message
+      : cause.toString().replaceFirst('Exception: ', '');
+
+  Future<void> _openDetails(String id) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => ParcelDetailsSheet(client: widget.client, id: id),
+    );
+    await _loadRecent();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Parcel & courier')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (widget.client.session == null) ...[
+            const ErrorBanner(
+              message:
+                  'Sign in from the account tab to request a courier pickup.',
+            ),
+            const SizedBox(height: 12),
+          ],
+          Text(
+            'Send a package',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'A local courier picks up your parcel and delivers it to the recipient. Pin both locations for an accurate quote.',
+          ),
+          const SizedBox(height: 16),
+          if (_error != null) ...[
+            ErrorBanner(message: _error!),
+            const SizedBox(height: 12),
+          ],
+          if (_success != null) ...[
+            Card(
+              color: const Color(0xFFE6F4EA),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  _success!,
+                  style: const TextStyle(color: Color(0xFF1E4620)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          _LocationPickerTile(
+            title: 'Pickup',
+            value: _pickup,
+            icon: Icons.upload_rounded,
+            onTap: () => _pickLocation(pickup: true),
+          ),
+          const SizedBox(height: 10),
+          _LocationPickerTile(
+            title: 'Drop-off',
+            value: _dropoff,
+            icon: Icons.flag_rounded,
+            onTap: () => _pickLocation(pickup: false),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Recipient',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _recipientName,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Recipient name'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _recipientPhone,
+            keyboardType: TextInputType.phone,
+            decoration: const InputDecoration(
+              labelText: 'Phone number',
+              helperText: 'Use international format, for example +251…',
+            ),
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<String>(
+            initialValue: _size,
+            decoration: const InputDecoration(labelText: 'Package size'),
+            items: const [
+              DropdownMenuItem(value: 'xs', child: Text('Extra small')),
+              DropdownMenuItem(value: 'small', child: Text('Small')),
+              DropdownMenuItem(value: 'medium', child: Text('Medium')),
+              DropdownMenuItem(value: 'large', child: Text('Large')),
+              DropdownMenuItem(value: 'xl', child: Text('Extra large')),
+            ],
+            onChanged: (v) => setState(() => _size = v ?? 'small'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _description,
+            decoration: const InputDecoration(
+              labelText: 'What are you sending?',
+            ),
+            maxLines: 2,
+            maxLength: 500,
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _notes,
+            decoration: const InputDecoration(
+              labelText: 'Courier instructions (optional)',
+            ),
+            maxLines: 2,
+          ),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            onPressed: _busy ? null : _submit,
+            icon: _busy
+                ? const SizedBox(
+                    height: 18,
+                    width: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.local_shipping_outlined),
+            label: Text(_busy ? 'Requesting courier…' : 'Request courier'),
+          ),
+          const SizedBox(height: 24),
+          Text(
+            'Recent requests',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (widget.client.session == null)
+            const Text(
+              'Sign in to see your requests.',
+              style: TextStyle(color: Color(0xFF6B7468)),
+            )
+          else if (_recent.isEmpty)
+            const Text(
+              'No parcel requests yet.',
+              style: TextStyle(color: Color(0xFF6B7468)),
+            )
+          else
+            ..._recent.map((r) {
+              final id = r['id']?.toString() ?? '';
+              final status = r['status']?.toString() ?? '';
+              final canCancel = const {
+                'requested',
+                'matching',
+                'assigned',
+              }.contains(status);
+              return Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  onTap: id.isEmpty ? null : () => _openDetails(id),
+                  title: Text(
+                    '${r['pickupAddressLine'] ?? 'Pickup'} → ${r['dropoffAddressLine'] ?? 'Drop-off'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    '${label(status)} · ${r['packageSize'] ?? 'small'}',
+                  ),
+                  trailing: canCancel && id.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Cancel request',
+                          onPressed: _busy ? null : () => _cancelParcel(id),
+                          icon: const Icon(Icons.close_rounded),
+                        )
+                      : const Icon(Icons.chevron_right_rounded),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
+class _LocationPickerTile extends StatelessWidget {
+  const _LocationPickerTile({
+    required this.title,
+    required this.value,
+    required this.icon,
+    required this.onTap,
+  });
+  final String title;
+  final AddressLocation? value;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: ListTile(
+      onTap: onTap,
+      leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+      subtitle: Text(
+        value?.addressLine ?? 'Tap to pin on map',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: const Icon(Icons.map_outlined),
+    ),
+  );
+}
+
+class ParcelDetailsSheet extends StatefulWidget {
+  const ParcelDetailsSheet({super.key, required this.client, required this.id});
+  final ApiClient client;
+  final String id;
+
+  @override
+  State<ParcelDetailsSheet> createState() => _ParcelDetailsSheetState();
+}
+
+class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
+  Map<String, dynamic>? _detail;
+  Map<String, dynamic>? _tracking;
+  String? _error;
+  bool _loading = true;
+  Timer? _poll;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _poll = Timer.periodic(
+      const Duration(seconds: 20),
+      (_) => _load(quiet: true),
+    );
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load({bool quiet = false}) async {
+    try {
+      final detail = await widget.client.getParcelRequest(widget.id);
+      Map<String, dynamic>? tracking;
+      if (const {
+        'assigned',
+        'picked_up',
+        'in_transit',
+      }.contains(detail['status'])) {
+        tracking = await widget.client.trackParcelRequest(widget.id);
+      }
+      if (!mounted) return;
+      setState(() {
+        _detail = detail;
+        _tracking = tracking;
+        _error = null;
+        _loading = false;
+      });
+    } catch (cause) {
+      if (!mounted) return;
+      setState(() {
+        _error = cause is ApiException ? cause.message : cause.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = _detail;
+    if (_loading && detail == null) {
+      return const SizedBox(
+        height: 240,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (detail == null) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text(_error ?? 'Parcel details are unavailable.'),
+      );
+    }
+    final pickup = asMap(detail['pickup']);
+    final dropoff = asMap(detail['dropoff']);
+    final courier = asMap(asMap(_tracking)['courier']);
+    final location = asMap(courier['location']);
+    final code = detail['deliveryCode']?.toString();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.black26,
+                borderRadius: BorderRadius.circular(9),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Parcel ${widget.id.substring(0, 8)}',
+            style: Theme.of(context).textTheme.titleLarge
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            label(detail['status']?.toString() ?? 'requested'),
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 16),
+          _detailRow(
+            Icons.upload_rounded,
+            'Pickup',
+            pickup['addressLine']?.toString() ?? '—',
+          ),
+          _detailRow(
+            Icons.flag_rounded,
+            'Drop-off',
+            dropoff['addressLine']?.toString() ?? '—',
+          ),
+          _detailRow(
+            Icons.person_outline,
+            'Recipient',
+            asMap(detail['recipient'])['name']?.toString() ?? '—',
+          ),
+          _detailRow(
+            Icons.inventory_2_outlined,
+            'Package',
+            '${detail['packageDescription'] ?? 'Parcel'} · ${detail['packageSize'] ?? 'small'}',
+          ),
+          _detailRow(
+            Icons.payments_outlined,
+            'Estimated fee',
+            '${detail['currency'] ?? 'ETB'} ${(((detail['estimatedPriceMinor'] as num?)?.toDouble() ?? 0) / 100).toStringAsFixed(2)}',
+          ),
+          if (detail['assignedCourier'] != null)
+            _detailRow(
+              Icons.delivery_dining,
+              'Courier',
+              asMap(detail['assignedCourier'])['displayName']?.toString() ??
+                  'Assigned',
+            ),
+          if (location['latitude'] != null && location['longitude'] != null)
+            _detailRow(
+              Icons.my_location_rounded,
+              'Courier location',
+              '${(location['latitude'] as num).toStringAsFixed(5)}, ${(location['longitude'] as num).toStringAsFixed(5)}${courier['isFresh'] == true ? '' : ' · last known'}',
+            ),
+          if (code != null && code.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Card(
+              color: const Color(0xFFE9F2EA),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Recipient delivery code',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 4),
+                    SelectableText(
+                      code,
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(
+                            letterSpacing: 6,
+                            fontWeight: FontWeight.w800,
+                          ),
+                    ),
+                    const Text(
+                      'Share this code with the recipient only. The courier needs it to confirm delivery.',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _load,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Refresh status'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailRow(IconData icon, String title, String value) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 20),
+        const SizedBox(width: 10),
+        SizedBox(
+          width: 92,
+          child: Text(
+            title,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        Expanded(child: Text(value)),
+      ],
+    ),
+  );
+}

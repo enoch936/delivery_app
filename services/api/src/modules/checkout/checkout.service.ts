@@ -1,9 +1,10 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
 import { calculateDeliveryPrice } from "@delivery-app/domain";
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { MapsService } from "../maps/maps.service.js";
 import type { CheckoutQuoteRecord, QuoteLine, QuoteOption } from "./checkout.types.js";
+import { resolveCheckoutContext } from "./checkout.context.js";
 
 type CartItemRow = {
   product_id: string;
@@ -73,6 +74,8 @@ export type CreateQuoteInput = Readonly<{
   tipMinor?: number;
   scheduledFor?: string;
   deliveryInstructions?: string | null;
+  channel?: "app" | "web_storefront" | "qr_table" | "qr_pickup";
+  menuQrCode?: string;
 }>;
 
 @Injectable()
@@ -106,6 +109,38 @@ export class CheckoutService {
     );
     const cart = cartResult.rows[0];
     if (!cart) throw new BadRequestException("Your cart is empty.");
+
+    const supportsQrCheckout = await this.hasQrCheckoutSchema();
+    if (input.menuQrCode !== undefined && !supportsQrCheckout) {
+      throw new ServiceUnavailableException("QR pickup checkout is not enabled until the additive QR checkout migration is applied.");
+    }
+
+    let qrCode: { id: string; merchantId: string; locationId: string | null } | null = null;
+    if (input.menuQrCode !== undefined) {
+      const code = input.menuQrCode.trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(code)) {
+        throw new BadRequestException("QR menu code is invalid.");
+      }
+      const qrResult = await this.database.query<{ id: string; merchant_id: string; location_id: string | null }>(
+        `SELECT q.id, q.merchant_id, q.location_id
+         FROM menu_qr_codes q
+         JOIN merchants m ON m.id = q.merchant_id AND m.status = 'active'
+         LEFT JOIN merchant_locations ml ON ml.id = q.location_id AND ml.merchant_id = q.merchant_id AND ml.is_active = true
+         WHERE q.code = $1 AND q.is_active = true
+           AND (q.location_id IS NULL OR ml.id IS NOT NULL)`,
+        [code]
+      );
+      const row = qrResult.rows[0];
+      qrCode = row ? { id: row.id, merchantId: row.merchant_id, locationId: row.location_id } : null;
+    }
+    const checkoutContext = resolveCheckoutContext({
+      ...(input.channel ? { requestedChannel: input.channel } : {}),
+      hasMenuQrCode: input.menuQrCode !== undefined,
+      qrCode,
+      cartMerchantId: cart.merchant_id,
+      fulfillmentType,
+      ...(input.pickupLocationId ? { pickupLocationId: input.pickupLocationId } : {})
+    });
 
     if (fulfillmentType === "delivery" && input.deliveryAddressId) {
       const addressResult = await this.database.query<{ id: string; has_location: boolean }>(
@@ -263,22 +298,34 @@ export class CheckoutService {
     const distanceMeters = Math.round(effectiveDistanceMeters ?? 0);
     const distanceSource = routeEta ? "road_network" as const : "straight_line" as const;
     const lineItemsJson = lines.map((line) => ({ ...line, options: [...line.options] }));
-    const result = await this.database.query<{ id: string; created_at: Date }>(
-      `INSERT INTO checkout_quotes (
-         user_id, merchant_id, delivery_address_id, currency, items_subtotal_minor, delivery_fee_minor,
-         service_fee_minor, discount_minor, total_minor, line_items, expires_at, tip_minor, tax_minor,
-         distance_meters, distance_source, delivery_estimate_minutes, promotion_id, pricing_rule_id, service_category_slug,
-         fulfillment_type, scheduled_for, pickup_location_id, delivery_instructions
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
-       RETURNING id, created_at`,
-      [
-        input.userId, merchant.id, fulfillmentType === "delivery" ? input.deliveryAddressId : null, currency, itemsSubtotalMinor,
-        deliveryFeeMinor, serviceFeeMinor, discountMinor, totalMinor,
-        JSON.stringify(lineItemsJson), expiresAt, tipMinor, taxMinor, distanceMeters, distanceSource,
-        estimateMinutes, promotion?.id ?? null, pricing?.id ?? null, merchant.category_slug,
-        fulfillmentType, scheduledFor, fulfillmentType === "pickup" ? merchant.pickup_location_id : null, deliveryInstructions
-      ]
-    );
+    const quoteValues = [
+      input.userId, merchant.id, fulfillmentType === "delivery" ? input.deliveryAddressId : null, currency, itemsSubtotalMinor,
+      deliveryFeeMinor, serviceFeeMinor, discountMinor, totalMinor,
+      JSON.stringify(lineItemsJson), expiresAt, tipMinor, taxMinor, distanceMeters, distanceSource,
+      estimateMinutes, promotion?.id ?? null, pricing?.id ?? null, merchant.category_slug,
+      fulfillmentType, scheduledFor, fulfillmentType === "pickup" ? merchant.pickup_location_id : null, deliveryInstructions
+    ];
+    const result = supportsQrCheckout
+      ? await this.database.query<{ id: string; created_at: Date }>(
+          `INSERT INTO checkout_quotes (
+             user_id, merchant_id, delivery_address_id, currency, items_subtotal_minor, delivery_fee_minor,
+             service_fee_minor, discount_minor, total_minor, line_items, expires_at, tip_minor, tax_minor,
+             distance_meters, distance_source, delivery_estimate_minutes, promotion_id, pricing_rule_id, service_category_slug,
+             fulfillment_type, scheduled_for, pickup_location_id, delivery_instructions, checkout_channel, menu_qr_code_id
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+           RETURNING id, created_at`,
+          [...quoteValues, checkoutContext.channel, checkoutContext.menuQrCodeId]
+        )
+      : await this.database.query<{ id: string; created_at: Date }>(
+          `INSERT INTO checkout_quotes (
+             user_id, merchant_id, delivery_address_id, currency, items_subtotal_minor, delivery_fee_minor,
+             service_fee_minor, discount_minor, total_minor, line_items, expires_at, tip_minor, tax_minor,
+             distance_meters, distance_source, delivery_estimate_minutes, promotion_id, pricing_rule_id, service_category_slug,
+             fulfillment_type, scheduled_for, pickup_location_id, delivery_instructions
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+           RETURNING id, created_at`,
+          quoteValues
+        );
     const created = result.rows[0];
     if (!created) throw new Error("Quote creation did not return a row.");
     return Object.freeze({
@@ -318,13 +365,12 @@ export class CheckoutService {
       },
       deliveryInstructions,
       promotionCode: promotion?.code ?? null,
+      channel: checkoutContext.channel,
       expiresAt: expiresAt.toISOString(),
       createdAt: created.created_at.toISOString(),
-      warnings: fulfillmentType === "delivery"
-        ? routeEta
-          ? ["Delivery distance and ETA use the self-hosted road network. Live traffic is not included."]
-          : ["Delivery distance and ETA use a straight-line estimate because routing is unavailable."]
-        : ["Collection orders are paid for online; bring your order number to the store."]
+      warnings: routeEta ? [] : [fulfillmentType === "delivery"
+        ? "Road distance and ETA are unavailable right now; a straight-line distance estimate is being used."
+        : "Merchant ETA is unavailable right now; an estimate is being used."]
     });
   }
 
@@ -351,6 +397,18 @@ export class CheckoutService {
       this.logger.warn(`Route ETA unavailable, using straight-line fallback: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
+  }
+
+  private async hasQrCheckoutSchema(): Promise<boolean> {
+    const result = await this.database.query<{ supported: boolean }>(
+      `SELECT to_regclass('public.menu_qr_codes') IS NOT NULL
+         AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'checkout_quotes' AND column_name = 'checkout_channel')
+         AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'checkout_quotes' AND column_name = 'menu_qr_code_id')
+         AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'checkout_channel')
+         AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'menu_qr_code_id')
+       AS supported`
+    );
+    return result.rows[0]?.supported === true;
   }
 
   private async loadDeliveryMerchant(cartId: string, addressId: string, at: Date): Promise<MerchantRow | null> {

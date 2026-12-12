@@ -86,10 +86,11 @@ docker compose run --rm --no-deps db psql "postgresql://delivery_app:delivery_ap
 ## Apply geospatial migrations
 
 ```powershell
-node --env-file=.env scripts/apply-one-sql.mjs infrastructure/postgres/migrations/0031_geospatial_intelligence.sql
+npm run db:migrate:plan
+npm run db:migrate:one -- infrastructure/postgres/migrations/0031_geospatial_intelligence.sql
 ```
 
-The existing `scripts/apply-sql.mjs` applies every sorted SQL file and has no migration ledger. Use `apply-one-sql.mjs` when only one migration is intended.
+The migration runner checks the checksum ledger and requires every earlier migration to be recorded before applying one file. For a legacy database with no ledger, first verify a restored clone and use the reviewed baseline procedure in [database deployment](deployment.md); do not run migration SQL directly against a shared database.
 
 ## Import buildings
 

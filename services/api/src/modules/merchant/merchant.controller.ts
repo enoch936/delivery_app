@@ -52,6 +52,7 @@ class OrderListQuery {
 
 class RejectOrderDto {
   @IsOptional() @IsString() @Length(0, 300) reason?: string;
+  @IsOptional() @IsString() @Matches(/^\d{6}$/) pickupCode?: string;
 }
 
 class CategoryDto {
@@ -415,8 +416,8 @@ export class MerchantController {
   @Roles("merchant_staff", "admin")
   transition(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string, @Param("action") action: string, @Body() body: RejectOrderDto) {
     const user = requireUser(request);
-    if (!["accept", "prepare", "ready", "reject"].includes(action)) throw new BadRequestException("Unsupported action.");
-    return this.service.transition(user.id, orderId, action as "accept" | "prepare" | "ready" | "reject", body.reason, requestId(request));
+    if (!["accept", "prepare", "ready", "reject", "collected"].includes(action)) throw new BadRequestException("Unsupported action.");
+    return this.service.transition(user.id, orderId, action as "accept" | "prepare" | "ready" | "reject" | "collected", body.reason, requestId(request), body.pickupCode);
   }
 
   @Get("menu")

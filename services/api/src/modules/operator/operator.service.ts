@@ -1,6 +1,8 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
+import { canCourierTakeDeliveryOrder, hasActiveParcelRequest } from "../dispatch/courier-work.js";
+import { canOperatorAssignCourier } from "../dispatch/dispatch.policy.js";
 
 @Injectable()
 export class OperatorService {
@@ -105,14 +107,14 @@ export class OperatorService {
   /** Manual courier assignment — audit logged, requires operations/admin */
   async manualAssign(actorUserId: string, orderId: string, courierUserId: string, reqId: string | null, allowReassign = false) {
     return this.database.withTransaction(async (client) => {
-      const orderResult = await client.query<{ id: string; status: string; user_id: string }>(
-        "SELECT id, status, user_id FROM orders WHERE id = $1 FOR UPDATE",
+      const orderResult = await client.query<{ id: string; status: string; user_id: string; fulfillment_type: string }>(
+        "SELECT id, status, user_id, fulfillment_type FROM orders WHERE id = $1 FOR UPDATE",
         [orderId]
       );
       const order = orderResult.rows[0];
       if (!order) throw new NotFoundException("Order not found.");
-      const assignableStatuses = ["CONFIRMED", "READY_FOR_PICKUP", "PENDING_CONFIRMATION", "PREPARING"];
-      if (!assignableStatuses.includes(order.status) && !(allowReassign && order.status === "COURIER_ASSIGNED")) {
+      if (!canOperatorAssignCourier(order.fulfillment_type, order.status, allowReassign)) {
+        if (order.fulfillment_type !== "delivery") throw new ConflictException("Pickup orders are collected at the merchant and cannot be assigned to a courier.");
         throw new ForbiddenException(`Order in status '${order.status}' cannot be manually assigned.`);
       }
 
@@ -129,6 +131,9 @@ export class OperatorService {
       if (courier.status !== "approved") throw new ForbiddenException("Courier is not approved.");
       if (courier.active_order_id && courier.active_order_id !== orderId) {
         throw new ConflictException("Courier already has an active delivery.");
+      }
+      if (!canCourierTakeDeliveryOrder(await hasActiveParcelRequest(client, courierUserId))) {
+        throw new ConflictException("Courier is completing an active parcel.");
       }
       const otherAssignment = await client.query(
         `SELECT 1 FROM delivery_assignments

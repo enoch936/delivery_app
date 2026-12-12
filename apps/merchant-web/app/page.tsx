@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import {
   ApiError,
   api,
@@ -92,6 +93,7 @@ type AuditEntry = { id: string; actorUserId: string; actorName: string | null; a
 type MerchantOrder = {
   id: string; orderNumber: string; status: string; paymentStatus: string; totalMinor: number; currency: string;
   deliveryAddress: string | null; itemCount: number; deliveryEstimateMinutes: number | null; createdAt: string;
+  fulfillmentType: "delivery" | "pickup"; pickupLocationId: string | null; pickupLocationName: string | null; checkoutChannel?: string;
 };
 
 type OrderEventRecord = { id: string; fromStatus: string | null; toStatus: string; actorUserId: string | null; metadata: Record<string, unknown>; createdAt: string };
@@ -109,7 +111,9 @@ type CourierSelection = {
 
 type MerchantOrderDetail = {
   id: string; orderNumber: string; status: string; paymentStatus: string; currency: string;
-  fulfillmentType: string; deliveryAddress: Record<string, unknown>; deliveryInstructions: string | null;
+  fulfillmentType: string; checkoutChannel?: string; menuQrCodeId?: string | null;
+  pickupLocation: { id: string; name: string; addressLine: string | null } | null;
+  deliveryAddress: Record<string, unknown>; deliveryInstructions: string | null;
   scheduledFor: string | null; deliveryEstimateMinutes: number | null; deliveryCode: string | null; createdAt: string;
   totals: { itemsSubtotalMinor: number; deliveryFeeMinor: number; serviceFeeMinor: number; discountMinor: number; taxMinor: number; tipMinor: number; totalMinor: number; currency: string };
   items: Array<{ displayName: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number }>;
@@ -615,15 +619,27 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
     return () => window.clearInterval(timer);
   }, [load]);
 
-  async function transition(order: MerchantOrder, action: "accept" | "prepare" | "ready" | "reject") {
+  async function transition(order: MerchantOrder, action: "accept" | "prepare" | "ready" | "reject" | "collected") {
     let reason: string | undefined;
+    let pickupCode: string | undefined;
     if (action === "reject") {
       reason = window.prompt("Why are you rejecting this order?")?.trim();
       if (!reason) return;
     }
+    if (action === "collected") {
+      pickupCode = window.prompt("Ask the customer for the 6-digit pickup code shown in their app.")?.trim();
+      if (!pickupCode) return;
+      if (!/^\d{6}$/.test(pickupCode)) {
+        notify("Enter the customer's 6-digit pickup code.");
+        return;
+      }
+    }
     setBusyId(order.id);
     try {
-      await api(`/v1/merchant/orders/${order.id}/${action}`, { method: "POST", body: JSON.stringify(reason ? { reason } : {}) });
+      await api(`/v1/merchant/orders/${order.id}/${action}`, {
+        method: "POST",
+        body: JSON.stringify({ ...(reason ? { reason } : {}), ...(pickupCode ? { pickupCode } : {}) })
+      });
       notify(`Order ${order.orderNumber} updated.`);
       await load();
       if (action === "ready") setSelectedId(order.id);
@@ -658,15 +674,17 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
         </div>
         <div className="order-meta">
           <span>{order.itemCount} items</span>
-          <span>{order.deliveryAddress ?? "Address unavailable"}</span>
+          <span>{order.fulfillmentType === "pickup" ? `Pickup: ${order.pickupLocationName ?? "store counter"}` : order.deliveryAddress ?? "Address unavailable"}</span>
+          <span>{(order.checkoutChannel ?? "app").replaceAll("_", " ")}</span>
           <span>{order.paymentStatus.replaceAll("_", " ")}</span>
           {order.deliveryEstimateMinutes ? <span>~{order.deliveryEstimateMinutes} min</span> : null}
         </div>
         <div className="order-actions">
-          <button className="ghost" onClick={() => setSelectedId(order.id)}>{order.status === "READY_FOR_PICKUP" ? "Choose courier" : "View"}</button>
+          <button className="ghost" onClick={() => setSelectedId(order.id)}>{order.status === "READY_FOR_PICKUP" && order.fulfillmentType === "delivery" ? "Choose courier" : "View"}</button>
           {["PENDING_CONFIRMATION", "AWAITING_PAYMENT", "CONFIRMED"].includes(order.status) ? <button disabled={busyId === order.id} onClick={() => void transition(order, "accept")}>Accept</button> : null}
           {order.status === "ACCEPTED_BY_MERCHANT" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "prepare")}>Start preparing</button> : null}
           {order.status === "PREPARING" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "ready")}>Mark ready</button> : null}
+          {order.status === "READY_FOR_PICKUP" && order.fulfillmentType === "pickup" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "collected")}>Confirm pickup</button> : null}
           {!["DELIVERED", "CANCELLED", "REFUNDED", "REFUND_PENDING", "FAILED", "PICKED_UP", "IN_TRANSIT"].includes(order.status) ? <button className="danger" disabled={busyId === order.id} onClick={() => void transition(order, "reject")}>Reject</button> : null}
         </div>
       </article>)}
@@ -685,7 +703,8 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  const readyForCourier = detail?.status === "READY_FOR_PICKUP" && !detail.delivery?.courier;
+  const readyForPickupCollection = detail?.status === "READY_FOR_PICKUP" && detail.fulfillmentType === "pickup";
+  const readyForCourier = detail?.status === "READY_FOR_PICKUP" && detail.fulfillmentType === "delivery" && !detail.delivery?.courier;
 
   const loadCouriers = useCallback(async () => {
     try {
@@ -701,7 +720,7 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
       const fetched = (await api(`/v1/merchant/orders/${orderId}`)) as MerchantOrderDetail;
       setDetail(fetched);
       setError(null);
-      if (fetched.status === "READY_FOR_PICKUP" && !fetched.delivery?.courier) {
+      if (fetched.status === "READY_FOR_PICKUP" && fetched.fulfillmentType === "delivery" && !fetched.delivery?.courier) {
         await loadCouriers();
       } else {
         setCouriers(null);
@@ -750,6 +769,28 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
     setRefreshing(false);
   }
 
+  async function markCollected() {
+    const pickupCode = window.prompt("Ask the customer for the 6-digit pickup code shown in their app.")?.trim();
+    if (!pickupCode) return;
+    if (!/^\d{6}$/.test(pickupCode)) {
+      notify("Enter the customer's 6-digit pickup code.");
+      return;
+    }
+    setCourierBusy(true);
+    try {
+      await api(`/v1/merchant/orders/${orderId}/collected`, {
+        method: "POST",
+        body: JSON.stringify({ pickupCode })
+      });
+      notify("Pickup order marked collected.");
+      await load(true);
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not complete this pickup.");
+    } finally {
+      setCourierBusy(false);
+    }
+  }
+
   const pending = couriers?.pendingRequest ?? null;
   const pendingSeconds = pending ? Math.max(0, Math.ceil((new Date(pending.expiresAt).getTime() - now) / 1000)) : 0;
 
@@ -777,11 +818,16 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
     <div className="detail-heading">
       <div>
         <p className="eyebrow">ORDER {detail.orderNumber}</p>
-        <h2>{readyForCourier ? "Choose a courier" : "Order detail"}</h2>
+        <h2>{readyForCourier ? "Choose a courier" : readyForPickupCollection ? "Ready for customer pickup" : "Order detail"}</h2>
         <p className="muted">{new Date(detail.createdAt).toLocaleString()} · {detail.fulfillmentType.replaceAll("_", " ")} · {detail.paymentStatus.replaceAll("_", " ")}</p>
       </div>
       <span className={`status-pill ${detail.status === "READY_FOR_PICKUP" ? "active" : ""}`}>{detail.status.replaceAll("_", " ")}</span>
     </div>
+
+    {readyForPickupCollection ? <div className="flag-row">
+      <div><strong>{detail.pickupLocation?.name ?? "Store pickup"}</strong><small className="block">Confirm collection only after handing the order to the customer.</small></div>
+      <button disabled={courierBusy} onClick={() => void markCollected()}>{courierBusy ? "Saving…" : "Confirm pickup"}</button>
+    </div> : null}
 
     {readyForCourier ? <section className="courier-panel">
       <div className="panel-head">
@@ -829,6 +875,8 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
       <span>Status</span><span>{detail.status.replaceAll("_", " ")}</span>
       <span>Payment</span><span>{detail.paymentStatus.replaceAll("_", " ")}</span>
       <span>Fulfillment</span><span>{detail.fulfillmentType}</span>
+      <span>Order source</span><span>{(detail.checkoutChannel ?? "app").replaceAll("_", " ")}</span>
+      {detail.pickupLocation ? <><span>Pickup location</span><span>{detail.pickupLocation.name}{detail.pickupLocation.addressLine ? ` · ${detail.pickupLocation.addressLine}` : ""}</span></> : null}
       <span>Delivery estimate</span><span>{detail.deliveryEstimateMinutes ? `~${detail.deliveryEstimateMinutes} min` : "—"}</span>
       <span>Scheduled</span><span>{detail.scheduledFor ? new Date(detail.scheduledFor).toLocaleString() : "—"}</span>
     </div>
@@ -856,7 +904,7 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
     </section>
 
     <section className="panel">
-      <div className="panel-head"><div><p className="eyebrow">DELIVERY</p><h2>Courier & handoff</h2></div></div>
+      <div className="panel-head"><div><p className="eyebrow">{detail.fulfillmentType === "pickup" ? "PICKUP" : "DELIVERY"}</p><h2>{detail.fulfillmentType === "pickup" ? "Store collection" : "Courier & handoff"}</h2></div></div>
       <div className="order-meta">
         <span>Assignment</span><span>{detail.delivery?.status ? detail.delivery.status.replaceAll("_", " ") : "—"}</span>
         <span>Courier</span><span>{detail.delivery?.courier ? `${detail.delivery.courier.displayName ?? "Unknown"}${detail.delivery.courier.phoneE164 ? ` · ${detail.delivery.courier.phoneE164}` : ""}` : "—"}</span>
@@ -1167,6 +1215,18 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
 
 type MenuQrRow = { id: string; code: string; label: string | null; locationId: string | null; isActive: boolean; createdAt: string };
 
+function downloadMenuQr(id: string, code: string) {
+  const svg = document.getElementById(`menu-qr-${id}`);
+  if (!(svg instanceof SVGSVGElement)) return;
+  const source = new XMLSerializer().serializeToString(svg);
+  const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `pickup-menu-${code}.svg`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function menuQrPublicUrl(code: string) {
   if (typeof window === "undefined") return `/menu/qr/${code}`;
   return `${window.location.origin}/menu/qr/${code}`;
@@ -1207,7 +1267,13 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   const [busyOption, setBusyOption] = useState(false);
   const [qrCodes, setQrCodes] = useState<MenuQrRow[]>([]);
   const [qrLabel, setQrLabel] = useState("");
+  const [qrLocationId, setQrLocationId] = useState(() => me.locations.find((location) => location.isActive)?.id ?? "");
   const [qrBusy, setQrBusy] = useState(false);
+
+  useEffect(() => {
+    if (me.locations.some((location) => location.id === qrLocationId && location.isActive)) return;
+    setQrLocationId(me.locations.find((location) => location.isActive)?.id ?? "");
+  }, [me.locations, qrLocationId]);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -1498,7 +1564,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     try {
       const created = await api<{ id: string; code: string }>("/v1/merchant/menu-qr", {
         method: "POST",
-        body: JSON.stringify({ label: qrLabel.trim() || undefined })
+        body: JSON.stringify({ label: qrLabel.trim() || undefined, locationId: qrLocationId })
       });
       notify(`QR code created: ${created.code}`);
       setQrLabel("");
@@ -1672,16 +1738,21 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
       </section>
       <section className="panel">
         <p className="eyebrow">DIGITAL MENU / QR</p><h2>QR codes</h2>
-        <p className="muted">Create codes for tables or pickup points; customers open the resolved menu link.</p>
+        <p className="muted">Create a location-bound pickup menu. Customers scan it in the customer app, choose products, and collect at this store.</p>
         <form className="stack" onSubmit={(event) => void createMenuQr(event)}>
-          <label>Label (optional)<input value={qrLabel} onChange={(e) => setQrLabel(e.target.value)} placeholder="Table 3" maxLength={120} /></label>
-          <button disabled={qrBusy}>{qrBusy ? "Creating…" : "Create QR code"}</button>
+          <label>Pickup location<select value={qrLocationId} onChange={(event) => setQrLocationId(event.target.value)} required>
+            {me.locations.filter((location) => location.isActive).map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
+          </select></label>
+          <label>Label (optional)<input value={qrLabel} onChange={(e) => setQrLabel(e.target.value)} placeholder="Front counter" maxLength={120} /></label>
+          <button disabled={qrBusy || !qrLocationId}>{qrBusy ? "Creating…" : "Create pickup QR"}</button>
         </form>
         {qrCodes.length === 0 ? <p className="muted">No QR codes yet.</p> : (
           <ul className="stack" style={{ listStyle: "none", padding: 0 }}>
             {qrCodes.map((q) => (
               <li key={q.id} className="flag-row" style={{ flexWrap: "wrap", gap: 8 }}>
-                <div style={{ flex: "1 1 200px" }}><strong>{q.code}</strong>{q.label ? <small className="block">{q.label}</small> : null}<small className="block muted">{menuQrPublicUrl(q.code)}</small></div>
+                <QRCodeSVG id={`menu-qr-${q.id}`} value={menuQrPublicUrl(q.code)} size={144} level="M" marginSize={2} title={q.label ?? "Merchant pickup menu QR code"} />
+                <div style={{ flex: "1 1 200px" }}><strong>{q.label || q.code}</strong><small className="block">{me.locations.find((location) => location.id === q.locationId)?.name ?? "Pickup location unavailable"}</small><small className="block muted">{menuQrPublicUrl(q.code)}</small></div>
+                <button className="ghost" type="button" onClick={() => downloadMenuQr(q.id, q.code)}>Download QR</button>
                 <span className="tag">{q.isActive ? "Active" : "Off"}</span>
               </li>
             ))}

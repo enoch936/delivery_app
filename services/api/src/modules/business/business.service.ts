@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
+import { canCourierTakeDeliveryOrder, hasActiveParcelRequest } from "../dispatch/courier-work.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 
 @Injectable()
@@ -510,6 +511,9 @@ export class BusinessService {
       }
       if (!driver.is_online || !driver.accepting_offers || driver.active_order_id) {
         throw new ConflictException("The selected driver is not currently available.");
+      }
+      if (!canCourierTakeDeliveryOrder(await hasActiveParcelRequest(client, driver.user_id))) {
+        throw new ConflictException("The selected driver is completing an active parcel.");
       }
       const vehicleResult = await client.query<{
         id: string; vehicle_type: string; is_active: boolean;

@@ -1,26 +1,25 @@
-import { readFile } from "node:fs/promises";
-import pg from "pg";
+import { spawnSync } from "node:child_process";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 
-const file = process.argv[2];
-if (!file) {
-  console.error("Usage: node scripts/apply-one-sql.mjs <path-to-sql>");
-  process.exit(1);
-}
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) {
-  console.error("DATABASE_URL is required.");
+const suppliedPath = process.argv[2];
+if (!suppliedPath) {
+  console.error("Usage: node scripts/apply-one-sql.mjs <path-to-migration-sql>");
   process.exit(1);
 }
 
-const client = new pg.Client({
-  connectionString: databaseUrl,
-  ssl: databaseUrl.includes("sslmode=require") ? { rejectUnauthorized: false } : undefined
-});
-await client.connect();
-try {
-  const sql = await readFile(file, "utf8");
-  await client.query(sql);
-  console.log(`Applied ${file}`);
-} finally {
-  await client.end();
+const migrationDirectory = resolve(process.cwd(), "infrastructure", "postgres", "migrations");
+const targetPath = resolve(process.cwd(), suppliedPath);
+const pathFromMigrations = relative(migrationDirectory, targetPath);
+if (isAbsolute(pathFromMigrations) || pathFromMigrations.startsWith("..")) {
+  console.error("Only files inside infrastructure/postgres/migrations can use this command.");
+  process.exit(1);
 }
+
+const result = spawnSync(process.execPath, [
+  resolve(process.cwd(), "scripts", "apply-sql.mjs"),
+  "migrations",
+  "--only",
+  basename(targetPath)
+], { stdio: "inherit", env: process.env });
+if (result.error) throw result.error;
+process.exit(result.status ?? 1);

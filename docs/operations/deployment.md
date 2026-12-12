@@ -4,14 +4,20 @@ The current demo topology is Neon PostgreSQL, a Render web service for the API, 
 
 ## Database
 
-Create a Neon project/branch, then apply schema and demo data from the repository root:
+For a new, empty Neon branch, inspect the migration plan, then apply schema from the repository root:
 
 ```text
+DATABASE_URL="postgresql://..." npm run db:migrate:plan
 DATABASE_URL="postgresql://..." npm run db:migrate:remote
-DATABASE_URL="postgresql://..." npm run db:seed:remote
 ```
 
 Use the direct (non-pooled) Neon host for migrations and seeds. Use the pooled host in the API's `DATABASE_URL`.
+
+The migration runner stores the full migration filename and SHA-256 checksum in `app_schema_migrations`, serializes deploys with a database advisory lock, and stops if a recorded migration changes or has an unfinished state. `npm run db:migrate` uses the local Docker database. `npm run db:migrate:one -- infrastructure/postgres/migrations/<file>.sql` applies one migration only when every earlier migration is recorded.
+
+An existing database with schema but no ledger is intentionally blocked. Do not point the runner at a live database and guess a baseline. Restore or clone it first, compare the clone's schema with the migrations, and only then use `DATABASE_URL="..." node scripts/apply-sql.mjs migrations --baseline <verified-full-filename>`. Baseline records checksums and does not execute historical SQL. Duplicate `0029` migrations are ordered by their full filenames. Demo seeds are a separate, explicit operation and must only be used on a development branch.
+
+If a migration is marked `running` or `failed`, stop further deploys and inspect the migration's effects on a restored clone. The runner deliberately will not retry it. After confirming whether its schema changes committed, repair the database and ledger under a reviewed recovery procedure; only mark a migration `applied` when every statement is verified, or clear the failed row only when the migration is known to have fully rolled back. Do not remove ledger rows to make the runner proceed.
 
 ## Current demo deployment
 
@@ -23,6 +29,8 @@ Use the direct (non-pooled) Neon host for migrations and seeds. Use the pooled h
 | Admin portal | https://delivery-admin-kappa.vercel.app |
 
 Hosted Neon was verified against migrations `0001`–`0031` and demo seeds `0001`–`0005` on 2026-11-11. The geospatial migration created `building_footprints`, access points, caches and address/availability metadata, but `building_footprints` is intentionally empty online until a licensed dataset is imported. The API now serves `/api/v1/maps/config`; tile, routing, and geocoding services are still local-only, so hosted map tiles are not production-ready. Stripe test checkout was previously verified end-to-end: the hosted checkout completed, the signed webhook was accepted, the payment became `SUCCEEDED`, and the order became `CONFIRMED`/`PAID`.
+
+That hosted verification is a historical deployment note, not proof of the current database's migration state. The current repository has migrations through `0043`; inspect a restored database clone before adopting a baseline or applying new schema. Migrations `0041`–`0043` add QR pickup checkout, parcel lifecycle fields, and social safety tables; verify the complete chain on a clone before enabling those flows. Migration `0035` defaults existing merchant rows to `restaurant`, so verify and correct the taxonomy on a clone before enabling business-kind discovery.
 
 ## Finance operations
 

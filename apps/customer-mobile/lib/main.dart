@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 
+import 'parcel/parcel_screen.dart';
+
 import 'design/floating_bars.dart';
 
 import 'package:maplibre_gl/maplibre_gl.dart';
@@ -15,6 +17,8 @@ import 'account/account_screen.dart';
 import 'app_localizations.dart';
 import 'app_storage.dart';
 import 'discovery/discovery_screen.dart';
+import 'menu/qr_menu_code.dart';
+import 'menu/qr_scan_screen.dart';
 import 'push_service.dart';
 
 part 'orders/order_experience.dart';
@@ -264,9 +268,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
           ),
         ),
         pageTransitionsTheme: const PageTransitionsTheme(
-          builders: {
-            TargetPlatform.android: ZoomPageTransitionsBuilder(),
-          },
+          builders: {TargetPlatform.android: ZoomPageTransitionsBuilder()},
         ),
       ),
       builder: (context, child) =>
@@ -497,6 +499,7 @@ class ApiClient {
     Map<String, String>? headers,
     bool auth = true,
     bool retry = true,
+    bool cacheResponse = true,
   }) async {
     try {
       final request = await _http.openUrl(
@@ -526,7 +529,8 @@ class ApiClient {
       }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         offline = false;
-        if (method == 'GET' &&
+        if (cacheResponse &&
+            method == 'GET' &&
             path.startsWith('/v1/') &&
             !path.contains('/auth/')) {
           await storage.cacheResponse(path, decoded);
@@ -541,6 +545,7 @@ class ApiClient {
             body: body,
             headers: headers,
             retry: false,
+            cacheResponse: cacheResponse,
           );
         }
         session = null;
@@ -551,17 +556,37 @@ class ApiClient {
         response.statusCode,
       );
     } on SocketException catch (error) {
-      return _networkFailure(method, path, error.message);
+      return _networkFailure(
+        method,
+        path,
+        error.message,
+        allowCache: cacheResponse,
+      );
     } on HttpException catch (error) {
-      return _networkFailure(method, path, error.message);
+      return _networkFailure(
+        method,
+        path,
+        error.message,
+        allowCache: cacheResponse,
+      );
     } on TimeoutException {
-      return _networkFailure(method, path, 'The request timed out.');
+      return _networkFailure(
+        method,
+        path,
+        'The request timed out.',
+        allowCache: cacheResponse,
+      );
     }
   }
 
-  dynamic _networkFailure(String method, String path, String message) {
+  dynamic _networkFailure(
+    String method,
+    String path,
+    String message, {
+    bool allowCache = true,
+  }) {
     offline = true;
-    if (method == 'GET') {
+    if (method == 'GET' && allowCache) {
       final cached = storage.readCachedResponse(path);
       if (cached != null) return cached;
     }
@@ -627,6 +652,53 @@ class ApiClient {
     await storage.saveSession(session!.toJson());
     await mergeGuestCart();
     return session!;
+  }
+
+  Future<Map<String, dynamic>> createParcelRequest(
+    Map<String, dynamic> body, {
+    required String idempotencyKey,
+  }) async {
+    final result = await _send(
+      'POST',
+      '/v1/parcel-requests',
+      body: body,
+      headers: {'idempotency-key': idempotencyKey},
+    );
+    return asMap(result);
+  }
+
+  Future<Map<String, dynamic>> listParcelRequests({
+    int limit = 20,
+    int offset = 0,
+  }) async {
+    final result = await _send(
+      'GET',
+      '/v1/parcel-requests?limit=$limit&offset=$offset',
+    );
+    return asMap(result);
+  }
+
+  Future<Map<String, dynamic>> cancelParcelRequest(String id) async {
+    final result = await _send('PATCH', '/v1/parcel-requests/$id/cancel');
+    return asMap(result);
+  }
+
+  Future<Map<String, dynamic>> getParcelRequest(String id) async {
+    final result = await _send(
+      'GET',
+      '/v1/parcel-requests/$id',
+      cacheResponse: false,
+    );
+    return asMap(result);
+  }
+
+  Future<Map<String, dynamic>> trackParcelRequest(String id) async {
+    final result = await _send(
+      'GET',
+      '/v1/parcel-requests/$id/tracking',
+      cacheResponse: false,
+    );
+    return asMap(result);
   }
 
   Future<void> signOut() async {
@@ -1209,6 +1281,50 @@ class _CustomerHomeState extends State<CustomerHome> {
     );
   }
 
+  Future<void> _scanMenuQr() async {
+    final raw = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(builder: (_) => const QrScanScreen()),
+    );
+    if (!mounted || raw == null) return;
+    final code = parseMenuQrCode(raw);
+    if (code == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This QR code is not a merchant pickup menu.'),
+        ),
+      );
+      return;
+    }
+    try {
+      final resolved = asMap(
+        await widget.client.get('/v1/menu/qr/${Uri.encodeComponent(code)}'),
+      );
+      final merchantId = resolved['merchantId']?.toString() ?? '';
+      final locationId = resolved['locationId']?.toString() ?? '';
+      if (merchantId.isEmpty || locationId.isEmpty) {
+        throw ApiException(
+          'This QR code is not linked to an active pickup location.',
+        );
+      }
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => MerchantScreen(
+            client: widget.client,
+            merchantId: merchantId,
+            menuQrCode: code,
+            qrPickupLocationId: locationId,
+            qrPickupLocationName: resolved['locationName']?.toString(),
+          ),
+        ),
+      );
+    } catch (cause) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
+    }
+  }
+
   Future<void> signOut() async {
     widget.onSignedOut();
   }
@@ -1226,7 +1342,7 @@ class _CustomerHomeState extends State<CustomerHome> {
   Widget build(BuildContext context) {
     final user = widget.client.session?.user ?? <String, dynamic>{};
     final l10n = AppLocalizations.of(context);
-    final titles = [l10n.discover, l10n.orders, l10n.profile];
+    final titles = [l10n.discover, l10n.orders, 'Parcel', l10n.profile];
     return Scaffold(
       appBar: AppBar(
         title: Text(titles[index]),
@@ -1250,6 +1366,11 @@ class _CustomerHomeState extends State<CustomerHome> {
             },
           ),
           IconButton(
+            tooltip: 'Scan pickup menu',
+            onPressed: _scanMenuQr,
+            icon: const Icon(Icons.qr_code_scanner_rounded),
+          ),
+          IconButton(
             tooltip: l10n.cart,
             onPressed: openCart,
             icon: const Icon(Icons.shopping_bag_outlined),
@@ -1267,6 +1388,7 @@ class _CustomerHomeState extends State<CustomerHome> {
         children: [
           DiscoveryScreen(client: widget.client),
           OrdersScreen(client: widget.client),
+          ParcelScreen(client: widget.client),
           AccountScreen(
             user: user,
             client: widget.client,
@@ -1291,6 +1413,11 @@ class _CustomerHomeState extends State<CustomerHome> {
               icon: Icons.receipt_long_outlined,
               selectedIcon: Icons.receipt_long,
               label: l10n.orders,
+            ),
+            FloatingBarItem(
+              icon: Icons.local_shipping_outlined,
+              selectedIcon: Icons.local_shipping,
+              label: 'Parcel',
             ),
             FloatingBarItem(
               icon: Icons.person_outline,
@@ -1329,21 +1456,24 @@ class _ExploreScreenState extends State<ExploreScreen> {
   int promoIndex = 0;
   Timer? promoTimer;
 
-  final List<Map<String, String>> promoBanners = [
+  final List<Map<String, dynamic>> promoBanners = [
     {
       'title': 'Express Delivery',
       'subtitle': 'Hot meals & essentials in 25 mins',
       'code': 'FAST25',
+      'action': null,
     },
     {
       'title': '20% OFF First Order',
       'subtitle': 'Valid on all local merchants',
       'code': 'WELCOME20',
+      'action': null,
     },
     {
       'title': 'Parcel & Courier',
       'subtitle': 'Send packages anywhere in Addis',
-      'code': 'EXPRESS',
+      'code': 'PARCEL',
+      'action': 'parcel',
     },
   ];
 
@@ -1562,90 +1692,119 @@ class _ExploreScreenState extends State<ExploreScreen> {
           const SizedBox(height: 16),
 
           // Search & Header Banner
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: const Color(0xFF1E2A24),
-              borderRadius: BorderRadius.circular(22),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'DELIVERED AROUND ADDIS',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: const Color(0xFFF18A68),
-                        letterSpacing: 1.6,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFE8613D),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        promo['code']!,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
+          InkWell(
+            onTap: () {
+              if (promo['action'] == 'parcel') {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ParcelScreen(client: widget.client),
+                  ),
+                );
+              }
+            },
+            borderRadius: BorderRadius.circular(24),
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF2D2620), Color(0xFF1A1612)],
+                ),
+                borderRadius: BorderRadius.circular(24),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'DELIVERED AROUND ADDIS',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: const Color(0xFFF18A68),
+                          letterSpacing: 1.6,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE8613D),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          promo['action'] == 'parcel'
+                              ? 'OPEN'
+                              : (promo['code']?.toString() ?? ''),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    promo['title']?.toString() ?? '',
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      color: const Color(0xFFEEF0E6),
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.8,
+                    ),
+                  ),
+                  Text(
+                    promo['subtitle']?.toString() ?? '',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: const Color(0xFFB0B7AC),
+                    ),
+                  ),
+                  if (promo['action'] == 'parcel') ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Tap to request a courier pickup',
+                      style: TextStyle(
+                        color: Color(0xFFE8613D),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  promo['title']!,
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    color: const Color(0xFFEEF0E6),
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.8,
-                  ),
-                ),
-                Text(
-                  promo['subtitle']!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: const Color(0xFFB0B7AC),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: searchController,
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: (_) => _load(),
-                  decoration: InputDecoration(
-                    hintText: 'Search meals, shops, products',
-                    fillColor: const Color(0xFFFFFDF7),
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (searchController.text.isNotEmpty)
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: searchController,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => _load(),
+                    decoration: InputDecoration(
+                      hintText: 'Search meals, shops, products',
+                      fillColor: const Color(0xFFFFFDF7),
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (searchController.text.isNotEmpty)
+                            IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () {
+                                searchController.clear();
+                                _load();
+                              },
+                            ),
                           IconButton(
-                            icon: const Icon(Icons.clear, size: 18),
-                            onPressed: () {
-                              searchController.clear();
-                              _load();
-                            },
+                            onPressed: _load,
+                            icon: const Icon(Icons.arrow_forward),
                           ),
-                        IconButton(
-                          onPressed: _load,
-                          icon: const Icon(Icons.arrow_forward),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 16),
@@ -2073,8 +2232,7 @@ class MerchantCard extends StatelessWidget {
                           children: [
                             Expanded(
                               child: Text(
-                                merchant['displayName']?.toString() ??
-                                    'Store',
+                                merchant['displayName']?.toString() ?? 'Store',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleMedium?.copyWith(
@@ -2248,12 +2406,18 @@ class MerchantScreen extends StatefulWidget {
     required this.merchantId,
     this.latitude,
     this.longitude,
+    this.menuQrCode,
+    this.qrPickupLocationId,
+    this.qrPickupLocationName,
   });
 
   final ApiClient client;
   final String merchantId;
   final double? latitude;
   final double? longitude;
+  final String? menuQrCode;
+  final String? qrPickupLocationId;
+  final String? qrPickupLocationName;
 
   @override
   State<MerchantScreen> createState() => _MerchantScreenState();
@@ -2327,8 +2491,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
             .toList();
         if (selectedCategoryId != null &&
             !categories.any(
-              (category) =>
-                  category['id']?.toString() == selectedCategoryId,
+              (category) => category['id']?.toString() == selectedCategoryId,
             )) {
           selectedCategoryId = null;
         }
@@ -2658,7 +2821,13 @@ class _MerchantScreenState extends State<MerchantScreen> {
     if (confirmed == true && mounted) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => CartScreen(client: widget.client),
+          builder: (_) => CartScreen(
+            client: widget.client,
+            qrMenuCode: widget.menuQrCode,
+            qrMerchantId: widget.menuQrCode == null ? null : widget.merchantId,
+            qrPickupLocationId: widget.qrPickupLocationId,
+            qrPickupLocationName: widget.qrPickupLocationName,
+          ),
         ),
       );
       if (mounted) _load();
@@ -2995,10 +3164,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
             ),
             if (products.isNotEmpty)
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 4,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 decoration: BoxDecoration(
                   color: const Color(0xFFF0EAD9),
                   borderRadius: BorderRadius.circular(999),
@@ -3089,9 +3255,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
           color: selected ? const Color(0xFF20261F) : const Color(0xFFF0EAD9),
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: selected
-                ? const Color(0xFF20261F)
-                : const Color(0xFFE6E1D3),
+            color: selected ? const Color(0xFF20261F) : const Color(0xFFE6E1D3),
           ),
         ),
         child: Text(
@@ -3512,7 +3676,15 @@ class _MerchantScreenState extends State<MerchantScreen> {
         onPressed: () async {
           await Navigator.of(context).push(
             MaterialPageRoute<void>(
-              builder: (_) => CartScreen(client: widget.client),
+              builder: (_) => CartScreen(
+                client: widget.client,
+                qrMenuCode: widget.menuQrCode,
+                qrMerchantId: widget.menuQrCode == null
+                    ? null
+                    : widget.merchantId,
+                qrPickupLocationId: widget.qrPickupLocationId,
+                qrPickupLocationName: widget.qrPickupLocationName,
+              ),
             ),
           );
         },
@@ -3524,8 +3696,19 @@ class _MerchantScreenState extends State<MerchantScreen> {
 }
 
 class CartScreen extends StatefulWidget {
-  const CartScreen({super.key, required this.client});
+  const CartScreen({
+    super.key,
+    required this.client,
+    this.qrMenuCode,
+    this.qrMerchantId,
+    this.qrPickupLocationId,
+    this.qrPickupLocationName,
+  });
   final ApiClient client;
+  final String? qrMenuCode;
+  final String? qrMerchantId;
+  final String? qrPickupLocationId;
+  final String? qrPickupLocationName;
 
   @override
   State<CartScreen> createState() => _CartScreenState();
@@ -3540,6 +3723,11 @@ class _CartScreenState extends State<CartScreen> {
 
   Map<String, dynamic>? get cart =>
       carts.isEmpty ? null : carts[_safeIndex(selected, carts.length)];
+
+  bool get qrContextMatchesCart =>
+      widget.qrMenuCode == null ||
+      (cart?['merchantId']?.toString() == widget.qrMerchantId &&
+          widget.qrPickupLocationId != null);
 
   static int _safeIndex(int index, int length) {
     if (length <= 0) return 0;
@@ -3581,11 +3769,7 @@ class _CartScreenState extends State<CartScreen> {
       } on ApiException catch (cause) {
         if (cause.statusCode != 404) rethrow;
         final single = asMap(await widget.client.get('/v1/cart'));
-        result = {
-          'cart': single,
-          'carts': <dynamic>[],
-          'issues': <dynamic>[],
-        };
+        result = {'cart': single, 'carts': <dynamic>[], 'issues': <dynamic>[]};
       }
       final issues = asList(result['issues']);
       if (!mounted) return;
@@ -3658,9 +3842,7 @@ class _CartScreenState extends State<CartScreen> {
         selected = _safeIndex(selected, carts.length);
         return;
       }
-      final index = carts.indexWhere(
-        (entry) => entry['id']?.toString() == id,
-      );
+      final index = carts.indexWhere((entry) => entry['id']?.toString() == id);
       if (index >= 0) {
         carts[index] = updated;
         selected = index;
@@ -3684,9 +3866,8 @@ class _CartScreenState extends State<CartScreen> {
       _applyUpdatedCart(result, previousId);
     } catch (cause) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(cause.toString())));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
     } finally {
       if (mounted) setState(() => updating = false);
     }
@@ -3771,7 +3952,9 @@ class _CartScreenState extends State<CartScreen> {
     final fulfillment = asMap(cart?['fulfillment']);
     return Scaffold(
       appBar: AppBar(
-        title: Text(carts.length > 1 ? 'Your carts (${carts.length})' : 'Your cart'),
+        title: Text(
+          carts.length > 1 ? 'Your carts (${carts.length})' : 'Your cart',
+        ),
         actions: [
           if (!empty)
             IconButton(
@@ -3817,8 +4000,7 @@ class _CartScreenState extends State<CartScreen> {
           ? const EmptyState(
               icon: Icons.shopping_bag_outlined,
               title: 'Your carts are empty',
-              message:
-                  'Add something from any store and it will start a separate cart you can switch between.',
+              message: 'Add something from any store and it will start a separate cart you can switch between.',
             )
           : ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 140),
@@ -3833,6 +4015,24 @@ class _CartScreenState extends State<CartScreen> {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
+                if (widget.qrMenuCode != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: qrContextMatchesCart
+                          ? const Color(0xFFEAF2E9)
+                          : const Color(0xFFFFF1E9),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      qrContextMatchesCart
+                          ? 'Pickup order at ${widget.qrPickupLocationName ?? 'the selected store'}'
+                          : 'Switch to ${widget.qrPickupLocationName ?? 'the QR store'} to continue this pickup order.',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 ...items.map(
                   (item) => Padding(
@@ -3998,7 +4198,7 @@ class _CartScreenState extends State<CartScreen> {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
                 child: FilledButton(
-                  onPressed: updating
+                  onPressed: updating || !qrContextMatchesCart
                       ? null
                       : () async {
                           final navigator = Navigator.of(context);
@@ -4007,6 +4207,10 @@ class _CartScreenState extends State<CartScreen> {
                               builder: (_) => CheckoutScreen(
                                 client: widget.client,
                                 merchantId: cart!['merchantId'] as String,
+                                menuQrCode: widget.qrMenuCode,
+                                qrPickupLocationId: widget.qrPickupLocationId,
+                                qrPickupLocationName:
+                                    widget.qrPickupLocationName,
                               ),
                             ),
                           );
@@ -4027,10 +4231,16 @@ class CheckoutScreen extends StatefulWidget {
     super.key,
     required this.client,
     required this.merchantId,
+    this.menuQrCode,
+    this.qrPickupLocationId,
+    this.qrPickupLocationName,
   });
 
   final ApiClient client;
   final String merchantId;
+  final String? menuQrCode;
+  final String? qrPickupLocationId;
+  final String? qrPickupLocationName;
 
   @override
   State<CheckoutScreen> createState() => _CheckoutScreenState();
@@ -4073,6 +4283,10 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     WidgetsBinding.instance.addObserver(this);
     _orderKey =
         'mobile-${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}';
+    if (widget.menuQrCode != null) {
+      fulfillmentType = 'pickup';
+      pickupLocationId = widget.qrPickupLocationId;
+    }
     _loadAddresses();
     _loadMerchant();
   }
@@ -4214,6 +4428,10 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       final result = await widget.client.post('/v1/checkout/quote', {
         'merchantId': widget.merchantId,
         'fulfillmentType': fulfillmentType,
+        if (widget.menuQrCode != null) ...{
+          'channel': 'qr_pickup',
+          'menuQrCode': widget.menuQrCode,
+        },
         if (fulfillmentType == 'delivery') 'deliveryAddressId': selectedAddress,
         if (fulfillmentType == 'pickup') 'pickupLocationId': pickupLocationId,
         if (scheduledFor != null)
@@ -4421,7 +4639,28 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             ErrorBanner(message: error!),
             const SizedBox(height: 14),
           ],
-          if (_fulfillment['supportsPickup'] == true) ...[
+          if (widget.menuQrCode != null) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEAF2E9),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.qr_code_2_rounded, color: Color(0xFF3C7046)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Pickup at ${widget.qrPickupLocationName ?? 'the location on this QR code'}',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+          ] else if (_fulfillment['supportsPickup'] == true) ...[
             Text(
               'How do you want it?',
               style: theme.textTheme.titleLarge?.copyWith(
@@ -4543,34 +4782,60 @@ class _CheckoutScreenState extends State<CheckoutScreen>
               ),
             ),
             const SizedBox(height: 10),
-            RadioGroup<String>(
-              groupValue: pickupLocationId,
-              onChanged: (value) => setState(() {
-                pickupLocationId = value;
-                quote = null;
-              }),
-              child: Column(
-                children: asList(merchantInfo?['pickupLocations'])
-                    .map(
-                      (location) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: RadioListTile<String>(
-                          value: location['id'] as String,
-                          title: Text(location['name']?.toString() ?? 'Store'),
-                          subtitle: Text(
-                            location['addressLine']?.toString() ?? '',
-                          ),
-                          tileColor: const Color(0xFFFFFDF7),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            side: const BorderSide(color: Color(0xFFD9D5C7)),
+            if (widget.menuQrCode != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEAF2E9),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.storefront_outlined),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.qrPickupLocationName ??
+                            'Pickup location from scanned QR code',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    const Icon(Icons.lock_outline, size: 18),
+                  ],
+                ),
+              )
+            else
+              RadioGroup<String>(
+                groupValue: pickupLocationId,
+                onChanged: (value) => setState(() {
+                  pickupLocationId = value;
+                  quote = null;
+                }),
+                child: Column(
+                  children: asList(merchantInfo?['pickupLocations'])
+                      .map(
+                        (location) => Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: RadioListTile<String>(
+                            value: location['id'] as String,
+                            title: Text(
+                              location['name']?.toString() ?? 'Store',
+                            ),
+                            subtitle: Text(
+                              location['addressLine']?.toString() ?? '',
+                            ),
+                            tileColor: const Color(0xFFFFFDF7),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: const BorderSide(color: Color(0xFFD9D5C7)),
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                    .toList(),
+                      )
+                      .toList(),
+                ),
               ),
-            ),
             if (_fulfillment['pickupInstructions'] != null)
               Text(
                 _fulfillment['pickupInstructions'].toString(),
@@ -4987,10 +5252,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
               ),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.verified_rounded,
-                    color: Color(0xFF2F6B4F),
-                  ),
+                  const Icon(Icons.verified_rounded, color: Color(0xFF2F6B4F)),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
@@ -6011,10 +6273,7 @@ class EmptyState extends StatelessWidget {
               ),
             ),
           ),
-          if (action != null) ...[
-            const SizedBox(height: 16),
-            action!,
-          ],
+          if (action != null) ...[const SizedBox(height: 16), action!],
         ],
       ),
     );

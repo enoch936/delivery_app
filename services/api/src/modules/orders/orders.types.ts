@@ -72,6 +72,8 @@ export type OrderDetailRecord = Readonly<{
   orderNumber: string;
   status: string;
   kind: string;
+  checkoutChannel: "app" | "web_storefront" | "qr_table" | "qr_pickup";
+  menuQrCodeId: string | null;
   paymentStatus: string;
   paymentMethod: string | null;
   currency: string;

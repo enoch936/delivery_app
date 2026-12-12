@@ -35,8 +35,9 @@ const transitions: Record<OrderStatus, readonly OrderStatus[]> = {
 
 const merchantOnly: readonly OrderStatus[] = ["ACCEPTED_BY_MERCHANT", "PREPARING", "READY_FOR_PICKUP"];
 
-export function canTransition(orderType: string, from: OrderStatus, to: OrderStatus): boolean {
+export function canTransition(orderType: string, from: OrderStatus, to: OrderStatus, fulfillmentType?: "delivery" | "pickup"): boolean {
   if (orderType === "PARCEL" && (merchantOnly.includes(to) || merchantOnly.includes(from))) return false;
+  if (orderType === "MERCHANT_DELIVERY" && fulfillmentType === "pickup" && from === "READY_FOR_PICKUP" && to === "DELIVERED") return true;
   return transitions[from]?.includes(to) ?? false;
 }
 

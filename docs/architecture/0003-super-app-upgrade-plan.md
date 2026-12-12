@@ -1,8 +1,60 @@
 # Super App Upgrade Plan (Incremental, Non-Breaking)
 
-Date: 2026-12-12  
-Status: proposed (execution in progress)  
-Scope: upgrade the existing delivery platform into a universal marketplace + logistics + social ecosystem without rebuilding.
+Date: 2026-12-13
+Status: audit complete; additive QR, parcel, social-safety, and B2B relationship slices implemented; database-backed release verification remains open
+Scope: upgrade the existing delivery platform into a universal marketplace, logistics, and social ecosystem without rebuilding.
+
+## Audit snapshot
+
+The existing system is a substantial delivery and commerce platform, not a blank application. Keep its modular monolith, API versioning, authentication, merchant and courier boundaries, order state machine, payment ledger, and deployed client contracts. Extend those domains in place and expose each new capability only after its full workflow and authorization tests pass.
+
+The shared worktree contains additive work for parcel requests, QR menus, social profiles/posts and safety, business relationships, checkout metadata, and customer/courier parcel screens. Treat this as implemented slices; database and production release verification remains open.
+
+### Existing foundations
+
+| Area | Verified baseline |
+| --- | --- |
+| Backend | NestJS 12 with Fastify, versioned API routes, OpenAPI outside production, modular commerce, courier, dispatch, tracking, business, finance, notification, support, and operations modules. |
+| Data | PostgreSQL 16 with PostGIS, additive SQL migrations, tenant and order scoped records, audit log, integer minor-unit money, and indexes for commerce and geospatial queries. |
+| Cache and real-time | Redis supports latest courier location and caches geocoding and routes; tracking and participant WebSockets already exist. |
+| Authentication | OTP sign-in, opaque bearer sessions, refresh rotation, revocation, role guards, scoped merchant/business access, and customer account privacy controls. |
+| Customer app | Flutter discovery, search, favorites, cart, checkout, payment, order tracking/chat, reviews, support, addresses, loyalty/referrals, accessibility, localization, and offline-aware data. |
+| Courier app | Flutter onboarding, approval, availability, offers, delivery execution, navigation/location, proof, earnings, disputes, push, and offline queueing. |
+| Merchant/admin web | Next.js portals for storefront and catalog operations, order queues, dispatch, finance, settlements, courier and merchant operations, configuration, reporting, support, and audit. |
+| Payments | Cash/COD and Stripe test flows, ledger, refunds, reconciliation, settlements, and courier earnings. Telebirr code is implemented but disabled pending credentials and provider verification; Chapa is inactive. |
+| Operations | Docker Compose, CI, runbooks, release checklist, threat model, architecture decisions, demo deployment notes, and migration/seed scripts exist. |
+
+### In-progress capabilities and actual gaps
+
+| Capability | Present in shared changes | Required before it is a complete feature |
+| --- | --- | --- |
+| Universal merchant taxonomy | Migration 0035 adds business kind, storefront flags, tags, and compliance metadata. | Expose it consistently in discovery and merchant management; define regulated category checks before enabling pharmacies or healthcare. |
+| QR menu and pickup ordering | Merchant QR management, active-location validation, native QR scanning, cart context, checkout quote/order provenance, existing payment flow, pickup location display, merchant pickup confirmation, and a customer handoff code are connected through the existing cart and order domains. Migration 0041 adds quote/order provenance without changing existing defaults. | Apply and verify migration 0041 on a restored database clone before release. Test the full payment and collection path against PostgreSQL. The browser QR fallback remains browse-only; table ordering is not enabled. |
+| P2P parcel | Migrations 0036/0038/0042 and authenticated request, quote, courier accept, pickup/transit/delivery, recipient-code, tracking, cancellation, audit, notification, and customer/courier app flows. Delivery assignment is mutually exclusive with active parcels. | Payment/settlement, package image/proof flow, automated matching/offers, recipient SMS, and database-backed integration tests remain. |
+| Social | Migration 0039 and profile, follow, post, and public feed endpoints; migration 0043 adds block/report/moderation, audit, rate limits, and block-aware feed/follow rules. | Add accepted follow requests before exposing private content, plus comments, reactions, safe media storage, connected customer/merchant UI, and integration tests. |
+| B2B relationships | Migration 0040 table plus tenant-scoped request/list/accept/decline APIs, owner/admin enforcement, duplicate prevention, audit, notifications, and focused unit tests. | Add supplier discovery, RFQs/quotes, purchasing, payment terms, and database-backed tenant-isolation tests. |
+| AI | No AI product module or automation flow found. | Add only after product data and permissions are reliable; use validation, audit/redaction, opt-in, and human approval for consequential decisions. |
+
+Migration 0035 gives existing merchant rows the additive default `business_kind='restaurant'`. Before using the taxonomy for customer discovery, compare that value with each existing merchant's service categories on a restored clone and add a separate corrective migration if needed. Do not edit migration 0035 or blindly relabel production merchants.
+
+### Release blockers found in the audit
+
+1. The old local db:migrate script stopped at migration 0021 and the old remote runner replayed every SQL file without a ledger. A tracked runner now applies the full filename-ordered chain, records checksums and in-progress/failed states, serializes deploys, and blocks unverified legacy databases. A legacy baseline still requires a verified clone and deliberate operator selection. There are two files numbered 0029; full filenames preserve their order.
+2. QR pickup code is implemented across the existing app checkout and merchant order queue, but migrations 0041–0043 and PostgreSQL-backed lifecycle tests remain pending. Do not enable QR checkout on a deployment until migrations are verified on a restored clone and applied through the tracked runner.
+3. Social does not yet support approved follow requests or follower-only content. Keep private content unavailable until that workflow and moderation controls are implemented.
+4. Parcel request, courier lifecycle, recipient-code handoff, and tracking are implemented, but parcel payment/settlement, package image/proof, automated dispatch, and database-backed lifecycle tests remain.
+5. QR, parcel, social safety, B2B relationships, dispatch policy, merchant permission, and pickup handoff have focused unit tests. Database-backed route, migration, and tenant-isolation tests require an isolated DATABASE_URL and were skipped in local verification.
+6. Web portals store bearer and refresh tokens in localStorage. Preserve the current session contract while planning a reviewed web session/BFF hardening change; client-side route hiding is not an authorization boundary.
+7. Rate limiting currently uses process memory. It is applied on selected routes, but it will not provide a shared limit across API instances. Move abuse-sensitive limits to Redis before horizontally scaling those routes.
+8. Customer/courier mobile code has light themes but no configured dark theme. The merchant/admin portals duplicate CSS tokens and the shared design-token package is not consumed by these surfaces. New parcel copy and courier actions still need localization.
+
+### Verification on 2026-12-13
+
+- Workspace TypeScript typecheck: passed; API production compilation: passed.
+- Workspace npm test: passed (5 migration-runner, 15 domain, 72 API unit, and 2 payment-return integration tests). The other 16 PostgreSQL-backed integration tests were skipped because no isolated test database was configured.
+- Customer Flutter analyze/tests: passed (7 tests); courier Flutter analyze/tests: passed (1 test). Merchant and admin web TypeScript checks passed.
+- Workspace production build: API and both web applications compile; Next.js 16.4.2 stops both web builds with a security vulnerability fatal error. Upgrade Next.js before treating the production build as passing.
+- No database migration was applied. Docker PostgreSQL is unavailable in this environment, and no restored clone was provided for validating the legacy baseline or migrations 0041–0043.
 
 ## Principles (must hold)
 - Upgrade in place: keep Nest modular monolith, Postgres+PostGIS+Redis, existing auth sessions/RBAC, money model (integer minor units), and order state machines.
@@ -12,48 +64,79 @@ Scope: upgrade the existing delivery platform into a universal marketplace + log
 - Clarity of domains: separate B2C merchant orders, B2B flows, P2P parcel requests, social graph/content, QR/menu sessions.
 
 ## Current baseline (verified)
-- API: `services/api` (Nest + Fastify), modules include `business`, `merchant`, `discovery`, `orders`, `checkout`, `courier`, `dispatch`, `tracking`, `payments`, `reviews`, `loyalty`, maps/geocoding, etc. (`services/api/src/app.module.ts`).
-- Data: migrations through `0034_profiles_catalog_media.sql`; PostGIS enabled; `merchants`/`merchant_locations`/catalog tables exist.
-- Clients: Flutter customer/courier, Next.js merchant/admin portals.
+
+The detailed verified baseline and shared in-progress features are recorded in the audit snapshot above. The API and web builds and both Flutter app checks pass, but database-backed integration remains open; this is not a production-readiness claim.
 
 ## Target pillars (mapped to code areas)
-1. **Universal business taxonomy + storefronts** (WS-A): extend `merchants` (and related tables) with `business_category_type`, compliance flags, richer profile/media/policies (build on existing merchant profile updates).
-2. **Digital menu + QR ordering** (WS-B): new tables `menu_qr_codes`, optional `menu_sessions`; checkout/cart gains `channel`/context (`app|web_storefront|qr_table|qr_pickup`) while reusing existing flows.
-3. **Universal logistics + P2P parcel** (WS-C): new `parcel_requests` + lifecycle + proof refs; reuse dispatch/assignment/tracking patterns with `job_type = parcel`.
-4. **B2B/B2C/C2C boundaries** (WS-D): extend `business` module (relationships, RFQs, B2B pricing/versioning) with strict tenant checks; reuse ledger/settlements carefully.
-5. **Social networking integrated** (WS-E): `profiles`, `follows`, `posts`, `post_media`, `reactions`, `comments`, reports/moderation queues; notifications via existing module.
-6. **AI services layer** (WS-F): `ai` module/gateway with provider abstraction, audit/redaction, feature flags; start with assist/ranking signals (no auto-financial/dispatch finalization).
-7. **UX/system design** (WS-G): extend `packages/design-tokens`, incrementally upgrade Flutter themes and Next.js layouts.
-8. **Security/perf hardening** (WS-H/I): permission matrix expansion, object checks in services, rate limits (Redis), indexes, caching/async patterns.
+1. **Universal business taxonomy + storefronts** (WS-A): complete migration 0035's `business_kind` across merchant tools, public storefronts, and discovery; reuse existing profile, catalog, media, hours, and inventory APIs.
+2. **Digital menu + QR ordering** (WS-B): complete QR management and public ordering by carrying verified table/pickup context through cart, quote, order, payment, and receipt.
+3. **Universal logistics + P2P parcel** (WS-C): keep parcel requests distinct from merchant orders while reusing courier eligibility, dispatch, tracking, proof, notifications, and financial services through explicit adapters.
+4. **B2B/B2C/C2C boundaries** (WS-D): extend BusinessModule for supplier discovery, relationship approval, RFQs/quotes, and purchasing with strict account tenancy and separate transaction rules.
+5. **Social networking integrated** (WS-E): add profile visibility enforcement, merchant/user content, media, reactions, comments, reporting, moderation, and notification integration.
+6. **AI services layer** (WS-F): introduce a provider boundary, redaction, opt-in, audit, cost limits, and reviewable suggestions; keep financial, moderation, and dispatch decisions under existing human workflows.
+7. **UX/system design** (WS-G): adopt shared tokens and theme definitions incrementally across Flutter and Next.js; retain existing screen flows while improving accessibility, dark mode, responsiveness, and localization.
+8. **Security/performance hardening** (WS-H/I): shared rate limits, tenant isolation, safe media storage, indexed/paginated APIs, measured cache and background work, and rollout/rollback evidence.
 
 ## Delivery phases
-### Phase 1 (this pass): foundations & scaffolding (additive, safe)
-- Add upgrade plan doc (this file).
-- Add migration(s) for:
-  - Merchant/business taxonomy fields (e.g. `business_kind` enum-like text with check, compliance notes) and storefront extensibility fields (if missing) — **non-destructive**.
-  - Skeleton tables for **parcel requests** (minimal columns, FKs) to unblock WS-C design/implementation later (no endpoints required yet, or minimal read-only admin if safe).
-  - Skeleton tables for **social** core (`social_profiles` optional extension strategy, `social_follows`, `social_posts`) — optional in this pass; prefer only if low risk. (We will prioritize parcel + taxonomy first.)
-- Add `parcel` module stub (module/controller/service empty or health-like) registered in `AppModule` **only if** it compiles cleanly and adds no behavior changes (guarded). Prefer deferring wiring until endpoints exist.
-- Keep all new APIs behind auth/roles and do not expose publicly until ready.
+### Phase 0: Finish the shared foundation changes (code complete; database verification pending)
 
-### Phase 2: Taxonomy + storefront read model
-- API: expose business kind/category metadata; extend merchant public/profile responses additively.
-- Merchant portal: UI to set business type and storefront fields (reuse existing patterns).
-- Customer mobile/discovery: show business type badges/filter (optional, additive).
+- Keep existing uncommitted files and coordinate ownership before editing the same files.
+- Reconcile local and remote migration commands. The checksum ledger runner and filename ordering are implemented; verify fresh and upgrade runs against isolated PostgreSQL/PostGIS databases before release.
+- Route registration, request validation, server-side merchant order permission checks, delivery/parcel mutual exclusion, and focused unit tests cover the parcel, QR, and social foundation slices. Continue adding database-backed authorization and lifecycle tests before production enablement.
+- Verify the API suite against an isolated PostgreSQL/PostGIS database; never use production data for test fixtures.
 
-### Phase 3: QR menu + parcel MVP
-- QR codes table + resolve endpoint; reuse menu/discovery + cart/checkout with `channel` context.
-- Parcel requests: create/list/detail, pricing quote stub, assign via existing dispatch extension points, tracking reuse.
+### Phase 1: Merchant ecosystem and storefront discovery
 
-### Phase 4+: B2B depth, social v1, AI v1, UX overhaul, hardening
-- Implement iteratively with tests and rollout flags.
+- Complete `business_kind` in merchant onboarding/profile, public merchant responses, filters, and customer discovery.
+- Keep the current catalog and merchant ownership model; add service/wholesale catalog behavior only where existing product and pricing contracts fit.
+- Gate regulated business kinds until compliance checks, operator review, and region rules are defined.
+
+### Phase 2: QR menu and ordering (application flow implemented; database verification pending)
+
+- Register merchant QR endpoints and verify location ownership and staff permissions.
+- Resolve active codes into a safe menu view with table or pickup context.
+- Reuse the current cart, quote, order, payment, and receipt flows; persist the channel/context through additive migration 0041 and retain the current app checkout path when it is not applied.
+- Require the customer pickup code before the merchant marks a pickup order collected. Courier dispatch and operator assignment reject pickup orders.
+- Keep QR ordering disabled on each deployment until migration 0041 and the end-to-end PostgreSQL/payment/collection flow pass on that deployment's schema.
+
+### Phase 3: Parcel logistics (request and courier lifecycle implemented; finance/proof pending)
+
+- Specify allowed package categories, restricted goods, recipient contact/verification, pricing, cancellation, and proof rules.
+- Implemented quote/request, manual courier availability and acceptance, pickup/transit/delivery states, customer/courier screens, tracking, audit and notifications. Delivery assignment paths now exclude couriers with active parcels and parcel acceptance excludes active order work.
+- Next add package image/proof, automatic dispatch offers, settlement attribution, and payment rules using explicit adapters; keep parcel state separate from merchant orders.
+
+### Phase 4: B2B workflows (relationship requests implemented; commerce pending)
+
+- Build on the existing business accounts, orders, fleet, scheduling, and invoice model.
+- Implemented tenant-scoped relationship requests, list, accept, decline, owner/admin checks, audit, notifications, and focused tests.
+- Next add supplier discovery, negotiation/RFQ and quote lifecycles, purchasing approvals, separate B2B payment terms, and PostgreSQL-backed cross-account authorization tests.
+
+### Phase 5: Social v1 (safety foundation implemented; engagement and private follows pending)
+
+- Implemented public feed visibility filtering, account blocks, post reports, admin moderation, audit records, and abuse rate limits.
+- Keep private-profile content unavailable until follow requests are approved; next add safe media storage, likes/comments/shares, and customer/merchant app integration.
+
+### Phase 6: AI and intelligent automation
+
+- Start with optional product discovery and merchant writing assistance using current catalog data.
+- Validate generated data against domain rules, label AI suggestions, allow human approval/rejection, log model/version and outcomes, redact sensitive data, and set per-merchant cost limits.
+- Add forecasting, fraud signals, dispatch, or route suggestions only after measured baselines and human override controls exist.
+
+### Phase 7: Experience and production hardening
+
+- Unify reusable design tokens, themes, localization, accessibility, and responsive behavior without replacing working screens.
+- Move sensitive web sessions behind reviewed server-side session handling while retaining compatibility for existing mobile sessions.
+- Verify provider/webhook security, database backup and restore, observability, load targets, outage handling, rollback, and regional payment/compliance approvals.
 
 ## Operational notes
-- Migrations: name sequentially after latest (`0035_...sql`). Always `IF NOT EXISTS` / additive `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`.
-- Audit: use existing `audit_log` patterns for new mutating admin/merchant actions.
-- Testing: extend API integration tests for new authorization boundaries; run `npm run typecheck`, `npm test` (API) where feasible.
 
-## Immediate next actions (this session)
-1. Add additive migration: merchant business taxonomy + storefront fields.
-2. Add minimal `parcel` module scaffold (no routes) wired into `AppModule` to establish structure (compiles, no behavior).  
-3. Document follow-ups in this plan.
+- Keep /api/v1 contracts additive; preserve current clients and order state transitions.
+- Do not renumber or rewrite migrations already used by a deployed database. New changes use unique sequential names and must be recorded by the migration ledger.
+- Every write must validate tenant/object ownership, emit audit events for privileged changes, and use idempotency where retries could create duplicate orders, payments, assignments, or settlements.
+- Require unit tests for domain rules and database-backed integration tests for tenant isolation, lifecycle transitions, migrations, and client-visible contracts.
+- The migration ledger is `app_schema_migrations`. Never infer a legacy baseline from a deployment note or highest migration filename; verify a restored clone first. Failed/running entries require manual schema inspection before retry.
+- Roll out new modules behind feature flags; monitor error rate, latency, queue depth, payment reconciliation, and support volume; keep a rollback path that does not discard user data.
+
+## Next implementation boundary
+
+Next, run migrations 0035–0043 and QR, parcel, social-safety, and B2B lifecycle tests against isolated fresh and restored upgrade databases. Then complete parcel payments/proof, social private-follow and engagement workflows, and B2B supplier purchasing. Do not add top-level apps or duplicate auth, catalog, courier, payment, or messaging modules.

@@ -408,7 +408,11 @@ class ApiClient {
     }
   }
 
-  Future<dynamic> _networkFailure(String method, String path, String message) async {
+  Future<dynamic> _networkFailure(
+    String method,
+    String path,
+    String message,
+  ) async {
     offline = true;
     connected.value = false;
     if (method == 'GET') {
@@ -436,6 +440,7 @@ class ApiClient {
       return false;
     }
   }
+
   String _message(dynamic body, int status) {
     if (body is Map) {
       if (body['error'] is Map && body['error']['message'] != null) {
@@ -816,7 +821,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   bool needsOnboarding = false;
   Map<String, dynamic>? profile;
   Map<String, dynamic>? activeDelivery;
+  Map<String, dynamic>? activeParcel;
   List<Map<String, dynamic>> offers = [];
+  List<Map<String, dynamic>> parcelRequests = [];
+  bool parcelFeatureAvailable = true;
   List<Map<String, dynamic>> pendingReturns = [];
   List<Map<String, dynamic>> pendingReviews = [];
   List<Map<String, dynamic>> disputes = [];
@@ -867,10 +875,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(widget.client.flushQueue());
       if (_locationConsent) {
-        unawaited(_location.stop().then((_) {
-          _trackingForDelivery = null;
-          _syncLocationHeartbeat();
-        }));
+        unawaited(
+          _location.stop().then((_) {
+            _trackingForDelivery = null;
+            _syncLocationHeartbeat();
+          }),
+        );
       }
     }
   }
@@ -880,7 +890,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final completed = _lastPendingSync > 0 && pending == 0;
     _lastPendingSync = pending;
     if (mounted) setState(() {});
-    if (completed && mounted && widget.client.session != null && profile != null) {
+    if (completed &&
+        mounted &&
+        widget.client.session != null &&
+        profile != null) {
       unawaited(_refreshData());
     }
   }
@@ -904,7 +917,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       );
       Map<String, dynamic> disputeResult = <String, dynamic>{};
       try {
-        disputeResult = asMap(await widget.client.get('/v1/courier/earnings/disputes'));
+        disputeResult = asMap(
+          await widget.client.get('/v1/courier/earnings/disputes'),
+        );
       } catch (_) {
         // Older backends may not expose earnings disputes yet.
       }
@@ -920,6 +935,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         earnings = earningsResult;
         needsOnboarding = false;
       });
+      await _refreshParcelData();
       _startOfferCountdown();
       _syncLocationHeartbeat();
       unawaited(_refreshPendingReviews());
@@ -936,7 +952,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       }
     } catch (cause) {
       if (mounted) {
-        final isNotFound = cause.toString().contains('404') || cause.toString().contains('403');
+        final isNotFound =
+            cause.toString().contains('404') ||
+            cause.toString().contains('403');
         setState(() {
           if (isNotFound) {
             needsOnboarding = true;
@@ -966,7 +984,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       );
       Map<String, dynamic> disputeResult = <String, dynamic>{};
       try {
-        disputeResult = asMap(await widget.client.get('/v1/courier/earnings/disputes'));
+        disputeResult = asMap(
+          await widget.client.get('/v1/courier/earnings/disputes'),
+        );
       } catch (_) {
         // Older backends may not expose earnings disputes yet.
       }
@@ -980,11 +1000,123 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         disputes = asList(disputeResult['items']);
         earnings = earningsResult;
       });
+      await _refreshParcelData();
       _startOfferCountdown();
       _syncLocationHeartbeat();
       unawaited(_refreshPendingReviews());
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
+    }
+  }
+
+  Future<void> _refreshParcelData() async {
+    if (widget.client.session == null) return;
+    try {
+      final responses = await Future.wait([
+        widget.client.get(
+          '/v1/parcel-requests/courier/available?limit=30&offset=0',
+        ),
+        widget.client.get('/v1/parcel-requests/courier/active'),
+      ]);
+      if (!mounted) return;
+      final available = asMap(responses[0]);
+      final active = asMap(responses[1]);
+      setState(() {
+        parcelRequests = asList(available['items']);
+        activeParcel = active['item'] == null ? null : asMap(active['item']);
+        parcelFeatureAvailable = true;
+      });
+    } catch (cause) {
+      // Older servers and databases may not have parcel logistics migrations yet.
+      if (!mounted) return;
+      setState(() {
+        parcelRequests = [];
+        activeParcel = null;
+        parcelFeatureAvailable = false;
+      });
+      if (cause is ApiException &&
+          cause.statusCode != 404 &&
+          cause.statusCode < 500) {
+        setState(() => error = cause.message);
+      }
+    }
+  }
+
+  Future<void> _acceptParcel(Map<String, dynamic> request) async {
+    if (activeDelivery != null || activeParcel != null) {
+      setState(
+        () => error =
+            'Finish your active delivery before accepting another request.',
+      );
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.client.post('/v1/parcel-requests/${request['id']}/accept');
+      await _refreshData();
+      if (mounted) setState(() => _todayFilter = 'parcels');
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _advanceParcel(
+    Map<String, dynamic> parcel,
+    String action,
+  ) async {
+    final id = parcel['id']?.toString();
+    if (id == null || id.isEmpty) return;
+    String? deliveryCode;
+    if (action == 'delivered') {
+      final controller = TextEditingController();
+      deliveryCode = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm recipient handoff'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            maxLength: 6,
+            decoration: const InputDecoration(
+              labelText: 'Recipient delivery code',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Back'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, controller.text.trim()),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      );
+      controller.dispose();
+      if (deliveryCode == null) return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.client.post(
+        '/v1/parcel-requests/$id/courier/$action',
+        deliveryCode == null ? null : {'deliveryCode': deliveryCode},
+      );
+      await _refreshData();
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -1023,9 +1155,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           item['orderNumber']?.toString() ?? 'Order',
           style: const TextStyle(fontWeight: FontWeight.w800),
         ),
-        subtitle: Text(
-          names.isEmpty ? 'Rate your experience' : 'Rate $names',
-        ),
+        subtitle: Text(names.isEmpty ? 'Rate your experience' : 'Rate $names'),
         trailing: FilledButton(
           onPressed: busy ? null : () => _openPendingReview(item),
           child: const Text('Rate'),
@@ -1058,7 +1188,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final acceptingOffers = availability['acceptingOffers'] == true;
     final approved = (profile?['status']?.toString() ?? '') == 'approved';
     if (!online || !acceptingOffers || !approved) return false;
-    if (activeDelivery != null) return false;
+    if (activeDelivery != null || activeParcel != null) return false;
     return true;
   }
 
@@ -1211,11 +1341,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(label(action), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(
+                    label(action),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
                   const SizedBox(height: 4),
-                  Text(item.rejection ?? 'The server did not accept this update.'),
+                  Text(
+                    item.rejection ?? 'The server did not accept this update.',
+                  ),
                   const SizedBox(height: 4),
-                  Text(shortDate(item.createdAt.toIso8601String()), style: Theme.of(context).textTheme.bodySmall),
+                  Text(
+                    shortDate(item.createdAt.toIso8601String()),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ],
               );
             },
@@ -1238,9 +1376,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   void _syncLocationHeartbeat() {
     final online = asMap(profile?['availability'])['isOnline'] == true;
     if ((!online && activeDelivery == null) || !_locationConsent) {
-      unawaited(_location.stop().then((_) {
-        if (mounted) setState(() {});
-      }));
+      unawaited(
+        _location.stop().then((_) {
+          if (mounted) setState(() {});
+        }),
+      );
       _trackingForDelivery = null;
       return;
     }
@@ -1296,11 +1436,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               body,
               headers,
             )
-          : await widget.client.post(
-              '/v1/courier/location',
-              body,
-              headers,
-            );
+          : await widget.client.post('/v1/courier/location', body, headers);
       if (result is Map && result['queued'] == true) return false;
       final syncedAt = DateTime.now();
       widget.client.lastLocationSync.value = syncedAt;
@@ -1431,13 +1567,14 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final availability = asMap(profile?['availability']);
     final online = availability['isOnline'] == true;
     final rawRoles = widget.client.session?.user['roles'];
-    final roles = (rawRoles is List
-            ? rawRoles
-            : rawRoles is String
+    final roles =
+        (rawRoles is List
+                ? rawRoles
+                : rawRoles is String
                 ? rawRoles.split(',')
                 : const <dynamic>[])
-        .map((role) => label(role.toString()))
-        .join(', ');
+            .map((role) => label(role.toString()))
+            .join(', ');
     return Scaffold(
       appBar: AppBar(
         title: Text([l10n.today, l10n.earnings, l10n.profile][index]),
@@ -1498,7 +1635,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   }
 
   Widget _todayFilterBar() {
-    const values = ['all', 'status', 'active', 'offers'];
+    const values = ['all', 'status', 'active', 'offers', 'parcels'];
     final selected = values.indexOf(_todayFilter);
     return FloatingCategoryBar(
       semanticsLabel: 'Today view filters',
@@ -1517,6 +1654,15 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           icon: Icons.notifications_active_outlined,
           label: 'Offers',
           badge: offers.isEmpty ? null : '${offers.length}',
+        ),
+        FloatingBarItem(
+          icon: Icons.inventory_2_outlined,
+          label: 'Parcels',
+          badge: activeParcel != null
+              ? '1'
+              : parcelRequests.isEmpty
+              ? null
+              : '${parcelRequests.length}',
         ),
       ],
     );
@@ -1561,6 +1707,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final showStatus = _todayFilter == 'all' || _todayFilter == 'status';
     final showActive = _todayFilter == 'all' || _todayFilter == 'active';
     final showOffers = _todayFilter == 'all' || _todayFilter == 'offers';
+    final showParcels = _todayFilter == 'all' || _todayFilter == 'parcels';
     return Column(
       children: [
         Padding(
@@ -1676,7 +1823,8 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                         ),
                         const SizedBox(height: 8),
                         OutlinedButton.icon(
-                          onPressed: busy ||
+                          onPressed:
+                              busy ||
                                   !_locationConsent ||
                                   (!online && activeDelivery == null)
                               ? null
@@ -1812,6 +1960,35 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                     ),
                   ...offers.map(_offerCard),
                 ],
+                if (showParcels) ...[
+                  const SizedBox(height: 20),
+                  Text(
+                    'Parcel requests',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (!parcelFeatureAvailable)
+                    const Text(
+                      'Parcel requests will appear when logistics is enabled for this server.',
+                      style: TextStyle(color: Color(0xFF6B7468)),
+                    )
+                  else if (activeParcel != null)
+                    _activeParcelCard(activeParcel!)
+                  else if (parcelRequests.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 22),
+                      child: Center(
+                        child: Text(
+                          'No parcel requests near you right now.',
+                          style: TextStyle(color: Color(0xFF6B7468)),
+                        ),
+                      ),
+                    )
+                  else
+                    ...parcelRequests.map(_parcelRequestCard),
+                ],
               ],
             ),
           ),
@@ -1841,13 +2018,20 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               Icon(
                 connected ? Icons.wifi : Icons.wifi_off,
                 size: 18,
-                color: connected ? const Color(0xFF28744C) : const Color(0xFFA63A32),
+                color: connected
+                    ? const Color(0xFF28744C)
+                    : const Color(0xFFA63A32),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  connected ? 'Network connected' : 'Offline; saved data available',
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  connected
+                      ? 'Network connected'
+                      : 'Offline; saved data available',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
                 ),
               ),
               if (pending > 0)
@@ -1873,7 +2057,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 child: const Text('Enable location updates'),
               ),
             ),
-          if ((onDuty || activeDelivery != null) && _locationConsent && !_location.backgroundEnabled)
+          if ((onDuty || activeDelivery != null) &&
+              _locationConsent &&
+              !_location.backgroundEnabled)
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
@@ -1888,8 +2074,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               child: TextButton.icon(
                 onPressed: _showRejectedOperations,
                 icon: const Icon(Icons.warning_amber_outlined, size: 17),
-                label: Text('$rejected update${rejected == 1 ? '' : 's'} rejected; review'),
-                style: TextButton.styleFrom(foregroundColor: const Color(0xFFA63A32)),
+                label: Text(
+                  '$rejected update${rejected == 1 ? '' : 's'} rejected; review',
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFFA63A32),
+                ),
               ),
             ),
         ],
@@ -1952,14 +2142,17 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       eligibilityNote = 'Updating your delivery state.';
     } else if (expired) {
       eligibilityNote = 'This offer expired. Waiting for the next delivery.';
-    } else if (activeDelivery != null) {
-      eligibilityNote = 'Finish your current delivery before accepting another offer.';
+    } else if (activeDelivery != null || activeParcel != null) {
+      eligibilityNote =
+          'Finish your active delivery before accepting another offer.';
     } else if (!online) {
-      eligibilityNote = 'You are offline. Go online to receive and accept offers.';
+      eligibilityNote =
+          'You are offline. Go online to receive and accept offers.';
     } else if (!acceptingOffers) {
       eligibilityNote = 'Offer intake is paused. Resume accepting offers to take this delivery.';
     } else if (!approved) {
-      eligibilityNote = 'Your courier account is still awaiting operations approval.';
+      eligibilityNote =
+          'Your courier account is still awaiting operations approval.';
     }
 
     return Padding(
@@ -1981,10 +2174,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                     ),
                   ),
                   Text(
-                    money(
-                      compensationMinor,
-                      offer['currency']?.toString(),
-                    ),
+                    money(compensationMinor, offer['currency']?.toString()),
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ],
@@ -1996,13 +2186,16 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               ),
               const SizedBox(height: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
                   color: expired
                       ? const Color(0xFFFFEBEE)
                       : secondsLeft <= 20
-                          ? const Color(0xFFFFE0B2)
-                          : const Color(0xFFE4F0E8),
+                      ? const Color(0xFFFFE0B2)
+                      : const Color(0xFFE4F0E8),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Row(
@@ -2011,14 +2204,14 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                       expired
                           ? Icons.timer_off_outlined
                           : secondsLeft <= 20
-                              ? Icons.timer_outlined
-                              : Icons.hourglass_empty_outlined,
+                          ? Icons.timer_outlined
+                          : Icons.hourglass_empty_outlined,
                       size: 14,
                       color: expired
                           ? const Color(0xFFB71C1C)
                           : secondsLeft <= 20
-                              ? const Color(0xFFB26A00)
-                              : const Color(0xFF2F6B4F),
+                          ? const Color(0xFFB26A00)
+                          : const Color(0xFF2F6B4F),
                     ),
                     const SizedBox(width: 6),
                     Text(
@@ -2029,8 +2222,8 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                         color: expired
                             ? const Color(0xFFB71C1C)
                             : secondsLeft <= 20
-                                ? const Color(0xFFB26A00)
-                                : const Color(0xFF2F6B4F),
+                            ? const Color(0xFFB26A00)
+                            : const Color(0xFF2F6B4F),
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                       ),
@@ -2055,12 +2248,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  const Icon(Icons.route_outlined, size: 16, color: Color(0xFF2F6B4F)),
+                  const Icon(
+                    Icons.route_outlined,
+                    size: 16,
+                    color: Color(0xFF2F6B4F),
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'Pickup ${((offer['distanceToPickupMeters'] as num? ?? 0) / 1000).toStringAsFixed(1)} km away · Delivery ${deliveryDistance == null ? '—' : ((deliveryDistance / 1000).toStringAsFixed(1))} km away',
-                      style: const TextStyle(fontSize: 13, color: Color(0xFF6B7468)),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFF6B7468),
+                      ),
                     ),
                   ),
                 ],
@@ -2068,7 +2268,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               if (estimatedMinutes != null)
                 Text(
                   'Estimated travel time about $estimatedMinutes minutes.',
-                  style: const TextStyle(fontSize: 13, color: Color(0xFF6B7468)),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF6B7468),
+                  ),
                 ),
               const SizedBox(height: 12),
               Container(
@@ -2082,27 +2285,59 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.payments_outlined, size: 16, color: Color(0xFF2F6B4F)),
+                        const Icon(
+                          Icons.payments_outlined,
+                          size: 16,
+                          color: Color(0xFF2F6B4F),
+                        ),
                         const SizedBox(width: 8),
                         const Text(
                           'Compensation',
-                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 6),
                     Row(
                       children: [
-                        const Expanded(child: Text('Total', style: TextStyle(fontSize: 13, color: Color(0xFF6B7468)))),
-                        Text(money(compensationMinor, offer['currency']?.toString()), style: const TextStyle(fontWeight: FontWeight.w800)),
+                        const Expanded(
+                          child: Text(
+                            'Total',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Color(0xFF6B7468),
+                            ),
+                          ),
+                        ),
+                        Text(
+                          money(
+                            compensationMinor,
+                            offer['currency']?.toString(),
+                          ),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
                       ],
                     ),
                     if (tipMinor > 0) ...[
                       const SizedBox(height: 4),
                       Row(
                         children: [
-                          const Expanded(child: Text('Tip', style: TextStyle(fontSize: 13, color: Color(0xFF6B7468)))),
-                          Text(money(tipMinor, offer['currency']?.toString()), style: const TextStyle(fontWeight: FontWeight.w800)),
+                          const Expanded(
+                            child: Text(
+                              'Tip',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Color(0xFF6B7468),
+                              ),
+                            ),
+                          ),
+                          Text(
+                            money(tipMinor, offer['currency']?.toString()),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
                         ],
                       ),
                     ],
@@ -2110,16 +2345,48 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                       const SizedBox(height: 4),
                       Row(
                         children: [
-                          const Expanded(child: Text('Deductions', style: TextStyle(fontSize: 13, color: Color(0xFFB71C1C)))),
-                          Text(money(deductionsMinor, offer['currency']?.toString()), style: TextStyle(fontWeight: FontWeight.w800, color: const Color(0xFFB71C1C))),
+                          const Expanded(
+                            child: Text(
+                              'Deductions',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Color(0xFFB71C1C),
+                              ),
+                            ),
+                          ),
+                          Text(
+                            money(
+                              deductionsMinor,
+                              offer['currency']?.toString(),
+                            ),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFFB71C1C),
+                            ),
+                          ),
                         ],
                       ),
                     ],
                     const SizedBox(height: 4),
                     Row(
                       children: [
-                        const Expanded(child: Text('Estimated payout', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
-                        Text(money(compensationMinor - (deductionsMinor > 0 ? deductionsMinor : 0), offer['currency']?.toString()), style: const TextStyle(fontWeight: FontWeight.w800)),
+                        const Expanded(
+                          child: Text(
+                            'Estimated payout',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          money(
+                            compensationMinor -
+                                (deductionsMinor > 0 ? deductionsMinor : 0),
+                            offer['currency']?.toString(),
+                          ),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
                       ],
                     ),
                   ],
@@ -2142,7 +2409,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: (!busy && !expired) ? () => _rejectOffer(offer) : null,
+                      onPressed: (!busy && !expired)
+                          ? () => _rejectOffer(offer)
+                          : null,
                       child: const Text('Pass'),
                     ),
                   ),
@@ -2152,7 +2421,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 const SizedBox(height: 10),
                 Text(
                   eligibilityNote,
-                  style: const TextStyle(color: Color(0xFFB26A00), fontSize: 12, height: 1.4),
+                  style: const TextStyle(
+                    color: Color(0xFFB26A00),
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
                 ),
               ],
             ],
@@ -2161,6 +2434,182 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _parcelRequestCard(Map<String, dynamic> request) {
+    final availability = asMap(profile?['availability']);
+    final online = availability['isOnline'] == true;
+    final accepting = availability['acceptingOffers'] == true;
+    final approved = profile?['status']?.toString() == 'approved';
+    final canAccept =
+        approved &&
+        online &&
+        accepting &&
+        activeDelivery == null &&
+        activeParcel == null &&
+        !busy;
+    final price = (request['estimatedPriceMinor'] as num?)?.toDouble();
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.inventory_2_outlined),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${label(request['packageSize']?.toString() ?? 'small')} parcel',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+                if (price != null)
+                  Text(
+                    '${request['currency'] ?? 'ETB'} ${(price / 100).toStringAsFixed(2)}',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              request['packageDescription']?.toString() ?? 'Parcel delivery',
+            ),
+            const SizedBox(height: 8),
+            _parcelAddressRow(
+              Icons.upload_rounded,
+              request['pickupAddressLine']?.toString() ?? 'Pickup location',
+            ),
+            const SizedBox(height: 4),
+            _parcelAddressRow(
+              Icons.flag_rounded,
+              request['dropoffAddressLine']?.toString() ?? 'Drop-off location',
+            ),
+            if (request['distanceToPickupMeters'] != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Pickup ${(request['distanceToPickupMeters'] as num).toInt()} m away',
+                style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12),
+              ),
+            ],
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: canAccept ? () => _acceptParcel(request) : null,
+                child: Text(
+                  !approved
+                      ? 'Courier approval required'
+                      : !online || !accepting
+                      ? 'Go online and accept offers'
+                      : activeDelivery != null
+                      ? 'Finish active delivery first'
+                      : busy
+                      ? 'Updating…'
+                      : 'Accept parcel',
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _activeParcelCard(Map<String, dynamic> parcel) {
+    final status = parcel['status']?.toString() ?? 'assigned';
+    final pickup = asMap(parcel['pickup']);
+    final dropoff = asMap(parcel['dropoff']);
+    final recipient = asMap(parcel['recipient']);
+    final nextAction = switch (status) {
+      'assigned' => 'picked_up',
+      'picked_up' => 'in_transit',
+      'in_transit' => 'delivered',
+      _ => null,
+    };
+    final actionLabel = switch (nextAction) {
+      'picked_up' => 'Confirm pickup',
+      'in_transit' => 'Start delivery',
+      'delivered' => 'Confirm recipient handoff',
+      _ => null,
+    };
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.local_shipping_outlined),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Active parcel · ${label(status)}',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _parcelAddressRow(
+              Icons.upload_rounded,
+              pickup['addressLine']?.toString() ?? 'Pickup location',
+            ),
+            const SizedBox(height: 6),
+            _parcelAddressRow(
+              Icons.flag_rounded,
+              dropoff['addressLine']?.toString() ?? 'Drop-off location',
+            ),
+            if (recipient['name'] != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Recipient: ${recipient['name']}${recipient['phoneE164'] == null ? '' : ' · ${recipient['phoneE164']}'}',
+                style: const TextStyle(fontSize: 13),
+              ),
+            ],
+            if ((parcel['packageDescription']?.toString() ?? '')
+                .isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Package: ${parcel['packageDescription']}',
+                style: const TextStyle(fontSize: 13),
+              ),
+            ],
+            if (actionLabel != null) ...[
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: busy
+                      ? null
+                      : () => _advanceParcel(parcel, nextAction!),
+                  child: Text(actionLabel),
+                ),
+              ),
+            ],
+            if (status == 'in_transit') ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Ask the recipient for their six-digit handoff code before confirming delivery.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF6B7468)),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _parcelAddressRow(IconData icon, String value) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Icon(icon, size: 17, color: const Color(0xFF536259)),
+      const SizedBox(width: 8),
+      Expanded(child: Text(value, style: const TextStyle(fontSize: 13))),
+    ],
+  );
 
   Widget _returnCard(Map<String, dynamic> delivery) {
     final failure = asMap(delivery['failure']);
@@ -2469,7 +2918,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                         children: [
                           Row(
                             children: [
-                              const Icon(Icons.support_agent_outlined, color: Color(0xFF2F6B4F)),
+                              const Icon(
+                                Icons.support_agent_outlined,
+                                color: Color(0xFF2F6B4F),
+                              ),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
@@ -2481,10 +2933,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                               ),
                               OutlinedButton.icon(
                                 onPressed: busy ? null : _earningsDisputeModal,
-                                icon: const Icon(Icons.report_problem_outlined, size: 16),
-                                label: const Text('Report issue', style: TextStyle(fontSize: 12)),
+                                icon: const Icon(
+                                  Icons.report_problem_outlined,
+                                  size: 16,
+                                ),
+                                label: const Text(
+                                  'Report issue',
+                                  style: TextStyle(fontSize: 12),
+                                ),
                                 style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
                                   minimumSize: const Size(0, 32),
                                 ),
                               ),
@@ -2493,7 +2954,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                           const SizedBox(height: 6),
                           const Text(
                             'Flag missing earnings, incorrect deductions or payout problems. Operations review these against financial records.',
-                            style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
+                            style: TextStyle(
+                              color: Color(0xFF6B7468),
+                              fontSize: 13,
+                            ),
                           ),
                           if (disputes.isNotEmpty) ...[
                             const SizedBox(height: 12),
@@ -2504,15 +2968,23 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                                   children: [
                                     Expanded(
                                       child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
                                         children: [
                                           Text(
-                                            dispute['subject']?.toString() ?? 'Dispute',
-                                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                                            dispute['subject']?.toString() ??
+                                                'Dispute',
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 13,
+                                            ),
                                           ),
                                           Text(
                                             '${label(dispute['status']?.toString())} · ${shortDate(dispute['updatedAt']?.toString())} · ${dispute['messageCount'] ?? 0} messages',
-                                            style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12),
+                                            style: const TextStyle(
+                                              color: Color(0xFF6B7468),
+                                              fontSize: 12,
+                                            ),
                                           ),
                                         ],
                                       ),
@@ -2624,10 +3096,13 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
 
   num _grossEarnings(Map<String, dynamic> data) =>
       (data['grossEarningsMinor'] as num?) ??
-      ((data['lifetimeEarningsMinor'] as num? ?? 0) - (data['tipsMinor'] as num? ?? 0));
+      ((data['lifetimeEarningsMinor'] as num? ?? 0) -
+          (data['tipsMinor'] as num? ?? 0));
 
-  num _deductions(Map<String, dynamic> data, List<Map<String, dynamic>> payouts) =>
-      (data['deductionsMinor'] as num?) ?? _lifetimeDeductions(payouts);
+  num _deductions(
+    Map<String, dynamic> data,
+    List<Map<String, dynamic>> payouts,
+  ) => (data['deductionsMinor'] as num?) ?? _lifetimeDeductions(payouts);
 
   num _settled(Map<String, dynamic> data, List<Map<String, dynamic>> payouts) =>
       (data['settledEarningsMinor'] as num?) ?? _settledEarnings(payouts);
@@ -2678,10 +3153,17 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       return;
     }
     final contentType = picked.mimeType ?? 'image/jpeg';
-    if (!const {'image/jpeg', 'image/png', 'image/webp', 'application/pdf'}.contains(contentType)) {
+    if (!const {
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'application/pdf',
+    }.contains(contentType)) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Use a JPEG, PNG, WebP, or PDF document.')),
+        const SnackBar(
+          content: Text('Use a JPEG, PNG, WebP, or PDF document.'),
+        ),
       );
       return;
     }
@@ -2697,27 +3179,56 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         return StatefulBuilder(
           builder: (sheetContext, setSheetState) {
             return Padding(
-              padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + MediaQuery.of(sheetContext).viewInsets.bottom),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                20,
+                20,
+                20 + MediaQuery.of(sheetContext).viewInsets.bottom,
+              ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.verified_outlined, color: Color(0xFF2F6B4F)),
+                      const Icon(
+                        Icons.verified_outlined,
+                        color: Color(0xFF2F6B4F),
+                      ),
                       const SizedBox(width: 8),
-                      Text('Upload verification document', style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                      Text(
+                        'Upload verification document',
+                        style: Theme.of(sheetContext).textTheme.titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Text('Selected: ${picked.name} (${(bytes.length / 1024).toStringAsFixed(0)} KB)', style: const TextStyle(color: Color(0xFF6B7468), fontSize: 13)),
+                  Text(
+                    'Selected: ${picked.name} (${(bytes.length / 1024).toStringAsFixed(0)} KB)',
+                    style: const TextStyle(
+                      color: Color(0xFF6B7468),
+                      fontSize: 13,
+                    ),
+                  ),
                   const SizedBox(height: 14),
                   DropdownButtonFormField<String>(
                     initialValue: selectedType,
-                    decoration: const InputDecoration(labelText: 'Document type'),
-                    items: docTypes.entries.map((entry) => DropdownMenuItem(value: entry.key, child: Text(entry.value))).toList(),
+                    decoration: const InputDecoration(
+                      labelText: 'Document type',
+                    ),
+                    items: docTypes.entries
+                        .map(
+                          (entry) => DropdownMenuItem(
+                            value: entry.key,
+                            child: Text(entry.value),
+                          ),
+                        )
+                        .toList(),
                     onChanged: (value) {
-                      if (value != null) setSheetState(() => selectedType = value);
+                      if (value != null) {
+                        setSheetState(() => selectedType = value);
+                      }
                     },
                   ),
                   const SizedBox(height: 16),
@@ -2748,14 +3259,17 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       });
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Document submitted successfully for Operations review.')),
+        const SnackBar(
+          content: Text(
+            'Document submitted successfully for Operations review.',
+          ),
+        ),
       );
       _load();
     } catch (cause) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(cause.toString())),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -2782,18 +3296,27 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       ),
       builder: (sheetContext) => StatefulBuilder(
         builder: (sheetContext, setSheetState) => Padding(
-          padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + MediaQuery.of(sheetContext).viewInsets.bottom),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            20,
+            20,
+            20 + MediaQuery.of(sheetContext).viewInsets.bottom,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  const Icon(Icons.report_problem_outlined, color: Color(0xFF2F6B4F)),
+                  const Icon(
+                    Icons.report_problem_outlined,
+                    color: Color(0xFF2F6B4F),
+                  ),
                   const SizedBox(width: 8),
                   Text(
                     'Report an earnings issue',
-                    style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+                    style: Theme.of(sheetContext).textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                 ],
               ),
@@ -2802,7 +3325,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 initialValue: issue,
                 decoration: const InputDecoration(labelText: 'Issue type'),
                 items: issueOptions
-                    .map((item) => DropdownMenuItem(value: item, child: Text(item)))
+                    .map(
+                      (item) =>
+                          DropdownMenuItem(value: item, child: Text(item)),
+                    )
                     .toList(),
                 onChanged: (value) {
                   if (value != null) setSheetState(() => issue = value);
@@ -2812,9 +3338,14 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String?>(
                   initialValue: selectedPayoutId,
-                  decoration: const InputDecoration(labelText: 'Related payout (optional)'),
+                  decoration: const InputDecoration(
+                    labelText: 'Related payout (optional)',
+                  ),
                   items: [
-                    const DropdownMenuItem<String?>(value: null, child: Text('Not linked to a payout')),
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Not linked to a payout'),
+                    ),
                     ...payoutOptions.map(
                       (payout) => DropdownMenuItem<String?>(
                         value: payout['id']?.toString(),
@@ -2824,14 +3355,17 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                       ),
                     ),
                   ],
-                  onChanged: (value) => setSheetState(() => selectedPayoutId = value),
+                  onChanged: (value) =>
+                      setSheetState(() => selectedPayoutId = value),
                 ),
               ],
               const SizedBox(height: 12),
               TextField(
                 controller: messageController,
                 maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Describe the issue'),
+                decoration: const InputDecoration(
+                  labelText: 'Describe the issue',
+                ),
               ),
               const SizedBox(height: 16),
               SizedBox(
@@ -2867,47 +3401,65 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Earnings dispute submitted. Operations will reconcile it against financial records.'),
+          content: Text(
+            'Earnings dispute submitted. Operations will reconcile it against financial records.',
+          ),
         ),
       );
       await _refreshData();
     } catch (cause) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(cause.toString())),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   String _resolveApiUrl(String value) {
-    if (value.startsWith('http://') || value.startsWith('https://')) return value;
+    if (value.startsWith('http://') || value.startsWith('https://')) {
+      return value;
+    }
     final base = Uri.parse(apiBaseUrl);
-    final origin = '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
+    final origin =
+        '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
     return '$origin$value';
   }
 
   Future<void> _uploadProfilePhoto() async {
-    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024, imageQuality: 85);
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1024,
+      maxHeight: 1024,
+      imageQuality: 85,
+    );
     if (picked == null || !mounted) return;
     setState(() => busy = true);
     try {
       final bytes = await picked.readAsBytes();
       final lower = picked.name.toLowerCase();
-      final mime = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
-      final updated = asMap(await widget.client.post('/v1/users/me/avatar', {
-        'fileName': picked.name,
-        'contentType': mime,
-        'dataBase64': base64Encode(bytes),
-      }));
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+          ? 'image/webp'
+          : 'image/jpeg';
+      final updated = asMap(
+        await widget.client.post('/v1/users/me/avatar', {
+          'fileName': picked.name,
+          'contentType': mime,
+          'dataBase64': base64Encode(bytes),
+        }),
+      );
       if (!mounted) return;
       setState(() {
         profile = {...?profile, 'avatarUrl': updated['avatarUrl']};
       });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile photo updated.')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Profile photo updated.')));
     } catch (cause) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -2940,18 +3492,36 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                           CircleAvatar(
                             radius: 30,
                             backgroundColor: const Color(0xFF1E2A24),
-                            backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty ? NetworkImage(_resolveApiUrl(avatarUrl)) : null,
+                            backgroundImage:
+                                avatarUrl != null && avatarUrl.isNotEmpty
+                                ? NetworkImage(_resolveApiUrl(avatarUrl))
+                                : null,
                             child: avatarUrl == null || avatarUrl.isEmpty
                                 ? Text(
-                                    (profile?['fullName']?.toString() ?? 'C').characters.first.toUpperCase(),
-                                    style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800),
+                                    (profile?['fullName']?.toString() ?? 'C')
+                                        .characters
+                                        .first
+                                        .toUpperCase(),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                    ),
                                   )
                                 : null,
                           ),
                           Positioned(
                             right: -2,
                             bottom: -2,
-                            child: CircleAvatar(radius: 12, backgroundColor: theme.colorScheme.primary, child: const Icon(Icons.photo_camera, size: 13, color: Colors.white)),
+                            child: CircleAvatar(
+                              radius: 12,
+                              backgroundColor: theme.colorScheme.primary,
+                              child: const Icon(
+                                Icons.photo_camera,
+                                size: 13,
+                                color: Colors.white,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -3018,9 +3588,15 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                     OutlinedButton.icon(
                       onPressed: busy ? null : () => _uploadDocumentModal(),
                       icon: const Icon(Icons.add, size: 16),
-                      label: const Text('Upload', style: TextStyle(fontSize: 12)),
+                      label: const Text(
+                        'Upload',
+                        style: TextStyle(fontSize: 12),
+                      ),
                       style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
                         minimumSize: const Size(0, 32),
                       ),
                     ),
@@ -3035,109 +3611,122 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                       style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
                     ),
                   ),
-                ...documents.map(
-                  (document) {
-                    final docStatus = document['status']?.toString() ?? 'pending';
-                    final isRejected = docStatus == 'rejected';
-                    final isApproved = docStatus == 'approved';
-                    final docType = document['documentType']?.toString() ?? '';
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
+                ...documents.map((document) {
+                  final docStatus = document['status']?.toString() ?? 'pending';
+                  final isRejected = docStatus == 'rejected';
+                  final isApproved = docStatus == 'approved';
+                  final docType = document['documentType']?.toString() ?? '';
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isApproved
+                          ? const Color(0xFFE8F5E9)
+                          : isRejected
+                          ? const Color(0xFFFFEBEE)
+                          : const Color(0xFFF5F2E8),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
                         color: isApproved
-                            ? const Color(0xFFE8F5E9)
+                            ? const Color(0xFFA5D6A7)
                             : isRejected
-                                ? const Color(0xFFFFEBEE)
-                                : const Color(0xFFF5F2E8),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: isApproved
-                              ? const Color(0xFFA5D6A7)
-                              : isRejected
-                                  ? const Color(0xFFEF9A9A)
-                                  : const Color(0xFFD9D5C7),
-                        ),
+                            ? const Color(0xFFEF9A9A)
+                            : const Color(0xFFD9D5C7),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                isApproved
-                                    ? Icons.check_circle_outline
-                                    : isRejected
-                                        ? Icons.error_outline
-                                        : Icons.hourglass_empty,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              isApproved
+                                  ? Icons.check_circle_outline
+                                  : isRejected
+                                  ? Icons.error_outline
+                                  : Icons.hourglass_empty,
+                              color: isApproved
+                                  ? const Color(0xFF2E7D32)
+                                  : isRejected
+                                  ? const Color(0xFFC62828)
+                                  : const Color(0xFFB26A00),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                label(docType),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
                                 color: isApproved
-                                    ? const Color(0xFF2E7D32)
+                                    ? const Color(0xFFC8E6C9)
                                     : isRejected
-                                        ? const Color(0xFFC62828)
-                                        : const Color(0xFFB26A00),
-                                size: 18,
+                                    ? const Color(0xFFFFCDD2)
+                                    : const Color(0xFFFFE0B2),
+                                borderRadius: BorderRadius.circular(6),
                               ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  label(docType),
-                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                decoration: BoxDecoration(
+                              child: Text(
+                                label(docStatus).toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
                                   color: isApproved
-                                      ? const Color(0xFFC8E6C9)
+                                      ? const Color(0xFF1B5E20)
                                       : isRejected
-                                          ? const Color(0xFFFFCDD2)
-                                          : const Color(0xFFFFE0B2),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  label(docStatus).toUpperCase(),
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                    color: isApproved
-                                        ? const Color(0xFF1B5E20)
-                                        : isRejected
-                                            ? const Color(0xFFB71C1C)
-                                            : const Color(0xFFE65100),
-                                  ),
+                                      ? const Color(0xFFB71C1C)
+                                      : const Color(0xFFE65100),
                                 ),
                               ),
-                            ],
+                            ),
+                          ],
+                        ),
+                        if (document['reviewNotes'] != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            document['reviewNotes'].toString(),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isRejected
+                                  ? const Color(0xFFC62828)
+                                  : const Color(0xFF6B7468),
+                            ),
                           ),
-                          if (document['reviewNotes'] != null) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              document['reviewNotes'].toString(),
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: isRejected ? const Color(0xFFC62828) : const Color(0xFF6B7468),
-                              ),
-                            ),
-                          ],
-                          if (isRejected) ...[
-                            const SizedBox(height: 8),
-                            OutlinedButton.icon(
-                              onPressed: busy ? null : () => _uploadDocumentModal(docType),
-                              icon: const Icon(Icons.refresh, size: 14),
-                              label: const Text('Re-upload Document', style: TextStyle(fontSize: 11)),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFFC62828),
-                                side: const BorderSide(color: Color(0xFFEF9A9A)),
-                                minimumSize: const Size(0, 30),
-                                padding: const EdgeInsets.symmetric(horizontal: 10),
-                              ),
-                            ),
-                          ],
                         ],
-                      ),
-                    );
-                  },
-                ),
+                        if (isRejected) ...[
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: busy
+                                ? null
+                                : () => _uploadDocumentModal(docType),
+                            icon: const Icon(Icons.refresh, size: 14),
+                            label: const Text(
+                              'Re-upload Document',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFFC62828),
+                              side: const BorderSide(color: Color(0xFFEF9A9A)),
+                              minimumSize: const Size(0, 30),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                }),
                 if (vehicles.isNotEmpty) ...[
                   const Divider(height: 26),
                   Text(
@@ -3276,7 +3865,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Future<void> _register() async {
     final name = nameController.text.trim();
     if (name.length < 2) {
-      setState(() => error = 'Please enter your full name (at least 2 characters).');
+      setState(
+        () => error = 'Please enter your full name (at least 2 characters).',
+      );
       return;
     }
     setState(() {
@@ -3383,7 +3974,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           TextField(
             controller: vehicleModelController,
             textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Vehicle model (optional)'),
+            decoration: const InputDecoration(
+              labelText: 'Vehicle model (optional)',
+            ),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -3396,7 +3989,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           const SizedBox(height: 12),
           TextField(
             controller: licenseController,
-            decoration: const InputDecoration(labelText: 'License number (optional)'),
+            decoration: const InputDecoration(
+              labelText: 'License number (optional)',
+            ),
           ),
           const SizedBox(height: 12),
           TextField(
