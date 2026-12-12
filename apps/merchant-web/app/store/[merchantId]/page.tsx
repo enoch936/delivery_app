@@ -64,6 +64,22 @@ async function fetchJson<T>(path: string, signal: AbortSignal): Promise<T> {
   return (text ? JSON.parse(text) : null) as T;
 }
 
+async function fetchCatalog(merchantId: string, signal: AbortSignal): Promise<StoreCatalog> {
+  const encoded = encodeURIComponent(merchantId);
+  const first = await fetchJson<StoreCatalog>(`/v1/merchants/${encoded}/products?limit=50&offset=0`, signal);
+  if (first.items.length >= first.total) return first;
+  const items = [...first.items];
+  while (items.length < first.total) {
+    const page = await fetchJson<StoreCatalog>(
+      `/v1/merchants/${encoded}/products?limit=50&offset=${items.length}`,
+      signal
+    );
+    if (page.items.length === 0) break;
+    items.push(...page.items);
+  }
+  return { ...first, items };
+}
+
 function stockLabel(product: StoreProduct): string {
   if (!product.isAvailable || product.stockState === "out_of_stock") return "Unavailable";
   if (product.stockState === "low_stock") return "Low stock";
@@ -90,10 +106,7 @@ export default function StorePage() {
       try {
         const [detail, products] = await Promise.all([
           fetchJson<StoreMerchant>(`/v1/merchants/${encodeURIComponent(merchantId)}`, controller.signal),
-          fetchJson<StoreCatalog>(
-            `/v1/merchants/${encodeURIComponent(merchantId)}/products?limit=100`,
-            controller.signal
-          )
+          fetchCatalog(merchantId, controller.signal)
         ]);
         if (!active) return;
         setMerchant(detail);
