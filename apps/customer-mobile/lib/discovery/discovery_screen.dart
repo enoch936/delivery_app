@@ -1661,16 +1661,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          Text(
-                            money(
-                              product['basePriceMinor'] as num?,
-                              product['currency']?.toString() ?? 'ETB',
-                            ),
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 12,
-                            ),
-                          ),
+                          Row(children: [
+                            Expanded(child: Text(money(product['basePriceMinor'] as num?, product['currency']?.toString() ?? 'ETB'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12))),
+                            if (compareAt != null && compareAt > base) Text(money(compareAt, product['currency']?.toString() ?? 'ETB'), style: const TextStyle(fontSize: 10, color: Color(0xFF8A7B72), decoration: TextDecoration.lineThrough)),
+                          ]),
+                          if (images.length > 1) Text('${images.length} photos', style: const TextStyle(fontSize: 10, color: Color(0xFF7A6A5F))),
                         ],
                       ),
                     ),
