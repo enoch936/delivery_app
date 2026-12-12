@@ -1245,6 +1245,8 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   const [categoryName, setCategoryName] = useState("");
   const [categoryParentId, setCategoryParentId] = useState("");
   const [categoryDescription, setCategoryDescription] = useState("");
+  const [selectedCategoryId, setSelectedCategoryId] = useState("all");
+  const [productSearch, setProductSearch] = useState("");
   const [brand, setBrand] = useState("");
   const [description, setDescription] = useState("");
   const [imageUrl, setImageUrl] = useState("");
@@ -1275,7 +1277,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     setQrLocationId(me.locations.find((location) => location.isActive)?.id ?? "");
   }, [me.locations, qrLocationId]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<MenuResponse | null> => {
     setLoading(true); setError(null);
     try {
       const [m, qr] = await Promise.all([
@@ -1284,8 +1286,10 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
       ]);
       setMenu(m);
       setQrCodes(qr.items ?? []);
+      return m;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load the menu.");
+      return null;
     } finally {
       setLoading(false);
     }
@@ -1331,7 +1335,9 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
       await api("/v1/merchant/categories", { method: "POST", body: JSON.stringify({ slug, displayName: categoryName.trim(), parentId: categoryParentId || undefined, description: categoryDescription.trim() || undefined }) });
       notify("Category created.");
       setCategoryName(""); setCategoryParentId(""); setCategoryDescription("");
-      await Promise.all([load(), reload()]);
+      const [refreshedMenu] = await Promise.all([load(), reload()]);
+      const createdCategory = refreshedMenu?.categories.find((category) => category.slug === slug);
+      if (createdCategory) setSelectedCategoryId(createdCategory.id);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not create the category.");
     }
@@ -1379,6 +1385,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     try {
       await api(`/v1/merchant/categories/${category.id}/archive`, { method: "POST" });
       notify(`${category.displayName} archived.`);
+      if (selectedCategoryId === category.id) setSelectedCategoryId("all");
       await load();
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not archive the category.");
@@ -1585,15 +1592,65 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     }
     return counts;
   }, [menu]);
+  const selectedCategory = menu?.categories.find((category) => category.id === selectedCategoryId) ?? null;
+  const visibleProducts = (menu?.products ?? []).filter((product) => {
+    const matchesCategory = selectedCategoryId === "all" || product.categoryId === selectedCategoryId;
+    const matchesSearch = product.displayName.toLowerCase().includes(productSearch.trim().toLowerCase());
+    return matchesCategory && matchesSearch;
+  });
   const editingProduct = menu?.products.find((product) => product.id === editingId) ?? null;
   const editingCategory = menu?.categories.find((category) => category.id === editingCategoryId) ?? null;
 
-  return <div className="menu-layout">
-    <section className="panel">
-      <div className="panel-head"><div><p className="eyebrow">CATALOGUE</p><h2>{menu?.products.length ?? 0} products</h2></div><div className="toolbar-inline"><a className="ghost" href={`/store/${me.merchant.id}`} target="_blank" rel="noreferrer">View storefront</a><button className="ghost" onClick={() => void load()}>Refresh</button></div></div>
+  return <div className="menu-layout category-management-layout">
+    <aside className="side-stack">
+      <section className="panel category-create-panel">
+        <p className="eyebrow">STORE CATEGORIES</p><h2>Create a category</h2>
+        <p className="muted">Organize your storefront menu into easy-to-browse sections.</p>
+        <form className="stack" onSubmit={createCategory}>
+          <label>Category name<input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="e.g. Electronics" maxLength={80} required /></label>
+          <label>Description<textarea value={categoryDescription} onChange={(event) => setCategoryDescription(event.target.value)} placeholder="A short description for shoppers" maxLength={500} rows={3} /></label>
+          <label>Parent category<select value={categoryParentId} onChange={(event) => setCategoryParentId(event.target.value)}><option value="">No parent (top level)</option>{(menu?.categories ?? []).map((category) => <option key={category.id} value={category.id}>{category.displayName}</option>)}</select></label>
+          <button disabled={!categoryName.trim()}>+ Create category</button>
+        </form>
+        {editingCategory ? <div className="category-edit-panel">
+          <div className="panel-head"><div><p className="eyebrow">EDIT CATEGORY</p><h3>{editingCategory.displayName}</h3></div><button className="ghost" type="button" onClick={() => { setEditingCategoryId(null); setCategoryDraft(null); }}>Close</button></div>
+          <form className="stack" onSubmit={saveCategoryEdit}>
+            <label>Name<input value={categoryDraft?.displayName ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, displayName: event.target.value } : current)} required /></label>
+            <label>Parent<select value={categoryDraft?.parentId ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, parentId: event.target.value } : current)}><option value="">No parent</option>{(menu?.categories ?? []).filter((category) => category.id !== editingCategoryId).map((category) => <option key={category.id} value={category.id}>{category.displayName}</option>)}</select></label>
+            <label>Description<input value={categoryDraft?.description ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, description: event.target.value } : current)} maxLength={500} /></label>
+            <label>Sort order<input value={categoryDraft?.sortOrder ?? "0"} onChange={(event) => setCategoryDraft((current) => current ? { ...current, sortOrder: event.target.value } : current)} type="number" min={0} /></label>
+            <button disabled={savingCategory}>{savingCategory ? "Saving…" : "Save category"}</button>
+          </form>
+          <div className="category-attributes">
+            <p className="eyebrow">CATEGORY ATTRIBUTES</p>
+            {(editingCategory.attributeDefinitions ?? []).map((attr) => <div className="flag-row" key={attr.id}><div><strong>{attr.label}</strong><small className="block">{attr.key} · {attr.fieldType}{attr.isRequired ? " · required" : ""}{attr.options?.length ? ` · ${attr.options.join(", ")}` : ""}</small></div><button className="ghost danger" type="button" onClick={() => void removeCategoryAttribute(attr.id)}>Remove</button></div>)}
+            {!(editingCategory.attributeDefinitions ?? []).length ? <p className="muted">No attributes defined.</p> : null}
+            <div className="form-grid"><label>Label<input value={attrDraft.label} onChange={(event) => setAttrDraft((draft) => ({ ...draft, label: event.target.value }))} placeholder="Size" /></label><label>Key<input value={attrDraft.key} onChange={(event) => setAttrDraft((draft) => ({ ...draft, key: event.target.value }))} placeholder="size" /></label></div>
+            <div className="form-grid"><label>Type<select value={attrDraft.fieldType} onChange={(event) => setAttrDraft((draft) => ({ ...draft, fieldType: event.target.value }))}><option value="text">Text</option><option value="number">Number</option><option value="boolean">Boolean</option><option value="select">Select</option><option value="multiselect">Multi-select</option></select></label><label>Options<input value={attrDraft.options} onChange={(event) => setAttrDraft((draft) => ({ ...draft, options: event.target.value }))} placeholder="S, M, L" /></label></div>
+            <label className="check-row"><input type="checkbox" checked={attrDraft.isRequired} onChange={(event) => setAttrDraft((draft) => ({ ...draft, isRequired: event.target.checked }))} />Required</label>
+            <button type="button" className="ghost" onClick={() => void addCategoryAttribute(editingCategory.id)}>Add attribute</button>
+          </div>
+        </div> : null}
+        <p className="fine-print">{menu?.categories.length ?? 0} categories on your storefront.</p>
+      </section>
+    </aside>
+    <section className="panel category-browser-panel">
+      <div className="panel-head"><div><p className="eyebrow">CATALOGUE</p><h2>Menu categories <span className="category-total">{menu?.categories.length ?? 0}</span></h2></div><div className="toolbar-inline"><a className="ghost" href={`/store/${me.merchant.id}`} target="_blank" rel="noreferrer">View storefront</a><button className="ghost" onClick={() => void load()}>Refresh</button></div></div>
+      <div className="category-tabs" role="group" aria-label="Filter products by category">
+        <button type="button" aria-pressed={selectedCategoryId === "all"} className={selectedCategoryId === "all" ? "category-tab active" : "category-tab"} onClick={() => setSelectedCategoryId("all")}><span>All products</span><small>{menu?.products.length ?? 0}</small></button>
+        {(menu?.categories ?? []).map((category) => <button type="button" aria-pressed={selectedCategoryId === category.id} className={selectedCategoryId === category.id ? "category-tab active" : "category-tab"} key={category.id} onClick={() => setSelectedCategoryId(category.id)}><span>{category.displayName}</span><small>{productCountsByCategory.get(category.id) ?? 0}</small></button>)}
+      </div>
+      <div className="selected-category-summary">
+        <div><div className="selected-category-title"><h3>{selectedCategory?.displayName ?? "All menu items"}</h3>{selectedCategory ? <span className={selectedCategory.isActive ? "category-status" : "category-status inactive"}>{selectedCategory.isActive ? "Active" : "Archived"}</span> : null}</div>
+          <p>{selectedCategory?.description || (selectedCategory ? "Products shoppers can find in this category." : "Browse and manage every product in your storefront menu.")}</p>
+          <small>{selectedCategory ? `${productCountsByCategory.get(selectedCategory.id) ?? 0} products` : `${menu?.products.length ?? 0} products across all categories`}</small>
+        </div>
+        {selectedCategory ? <div className="category-actions"><button className="ghost" type="button" onClick={() => void startEditCategory(selectedCategory)}>Edit category</button><button className="ghost danger" type="button" onClick={() => void archiveCategory(selectedCategory)}>Archive</button></div> : null}
+      </div>
+      <div className="category-products-head"><div><h3>Products in {selectedCategory?.displayName ?? "your menu"}</h3><p>{visibleProducts.length} of {selectedCategory ? productCountsByCategory.get(selectedCategory.id) ?? 0 : menu?.products.length ?? 0} products</p></div><input className="product-search" type="search" value={productSearch} onChange={(event) => setProductSearch(event.target.value)} placeholder="Search products" aria-label="Search products" /></div>
       {loading ? <p className="muted">Loading menu…</p> : error ? <p className="form-error">{error}</p> : menu && menu.products.length > 0 ? (
         <div className="product-list">
-          {menu.products.map((product) => (
+          {visibleProducts.map((product) => (
             <article key={product.id} className="product-row">
               <div className="product-main">
                 <strong>{product.displayName}</strong>
@@ -1609,7 +1666,8 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
               </div>
             </article>
           ))}
-          {editingProduct ? (
+          {!visibleProducts.length ? <div className="empty category-empty"><h3>No products here yet</h3><p>Add a product or choose another category.</p></div> : null}
+          {editingProduct && visibleProducts.some((product) => product.id === editingProduct.id) ? (
             <section className="panel stack">
               <div className="panel-head">
                 <div><p className="eyebrow">EDIT PRODUCT</p><h2>{editingProduct.displayName}</h2></div>
@@ -1681,7 +1739,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
       )}
     </section>
 
-    <aside className="side-stack">
+    <aside className="side-stack category-extra-panels">
       <section className="panel">
         <p className="eyebrow">NEW PRODUCT</p><h2>Add to menu</h2>
         <form className="stack" onSubmit={createProduct}>
@@ -1693,48 +1751,6 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
           <label>Category<select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}><option value="">Uncategorised</option>{menu?.categories.map((category) => <option key={category.id} value={category.id}>{category.displayName}</option>)}</select></label>
           <button disabled={creating}>{creating ? "Adding…" : "Add product"}</button>
         </form>
-      </section>
-      <section className="panel">
-        <p className="eyebrow">STORE CATEGORIES</p><h2>Categories</h2>
-        <p className="muted">These are the categories shoppers browse on your public storefront, shown in this order.</p>
-        <form className="stack" onSubmit={createCategory}>
-          <input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Category name" maxLength={80} />
-          <select value={categoryParentId} onChange={(event) => setCategoryParentId(event.target.value)}><option value="">No parent (top level)</option>{(menu?.categories ?? []).map((category) => <option key={category.id} value={category.id}>{category.displayName}</option>)}</select>
-          <input value={categoryDescription} onChange={(event) => setCategoryDescription(event.target.value)} placeholder="Description (optional)" maxLength={500} />
-          <button disabled={!categoryName.trim()}>Add category</button>
-        </form>
-        <div className="stack">
-          {(menu?.categories ?? []).map((category) => (
-            <div className="flag-row" key={category.id}>
-              <div><strong>{category.displayName}</strong><small className="block">/{category.slug} · {productCountsByCategory.get(category.id) ?? 0} products</small></div>
-              <div className="actions">
-                <button className="ghost" onClick={() => startEditCategory(category)}>{editingCategoryId === category.id ? "Close" : "Edit"}</button>
-                <button className="ghost danger" onClick={() => void archiveCategory(category)}>Archive</button>
-              </div>
-            </div>
-          ))}
-        </div>
-        {editingCategory ? (
-          <div className="stack">
-            <form className="stack" onSubmit={saveCategoryEdit}>
-              <label>Name<input value={categoryDraft?.displayName ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, displayName: event.target.value } : current)} required /></label>
-              <label>Parent<select value={categoryDraft?.parentId ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, parentId: event.target.value } : current)}><option value="">No parent</option>{(menu?.categories ?? []).filter((c)=>c.id!==editingCategoryId).map((category) => <option key={category.id} value={category.id}>{category.displayName}</option>)}</select></label>
-              <label>Description<input value={categoryDraft?.description ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, description: event.target.value } : current)} maxLength={500} /></label>
-              <label>Sort order<input value={categoryDraft?.sortOrder ?? "0"} onChange={(event) => setCategoryDraft((current) => current ? { ...current, sortOrder: event.target.value } : current)} type="number" min={0} /></label>
-              <button disabled={savingCategory}>{savingCategory ? "Saving?" : "Save category"}</button>
-            </form>
-            <div className="stack">
-              <p className="eyebrow">CATEGORY ATTRIBUTES</p>
-              {(editingCategory.attributeDefinitions ?? []).map((attr) => <div className="flag-row" key={attr.id}><div><strong>{attr.label}</strong><small className="block">{attr.key} ? {attr.fieldType}{attr.isRequired ? " ? required" : ""}{attr.options?.length ? ` ? ${attr.options.join(", ")}` : ""}</small></div><button className="ghost danger" type="button" onClick={() => void removeCategoryAttribute(attr.id)}>Remove</button></div>)}
-              {!(editingCategory.attributeDefinitions ?? []).length ? <p className="muted">No attributes defined.</p> : null}
-              <div className="form-grid"><label>Label<input value={attrDraft.label} onChange={(e)=>setAttrDraft((d)=>({...d,label:e.target.value}))} placeholder="Size" /></label><label>Key<input value={attrDraft.key} onChange={(e)=>setAttrDraft((d)=>({...d,key:e.target.value}))} placeholder="size" /></label></div>
-              <div className="form-grid"><label>Type<select value={attrDraft.fieldType} onChange={(e)=>setAttrDraft((d)=>({...d,fieldType:e.target.value}))}><option value="text">text</option><option value="number">number</option><option value="boolean">boolean</option><option value="select">select</option><option value="multiselect">multiselect</option></select></label><label>Options (comma)<input value={attrDraft.options} onChange={(e)=>setAttrDraft((d)=>({...d,options:e.target.value}))} placeholder="S, M, L" /></label></div>
-              <label className="check-row"><input type="checkbox" checked={attrDraft.isRequired} onChange={(e)=>setAttrDraft((d)=>({...d,isRequired:e.target.checked}))} />Required</label>
-              <button type="button" className="ghost" onClick={() => void addCategoryAttribute(editingCategory.id)}>Add attribute</button>
-            </div>
-          </div>
-        ) : null}
-        <p className="fine-print">{menu?.categories.length ?? 0} categories currently on the storefront.</p>
       </section>
       <section className="panel">
         <p className="eyebrow">DIGITAL MENU / QR</p><h2>QR codes</h2>
