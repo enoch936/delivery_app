@@ -25,10 +25,15 @@ class UpdateMerchantDto {
   @IsOptional() @IsString() @Length(0, 120) ownerDisplayName?: string;
   @IsOptional() @IsString() @Length(0, 1000) verificationNote?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(12) @IsString({ each: true }) @Length(1, 500, { each: true }) galleryUrls?: string[];
-  @IsOptional() @IsInt() @Min(0) @Max(10000) commissionBps?: number;
-  @IsOptional() @IsNumber() @Min(0) @Max(200) deliveryRadiusKm?: number;
-  @IsOptional() @IsString() @Length(0, 1000) cancellationPolicy?: string;
-  @IsOptional() @IsString() @Length(0, 1000) refundPolicy?: string;
+  @IsOptional() @IsString() @IsIn(['restaurant','grocery','retail','pharmacy','electronics','fashion','industrial','agriculture','wholesale','services','logistics','individual_seller','other']) businessKind?: string;
+  @IsOptional() @IsBoolean() storefrontEnabled?: boolean;
+  @IsOptional() @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) storefrontSlug?: string | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) @Length(1, 48, { each: true }) tags?: string[];
+  @IsOptional() @IsObject() complianceFlags?: Record<string, unknown>;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10000) commissionBps?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50000) deliveryRadiusKm?: number;
+  @IsOptional() @IsString() @Length(0, 2000) cancellationPolicy?: string;
+  @IsOptional() @IsString() @Length(0, 2000) refundPolicy?: string;
 }
 
 class LocationActiveDto {

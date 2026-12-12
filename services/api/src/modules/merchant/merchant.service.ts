@@ -19,12 +19,13 @@ type MerchantRow = Readonly<{
   id: string; slug: string; display_name: string; description: string | null; logo_url: string | null; cover_image_url: string | null;
   legal_name: string | null; business_phone: string | null; business_email: string | null; website_url: string | null;
   tax_id: string | null; registration_number: string | null; established_at: Date | string | null; owner_display_name: string | null;
-  verification_note: string | null; gallery_urls: unknown;
-  status: string; commission_bps: number; delivery_radius_km: number; cancellation_policy: string | null;
-  refund_policy: string | null; min_schedule_lead_minutes: number; max_schedule_days: number;
-  rejection_reason: string | null; suspension_reason: string | null; supports_delivery: boolean;
-  supports_pickup: boolean; pickup_instructions: string | null; allows_scheduling: boolean;
-  accepting_orders: boolean; availability_note: string | null;
+  verification_note: string | null; gallery_urls: string[] | null;
+  business_kind: string; storefront_enabled: boolean; storefront_slug: string | null; tags: string[] | null; compliance_flags: Record<string, unknown> | null;
+  status: string; commission_bps: number; delivery_radius_km: number;
+  cancellation_policy: string | null; refund_policy: string | null; min_schedule_lead_minutes: number; max_schedule_days: number;
+  rejection_reason: string | null; suspension_reason: string | null;
+  supports_delivery: boolean; supports_pickup: boolean; pickup_instructions: string | null; allows_scheduling: boolean; accepting_orders: boolean;
+  availability_note: string | null;
 }>;
 
 type StaffMemberRow = Readonly<{
@@ -71,6 +72,7 @@ export class MerchantService {
       this.database.query<MerchantRow>(
         `SELECT id, slug, display_name, description, logo_url, cover_image_url,
                 legal_name, business_phone, business_email, website_url, tax_id, registration_number, established_at, owner_display_name, verification_note, gallery_urls,
+                business_kind, storefront_enabled, storefront_slug, tags, compliance_flags,
                 status, commission_bps, delivery_radius_km,
                 cancellation_policy, refund_policy, min_schedule_lead_minutes, max_schedule_days,
                 rejection_reason, suspension_reason, supports_delivery, supports_pickup, pickup_instructions,
@@ -99,6 +101,11 @@ export class MerchantService {
         establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),
         ownerDisplayName: row.owner_display_name, verificationNote: row.verification_note,
         galleryUrls: Array.isArray(row.gallery_urls) ? row.gallery_urls.filter((v): v is string => typeof v === "string") : [],
+        businessKind: row.business_kind,
+        storefrontEnabled: row.storefront_enabled,
+        storefrontSlug: row.storefront_slug,
+        tags: Array.isArray(row.tags) ? row.tags.filter((v): v is string => typeof v === "string") : [],
+        complianceFlags: (row.compliance_flags && typeof row.compliance_flags === "object" ? row.compliance_flags : {}) as Record<string, unknown>,
         status: row.status, commissionBps: row.commission_bps,
         deliveryRadiusKm: row.delivery_radius_km, cancellationPolicy: row.cancellation_policy, refundPolicy: row.refund_policy,
         minScheduleLeadMinutes: row.min_schedule_lead_minutes, maxScheduleDays: row.max_schedule_days,
@@ -548,10 +555,12 @@ export class MerchantService {
     legalName?: string | undefined; businessPhone?: string | undefined; businessEmail?: string | undefined; websiteUrl?: string | undefined;
     taxId?: string | undefined; registrationNumber?: string | undefined; establishedAt?: string | undefined; ownerDisplayName?: string | undefined;
     verificationNote?: string | undefined; galleryUrls?: string[] | undefined;
+    businessKind?: string | undefined; storefrontEnabled?: boolean | undefined; storefrontSlug?: string | null | undefined; tags?: string[] | undefined; complianceFlags?: Record<string, unknown> | undefined;
     commissionBps?: number | undefined; deliveryRadiusKm?: number | undefined; cancellationPolicy?: string | undefined; refundPolicy?: string | undefined;
   }>) {
     const membership = await this.requireManager(userId);
     const galleryUrls = input.galleryUrls?.map((value) => value.trim()).filter((value) => value.length > 0) ?? null;
+    const tags = input.tags?.map((value) => value.trim().toLowerCase()).filter((value) => value.length > 0 && value.length <= 48).slice(0, 20) ?? null;
     await this.database.query(
       `UPDATE merchants SET
               display_name = COALESCE($2, display_name),
@@ -568,10 +577,15 @@ export class MerchantService {
               owner_display_name = COALESCE($13, owner_display_name),
               verification_note = COALESCE($14, verification_note),
               gallery_urls = COALESCE($15::jsonb, gallery_urls),
-              commission_bps = COALESCE($16, commission_bps),
-              delivery_radius_km = COALESCE($17, delivery_radius_km),
-              cancellation_policy = COALESCE($18, cancellation_policy),
-              refund_policy = COALESCE($19, refund_policy),
+              business_kind = COALESCE($16, business_kind),
+              storefront_enabled = COALESCE($17, storefront_enabled),
+              storefront_slug = CASE WHEN $18::boolean THEN $19 ELSE storefront_slug END,
+              tags = COALESCE($20::text[], tags),
+              compliance_flags = COALESCE($21::jsonb, compliance_flags),
+              commission_bps = COALESCE($22, commission_bps),
+              delivery_radius_km = COALESCE($23, delivery_radius_km),
+              cancellation_policy = COALESCE($24, cancellation_policy),
+              refund_policy = COALESCE($25, refund_policy),
               updated_at = now()
        WHERE id = $1`,
       [
@@ -590,6 +604,12 @@ export class MerchantService {
         input.ownerDisplayName ?? null,
         input.verificationNote ?? null,
         galleryUrls ? JSON.stringify(galleryUrls) : null,
+        input.businessKind ?? null,
+        input.storefrontEnabled ?? null,
+        input.storefrontSlug !== undefined,
+        input.storefrontSlug ?? null,
+        tags,
+        input.complianceFlags ? JSON.stringify(input.complianceFlags) : null,
         input.commissionBps ?? null,
         input.deliveryRadiusKm ?? null,
         input.cancellationPolicy ?? null,

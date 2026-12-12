@@ -37,7 +37,8 @@ type StoreMerchant = {
   verificationNote: string | null;
   galleryUrls: string[];
 };
-type StoreCategory = { id: string; slug: string; displayName: string; sortOrder: number; productCount: number };
+type StoreCategory = { id: string; parentId: string | null; slug: string; displayName: string; description: string | null; imageUrl: string | null; icon: string | null; sortOrder: number; isActive: boolean; productCount: number; children?: StoreCategory[] };
+type StoreProductImage = { id: string; imageUrl: string; altText: string | null; sortOrder: number; isPrimary: boolean };
 type StoreProduct = {
   id: string;
   categoryId: string | null;
@@ -45,10 +46,13 @@ type StoreProduct = {
   displayName: string;
   description: string | null;
   imageUrl: string | null;
+  images?: StoreProductImage[];
   basePriceMinor: number;
+  compareAtPriceMinor?: number | null;
   currency: string;
   isAvailable: boolean;
   stockState: "in_stock" | "low_stock" | "out_of_stock";
+  brand?: string | null;
 };
 type StoreCatalog = { items: StoreProduct[]; total: number; categories: StoreCategory[] };
 type ProductGroup = { key: string; label: string; items: StoreProduct[] };
@@ -316,7 +320,7 @@ export default function StorePage() {
                     className={selectedCategoryId === category.id ? "store-chip active" : "store-chip"}
                     onClick={() => selectCategory(category.id)}
                   >
-                    {category.displayName} <span>{category.productCount}</span>
+                    {category.parentId ? `? ${category.displayName}` : category.displayName} <span>{category.productCount}</span>
                   </button>
                 ))}
               </div>

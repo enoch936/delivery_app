@@ -1158,11 +1158,12 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   const [prepMinutes, setPrepMinutes] = useState("15");
   const [attributesJson, setAttributesJson] = useState("{}");
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [edit, setEdit] = useState<{ displayName: string; description: string; imageUrl: string; basePriceMinor: string; categoryId: string; isAvailable: boolean; prepMinutes: string } | null>(null);
+  const [edit, setEdit] = useState<{ displayName: string; description: string; imageUrl: string; basePriceMinor: string; compareAtPriceMinor: string; categoryId: string; isAvailable: boolean; prepMinutes: string; brand: string; attributesJson: string } | null>(null);
+  const [newImageUrl, setNewImageUrl] = useState("");
   const [bulkText, setBulkText] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
-  const [categoryDraft, setCategoryDraft] = useState<{ displayName: string; sortOrder: string } | null>(null);
+  const [categoryDraft, setCategoryDraft] = useState<{ displayName: string; sortOrder: string; parentId: string; description: string } | null>(null);
   const [savingCategory, setSavingCategory] = useState(false);
   const [optionGroups, setOptionGroups] = useState<MerchantOptionGroup[]>([]);
   const [optionGroupName, setOptionGroupName] = useState("");
@@ -1227,9 +1228,9 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     }
   }
 
-  async function startEditCategory(category: { id: string; displayName: string; sortOrder: number }) {
+  async function startEditCategory(category: { id: string; displayName: string; sortOrder: number; parentId?: string | null; description?: string | null }) {
     setEditingCategoryId(category.id);
-    setCategoryDraft({ displayName: category.displayName, sortOrder: String(category.sortOrder) });
+    setCategoryDraft({ displayName: category.displayName, sortOrder: String(category.sortOrder), parentId: category.parentId ?? "", description: category.description ?? "" });
   }
 
   async function saveCategoryEdit(event: React.FormEvent) {
@@ -1237,7 +1238,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     if (!editingCategoryId || !categoryDraft) return;
     setSavingCategory(true);
     try {
-      await api(`/v1/merchant/categories/${editingCategoryId}`, { method: "PATCH", body: JSON.stringify({ displayName: categoryDraft.displayName, sortOrder: Number(categoryDraft.sortOrder) || 0 }) });
+      await api(`/v1/merchant/categories/${editingCategoryId}`, { method: "PATCH", body: JSON.stringify({ displayName: categoryDraft.displayName, sortOrder: Number(categoryDraft.sortOrder) || 0, parentId: categoryDraft.parentId || null, description: categoryDraft.description || null }) });
       notify("Category updated.");
       setEditingCategoryId(null); setCategoryDraft(null);
       await load();
@@ -1280,21 +1281,14 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   async function startEdit(product: MenuProduct) {
     setEditingId(product.id);
     setEdit({
-      displayName: product.displayName,
-      description: product.description ?? "",
-      imageUrl: product.imageUrl ?? "",
+      displayName: product.displayName, description: product.description ?? "", imageUrl: product.imageUrl ?? "",
       basePriceMinor: (product.basePriceMinor / 100).toFixed(2),
-      categoryId: product.categoryId ?? "",
-      isAvailable: product.isAvailable,
-      prepMinutes: String(product.prepMinutes ?? 0)
+      compareAtPriceMinor: product.compareAtPriceMinor ? (product.compareAtPriceMinor / 100).toFixed(2) : "",
+      categoryId: product.categoryId ?? "", isAvailable: product.isAvailable, prepMinutes: String(product.prepMinutes ?? 0),
+      brand: product.brand ?? "", attributesJson: JSON.stringify(product.attributes ?? {}, null, 0)
     });
     setOptionGroups([]);
-    try {
-      const result = await api<{ groups: MerchantOptionGroup[] }>(`/v1/merchant/products/${product.id}/options`);
-      setOptionGroups(result.groups ?? []);
-    } catch {
-      setOptionGroups([]);
-    }
+    try { const result = await api<{ groups: MerchantOptionGroup[] }>(`/v1/merchant/products/${product.id}/options`); setOptionGroups(result.groups ?? []); } catch { setOptionGroups([]); }
   }
 
   async function createOptionGroup(event: React.FormEvent) {
@@ -1358,23 +1352,23 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     if (!editingId || !edit) return;
     const priceMinor = Math.round(Number(edit.basePriceMinor) * 100);
     if (!Number.isFinite(priceMinor) || priceMinor < 0) return notify("Enter a valid ETB price.");
+    const compareAt = edit.compareAtPriceMinor.trim() ? Math.round(Number(edit.compareAtPriceMinor) * 100) : null;
+    let attributes: Record<string, unknown> = {};
+    try { attributes = JSON.parse(edit.attributesJson || "{}") as Record<string, unknown>; } catch { return notify("Attributes must be valid JSON."); }
     setCreating(true);
     try {
-      await api(`/v1/merchant/products/${editingId}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          displayName: edit.displayName, description: edit.description, imageUrl: edit.imageUrl, basePriceMinor: priceMinor,
-          categoryId: edit.categoryId || undefined, isAvailable: edit.isAvailable, prepMinutes: Number(edit.prepMinutes) || 0
-        })
-      });
-      notify("Product updated.");
-      setEditingId(null); setEdit(null);
-      await Promise.all([load(), reload()]);
-    } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "Could not update the product.");
-    } finally {
-      setCreating(false);
-    }
+      await api(`/v1/merchant/products/${editingId}`, { method: "PATCH", body: JSON.stringify({ displayName: edit.displayName, description: edit.description, imageUrl: edit.imageUrl, basePriceMinor: priceMinor, compareAtPriceMinor: Number.isFinite(compareAt as number) ? compareAt : null, categoryId: edit.categoryId || null, isAvailable: edit.isAvailable, prepMinutes: Number(edit.prepMinutes) || 0, brand: edit.brand || undefined, attributes }) });
+      notify("Product updated."); setEditingId(null); setEdit(null); await Promise.all([load(), reload()]);
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update the product."); } finally { setCreating(false); }
+  }
+  async function addProductImage() {
+    if (!editingId || !newImageUrl.trim()) return;
+    try { await api(`/v1/merchant/products/${editingId}/images`, { method: "POST", body: JSON.stringify({ imageUrl: newImageUrl.trim(), isPrimary: !(editingProduct?.images?.length) }) }); setNewImageUrl(""); notify("Image added."); await load(); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not add image."); }
+  }
+  async function removeProductImage(imageId: string) {
+    try { await api(`/v1/merchant/product-images/${imageId}`, { method: "DELETE" }); notify("Image removed."); await load(); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not remove image."); }
   }
 
   async function archiveProduct(product: MenuProduct) {
@@ -1552,9 +1546,11 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
       <section className="panel">
         <p className="eyebrow">STORE CATEGORIES</p><h2>Categories</h2>
         <p className="muted">These are the categories shoppers browse on your public storefront, shown in this order.</p>
-        <form className="inline-form" onSubmit={createCategory}>
-          <input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Main dishes" maxLength={80} />
-          <button disabled={!categoryName.trim()}>Add</button>
+        <form className="stack" onSubmit={createCategory}>
+          <input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Category name" maxLength={80} />
+          <select value={categoryParentId} onChange={(event) => setCategoryParentId(event.target.value)}><option value="">No parent (top level)</option>{(menu?.categories ?? []).map((category) => <option key={category.id} value={category.id}>{category.displayName}</option>)}</select>
+          <input value={categoryDescription} onChange={(event) => setCategoryDescription(event.target.value)} placeholder="Description (optional)" maxLength={500} />
+          <button disabled={!categoryName.trim()}>Add category</button>
         </form>
         <div className="stack">
           {(menu?.categories ?? []).map((category) => (

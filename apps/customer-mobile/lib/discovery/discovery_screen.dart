@@ -1567,7 +1567,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         itemBuilder: (context, index) {
           final product = items[index];
           final merchant = asMap(product['merchant']);
-          final image = product['imageUrl']?.toString();
+          final images = (product['images'] as List?) ?? const [];
+          final image = (images.isNotEmpty ? (images.first as Map)['imageUrl'] : null)?.toString() ?? product['imageUrl']?.toString();
+          final compareAt = (product['compareAtPriceMinor'] as num?)?.toInt();
+          final base = (product['basePriceMinor'] as num?)?.toInt() ?? 0;
           final productId = product['id']?.toString() ?? '';
           final isFavorite =
               productId.isNotEmpty && favoriteProducts.contains(productId);
