@@ -295,7 +295,10 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     );
     if (result == null) return;
     final submitted = await _submit('delivered', body: result);
-    if (submitted && mounted) _close();
+    if (submitted && mounted) {
+      await _openReviews();
+      if (mounted) _close();
+    }
   }
 
   Future<void> _reportFailure() async {
@@ -2292,6 +2295,52 @@ class _CourierReviewSheetState extends State<_CourierReviewSheet> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Opens the two-way review sheet for [orderId] from anywhere in the courier
+/// app (for example, the pending-reviews list on the Today tab).
+Future<void> showCourierReviewFlow(
+  BuildContext context,
+  ApiClient client,
+  String orderId,
+) async {
+  Map<String, dynamic> reviewContext;
+  try {
+    reviewContext = asMap(await client.get('/v1/reviews/order/$orderId'));
+  } on ApiException catch (cause) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(cause.message)));
+    }
+    return;
+  } catch (cause) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(cause.toString())));
+    }
+    return;
+  }
+  if (!context.mounted) return;
+  final submitted = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
+    builder: (_) => _CourierReviewSheet(
+      client: client,
+      orderId: orderId,
+      reviewContext: reviewContext,
+    ),
+  );
+  if (submitted == true && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Thanks! Your review was submitted.')),
     );
   }
 }

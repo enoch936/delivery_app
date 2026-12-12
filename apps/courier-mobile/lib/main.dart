@@ -818,6 +818,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   Map<String, dynamic>? activeDelivery;
   List<Map<String, dynamic>> offers = [];
   List<Map<String, dynamic>> pendingReturns = [];
+  List<Map<String, dynamic>> pendingReviews = [];
   List<Map<String, dynamic>> disputes = [];
   Map<String, dynamic>? earnings;
   bool busy = false;
@@ -921,6 +922,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       });
       _startOfferCountdown();
       _syncLocationHeartbeat();
+      unawaited(_refreshPendingReviews());
     } on ApiException catch (cause) {
       if (cause.statusCode == 403 || cause.statusCode == 404) {
         if (mounted) {
@@ -980,9 +982,56 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       });
       _startOfferCountdown();
       _syncLocationHeartbeat();
+      unawaited(_refreshPendingReviews());
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     }
+  }
+
+  Future<void> _refreshPendingReviews() async {
+    if (widget.client.session == null) return;
+    try {
+      final result = asMap(await widget.client.get('/v1/reviews/pending'));
+      if (!mounted) return;
+      setState(() => pendingReviews = asList(result['items']));
+    } catch (_) {
+      // Reviews are optional; keep the rest of the dashboard usable.
+    }
+  }
+
+  Future<void> _openPendingReview(Map<String, dynamic> item) async {
+    final orderId = item['orderId']?.toString();
+    if (orderId == null || orderId.isEmpty) return;
+    await showCourierReviewFlow(context, widget.client, orderId);
+    await _refreshPendingReviews();
+  }
+
+  Widget _pendingReviewCard(Map<String, dynamic> item) {
+    final names = asList(item['targets'])
+        .map((target) => asMap(target)['name']?.toString() ?? '')
+        .where((name) => name.isNotEmpty)
+        .join(' & ');
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        leading: const Icon(
+          Icons.star_outline_rounded,
+          color: Color(0xFFB26A00),
+        ),
+        title: Text(
+          item['orderNumber']?.toString() ?? 'Order',
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
+        subtitle: Text(
+          names.isEmpty ? 'Rate your experience' : 'Rate $names',
+        ),
+        trailing: FilledButton(
+          onPressed: busy ? null : () => _openPendingReview(item),
+          child: const Text('Rate'),
+        ),
+      ),
+    );
   }
 
   DateTime? _offerExpiresAt(Map<String, dynamic> offer) {
@@ -1686,6 +1735,17 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
+                if (pendingReviews.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  Text(
+                    'Rate your deliveries',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ...pendingReviews.map(_pendingReviewCard),
+                ],
                 const SizedBox(height: 20),
                 if (showActive) ...[
                   Text(
