@@ -134,7 +134,8 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
-              m.is_featured, m.tags, m.supports_pickup, m.allows_scheduling, m.accepting_orders,
+              m.is_featured, m.tags, m.business_kind, m.storefront_enabled, m.storefront_slug, m.compliance_flags,
+              m.supports_pickup, m.allows_scheduling, m.accepting_orders,
               ml.name AS location_name, ml.address_line, ml.opening_hours,
               ST_Y(ml.location) AS latitude, ST_X(ml.location) AS longitude,
               discovery_is_open(ml.opening_hours) AS is_open,
@@ -162,6 +163,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url,
               m.legal_name, m.business_phone, m.business_email, m.website_url, m.established_at,
               m.owner_display_name, m.status, m.verification_note, m.gallery_urls,
+              m.business_kind, m.storefront_enabled, m.storefront_slug, m.compliance_flags,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
               m.is_featured, m.tags, m.supports_pickup, m.allows_scheduling, m.accepting_orders,
@@ -998,6 +1000,10 @@ type MerchantRow = {
   status?: string;
   verification_note?: string | null;
   gallery_urls?: unknown;
+  business_kind?: string | null;
+  storefront_enabled?: boolean;
+  storefront_slug?: string | null;
+  compliance_flags?: unknown;
   rating: string;
   rating_count: number;
   price_level: number;
@@ -1023,9 +1029,9 @@ type MerchantRow = {
   longitude: number | string | null;
   is_open: boolean;
   is_deliverable: boolean;
-  today_hours: Record<string, unknown> | null;
-  next_open_at: Date | string | null;
   distance_km: number | string | null;
+  today_hours: Record<string, { open?: string; close?: string; closed?: boolean }> | null;
+  next_open_at: string | null;
 };
 
 type ProductRow = {
@@ -1133,13 +1139,17 @@ function mapMerchant(row: MerchantRow, serviceCategorySlugs: readonly string[]):
     etaMaxMinutes: row.eta_max_minutes,
     isFeatured: row.is_featured,
     tags: row.tags ?? [],
+    businessKind: row.business_kind ?? null,
+    storefrontEnabled: row.storefront_enabled ?? true,
+    storefrontSlug: row.storefront_slug ?? null,
+    complianceFlags: (row.compliance_flags && typeof row.compliance_flags === "object" ? (row.compliance_flags as Record<string, unknown>) : null),
     isOpen: row.is_open && row.accepting_orders,
     isDeliverable: row.is_deliverable !== false,
     distanceKm: row.distance_km === null ? null : Math.round(Number(row.distance_km) * 10) / 10,
     todayHours: mapTodayHours(row.today_hours),
     nextOpenAt: row.next_open_at === null || row.next_open_at === undefined
       ? null
-      : new Date(row.next_open_at).toISOString()
+      : new Date(row.next_open_at as string | Date).toLocaleString("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit" })
   };
 }
 

@@ -36,6 +36,7 @@ import { PayoutsModule } from "./modules/payouts/payouts.module.js";
 import { CodModule } from "./modules/cod/cod.module.js";
 import { SubscriptionsModule } from "./modules/subscriptions/subscriptions.module.js";
 import { OperatorModule } from "./modules/operator/operator.module.js";
+import { ParcelModule } from "./modules/parcel/parcel.module.js";
 
 @Module({
   imports: [
@@ -75,7 +76,8 @@ import { OperatorModule } from "./modules/operator/operator.module.js";
     PayoutsModule,
     CodModule,
     SubscriptionsModule,
-    OperatorModule
+    OperatorModule,
+    ParcelModule
   ]
 })
 export class AppModule {}

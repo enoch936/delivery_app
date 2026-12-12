@@ -41,6 +41,10 @@ export type MerchantSummaryRecord = Readonly<{
   etaMaxMinutes: number;
   isFeatured: boolean;
   tags: readonly string[];
+  businessKind: string | null;
+  storefrontEnabled: boolean;
+  storefrontSlug: string | null;
+  complianceFlags: Readonly<Record<string, unknown>> | null;
   isOpen: boolean;
   isDeliverable: boolean;
   distanceKm: number | null;

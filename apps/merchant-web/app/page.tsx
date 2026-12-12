@@ -50,11 +50,12 @@ type MerchantMe = {
     legalName: string | null; businessPhone: string | null; businessEmail: string | null; websiteUrl: string | null;
     taxId: string | null; registrationNumber: string | null; establishedAt: string | null; ownerDisplayName: string | null;
     verificationNote: string | null; galleryUrls: string[];
+    businessKind?: string | null; storefrontEnabled?: boolean; storefrontSlug?: string | null; tags?: string[]; complianceFlags?: Record<string, unknown> | null;
     status: string; commissionBps: number; deliveryRadiusKm: number; cancellationPolicy: string | null;
     refundPolicy: string | null; minScheduleLeadMinutes: number; maxScheduleDays: number;
     rejectionReason: string | null; suspensionReason: string | null;
-    supportsDelivery: boolean; supportsPickup: boolean; pickupInstructions: string | null;
-    allowsScheduling: boolean; acceptingOrders: boolean; availabilityNote: string | null;
+    supportsDelivery: boolean; supportsPickup: boolean; pickupInstructions: string | null; allowsScheduling: boolean;
+    acceptingOrders: boolean; availabilityNote: string | null;
   };
   membership: { role: string; permissions: string[] };
   locations: MerchantLocation[];
@@ -453,6 +454,10 @@ function Overview({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState(me.merchant.displayName);
   const [description, setDescription] = useState(me.merchant.description ?? "");
+  const [businessKind, setBusinessKind] = useState(me.merchant.businessKind ?? "restaurant");
+  const [storefrontEnabled, setStorefrontEnabled] = useState(me.merchant.storefrontEnabled ?? true);
+  const [storefrontSlug, setStorefrontSlug] = useState(me.merchant.storefrontSlug ?? "");
+  const [tagsText, setTagsText] = useState((me.merchant.tags ?? []).join(", "));
   const [saving, setSaving] = useState(false);
   const [savingLocationId, setSavingLocationId] = useState<string | null>(null);
 
@@ -460,7 +465,18 @@ function Overview({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
     event.preventDefault();
     setSaving(true);
     try {
-      await api("/v1/merchant/me", { method: "PATCH", body: JSON.stringify({ displayName, description }) });
+      const tags = tagsText.split(",").map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0).slice(0, 20);
+      await api("/v1/merchant/me", {
+        method: "PATCH",
+        body: JSON.stringify({
+          displayName,
+          description,
+          businessKind,
+          storefrontEnabled,
+          storefrontSlug: storefrontSlug.trim() ? storefrontSlug.trim() : null,
+          tags
+        })
+      });
       notify("Merchant profile updated.");
       setEditing(false);
       await reload();
@@ -519,11 +535,22 @@ function Overview({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
         {editing ? <form className="stack" onSubmit={saveProfile}>
           <label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} minLength={2} maxLength={120} required /></label>
           <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} maxLength={2000} /></label>
+          <label>Business type
+            <select value={businessKind} onChange={(event) => setBusinessKind(event.target.value)}>
+              <option value="restaurant">Restaurant</option><option value="grocery">Grocery</option><option value="retail">Retail</option><option value="pharmacy">Pharmacy</option><option value="electronics">Electronics</option><option value="fashion">Fashion</option><option value="industrial">Industrial</option><option value="agriculture">Agriculture</option><option value="wholesale">Wholesale</option><option value="services">Services</option><option value="logistics">Logistics</option><option value="individual_seller">Individual seller</option><option value="other">Other</option>
+            </select>
+          </label>
+          <label><input type="checkbox" checked={storefrontEnabled} onChange={(event) => setStorefrontEnabled(event.target.checked)} /> Storefront enabled</label>
+          <label>Storefront slug (optional)<input value={storefrontSlug} onChange={(event) => setStorefrontSlug(event.target.value)} placeholder="my-shop-slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" /></label>
+          <label>Tags (comma-separated)<input value={tagsText} onChange={(event) => setTagsText(event.target.value)} placeholder="halal, fast, delivery" /></label>
           <button disabled={saving}>{saving ? "Saving…" : "Save profile"}</button>
         </form> : <>
           <p className="muted">{me.merchant.description ?? "No public description yet."}</p>
           <dl className="detail-list">
             <div><dt>Slug</dt><dd>/{me.merchant.slug}</dd></div>
+            <div><dt>Business type</dt><dd>{me.merchant.businessKind ?? "restaurant"}</dd></div>
+            <div><dt>Storefront</dt><dd>{me.merchant.storefrontEnabled === false ? "Disabled" : "Enabled"}{me.merchant.storefrontSlug ? ` (/${me.merchant.storefrontSlug})` : ""}</dd></div>
+            <div><dt>Tags</dt><dd>{(me.merchant.tags ?? []).length ? (me.merchant.tags ?? []).join(", ") : "None"}</dd></div>
             <div><dt>Your role</dt><dd>{me.membership.role}</dd></div>
             <div><dt>Locations</dt><dd>{me.locations.length}</dd></div>
             <div><dt>Menu categories</dt><dd>{me.categories.length}</dd></div>
