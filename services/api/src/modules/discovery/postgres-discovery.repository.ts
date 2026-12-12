@@ -7,12 +7,15 @@ import type {
   DiscoveryOfferRecord,
   DiscoveryRepository,
   FavoriteProductRecord,
+  MerchantCatalogProductRecord,
+  MerchantCatalogRecord,
   MerchantDayHours,
   MerchantDetailRecord,
   MerchantListInput,
   MerchantSort,
   MerchantSummaryRecord,
   MerchantWeeklyHours,
+  ProductCategoryRecord,
   ProductOptionGroupRecord,
   ProductOptionRecord,
   ProductRecord,
@@ -218,32 +221,66 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     };
   }
 
-  async listProducts(input: Readonly<{ merchantId: string; query: string | null; limit: number; offset: number }>): Promise<{ items: readonly ProductRecord[]; total: number }> {
+  async listProducts(input: Readonly<{ merchantId: string; query: string | null; categorySlug: string | null; limit: number; offset: number }>): Promise<MerchantCatalogRecord> {
     const params: unknown[] = [input.merchantId];
-    let queryFilter = "";
+    const filters = ["p.merchant_id = $1", "p.archived_at IS NULL"];
     if (input.query) {
       params.push(`%${escapeLike(input.query)}%`);
-      queryFilter = `AND (p.display_name ILIKE $2 OR p.description ILIKE $2 OR p.sku ILIKE $2)`;
+      filters.push(`(p.display_name ILIKE $${params.length} OR p.description ILIKE $${params.length} OR p.sku ILIKE $${params.length})`);
     }
+    if (input.categorySlug) {
+      params.push(input.categorySlug);
+      filters.push(`c.slug = $${params.length}`);
+    }
+    const where = filters.join(" AND ");
+    const categoriesPromise = this.getPool().query<{ id: string; slug: string; display_name: string; sort_order: number; product_count: number }>(
+      `SELECT c.id, c.slug, c.display_name, c.sort_order,
+              count(p.id) FILTER (WHERE p.archived_at IS NULL)::int AS product_count
+         FROM product_categories c
+         LEFT JOIN products p ON p.category_id = c.id AND p.archived_at IS NULL
+        WHERE c.merchant_id = $1 AND c.archived_at IS NULL
+        GROUP BY c.id, c.slug, c.display_name, c.sort_order
+        ORDER BY c.sort_order, c.display_name`,
+      [input.merchantId]
+    );
     const count = await this.getPool().query<{ count: string }>(
-      `SELECT count(*)::text AS count FROM products p WHERE p.merchant_id = $1 ${queryFilter}`,
-      params.slice(0, queryFilter ? 2 : 1)
+      `SELECT count(*)::text AS count
+         FROM products p
+         LEFT JOIN product_categories c ON c.id = p.category_id
+        WHERE ${where}`,
+      params.slice()
     );
     const limitIndex = params.push(input.limit);
     const offsetIndex = params.push(input.offset);
-    const result = await this.getPool().query<ProductRow>(
-      `SELECT p.id, p.merchant_id, p.sku, p.display_name, p.description, p.image_url, p.base_price_minor, p.currency, p.is_available, i.quantity_available,
+    const result = await this.getPool().query<ProductRow & { category_id: string | null }>(
+      `SELECT p.id, p.merchant_id, p.category_id, p.sku, p.display_name, p.description, p.image_url, p.base_price_minor, p.currency, p.is_available, i.quantity_available,
               catalog_stock_state(p.is_available, i.quantity_available) AS stock_state
-       FROM products p LEFT JOIN inventory i ON i.product_id = p.id
-       WHERE p.merchant_id = $1 ${queryFilter}
-       ORDER BY p.is_available DESC, p.display_name ASC
-       LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
+         FROM products p
+         LEFT JOIN inventory i ON i.product_id = p.id
+         LEFT JOIN product_categories c ON c.id = p.category_id
+        WHERE ${where}
+        ORDER BY p.is_available DESC, c.sort_order NULLS LAST, p.display_name
+        LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
       params
     );
-    const groups = await this.loadProductOptionGroups(result.rows.map((row) => row.id));
+    const [categories, groups] = await Promise.all([
+      categoriesPromise,
+      this.loadProductOptionGroups(result.rows.map((row) => row.id))
+    ]);
+    const items: readonly MerchantCatalogProductRecord[] = result.rows.map((row) => ({
+      ...mapProduct(row, groups.get(row.id) ?? []),
+      categoryId: row.category_id ?? null
+    }));
     return {
-      items: result.rows.map((row) => mapProduct(row, groups.get(row.id) ?? [])),
-      total: Number(count.rows[0]?.count ?? "0")
+      items,
+      total: Number(count.rows[0]?.count ?? "0"),
+      categories: categories.rows.map((category): ProductCategoryRecord => ({
+        id: category.id,
+        slug: category.slug,
+        displayName: category.display_name,
+        sortOrder: category.sort_order,
+        productCount: Number(category.product_count)
+      }))
     };
   }
 

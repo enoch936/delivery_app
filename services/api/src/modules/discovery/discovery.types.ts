@@ -104,6 +104,14 @@ export type ProductOptionGroupRecord = Readonly<{
 
 export type ProductStockState = "in_stock" | "low_stock" | "out_of_stock";
 
+export type ProductCategoryRecord = Readonly<{
+  id: string;
+  slug: string;
+  displayName: string;
+  sortOrder: number;
+  productCount: number;
+}>;
+
 export type FavoriteProductRecord = Readonly<{
   id: string;
   merchantId: string;
@@ -136,6 +144,17 @@ export type SearchProductRecord = ProductRecord &
   Readonly<{
     merchant: Pick<MerchantSummaryRecord, "id" | "slug" | "displayName" | "logoUrl" | "coverImageUrl" | "rating">;
   }>;
+
+export type MerchantCatalogProductRecord = ProductRecord &
+  Readonly<{
+    categoryId: string | null;
+  }>;
+
+export type MerchantCatalogRecord = Readonly<{
+  items: readonly MerchantCatalogProductRecord[];
+  total: number;
+  categories: readonly ProductCategoryRecord[];
+}>;
 
 export type SearchHitRecord = Readonly<
   | { type: "merchant"; merchant: MerchantSummaryRecord }
@@ -247,7 +266,7 @@ export interface DiscoveryRepository {
   listActiveServiceCategories(): Promise<readonly ServiceCategoryRecord[]>;
   listMerchants(input: MerchantListInput): Promise<{ items: readonly MerchantSummaryRecord[]; total: number }>;
   getMerchantById(merchantId: string, citySlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null>;
-  listProducts(input: Readonly<{ merchantId: string; query: string | null; limit: number; offset: number }>): Promise<{ items: readonly ProductRecord[]; total: number }>;
+  listProducts(input: Readonly<{ merchantId: string; query: string | null; categorySlug: string | null; limit: number; offset: number }>): Promise<MerchantCatalogRecord>;
   search(input: SearchInput): Promise<SearchResultRecord>;
   searchSuggestions(input: Readonly<{ citySlug: string; query: string; limit: number; latitude: number | null; longitude: number | null }>): Promise<readonly SearchSuggestionRecord[]>;
   getHome(input: Readonly<{ citySlug: string; userId: string | null; latitude: number | null; longitude: number | null }>): Promise<DiscoveryHomeRecord>;

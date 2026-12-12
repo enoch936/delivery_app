@@ -102,8 +102,10 @@ class MemoryDiscoveryRepository implements DiscoveryRepository {
     return { items: [merchant], total: 1 };
   }
   async getMerchantById(merchantId: string): Promise<MerchantDetailRecord | null> { return merchantId === merchant.id ? detail : null; }
-  async listProducts(input: Readonly<{ merchantId: string }>): Promise<{ items: readonly ProductRecord[]; total: number }> {
-    return input.merchantId === merchant.id ? { items: [product], total: 1 } : { items: [], total: 0 };
+  async listProducts(input: Readonly<{ merchantId: string }>): Promise<{ items: readonly (ProductRecord & { categoryId: string | null })[]; total: number; categories: readonly { id: string; slug: string; displayName: string; sortOrder: number; productCount: number }[] }> {
+    return input.merchantId === merchant.id
+      ? { items: [{ ...product, categoryId: null }], total: 1, categories: [{ id: "pc-1", slug: "staples", displayName: "Staples", sortOrder: 1, productCount: 1 }] }
+      : { items: [], total: 0, categories: [] };
   }
   async searchSuggestions(input: Readonly<{ query: string }>): Promise<readonly SearchSuggestionRecord[]> {
     if (!input.query.toLowerCase().includes("teff")) return [];

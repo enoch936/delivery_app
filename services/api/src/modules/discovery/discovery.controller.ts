@@ -156,7 +156,7 @@ export class DiscoveryController {
   @ApiOkResponse({ description: "Products offered by a merchant." })
   async products(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: ProductListQuery) {
     await this.discoveryService.getMerchant(merchantId, query.lat, query.lng);
-    return this.discoveryService.listProducts(merchantId, { q: query.q, limit: query.limit, offset: query.offset });
+    return this.discoveryService.listProducts(merchantId, { q: query.q, category: query.category, limit: query.limit, offset: query.offset });
   }
 
   @RateLimit({ points: 90, durationSeconds: 60 })

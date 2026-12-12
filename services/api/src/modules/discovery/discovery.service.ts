@@ -81,10 +81,11 @@ export class DiscoveryService {
     return merchant;
   }
 
-  listProducts(merchantId: string, input: Readonly<{ q?: string | undefined; limit?: number | undefined; offset?: number | undefined }>) {
+  listProducts(merchantId: string, input: Readonly<{ q?: string | undefined; category?: string | undefined; limit?: number | undefined; offset?: number | undefined }>) {
     return this.repository.listProducts({
       merchantId,
       query: normalizeQuery(input.q),
+      categorySlug: normalizeSlug(input.category),
       limit: clampLimit(input.limit),
       offset: clampOffset(input.offset)
     });

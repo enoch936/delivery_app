@@ -1422,7 +1422,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
 
   return <div className="menu-layout">
     <section className="panel">
-      <div className="panel-head"><div><p className="eyebrow">CATALOGUE</p><h2>{menu?.products.length ?? 0} products</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
+      <div className="panel-head"><div><p className="eyebrow">CATALOGUE</p><h2>{menu?.products.length ?? 0} products</h2></div><div className="toolbar-inline"><a className="ghost" href={`/store/${me.merchant.id}`} target="_blank" rel="noreferrer">View storefront</a><button className="ghost" onClick={() => void load()}>Refresh</button></div></div>
       {loading ? <p className="muted">Loading menu…</p> : error ? <p className="form-error">{error}</p> : menu && menu.products.length > 0 ? (
         <div className="product-list">
           {menu.products.map((product) => (

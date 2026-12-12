@@ -2262,6 +2262,11 @@ class MerchantScreen extends StatefulWidget {
 class _MerchantScreenState extends State<MerchantScreen> {
   Map<String, dynamic>? merchant;
   List<Map<String, dynamic>> products = [];
+  List<Map<String, dynamic>> categories = [];
+  final TextEditingController _productSearchController =
+      TextEditingController();
+  String _productQuery = '';
+  String? selectedCategoryId;
   bool loading = true;
   String? error;
   String? addingId;
@@ -2272,6 +2277,12 @@ class _MerchantScreenState extends State<MerchantScreen> {
     super.initState();
     _load();
     _loadFavoriteProducts();
+  }
+
+  @override
+  void dispose() {
+    _productSearchController.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -2292,7 +2303,16 @@ class _MerchantScreenState extends State<MerchantScreen> {
       if (!mounted) return;
       setState(() {
         merchant = asMap(results[0]);
-        products = asList(asMap(results[1])['items']);
+        final catalog = asMap(results[1]);
+        products = asList(catalog['items']);
+        categories = asList(catalog['categories']);
+        if (selectedCategoryId != null &&
+            !categories.any(
+              (category) =>
+                  category['id']?.toString() == selectedCategoryId,
+            )) {
+          selectedCategoryId = null;
+        }
       });
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
@@ -2921,6 +2941,284 @@ class _MerchantScreenState extends State<MerchantScreen> {
     );
   }
 
+  bool _matchesProductQuery(Map<String, dynamic> product) {
+    final query = _productQuery.trim().toLowerCase();
+    if (query.isEmpty) return true;
+    final haystack =
+        '${product['displayName'] ?? ''} ${product['description'] ?? ''} ${product['sku'] ?? ''}'
+            .toLowerCase();
+    return haystack.contains(query);
+  }
+
+  List<Map<String, dynamic>> get _filteredProducts {
+    final categoryId = selectedCategoryId;
+    return products.where((product) {
+      if (!_matchesProductQuery(product)) return false;
+      if (categoryId == null) return true;
+      return product['categoryId']?.toString() == categoryId;
+    }).toList();
+  }
+
+  Widget _productsHeader(ThemeData theme) {
+    final count = _filteredProducts.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Products & services',
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            if (products.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0EAD9),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '$count',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF6B7468),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _productSearchController,
+          onChanged: (value) => setState(() => _productQuery = value),
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            hintText: 'Search products and services',
+            prefixIcon: const Icon(Icons.search_rounded, size: 20),
+            suffixIcon: _productQuery.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () {
+                      _productSearchController.clear();
+                      setState(() => _productQuery = '');
+                    },
+                  ),
+            isDense: true,
+            filled: true,
+            fillColor: const Color(0xFFF4F0E8),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 12,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide.none,
+            ),
+          ),
+        ),
+        if (categories.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 38,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: categories.length + 1,
+              separatorBuilder: (context, index) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                if (index == 0) {
+                  return _categoryChip(theme, 'All', null, products.length);
+                }
+                final category = categories[index - 1];
+                return _categoryChip(
+                  theme,
+                  category['displayName']?.toString() ?? 'Category',
+                  category['id']?.toString(),
+                  (category['productCount'] as num?)?.toInt() ?? 0,
+                );
+              },
+            ),
+          ),
+        ],
+        const SizedBox(height: 6),
+      ],
+    );
+  }
+
+  Widget _categoryChip(
+    ThemeData theme,
+    String label,
+    String? categoryId,
+    int count,
+  ) {
+    final selected = selectedCategoryId == categoryId;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: () => setState(() => selectedCategoryId = categoryId),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF20261F) : const Color(0xFFF0EAD9),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected
+                ? const Color(0xFF20261F)
+                : const Color(0xFFE6E1D3),
+          ),
+        ),
+        child: Text(
+          count > 0 ? '$label  $count' : label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : const Color(0xFF4A5247),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _productGroups(
+    ThemeData theme,
+    Widget Function(Map<String, dynamic>) buildProduct,
+  ) {
+    final filtered = _filteredProducts;
+    if (filtered.isEmpty) {
+      return const [
+        EmptyState(
+          icon: Icons.restaurant_menu,
+          title: 'No products found',
+          message: 'Try another category or search term.',
+        ),
+      ];
+    }
+    if (selectedCategoryId != null || categories.isEmpty) {
+      return filtered.map(buildProduct).toList();
+    }
+    final grouped = <String?, List<Map<String, dynamic>>>{
+      null: <Map<String, dynamic>>[],
+    };
+    for (final category in categories) {
+      grouped[category['id']?.toString()] = <Map<String, dynamic>>[];
+    }
+    for (final product in filtered) {
+      final categoryId = product['categoryId']?.toString();
+      final bucket = grouped[categoryId];
+      if (bucket == null) {
+        grouped[null]!.add(product);
+      } else {
+        bucket.add(product);
+      }
+    }
+    final widgets = <Widget>[];
+    for (final category in categories) {
+      final items =
+          grouped[category['id']?.toString()] ?? const <Map<String, dynamic>>[];
+      if (items.isEmpty) continue;
+      widgets.add(
+        _productCategoryHeader(
+          theme,
+          category['displayName']?.toString() ?? 'Category',
+          items.length,
+        ),
+      );
+      widgets.addAll(items.map(buildProduct));
+    }
+    final uncategorised = grouped[null]!;
+    if (uncategorised.isNotEmpty) {
+      widgets.add(
+        _productCategoryHeader(theme, 'More items', uncategorised.length),
+      );
+      widgets.addAll(uncategorised.map(buildProduct));
+    }
+    return widgets;
+  }
+
+  Widget _productCategoryHeader(ThemeData theme, String label, int count) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 14, bottom: 8),
+      child: Row(
+        children: [
+          Container(
+            width: 4,
+            height: 16,
+            decoration: BoxDecoration(
+              color: const Color(0xFFE8613D),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          Text(
+            '$count',
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF6B7468),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _ourStoryCard(ThemeData theme) {
+    final description = merchant?['description']?.toString().trim();
+    if (description == null || description.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.auto_stories_outlined,
+                  size: 18,
+                  color: Color(0xFFE8613D),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Our Story',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              description,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: const Color(0xFF4A5247),
+                height: 1.45,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -2980,23 +3278,9 @@ class _MerchantScreenState extends State<MerchantScreen> {
                       ),
                     ),
                   const SizedBox(height: 18),
-                  _availabilityCard(theme),
-                  const SizedBox(height: 10),
-                  _storefrontInfoCard(theme),
-                  Text(
-                    'Products & services',
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  if (products.isEmpty)
-                    const EmptyState(
-                      icon: Icons.restaurant_menu,
-                      title: 'No products yet',
-                      message: 'This merchant has not published products.',
-                    ),
-                  ...products.map(
+                  _productsHeader(theme),
+                  ..._productGroups(
+                    theme,
                     (product) => Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: Card(
@@ -3184,6 +3468,12 @@ class _MerchantScreenState extends State<MerchantScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 18),
+                  _availabilityCard(theme),
+                  const SizedBox(height: 10),
+                  _ourStoryCard(theme),
+                  const SizedBox(height: 10),
+                  _storefrontInfoCard(theme),
                 ],
               ),
             ),
