@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from "@nestjs/common";
+﻿import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { IsBoolean, IsEmail, IsIn, IsNumber, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
@@ -37,6 +37,12 @@ class UpdateProfileDto {
   @IsOptional() @IsBoolean() screenReaderHints?: boolean;
 }
 
+class AvatarUploadDto {
+  @IsString() @Length(1, 160) fileName!: string;
+  @IsString() @IsIn(["image/jpeg", "image/png", "image/webp"]) contentType!: string;
+  @IsString() @Length(16, 4_000_000) dataBase64!: string;
+}
+
 class EmailVerificationRequestDto {
   @IsEmail() email!: string;
 }
@@ -73,6 +79,18 @@ export class UsersController {
   @RateLimit({ points: 30, durationSeconds: 60 })
   update(@Req() request: AuthenticatedRequest, @Body() body: UpdateProfileDto, @Headers("x-request-id") requestId: string | undefined) {
     return this.service.update(requireUser(request).id, body, requestId ?? null);
+  }
+
+  @Post("me/avatar")
+  @RateLimit({ points: 10, durationSeconds: 300 })
+  uploadAvatar(@Req() request: AuthenticatedRequest, @Body() body: AvatarUploadDto, @Headers("x-request-id") requestId: string | undefined) {
+    return this.service.uploadAvatar(requireUser(request).id, body, requestId ?? null);
+  }
+
+  @Delete("me/avatar")
+  @RateLimit({ points: 10, durationSeconds: 300 })
+  removeAvatar(@Req() request: AuthenticatedRequest, @Headers("x-request-id") requestId: string | undefined) {
+    return this.service.removeAvatar(requireUser(request).id, requestId ?? null);
   }
 
   @Post("me/preferences")
@@ -139,5 +157,19 @@ export class UsersController {
   @RateLimit({ points: 3, durationSeconds: 900 })
   requestEmailRecovery(@Body() body: EmailRecoveryRequestDto) {
     return this.service.requestEmailRecovery(body.email);
+  }
+}
+
+@ApiTags("users")
+@Controller("v1/users")
+export class UsersAvatarController {
+  constructor(private readonly service: UsersService) {}
+
+  @Get(":userId/avatar")
+  async avatar(@Param("userId", ParseUUIDPipe) userId: string, @Res({ passthrough: true }) response: { setHeader: (name: string, value: string) => void }) {
+    const file = await this.service.avatarFile(userId);
+    response.setHeader("Content-Type", file.contentType);
+    response.setHeader("Cache-Control", "private, max-age=300");
+    return new StreamableFile(file.buffer);
   }
 }

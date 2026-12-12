@@ -44,12 +44,13 @@ export class TrackingService {
   ) {}
 
   async track(orderId: string, viewer: Readonly<{ userId: string; roles: readonly string[] }>) {
+    const roles = Array.isArray(viewer.roles) ? viewer.roles : [];
     const orderResult = await this.database.query<{
       id: string; order_number: string; status: string; user_id: string; merchant_id: string; courier_user_id: string | null;
       merchant_name: string | null; delivery_estimate_minutes: number | null; delivery_address_snapshot: Record<string, unknown> | null;
       delivered_at: Date | null; cancelled_at: Date | null; created_at: Date;
       delivery_lat: number | null; delivery_lng: number | null;
-      courier_name: string | null; courier_phone: string | null; courier_vehicle: string | null; courier_rating: string | null;
+      courier_name: string | null; courier_phone: string | null; courier_avatar_url: string | null; courier_vehicle: string | null; courier_rating: string | null;
       latitude: number | null; longitude: number | null; last_seen_at: Date | null; heading_degrees: string | null;
       recent_speed_mps: string | null;
       pickup_id: string | null; pickup_name: string | null; pickup_address: string | null;
@@ -59,7 +60,8 @@ export class TrackingService {
               COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name,
               o.delivery_estimate_minutes, o.delivery_address_snapshot, o.delivered_at, o.cancelled_at, o.created_at,
               o.delivery_lat, o.delivery_lng,
-              u.display_name AS courier_name, u.phone_e164 AS courier_phone, cp.vehicle_type AS courier_vehicle, cp.rating_average AS courier_rating,
+              u.display_name AS courier_name, u.phone_e164 AS courier_phone, COALESCE(cp.avatar_url, u.avatar_url) AS courier_avatar_url,
+              cp.vehicle_type AS courier_vehicle, cp.rating_average AS courier_rating,
               ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude, ca.last_seen_at,
               (SELECT heading_degrees FROM courier_location_samples s WHERE s.courier_user_id = o.courier_user_id ORDER BY recorded_at DESC LIMIT 1)::text AS heading_degrees,
               (SELECT speed_mps FROM courier_location_samples s WHERE s.courier_user_id = o.courier_user_id ORDER BY recorded_at DESC LIMIT 1)::text AS recent_speed_mps,
@@ -191,7 +193,10 @@ export class TrackingService {
         ? {
             userId: order.courier_user_id,
             displayName: order.courier_name,
-            phoneE164: order.courier_phone,
+            phoneE164: order.user_id === viewer.userId || order.courier_user_id === viewer.userId || roles.some((role) => ["admin", "support", "operations"].includes(role))
+              ? order.courier_phone
+              : null,
+            avatarUrl: order.courier_avatar_url,
             vehicleType: order.courier_vehicle,
             rating: order.courier_rating === null ? null : Number(order.courier_rating),
             location: courierLocation,

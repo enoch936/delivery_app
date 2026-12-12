@@ -20,7 +20,7 @@ class MemoryIdentityRepository implements IdentityRepository {
   async verifyChallengeAndCreateSession(input: { challengeId: string; phoneE164: string; codeHash: string; tokenHash: string; expiresAt: Date }): Promise<VerifyChallengeResult> {
     const challenge = this.challenges.find((item) => item.id === input.challengeId && item.phoneE164 === input.phoneE164);
     if (!challenge || challenge.codeHash !== input.codeHash) return { status: "invalid" };
-    const session: AuthSession = { id: "session-1", expiresAt: input.expiresAt, user: { id: "user-1", phoneE164: input.phoneE164, displayName: null, accountStatus: "active", roles: ["customer"] } };
+    const session: AuthSession = { id: "session-1", expiresAt: input.expiresAt, user: { id: "user-1", phoneE164: input.phoneE164, displayName: null, avatarUrl: null, accountStatus: "active", roles: ["customer"] } };
     this.sessions.set(input.tokenHash, session);
     return { status: "verified", session };
   }

@@ -235,6 +235,13 @@ String _oxEtaLabel(Map<String, dynamic> eta) {
   return 'Calculating';
 }
 
+String _resolveApiUrl(String value) {
+  if (value.startsWith('http://') || value.startsWith('https://')) return value;
+  final base = Uri.parse(apiBaseUrl);
+  final origin = '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
+  return '$origin$value';
+}
+
 Color _oxEtaColor(String? confidence) {
   switch (confidence) {
     case 'high':
@@ -2264,6 +2271,7 @@ class _OxCourierCard extends StatelessWidget {
     final name = courier['displayName']?.toString() ?? 'Courier assigned';
     final trimmed = name.trim();
     final initial = trimmed.isEmpty ? 'C' : trimmed[0].toUpperCase();
+    final avatarUrl = (live?['avatarUrl'] ?? courier['avatarUrl'])?.toString();
     final lastSeen = live?['location'] is Map
         ? asMap(live!['location'])['lastSeenAt']
         : null;
@@ -2282,13 +2290,18 @@ class _OxCourierCard extends StatelessWidget {
                     CircleAvatar(
                       radius: 26,
                       backgroundColor: theme.colorScheme.primaryContainer,
-                      child: Text(
-                        initial,
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          color: theme.colorScheme.onPrimaryContainer,
-                        ),
-                      ),
+                      backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty
+                          ? NetworkImage(_resolveApiUrl(avatarUrl))
+                          : null,
+                      child: avatarUrl == null || avatarUrl.isEmpty
+                          ? Text(
+                              initial,
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                color: theme.colorScheme.onPrimaryContainer,
+                              ),
+                            )
+                          : null,
                     ),
                     Positioned(
                       right: 1,

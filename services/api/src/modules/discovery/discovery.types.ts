@@ -80,6 +80,15 @@ export type MerchantDetailRecord = MerchantSummaryRecord &
     policy: MerchantPolicyRecord;
     fulfillment: MerchantFulfillmentRecord;
     pickupLocations: readonly PickupLocationRecord[];
+    legalName: string | null;
+    businessPhone: string | null;
+    businessEmail: string | null;
+    websiteUrl: string | null;
+    establishedAt: string | null;
+    ownerDisplayName: string | null;
+    verificationStatus: string;
+    verificationNote: string | null;
+    galleryUrls: readonly string[];
   }>;
 
 export type ProductOptionRecord = Readonly<{
@@ -104,12 +113,29 @@ export type ProductOptionGroupRecord = Readonly<{
 
 export type ProductStockState = "in_stock" | "low_stock" | "out_of_stock";
 
+export type CategoryAttributeDefinitionRecord = Readonly<{
+  id: string;
+  key: string;
+  label: string;
+  fieldType: "text" | "number" | "boolean" | "select" | "multiselect";
+  options: readonly string[];
+  isRequired: boolean;
+  sortOrder: number;
+}>;
+
 export type ProductCategoryRecord = Readonly<{
   id: string;
+  parentId: string | null;
   slug: string;
   displayName: string;
+  description: string | null;
+  imageUrl: string | null;
+  icon: string | null;
   sortOrder: number;
+  isActive: boolean;
   productCount: number;
+  children?: readonly ProductCategoryRecord[];
+  attributeDefinitions?: readonly CategoryAttributeDefinitionRecord[];
 }>;
 
 export type FavoriteProductRecord = Readonly<{
@@ -125,6 +151,14 @@ export type FavoriteProductRecord = Readonly<{
   stockState: ProductStockState;
 }>;
 
+export type ProductImageRecord = Readonly<{
+  id: string;
+  imageUrl: string;
+  altText: string | null;
+  sortOrder: number;
+  isPrimary: boolean;
+}>;
+
 export type ProductRecord = Readonly<{
   id: string;
   merchantId: string;
@@ -132,11 +166,15 @@ export type ProductRecord = Readonly<{
   displayName: string;
   description: string | null;
   imageUrl: string | null;
+  images: readonly ProductImageRecord[];
   basePriceMinor: number;
+  compareAtPriceMinor: number | null;
   currency: string;
   isAvailable: boolean;
   quantityAvailable: number | null;
   stockState: ProductStockState;
+  brand: string | null;
+  attributes: Readonly<Record<string, unknown>>;
   optionGroups: readonly ProductOptionGroupRecord[];
 }>;
 

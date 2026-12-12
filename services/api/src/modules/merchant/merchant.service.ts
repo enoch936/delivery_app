@@ -16,12 +16,15 @@ type Membership = Readonly<{
 }>;
 
 type MerchantRow = Readonly<{
-  id: string; slug: string; display_name: string; description: string | null; logo_url: string | null;
+  id: string; slug: string; display_name: string; description: string | null; logo_url: string | null; cover_image_url: string | null;
+  legal_name: string | null; business_phone: string | null; business_email: string | null; website_url: string | null;
+  tax_id: string | null; registration_number: string | null; established_at: Date | string | null; owner_display_name: string | null;
+  verification_note: string | null; gallery_urls: unknown;
   status: string; commission_bps: number; delivery_radius_km: number; cancellation_policy: string | null;
   refund_policy: string | null; min_schedule_lead_minutes: number; max_schedule_days: number;
-  rejection_reason: string | null; suspension_reason: string | null;
-  supports_delivery: boolean; supports_pickup: boolean; pickup_instructions: string | null;
-  allows_scheduling: boolean; accepting_orders: boolean; availability_note: string | null;
+  rejection_reason: string | null; suspension_reason: string | null; supports_delivery: boolean;
+  supports_pickup: boolean; pickup_instructions: string | null; allows_scheduling: boolean;
+  accepting_orders: boolean; availability_note: string | null;
 }>;
 
 type StaffMemberRow = Readonly<{
@@ -66,7 +69,9 @@ export class MerchantService {
     const membership = await this.membership(userId);
     const [merchant, locations, categories, stats] = await Promise.all([
       this.database.query<MerchantRow>(
-        `SELECT id, slug, display_name, description, logo_url, status, commission_bps, delivery_radius_km,
+        `SELECT id, slug, display_name, description, logo_url, cover_image_url,
+                legal_name, business_phone, business_email, website_url, tax_id, registration_number, established_at, owner_display_name, verification_note, gallery_urls,
+                status, commission_bps, delivery_radius_km,
                 cancellation_policy, refund_policy, min_schedule_lead_minutes, max_schedule_days,
                 rejection_reason, suspension_reason, supports_delivery, supports_pickup, pickup_instructions,
                 allows_scheduling, accepting_orders, availability_note
@@ -88,7 +93,13 @@ export class MerchantService {
     if (!row) throw new NotFoundException("Merchant not found.");
     return {
       merchant: {
-        id: row.id, slug: row.slug, displayName: row.display_name, description: row.description, logoUrl: row.logo_url, status: row.status, commissionBps: row.commission_bps,
+        id: row.id, slug: row.slug, displayName: row.display_name, description: row.description, logoUrl: row.logo_url, coverImageUrl: row.cover_image_url,
+        legalName: row.legal_name, businessPhone: row.business_phone, businessEmail: row.business_email, websiteUrl: row.website_url,
+        taxId: row.tax_id, registrationNumber: row.registration_number,
+        establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),
+        ownerDisplayName: row.owner_display_name, verificationNote: row.verification_note,
+        galleryUrls: Array.isArray(row.gallery_urls) ? row.gallery_urls.filter((v): v is string => typeof v === "string") : [],
+        status: row.status, commissionBps: row.commission_bps,
         deliveryRadiusKm: row.delivery_radius_km, cancellationPolicy: row.cancellation_policy, refundPolicy: row.refund_policy,
         minScheduleLeadMinutes: row.min_schedule_lead_minutes, maxScheduleDays: row.max_schedule_days,
         rejectionReason: row.rejection_reason, suspensionReason: row.suspension_reason,
@@ -532,15 +543,62 @@ export class MerchantService {
     return { status };
   }
 
-  async updateMerchant(userId: string, input: Readonly<{ displayName?: string | undefined; description?: string | undefined; logoUrl?: string | undefined; commissionBps?: number | undefined; deliveryRadiusKm?: number | undefined; cancellationPolicy?: string | undefined; refundPolicy?: string | undefined }>) {
+  async updateMerchant(userId: string, input: Readonly<{
+    displayName?: string | undefined; description?: string | undefined; logoUrl?: string | undefined; coverImageUrl?: string | undefined;
+    legalName?: string | undefined; businessPhone?: string | undefined; businessEmail?: string | undefined; websiteUrl?: string | undefined;
+    taxId?: string | undefined; registrationNumber?: string | undefined; establishedAt?: string | undefined; ownerDisplayName?: string | undefined;
+    verificationNote?: string | undefined; galleryUrls?: string[] | undefined;
+    commissionBps?: number | undefined; deliveryRadiusKm?: number | undefined; cancellationPolicy?: string | undefined; refundPolicy?: string | undefined;
+  }>) {
     const membership = await this.requireManager(userId);
+    const galleryUrls = input.galleryUrls?.map((value) => value.trim()).filter((value) => value.length > 0) ?? null;
     await this.database.query(
-      `UPDATE merchants SET display_name = COALESCE($2, display_name), description = COALESCE($3, description), logo_url = COALESCE($4, logo_url),
-              commission_bps = COALESCE($5, commission_bps), delivery_radius_km = COALESCE($6, delivery_radius_km),
-              cancellation_policy = COALESCE($7, cancellation_policy), refund_policy = COALESCE($8, refund_policy), updated_at = now()
+      `UPDATE merchants SET
+              display_name = COALESCE($2, display_name),
+              description = COALESCE($3, description),
+              logo_url = COALESCE($4, logo_url),
+              cover_image_url = COALESCE($5, cover_image_url),
+              legal_name = COALESCE($6, legal_name),
+              business_phone = COALESCE($7, business_phone),
+              business_email = COALESCE($8, business_email),
+              website_url = COALESCE($9, website_url),
+              tax_id = COALESCE($10, tax_id),
+              registration_number = COALESCE($11, registration_number),
+              established_at = COALESCE($12::date, established_at),
+              owner_display_name = COALESCE($13, owner_display_name),
+              verification_note = COALESCE($14, verification_note),
+              gallery_urls = COALESCE($15::jsonb, gallery_urls),
+              commission_bps = COALESCE($16, commission_bps),
+              delivery_radius_km = COALESCE($17, delivery_radius_km),
+              cancellation_policy = COALESCE($18, cancellation_policy),
+              refund_policy = COALESCE($19, refund_policy),
+              updated_at = now()
        WHERE id = $1`,
-      [membership.merchantId, input.displayName ?? null, input.description ?? null, input.logoUrl ?? null, input.commissionBps ?? null, input.deliveryRadiusKm ?? null, input.cancellationPolicy ?? null, input.refundPolicy ?? null]
+      [
+        membership.merchantId,
+        input.displayName ?? null,
+        input.description ?? null,
+        input.logoUrl ?? null,
+        input.coverImageUrl ?? null,
+        input.legalName ?? null,
+        input.businessPhone ?? null,
+        input.businessEmail ?? null,
+        input.websiteUrl ?? null,
+        input.taxId ?? null,
+        input.registrationNumber ?? null,
+        input.establishedAt ?? null,
+        input.ownerDisplayName ?? null,
+        input.verificationNote ?? null,
+        galleryUrls ? JSON.stringify(galleryUrls) : null,
+        input.commissionBps ?? null,
+        input.deliveryRadiusKm ?? null,
+        input.cancellationPolicy ?? null,
+        input.refundPolicy ?? null
+      ]
     );
+    await this.recordAudit(userId, "merchant.profile_updated", "merchant", membership.merchantId, null, {
+      fields: Object.keys(input).filter((key) => (input as Record<string, unknown>)[key] !== undefined)
+    });
     return this.me(userId);
   }
 
@@ -624,36 +682,81 @@ export class MerchantService {
 
   async menu(userId: string) {
     const membership = await this.membership(userId);
-    const [categories, products] = await Promise.all([
-      this.database.query("SELECT id, slug, display_name, sort_order FROM product_categories WHERE merchant_id = $1 AND archived_at IS NULL ORDER BY sort_order", [membership.merchantId]),
+    const [categories, products, attributes, images] = await Promise.all([
       this.database.query(
-        `SELECT p.id, p.category_id, p.sku, p.display_name, p.description, p.image_url, p.base_price_minor, p.currency, p.is_available, p.prep_minutes, p.archived_at,
-                COALESCE(i.quantity_available, 0) AS quantity_available
+        `SELECT id, parent_id, slug, display_name, description, image_url, icon, sort_order, COALESCE(is_active, true) AS is_active
+         FROM product_categories WHERE merchant_id = $1 AND archived_at IS NULL ORDER BY sort_order, display_name`,
+        [membership.merchantId]
+      ),
+      this.database.query(
+        `SELECT p.id, p.category_id, p.sku, p.display_name, p.description, p.image_url, p.base_price_minor, p.compare_at_price_minor, p.currency,
+                p.is_available, p.prep_minutes, p.archived_at, p.brand, p.attributes, COALESCE(i.quantity_available, 0) AS quantity_available
          FROM products p LEFT JOIN inventory i ON i.product_id = p.id
          WHERE p.merchant_id = $1 AND p.archived_at IS NULL ORDER BY p.display_name`, [membership.merchantId]
+      ),
+      this.database.query(
+        `SELECT cad.id, cad.category_id, cad.key, cad.label, cad.field_type, cad.options, cad.is_required, cad.sort_order
+         FROM category_attribute_definitions cad
+         JOIN product_categories c ON c.id = cad.category_id
+         WHERE c.merchant_id = $1 AND c.archived_at IS NULL
+         ORDER BY cad.sort_order, cad.label`,
+        [membership.merchantId]
+      ),
+      this.database.query(
+        `SELECT pi.id, pi.product_id, pi.image_url, pi.alt_text, pi.sort_order, pi.is_primary
+         FROM product_images pi
+         JOIN products p ON p.id = pi.product_id
+         WHERE p.merchant_id = $1 AND p.archived_at IS NULL
+         ORDER BY pi.is_primary DESC, pi.sort_order, pi.created_at`,
+        [membership.merchantId]
       )
     ]);
+    const attrsByCategory = new Map();
+    for (const row of attributes.rows) {
+      const list = attrsByCategory.get(row.category_id) ?? [];
+      list.push({ id: row.id, key: row.key, label: row.label, fieldType: row.field_type, options: Array.isArray(row.options) ? row.options : [], isRequired: Boolean(row.is_required), sortOrder: Number(row.sort_order ?? 0) });
+      attrsByCategory.set(row.category_id, list);
+    }
+    const imagesByProduct = new Map();
+    for (const row of images.rows) {
+      const list = imagesByProduct.get(row.product_id) ?? [];
+      list.push({ id: row.id, imageUrl: row.image_url, altText: row.alt_text ?? null, sortOrder: Number(row.sort_order ?? 0), isPrimary: Boolean(row.is_primary) });
+      imagesByProduct.set(row.product_id, list);
+    }
     return {
-      categories: categories.rows.map((row) => ({ id: row.id as string, slug: row.slug as string, displayName: row.display_name as string, sortOrder: row.sort_order as number })),
+      categories: categories.rows.map((row) => ({
+        id: row.id, parentId: row.parent_id ?? null, slug: row.slug, displayName: row.display_name,
+        description: row.description ?? null, imageUrl: row.image_url ?? null, icon: row.icon ?? null,
+        sortOrder: Number(row.sort_order ?? 0), isActive: Boolean(row.is_active), attributeDefinitions: attrsByCategory.get(row.id) ?? []
+      })),
       products: products.rows.map((row) => ({
-        id: row.id as string, categoryId: row.category_id as string | null, sku: row.sku as string | null,
-        displayName: row.display_name as string, description: row.description as string | null, imageUrl: row.image_url as string | null,
-        basePriceMinor: Number(row.base_price_minor), currency: row.currency as string, isAvailable: row.is_available as boolean,
-        quantityAvailable: row.quantity_available as number, prepMinutes: row.prep_minutes as number, archivedAt: (row.archived_at as Date | null)?.toISOString() ?? null
+        id: row.id, categoryId: row.category_id ?? null, sku: row.sku ?? null,
+        displayName: row.display_name, description: row.description ?? null, imageUrl: row.image_url ?? null,
+        basePriceMinor: Number(row.base_price_minor), compareAtPriceMinor: row.compare_at_price_minor === null ? null : Number(row.compare_at_price_minor),
+        currency: row.currency, isAvailable: row.is_available,
+        quantityAvailable: Number(row.quantity_available ?? 0), prepMinutes: Number(row.prep_minutes ?? 0),
+        brand: row.brand ?? null, attributes: row.attributes ?? {},
+        images: imagesByProduct.get(row.id) ?? [],
+        archivedAt: row.archived_at?.toISOString?.() ?? (row.archived_at ? new Date(row.archived_at).toISOString() : null)
       }))
     };
   }
 
-  async createCategory(userId: string, input: Readonly<{ slug: string; displayName: string; sortOrder: number }>) {
+  async createCategory(userId: string, input: Readonly<{ slug: string; displayName: string; sortOrder: number; parentId?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; icon?: string | undefined; isActive?: boolean | undefined }>) {
     const membership = await this.requireManager(userId);
+    if (input.parentId) await this.assertCategoryOwned(membership.merchantId, input.parentId);
     const result = await this.database.query<{ id: string }>(
-      `INSERT INTO product_categories (merchant_id, slug, display_name, sort_order) VALUES ($1,$2,$3,$4)
-       ON CONFLICT (merchant_id, slug) DO UPDATE SET display_name = EXCLUDED.display_name, sort_order = EXCLUDED.sort_order RETURNING id`,
-      [membership.merchantId, input.slug, input.displayName, input.sortOrder]
+      `INSERT INTO product_categories (merchant_id, parent_id, slug, display_name, description, image_url, icon, sort_order, is_active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT (merchant_id, slug) DO UPDATE SET
+         parent_id = EXCLUDED.parent_id, display_name = EXCLUDED.display_name, description = EXCLUDED.description,
+         image_url = EXCLUDED.image_url, icon = EXCLUDED.icon, sort_order = EXCLUDED.sort_order, is_active = EXCLUDED.is_active
+       RETURNING id`,
+      [membership.merchantId, input.parentId ?? null, input.slug, input.displayName, input.description ?? null, input.imageUrl ?? null, input.icon ?? null, input.sortOrder, input.isActive ?? true]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Category create failed.");
-    await this.recordAudit(userId, "merchant.category_create", "product_category", row.id, null, { slug: input.slug });
+    await this.recordAudit(userId, "merchant.category_create", "product_category", row.id, null, { slug: input.slug, parentId: input.parentId ?? null });
     return { id: row.id };
   }
 
@@ -666,7 +769,7 @@ export class MerchantService {
     return { id: row.id, archived: true };
   }
 
-  async createProduct(userId: string, input: Readonly<{ categoryId?: string | undefined; sku?: string | undefined; displayName: string; description?: string | undefined; imageUrl?: string | undefined; basePriceMinor: number; currency: string; initialStock?: number | undefined }>) {
+  async createProduct(userId: string, input: Readonly<{ categoryId?: string | undefined; sku?: string | undefined; displayName: string; description?: string | undefined; imageUrl?: string | undefined; basePriceMinor: number; compareAtPriceMinor?: number | undefined; currency: string; initialStock?: number | undefined; brand?: string | undefined; attributes?: Record<string, unknown> | undefined; prepMinutes?: number | undefined }>) {
     const membership = await this.requireManager(userId);
     return this.database.withTransaction(async (client) => {
       if (input.categoryId) {
@@ -674,27 +777,38 @@ export class MerchantService {
         if ((category.rowCount ?? 0) === 0) throw new NotFoundException("Category not found.");
       }
       const product = await client.query<{ id: string }>(
-        `INSERT INTO products (merchant_id, category_id, sku, display_name, description, image_url, base_price_minor, currency)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-        [membership.merchantId, input.categoryId ?? null, input.sku ?? null, input.displayName, input.description ?? null, input.imageUrl ?? null, input.basePriceMinor, input.currency]
+        `INSERT INTO products (merchant_id, category_id, sku, display_name, description, image_url, base_price_minor, compare_at_price_minor, currency, prep_minutes, brand, attributes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING id`,
+        [membership.merchantId, input.categoryId ?? null, input.sku ?? null, input.displayName, input.description ?? null, input.imageUrl ?? null, input.basePriceMinor, input.compareAtPriceMinor ?? null, input.currency, input.prepMinutes ?? 15, input.brand ?? null, JSON.stringify(input.attributes ?? {})]
       );
       const id = product.rows[0]?.id;
       if (!id) throw new Error("Product creation failed.");
       await client.query("INSERT INTO inventory (product_id, quantity_available) VALUES ($1,$2)", [id, input.initialStock ?? 0]);
+      if (input.imageUrl) {
+        await client.query(`INSERT INTO product_images (product_id, image_url, sort_order, is_primary) VALUES ($1,$2,0,true)`, [id, input.imageUrl]);
+      }
       return { id };
     });
   }
 
-  async updateProduct(userId: string, productId: string, input: Readonly<{ displayName?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; basePriceMinor?: number | undefined; isAvailable?: boolean | undefined; categoryId?: string | undefined; prepMinutes?: number | undefined; archived?: boolean | undefined }>, requestId: string | null) {
+  async updateProduct(userId: string, productId: string, input: Readonly<{ displayName?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; basePriceMinor?: number | undefined; compareAtPriceMinor?: number | null | undefined; isAvailable?: boolean | undefined; categoryId?: string | null | undefined; prepMinutes?: number | undefined; brand?: string | undefined; attributes?: Record<string, unknown> | undefined; archived?: boolean | undefined }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
+    if (input.categoryId) await this.assertCategoryOwned(membership.merchantId, input.categoryId);
     const result = await this.database.query(
       `UPDATE products SET display_name = COALESCE($3, display_name), description = COALESCE($4, description),
               image_url = COALESCE($5, image_url), base_price_minor = COALESCE($6, base_price_minor),
-              is_available = COALESCE($7, is_available), category_id = COALESCE($8, category_id), prep_minutes = COALESCE($9, prep_minutes),
-              archived_at = CASE WHEN $10::boolean IS TRUE THEN now() WHEN $10::boolean IS FALSE THEN NULL ELSE archived_at END,
+              compare_at_price_minor = CASE WHEN $7::boolean THEN $8::bigint ELSE compare_at_price_minor END,
+              is_available = COALESCE($9, is_available),
+              category_id = CASE WHEN $10::boolean THEN $11::uuid ELSE category_id END,
+              prep_minutes = COALESCE($12, prep_minutes), brand = COALESCE($13, brand),
+              attributes = CASE WHEN $14::boolean THEN $15::jsonb ELSE attributes END,
+              archived_at = CASE WHEN $16::boolean IS TRUE THEN now() WHEN $16::boolean IS FALSE THEN NULL ELSE archived_at END,
               updated_at = now()
        WHERE id = $1 AND merchant_id = $2`,
-      [productId, membership.merchantId, input.displayName ?? null, input.description ?? null, input.imageUrl ?? null, input.basePriceMinor ?? null, input.isAvailable ?? null, input.categoryId ?? null, input.prepMinutes ?? null, input.archived ?? null]
+      [productId, membership.merchantId, input.displayName ?? null, input.description ?? null, input.imageUrl ?? null, input.basePriceMinor ?? null,
+       input.compareAtPriceMinor !== undefined, input.compareAtPriceMinor ?? null, input.isAvailable ?? null,
+       input.categoryId !== undefined, input.categoryId ?? null, input.prepMinutes ?? null, input.brand ?? null,
+       input.attributes !== undefined, JSON.stringify(input.attributes ?? {}), input.archived ?? null]
     );
     if (result.rowCount === 0) throw new NotFoundException("Product not found.");
     await this.recordAudit(userId, "merchant.product_update", "product", productId, requestId, { prepMinutes: input.prepMinutes ?? null, archived: input.archived ?? null });
@@ -719,67 +833,160 @@ export class MerchantService {
     return { productId, archived: false };
   }
 
-  async updateCategory(userId: string, categoryId: string, input: Readonly<{ displayName?: string | undefined; sortOrder?: number | undefined }>, requestId: string | null) {
+  private async assertCategoryOwned(merchantId: string, categoryId: string): Promise<void> {
+    const result = await this.database.query("SELECT 1 FROM product_categories WHERE id =  AND merchant_id =  AND archived_at IS NULL", [categoryId, merchantId]);
+    if ((result.rowCount ?? 0) === 0) throw new NotFoundException("Category not found.");
+  }
+
+  private async assertProductOwned(merchantId: string, productId: string): Promise<void> {
+    const result = await this.database.query("SELECT 1 FROM products WHERE id =  AND merchant_id =  AND archived_at IS NULL", [productId, merchantId]);
+    if ((result.rowCount ?? 0) === 0) throw new NotFoundException("Product not found.");
+  }
+
+  async updateCategory(userId: string, categoryId: string, input: Readonly<{ displayName?: string | undefined; sortOrder?: number | undefined; parentId?: string | null | undefined; description?: string | null | undefined; imageUrl?: string | null | undefined; icon?: string | null | undefined; isActive?: boolean | undefined }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
+    if (input.parentId) {
+      if (input.parentId === categoryId) throw new BadRequestException("Category cannot be its own parent.");
+      await this.assertCategoryOwned(membership.merchantId, input.parentId);
+    }
     const result = await this.database.query(
-      `UPDATE product_categories SET display_name = COALESCE($2, display_name), sort_order = COALESCE($3, sort_order) WHERE id = $1 AND merchant_id = $4 RETURNING id`,
-      [categoryId, input.displayName ?? null, input.sortOrder ?? null, membership.merchantId]
+      `UPDATE product_categories SET
+         display_name = COALESCE($2, display_name),
+         sort_order = COALESCE($3, sort_order),
+         parent_id = CASE WHEN $4::boolean THEN $5::uuid ELSE parent_id END,
+         description = CASE WHEN $6::boolean THEN $7::text ELSE description END,
+         image_url = CASE WHEN $8::boolean THEN $9::text ELSE image_url END,
+         icon = CASE WHEN $10::boolean THEN $11::text ELSE icon END,
+         is_active = COALESCE($12, is_active)
+       WHERE id = $1 AND merchant_id = $13 RETURNING id`,
+      [categoryId, input.displayName ?? null, input.sortOrder ?? null,
+       input.parentId !== undefined, input.parentId ?? null,
+       input.description !== undefined, input.description ?? null,
+       input.imageUrl !== undefined, input.imageUrl ?? null,
+       input.icon !== undefined, input.icon ?? null,
+       input.isActive ?? null, membership.merchantId]
+    );
+    if (result.rowCount === 0) throw new NotFoundException("Category not found.");
+    await this.recordAudit(userId, "merchant.category_update", "product_category", categoryId, requestId, { updated: true });
+    return { updated: true };
+  }
+
+  async listCategoryAttributes(userId: string, categoryId: string) {
+    const membership = await this.membership(userId);
+    await this.assertCategoryOwned(membership.merchantId, categoryId);
+    const result = await this.database.query(`SELECT id, key, label, field_type, options, is_required, sort_order FROM category_attribute_definitions WHERE category_id = $1 ORDER BY sort_order, label`, [categoryId]);
+    return { items: result.rows.map((row) => ({ id: row.id as string, key: row.key as string, label: row.label as string, fieldType: row.field_type as string, options: Array.isArray(row.options) ? row.options : [], isRequired: Boolean(row.is_required), sortOrder: Number(row.sort_order ?? 0) })) };
+  }
+
+  async createCategoryAttribute(userId: string, categoryId: string, input: Readonly<{ key: string; label: string; fieldType: string; options?: string[] | undefined; isRequired?: boolean | undefined; sortOrder?: number | undefined }>, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    await this.assertCategoryOwned(membership.merchantId, categoryId);
+    const result = await this.database.query<{ id: string }>(
+      "INSERT INTO category_attribute_definitions (category_id, key, label, field_type, options, is_required, sort_order) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7) RETURNING id",
+      [categoryId, input.key, input.label, input.fieldType, JSON.stringify(input.options ?? []), input.isRequired ?? false, input.sortOrder ?? 0]
     );
     const row = result.rows[0];
-    if (!row) throw new NotFoundException("Category not found.");
-    await this.recordAudit(userId, "merchant.category_update", "product_category", categoryId, requestId, { displayName: input.displayName ?? null, sortOrder: input.sortOrder ?? null });
+    if (!row) throw new NotFoundException("Attribute create failed.");
+    await this.recordAudit(userId, "merchant.category_attribute_create", "category_attribute_definition", row.id, requestId, { categoryId, key: input.key });
     return { id: row.id };
   }
 
-  async bulkImport(userId: string, items: ReadonlyArray<Readonly<{ displayName: string; basePriceMinor: number; currency: string; categoryId?: string | undefined; sku?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; initialStock?: number | undefined }>>, requestId: string | null) {
-    const membership = await this.requireManager(userId);
-    const created: string[] = [];
-    const failed: Array<{ sku: string | null; displayName: string; error: string }> = [];
-    await this.database.withTransaction(async (client) => {
-      for (const item of items) {
-        if (!item.displayName || item.displayName.length < 1 || item.displayName.length > 160) { failed.push({ sku: item.sku ?? null, displayName: item.displayName, error: "displayName must be 1-160 characters." }); continue; }
-        if (!Number.isFinite(item.basePriceMinor) || item.basePriceMinor < 0) { failed.push({ sku: item.sku ?? null, displayName: item.displayName, error: "basePriceMinor must be a positive number." }); continue; }
-        const category = item.categoryId
-          ? await client.query("SELECT 1 FROM product_categories WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL", [item.categoryId, membership.merchantId])
-          : null;
-        if (item.categoryId && (category?.rowCount ?? 0) === 0) { failed.push({ sku: item.sku ?? null, displayName: item.displayName, error: "Category not found." }); continue; }
-        const insert = await client.query<{ id: string }>(
-          `INSERT INTO products (merchant_id, category_id, sku, display_name, description, image_url, base_price_minor, currency)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-          [membership.merchantId, category?.rows[0] ? category.rows[0].id as string : null, item.sku ?? null, item.displayName, item.description ?? null, item.imageUrl ?? null, item.basePriceMinor, item.currency]
-        );
-        const id = insert.rows[0]?.id;
-        if (!id) { failed.push({ sku: item.sku ?? null, displayName: item.displayName, error: "Insert failed." }); continue; }
-        await client.query("INSERT INTO inventory (product_id, quantity_available) VALUES ($1,$2) ON CONFLICT (product_id) DO UPDATE SET quantity_available = $2, updated_at = now()", [id, item.initialStock ?? 0]);
-        created.push(id);
-      }
-    });
-    for (const id of created) await this.recordAudit(userId, "merchant.product_bulk_create", "product", id, requestId, { count: created.length });
-    return { created: created.length, failed };
-  }
-
-  async bulkArchive(userId: string, productIds: ReadonlyArray<string>, requestId: string | null) {
-    const membership = await this.requireManager(userId);
-    if (productIds.length === 0) return { archived: 0 };
-    const result = await this.database.query("UPDATE products SET archived_at = now() WHERE id = ANY($2) AND merchant_id = $1 AND archived_at IS NULL", [membership.merchantId, productIds]);
-    await this.recordAudit(userId, "merchant.product_bulk_archive", "product", null, requestId, { count: result.rowCount ?? 0, ids: productIds });
-    return { archived: result.rowCount ?? 0 };
-  }
-
-  async exportProducts(userId: string) {
+  async updateCategoryAttribute(userId: string, attributeId: string, input: Readonly<{ label?: string | undefined; fieldType?: string | undefined; options?: string[] | undefined; isRequired?: boolean | undefined; sortOrder?: number | undefined }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
     const result = await this.database.query(
-      `SELECT p.id, p.category_id, p.sku, p.display_name, p.description, p.image_url, p.base_price_minor, p.currency, p.is_available, p.prep_minutes, p.archived_at, i.quantity_available
-       FROM products p LEFT JOIN inventory i ON i.product_id = p.id
-       WHERE p.merchant_id = $1 AND p.archived_at IS NULL`,
-      [membership.merchantId]
+      `UPDATE category_attribute_definitions cad SET
+         label = COALESCE($2, cad.label), field_type = COALESCE($3, cad.field_type),
+         options = CASE WHEN $4::boolean THEN $5::jsonb ELSE cad.options END,
+         is_required = COALESCE($6, cad.is_required), sort_order = COALESCE($7, cad.sort_order), updated_at = now()
+       FROM product_categories c
+       WHERE cad.id = $1 AND c.id = cad.category_id AND c.merchant_id = $8
+       RETURNING cad.id`,
+      [attributeId, input.label ?? null, input.fieldType ?? null, input.options !== undefined, JSON.stringify(input.options ?? []), input.isRequired ?? null, input.sortOrder ?? null, membership.merchantId]
     );
-    return { items: result.rows.map((row) => ({
-      id: row.id as string, categoryId: row.category_id as string | null, sku: row.sku as string | null,
-      displayName: row.display_name as string, description: row.description as string | null, imageUrl: row.image_url as string | null,
-      basePriceMinor: Number(row.base_price_minor), currency: row.currency as string, isAvailable: row.is_available as boolean,
-      prepMinutes: row.prep_minutes as number, quantityAvailable: row.quantity_available as number | null
-    })) };
+    if (result.rowCount === 0) throw new NotFoundException("Attribute not found.");
+    await this.recordAudit(userId, "merchant.category_attribute_update", "category_attribute_definition", attributeId, requestId, { updated: true });
+    return { updated: true };
+  }
+
+  async deleteCategoryAttribute(userId: string, attributeId: string, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    const result = await this.database.query(
+      "DELETE FROM category_attribute_definitions cad USING product_categories c WHERE cad.id = $1 AND c.id = cad.category_id AND c.merchant_id = $2 RETURNING cad.id",
+      [attributeId, membership.merchantId]
+    );
+    if (result.rowCount === 0) throw new NotFoundException("Attribute not found.");
+    await this.recordAudit(userId, "merchant.category_attribute_delete", "category_attribute_definition", attributeId, requestId, { deleted: true });
+    return { deleted: true };
+  }
+
+  async listProductImages(userId: string, productId: string) {
+    const membership = await this.membership(userId);
+    await this.assertProductOwned(membership.merchantId, productId);
+    const result = await this.database.query(
+      "SELECT id, image_url, alt_text, sort_order, is_primary FROM product_images WHERE product_id = $1 ORDER BY is_primary DESC, sort_order, created_at",
+      [productId]
+    );
+    return { items: result.rows.map((row) => ({ id: row.id as string, imageUrl: row.image_url as string, altText: row.alt_text as string | null, sortOrder: Number(row.sort_order ?? 0), isPrimary: Boolean(row.is_primary) })) };
+  }
+
+  async addProductImage(userId: string, productId: string, input: Readonly<{ imageUrl: string; altText?: string | undefined; sortOrder?: number | undefined; isPrimary?: boolean | undefined }>, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    await this.assertProductOwned(membership.merchantId, productId);
+    return this.database.withTransaction(async (client) => {
+      if (input.isPrimary) await client.query("UPDATE product_images SET is_primary = false WHERE product_id = $1", [productId]);
+      const result = await client.query<{ id: string }>(
+        "INSERT INTO product_images (product_id, image_url, alt_text, sort_order, is_primary) VALUES ($1,$2,$3,$4,$5) RETURNING id",
+        [productId, input.imageUrl, input.altText ?? null, input.sortOrder ?? 0, input.isPrimary ?? false]
+      );
+      const row = result.rows[0];
+      if (!row) throw new NotFoundException("Image create failed.");
+      if (input.isPrimary) await client.query("UPDATE products SET image_url = $2, updated_at = now() WHERE id = $1", [productId, input.imageUrl]);
+      await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [userId, "merchant.product_image_add", "product_image", row.id, requestId, JSON.stringify({ productId })]);
+      return { id: row.id };
+    });
+  }
+
+  async updateProductImage(userId: string, imageId: string, input: Readonly<{ imageUrl?: string | undefined; altText?: string | null | undefined; sortOrder?: number | undefined; isPrimary?: boolean | undefined }>, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    return this.database.withTransaction(async (client) => {
+      const owned = await client.query<{ product_id: string }>(
+        "SELECT pi.product_id FROM product_images pi JOIN products p ON p.id = pi.product_id WHERE pi.id = $1 AND p.merchant_id = $2",
+        [imageId, membership.merchantId]
+      );
+      const productId = owned.rows[0]?.product_id;
+      if (!productId) throw new NotFoundException("Product image not found.");
+      if (input.isPrimary) await client.query("UPDATE product_images SET is_primary = false WHERE product_id = $1", [productId]);
+      const result = await client.query<{ image_url: string; is_primary: boolean }>(
+        `UPDATE product_images SET image_url = COALESCE($2, image_url), alt_text = CASE WHEN $3::boolean THEN $4::text ELSE alt_text END, sort_order = COALESCE($5, sort_order), is_primary = COALESCE($6, is_primary) WHERE id = $1 RETURNING image_url, is_primary`,
+        [imageId, input.imageUrl ?? null, input.altText !== undefined, input.altText ?? null, input.sortOrder ?? null, input.isPrimary ?? null]
+      );
+      const row = result.rows[0];
+      if (!row) throw new NotFoundException("Product image not found.");
+      if (row.is_primary) await client.query("UPDATE products SET image_url = $2, updated_at = now() WHERE id = $1", [productId, row.image_url]);
+      await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [userId, "merchant.product_image_update", "product_image", imageId, requestId, JSON.stringify({ productId })]);
+      return { updated: true };
+    });
+  }
+
+  async deleteProductImage(userId: string, imageId: string, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    return this.database.withTransaction(async (client) => {
+      const result = await client.query<{ product_id: string; is_primary: boolean }>(
+        "DELETE FROM product_images pi USING products p WHERE pi.id = $1 AND p.id = pi.product_id AND p.merchant_id = $2 RETURNING pi.product_id, pi.is_primary",
+        [imageId, membership.merchantId]
+      );
+      const row = result.rows[0];
+      if (!row) throw new NotFoundException("Product image not found.");
+      if (row.is_primary) {
+        const next = await client.query<{ image_url: string }>(
+          "SELECT image_url FROM product_images WHERE product_id = $1 ORDER BY is_primary DESC, sort_order, created_at LIMIT 1",
+          [row.product_id]
+        );
+        await client.query("UPDATE products SET image_url = $2, updated_at = now() WHERE id = $1", [row.product_id, next.rows[0]?.image_url ?? null]);
+      }
+      await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [userId, "merchant.product_image_delete", "product_image", imageId, requestId, JSON.stringify({ productId: row.product_id })]);
+      return { deleted: true };
+    });
   }
 
   async setInventory(userId: string, productId: string, quantity: number) {
@@ -1087,6 +1294,48 @@ export class MerchantService {
     if ((result.rowCount ?? 0) === 0) throw new NotFoundException("Option not found.");
     await this.recordAudit(userId, "merchant.option_delete", "product_option", optionId, requestId, { productId: row?.product_id ?? null });
     return { id: optionId, deleted: true };
+  }
+
+  async bulkImport(userId: string, items: ReadonlyArray<{ displayName: string; categoryId?: string | undefined; sku?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; basePriceMinor: number; initialStock?: number | undefined; currency: string }>, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    let created = 0;
+    const failed: Array<{ displayName: string; error: string }> = [];
+    for (const item of items) {
+      try {
+        await this.createProduct(userId, { ...item, currency: item.currency || "ETB" });
+        created += 1;
+      } catch (error) {
+        failed.push({ displayName: item.displayName, error: error instanceof Error ? error.message : "Import failed" });
+      }
+    }
+    await this.recordAudit(userId, "merchant.products_bulk_import", "merchant", membership.merchantId, requestId, { created, failed: failed.length });
+    return { created, failed };
+  }
+
+  async exportProducts(userId: string) {
+    const membership = await this.membership(userId);
+    const result = await this.database.query(
+      `SELECT p.display_name, p.sku, p.description, p.base_price_minor, p.compare_at_price_minor, p.currency, p.is_available, p.brand, c.slug AS category_slug, c.display_name AS category_name,
+              COALESCE(i.quantity_available, 0) AS quantity_available
+       FROM products p LEFT JOIN product_categories c ON c.id = p.category_id LEFT JOIN inventory i ON i.product_id = p.id
+       WHERE p.merchant_id = $1 AND p.archived_at IS NULL ORDER BY p.display_name`,
+      [membership.merchantId]
+    );
+    return { items: result.rows.map((row) => ({
+      displayName: row.display_name as string, sku: row.sku as string | null, description: row.description as string | null,
+      basePriceMinor: Number(row.base_price_minor), compareAtPriceMinor: row.compare_at_price_minor === null ? null : Number(row.compare_at_price_minor),
+      currency: row.currency as string, isAvailable: row.is_available as boolean, brand: row.brand as string | null,
+      categorySlug: row.category_slug as string | null, categoryName: row.category_name as string | null,
+      quantityAvailable: Number(row.quantity_available ?? 0)
+    })) };
+  }
+
+  async bulkArchive(userId: string, ids: readonly string[], requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    if (ids.length === 0) return { archived: 0 };
+    const result = await this.database.query(`UPDATE products SET archived_at = now() WHERE merchant_id = $1 AND id = ANY($2::uuid[]) AND archived_at IS NULL`, [membership.merchantId, ids]);
+    await this.recordAudit(userId, "merchant.products_bulk_archive", "merchant", membership.merchantId, requestId, { requested: ids.length, archived: result.rowCount ?? 0 });
+    return { archived: result.rowCount ?? 0 };
   }
 
   private async recordAudit(userId: string, action: string, entityType: string, entityId: string | null, requestId: string | null, metadata: Record<string, unknown> = {}) {

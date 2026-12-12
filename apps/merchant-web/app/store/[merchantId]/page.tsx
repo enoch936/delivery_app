@@ -27,6 +27,15 @@ type StoreMerchant = {
   weeklyHours: StoreWeeklyHours[];
   policy: { cancellationPolicy: string | null; refundPolicy: string | null };
   fulfillment: { supportsPickup: boolean; pickupInstructions: string | null };
+  legalName: string | null;
+  businessPhone: string | null;
+  businessEmail: string | null;
+  websiteUrl: string | null;
+  establishedAt: string | null;
+  ownerDisplayName: string | null;
+  verificationStatus: string;
+  verificationNote: string | null;
+  galleryUrls: string[];
 };
 type StoreCategory = { id: string; slug: string; displayName: string; sortOrder: number; productCount: number };
 type StoreProduct = {
@@ -382,6 +391,46 @@ export default function StorePage() {
             <p className="store-note">{merchant.fulfillment.pickupInstructions}</p>
           ) : null}
         </section>
+
+        {(merchant.ownerDisplayName || merchant.legalName || merchant.businessPhone || merchant.businessEmail || merchant.websiteUrl || merchant.establishedAt || merchant.verificationStatus) ? (
+          <section className="store-panel" aria-labelledby="store-business">
+            <div className="store-section-head">
+              <div>
+                <p className="store-eyebrow">BUSINESS</p>
+                <h2 id="store-business">Store details</h2>
+              </div>
+              <span className={`store-count ${merchant.verificationStatus === "active" ? "open" : "closed"}`}>{merchant.verificationStatus === "active" ? "Verified" : merchant.verificationStatus}</span>
+            </div>
+            <dl className="detail-list">
+              {merchant.ownerDisplayName ? <div><dt>Owner / contact</dt><dd>{merchant.ownerDisplayName}</dd></div> : null}
+              {merchant.legalName ? <div><dt>Legal name</dt><dd>{merchant.legalName}</dd></div> : null}
+              {merchant.establishedAt ? <div><dt>Established</dt><dd>{merchant.establishedAt}</dd></div> : null}
+              {merchant.businessPhone ? <div><dt>Phone</dt><dd>{merchant.businessPhone}</dd></div> : null}
+              {merchant.businessEmail ? <div><dt>Email</dt><dd>{merchant.businessEmail}</dd></div> : null}
+              {merchant.websiteUrl ? <div><dt>Website</dt><dd><a href={merchant.websiteUrl} target="_blank" rel="noreferrer">{merchant.websiteUrl}</a></dd></div> : null}
+            </dl>
+            {merchant.verificationNote ? <p className="store-note">{merchant.verificationNote}</p> : null}
+          </section>
+        ) : null}
+
+        {merchant.galleryUrls?.length ? (
+          <section className="store-panel" aria-labelledby="store-gallery">
+            <div className="store-section-head">
+              <div>
+                <p className="store-eyebrow">GALLERY</p>
+                <h2 id="store-gallery">Photos</h2>
+              </div>
+            </div>
+            <div className="store-grid">
+              {merchant.galleryUrls.map((url) => (
+                <article className="store-product" key={url}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={url} alt={`${merchant.displayName} photo`} loading="lazy" />
+                </article>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
         {merchant.description ? (
           <section className="store-panel" aria-labelledby="store-story">

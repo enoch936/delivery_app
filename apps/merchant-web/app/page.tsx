@@ -46,7 +46,10 @@ type MerchantLocation = {
 
 type MerchantMe = {
   merchant: {
-    id: string; slug: string; displayName: string; description: string | null; logoUrl: string | null;
+    id: string; slug: string; displayName: string; description: string | null; logoUrl: string | null; coverImageUrl: string | null;
+    legalName: string | null; businessPhone: string | null; businessEmail: string | null; websiteUrl: string | null;
+    taxId: string | null; registrationNumber: string | null; establishedAt: string | null; ownerDisplayName: string | null;
+    verificationNote: string | null; galleryUrls: string[];
     status: string; commissionBps: number; deliveryRadiusKm: number; cancellationPolicy: string | null;
     refundPolicy: string | null; minScheduleLeadMinutes: number; maxScheduleDays: number;
     rejectionReason: string | null; suspensionReason: string | null;
@@ -114,13 +117,16 @@ type MerchantOrderDetail = {
   refunds: Array<{ id: string; status: string; amountMinor: number; reason: string; createdAt: string }>;
 };
 
+type MenuCategory = { id: string; parentId: string | null; slug: string; displayName: string; description: string | null; imageUrl: string | null; icon: string | null; sortOrder: number; isActive: boolean; attributeDefinitions?: Array<{ id: string; key: string; label: string; fieldType: string; options: string[]; isRequired: boolean; sortOrder: number }> };
+type MenuProductImage = { id: string; imageUrl: string; altText: string | null; sortOrder: number; isPrimary: boolean };
 type MenuProduct = {
   id: string; categoryId: string | null; sku: string | null; displayName: string; description: string | null;
-  imageUrl: string | null; basePriceMinor: number; currency: string; isAvailable: boolean; quantityAvailable: number; prepMinutes: number; archivedAt: string | null;
+  imageUrl: string | null; basePriceMinor: number; compareAtPriceMinor?: number | null; currency: string; isAvailable: boolean; quantityAvailable: number; prepMinutes: number; archivedAt: string | null;
+  brand?: string | null; attributes?: Record<string, unknown>; images?: MenuProductImage[];
 };
 
 type MenuResponse = {
-  categories: Array<{ id: string; slug: string; displayName: string; sortOrder: number }>;
+  categories: MenuCategory[];
   products: MenuProduct[];
 };
 
@@ -1138,10 +1144,19 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
+  const [compareAtPrice, setCompareAtPrice] = useState("");
   const [stock, setStock] = useState("0");
   const [categoryId, setCategoryId] = useState("");
   const [creating, setCreating] = useState(false);
   const [categoryName, setCategoryName] = useState("");
+  const [categoryParentId, setCategoryParentId] = useState("");
+  const [categoryDescription, setCategoryDescription] = useState("");
+  const [brand, setBrand] = useState("");
+  const [description, setDescription] = useState("");
+  const [imageUrl, setImageUrl] = useState("");
+  const [sku, setSku] = useState("");
+  const [prepMinutes, setPrepMinutes] = useState("15");
+  const [attributesJson, setAttributesJson] = useState("{}");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [edit, setEdit] = useState<{ displayName: string; description: string; imageUrl: string; basePriceMinor: string; categoryId: string; isAvailable: boolean; prepMinutes: string } | null>(null);
   const [bulkText, setBulkText] = useState("");
@@ -1172,17 +1187,24 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     event.preventDefault();
     const priceMinor = Math.round(Number(price) * 100);
     if (!Number.isFinite(priceMinor) || priceMinor < 0) return notify("Enter a valid ETB price.");
+    const compareAt = compareAtPrice.trim() ? Math.round(Number(compareAtPrice) * 100) : undefined;
+    let attributes: Record<string, unknown> | undefined;
+    if (attributesJson.trim()) {
+      try { attributes = JSON.parse(attributesJson) as Record<string, unknown>; } catch { return notify("Attributes must be valid JSON."); }
+    }
     setCreating(true);
     try {
       await api("/v1/merchant/products", {
         method: "POST",
         body: JSON.stringify({
-          displayName: name.trim(), basePriceMinor: priceMinor, currency: "ETB",
-          initialStock: Number(stock) || 0, categoryId: categoryId || undefined
+          displayName: name.trim(), basePriceMinor: priceMinor, compareAtPriceMinor: Number.isFinite(compareAt) ? compareAt : undefined,
+          currency: "ETB", initialStock: Number(stock) || 0, categoryId: categoryId || undefined,
+          brand: brand.trim() || undefined, description: description.trim() || undefined, imageUrl: imageUrl.trim() || undefined,
+          sku: sku.trim() || undefined, prepMinutes: Number(prepMinutes) || 0, attributes
         })
       });
       notify(`${name} added to the menu.`);
-      setName(""); setPrice(""); setStock("0");
+      setName(""); setPrice(""); setStock("0"); setCompareAtPrice(""); setBrand(""); setDescription(""); setImageUrl(""); setSku(""); setPrepMinutes("15"); setAttributesJson("{}");
       await Promise.all([load(), reload()]);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not create the product.");
@@ -1196,9 +1218,9 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     const slug = categoryName.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     if (!slug) return notify("Enter a category name.");
     try {
-      await api("/v1/merchant/categories", { method: "POST", body: JSON.stringify({ slug, displayName: categoryName.trim() }) });
+      await api("/v1/merchant/categories", { method: "POST", body: JSON.stringify({ slug, displayName: categoryName.trim(), parentId: categoryParentId || undefined, description: categoryDescription.trim() || undefined }) });
       notify("Category created.");
-      setCategoryName("");
+      setCategoryName(""); setCategoryParentId(""); setCategoryDescription("");
       await Promise.all([load(), reload()]);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not create the category.");
@@ -1878,6 +1900,17 @@ function Business({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
   const [displayName, setDisplayName] = useState(m.displayName);
   const [description, setDescription] = useState(m.description ?? "");
   const [logoUrl, setLogoUrl] = useState(m.logoUrl ?? "");
+  const [coverImageUrl, setCoverImageUrl] = useState(m.coverImageUrl ?? "");
+  const [legalName, setLegalName] = useState(m.legalName ?? "");
+  const [businessPhone, setBusinessPhone] = useState(m.businessPhone ?? "");
+  const [businessEmail, setBusinessEmail] = useState(m.businessEmail ?? "");
+  const [websiteUrl, setWebsiteUrl] = useState(m.websiteUrl ?? "");
+  const [taxId, setTaxId] = useState(m.taxId ?? "");
+  const [registrationNumber, setRegistrationNumber] = useState(m.registrationNumber ?? "");
+  const [establishedAt, setEstablishedAt] = useState(m.establishedAt ?? "");
+  const [ownerDisplayName, setOwnerDisplayName] = useState(m.ownerDisplayName ?? "");
+  const [verificationNote, setVerificationNote] = useState(m.verificationNote ?? "");
+  const [galleryText, setGalleryText] = useState((m.galleryUrls ?? []).join("\n"));
   const [commissionBps, setCommissionBps] = useState(String(m.commissionBps ?? 1500));
   const [deliveryRadiusKm, setDeliveryRadiusKm] = useState(String(m.deliveryRadiusKm ?? 8));
   const [cancellationPolicy, setCancellationPolicy] = useState(m.cancellationPolicy ?? "");
@@ -1928,10 +1961,15 @@ function Business({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
     const radius = Number(deliveryRadiusKm);
     if (!Number.isFinite(commission) || commission < 0 || commission > 10000) return notify("Commission must be between 0 and 10000 basis points.");
     if (!Number.isFinite(radius) || radius < 0 || radius > 200) return notify("Delivery radius must be between 0 and 200 km.");
+    const galleryUrls = galleryText.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
     setSaving(true);
     try {
       await api("/v1/merchant/me", { method: "PATCH", body: JSON.stringify({
-        displayName, description, logoUrl, commissionBps: commission, deliveryRadiusKm: radius,
+        displayName, description, logoUrl: logoUrl || undefined, coverImageUrl: coverImageUrl || undefined,
+        legalName, businessPhone, businessEmail, websiteUrl,
+        taxId, registrationNumber, establishedAt: establishedAt || undefined, ownerDisplayName, verificationNote,
+        galleryUrls,
+        commissionBps: commission, deliveryRadiusKm: radius,
         cancellationPolicy, refundPolicy
       }) });
       notify("Store profile, contract and commission updated.");
@@ -2065,9 +2103,24 @@ function Business({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
     <section className="panel stack">
       <div className="panel-head"><div><p className="eyebrow">STORE</p><h2>Merchant profile, contract & commission</h2></div></div>
       {!canManageSettings ? <p className="muted">Your role ({me.membership.role}) can view store settings. Only owners and managers can change the profile, contract or commission.</p> : <form className="stack" onSubmit={saveStore}>
-        <label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} minLength={2} maxLength={120} required /></label>
-        <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} maxLength={2000} /></label>
-        <label>Logo URL<input value={logoUrl} onChange={(event) => setLogoUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/logo.png" /></label>
+        <div className="form-grid">
+          <label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} minLength={2} maxLength={120} required /></label>
+          <label>Legal / registered name<input value={legalName} onChange={(event) => setLegalName(event.target.value)} maxLength={160} /></label>
+          <label>Owner / contact person<input value={ownerDisplayName} onChange={(event) => setOwnerDisplayName(event.target.value)} maxLength={120} /></label>
+          <label>Established date<input type="date" value={establishedAt} onChange={(event) => setEstablishedAt(event.target.value)} /></label>
+          <label>Business phone<input value={businessPhone} onChange={(event) => setBusinessPhone(event.target.value)} maxLength={40} /></label>
+          <label>Business email<input type="email" value={businessEmail} onChange={(event) => setBusinessEmail(event.target.value)} maxLength={160} /></label>
+          <label>Website<input value={websiteUrl} onChange={(event) => setWebsiteUrl(event.target.value)} maxLength={300} placeholder="https://..." /></label>
+          <label>Tax ID<input value={taxId} onChange={(event) => setTaxId(event.target.value)} maxLength={120} /></label>
+          <label>Registration number<input value={registrationNumber} onChange={(event) => setRegistrationNumber(event.target.value)} maxLength={120} /></label>
+        </div>
+        <label>Description / Our Story<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} maxLength={2000} /></label>
+        <div className="form-grid">
+          <label>Logo URL<input value={logoUrl} onChange={(event) => setLogoUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/logo.png" /></label>
+          <label>Cover image URL<input value={coverImageUrl} onChange={(event) => setCoverImageUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/cover.jpg" /></label>
+        </div>
+        <label>Gallery image URLs (one per line)<textarea value={galleryText} onChange={(event) => setGalleryText(event.target.value)} rows={4} maxLength={6000} placeholder="https://..." /></label>
+        <label>Verification note (internal/public-facing note)<textarea value={verificationNote} onChange={(event) => setVerificationNote(event.target.value)} rows={2} maxLength={1000} /></label>
         <div className="form-grid">
           <label>Commission (bps)<input type="number" min={0} max={10000} value={commissionBps} onChange={(event) => setCommissionBps(event.target.value)} /></label>
           <label>Delivery radius (km)<input type="number" min={0} max={200} value={deliveryRadiusKm} onChange={(event) => setDeliveryRadiusKm(event.target.value)} /></label>

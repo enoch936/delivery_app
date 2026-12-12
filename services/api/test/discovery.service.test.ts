@@ -72,7 +72,16 @@ const detail: MerchantDetailRecord = {
   deliveryUnavailableReason: null,
   policy: { cancellationPolicy: null, refundPolicy: null },
   fulfillment: { supportsPickup: true, pickupInstructions: null, allowsScheduling: true, minScheduleLeadMinutes: 60, maxScheduleDays: 3 },
-  pickupLocations: []
+  pickupLocations: [],
+  legalName: "Demo Merchant PLC",
+  businessPhone: "+251900000000",
+  businessEmail: "demo@example.com",
+  websiteUrl: "https://example.com",
+  establishedAt: "2024-01-01",
+  ownerDisplayName: "Owner",
+  verificationStatus: "active",
+  verificationNote: null,
+  galleryUrls: []
 };
 
 const product: ProductRecord = {
@@ -82,11 +91,15 @@ const product: ProductRecord = {
   displayName: "Teff flour 1 kg",
   description: null,
   imageUrl: null,
+  images: [],
   basePriceMinor: 42000,
+  compareAtPriceMinor: null,
   currency: "ETB",
   isAvailable: true,
   quantityAvailable: 10,
   stockState: "in_stock",
+  brand: null,
+  attributes: {},
   optionGroups: []
 };
 
@@ -102,9 +115,9 @@ class MemoryDiscoveryRepository implements DiscoveryRepository {
     return { items: [merchant], total: 1 };
   }
   async getMerchantById(merchantId: string): Promise<MerchantDetailRecord | null> { return merchantId === merchant.id ? detail : null; }
-  async listProducts(input: Readonly<{ merchantId: string }>): Promise<{ items: readonly (ProductRecord & { categoryId: string | null })[]; total: number; categories: readonly { id: string; slug: string; displayName: string; sortOrder: number; productCount: number }[] }> {
+  async listProducts(input: Readonly<{ merchantId: string }>): Promise<{ items: readonly (ProductRecord & { categoryId: string | null })[]; total: number; categories: readonly { id: string; parentId: string | null; slug: string; displayName: string; description: string | null; imageUrl: string | null; icon: string | null; sortOrder: number; isActive: boolean; productCount: number; children: readonly []; attributeDefinitions: readonly [] }[] }> {
     return input.merchantId === merchant.id
-      ? { items: [{ ...product, categoryId: null }], total: 1, categories: [{ id: "pc-1", slug: "staples", displayName: "Staples", sortOrder: 1, productCount: 1 }] }
+      ? { items: [{ ...product, categoryId: null }], total: 1, categories: [{ id: "pc-1", parentId: null, slug: "staples", displayName: "Staples", description: null, imageUrl: null, icon: null, sortOrder: 1, isActive: true, productCount: 1, children: [], attributeDefinitions: [] }] }
       : { items: [], total: 0, categories: [] };
   }
   async searchSuggestions(input: Readonly<{ query: string }>): Promise<readonly SearchSuggestionRecord[]> {

@@ -1067,11 +1067,11 @@ export class OrdersService {
     const isMerchant = (membership.rowCount ?? 0) > 0;
     const assignmentResult = await executor.query<{
       id: string; status: string; courier_user_id: string; accepted_at: Date | null; picked_up_at: Date | null; delivered_at: Date | null;
-      display_name: string | null; phone_e164: string | null; vehicle_type: string | null; rating_average: string | null;
+      display_name: string | null; phone_e164: string | null; avatar_url: string | null; vehicle_type: string | null; rating_average: string | null;
       latitude: number | null; longitude: number | null; last_seen_at: Date | null;
     }>(
       `SELECT da.id, da.status, da.courier_user_id, da.accepted_at, da.picked_up_at, da.delivered_at,
-              u.display_name, u.phone_e164, cp.vehicle_type, cp.rating_average,
+              u.display_name, u.phone_e164, COALESCE(cp.avatar_url, u.avatar_url) AS avatar_url, cp.vehicle_type, cp.rating_average,
               ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude, ca.last_seen_at
        FROM delivery_assignments da
        JOIN users u ON u.id = da.courier_user_id
@@ -1203,6 +1203,7 @@ export class OrdersService {
         courier: assignment ? {
           id: assignment.courier_user_id, displayName: isOwner || isMerchant || isCourier || isAdmin ? assignment.display_name : null,
           phoneE164: isOwner || isCourier || isAdmin ? assignment.phone_e164 : null,
+          avatarUrl: assignment.avatar_url,
           vehicleType: assignment.vehicle_type, rating: assignment.rating_average === null ? null : Number(assignment.rating_average)
         } : null,
         acceptedAt: assignment?.accepted_at?.toISOString() ?? null,

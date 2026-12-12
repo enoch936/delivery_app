@@ -2881,10 +2881,43 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     }
   }
 
+  String _resolveApiUrl(String value) {
+    if (value.startsWith('http://') || value.startsWith('https://')) return value;
+    final base = Uri.parse(apiBaseUrl);
+    final origin = '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
+    return '$origin$value';
+  }
+
+  Future<void> _uploadProfilePhoto() async {
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024, imageQuality: 85);
+    if (picked == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final bytes = await picked.readAsBytes();
+      final lower = picked.name.toLowerCase();
+      final mime = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+      final updated = asMap(await widget.client.post('/v1/users/me/avatar', {
+        'fileName': picked.name,
+        'contentType': mime,
+        'dataBase64': base64Encode(bytes),
+      }));
+      if (!mounted) return;
+      setState(() {
+        profile = {...?profile, 'avatarUrl': updated['avatarUrl']};
+      });
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile photo updated.')));
+    } catch (cause) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Widget _profileView(String roles) {
     final theme = Theme.of(context);
     final documents = asList(profile?['documents']);
     final vehicles = asList(profile?['vehicles']);
+    final avatarUrl = profile?['avatarUrl']?.toString();
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 30),
       children: [
@@ -2900,19 +2933,27 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               children: [
                 Row(
                   children: [
-                    CircleAvatar(
-                      radius: 28,
-                      backgroundColor: const Color(0xFF1E2A24),
-                      child: Text(
-                        (profile?['fullName']?.toString() ?? 'C')
-                            .characters
-                            .first
-                            .toUpperCase(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                        ),
+                    GestureDetector(
+                      onTap: busy ? null : _uploadProfilePhoto,
+                      child: Stack(
+                        children: [
+                          CircleAvatar(
+                            radius: 30,
+                            backgroundColor: const Color(0xFF1E2A24),
+                            backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty ? NetworkImage(_resolveApiUrl(avatarUrl)) : null,
+                            child: avatarUrl == null || avatarUrl.isEmpty
+                                ? Text(
+                                    (profile?['fullName']?.toString() ?? 'C').characters.first.toUpperCase(),
+                                    style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800),
+                                  )
+                                : null,
+                          ),
+                          Positioned(
+                            right: -2,
+                            bottom: -2,
+                            child: CircleAvatar(radius: 12, backgroundColor: theme.colorScheme.primary, child: const Icon(Icons.photo_camera, size: 13, color: Colors.white)),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 14),

@@ -42,6 +42,7 @@ dependencies:
   flutter_secure_storage: ^11.2.0
   firebase_core: ^5.1.0
   firebase_messaging: ^17.0.1
+  image_picker: ^1.2.4
   url_launcher: ^6.3.3
   maplibre_gl: ^0.28.0
 

@@ -4,6 +4,7 @@ export type AuthenticatedUser = Readonly<{
   id: string;
   phoneE164: string | null;
   displayName: string | null;
+  avatarUrl: string | null;
   accountStatus: string;
   roles: readonly UserRole[];
 }>;

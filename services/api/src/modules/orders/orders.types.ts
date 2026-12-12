@@ -35,7 +35,7 @@ export type OrderEventRecord = Readonly<{
 export type OrderDeliveryRecord = Readonly<{
   assignmentId: string | null;
   status: string | null;
-  courier: { id: string; displayName: string | null; phoneE164: string | null; vehicleType: string | null; rating: number | null } | null;
+  courier: { id: string; displayName: string | null; phoneE164: string | null; avatarUrl: string | null; vehicleType: string | null; rating: number | null } | null;
   acceptedAt: string | null;
   pickedUpAt: string | null;
   deliveredAt: string | null;

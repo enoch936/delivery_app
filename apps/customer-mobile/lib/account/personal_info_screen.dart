@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../main.dart';
 import 'account_ui.dart';
@@ -26,6 +28,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   late final TextEditingController emailController;
   late Map<String, dynamic> profile;
   bool busy = false;
+  bool photoBusy = false;
 
   @override
   void initState() {
@@ -43,6 +46,60 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   }
 
   bool get emailVerified => profile['emailVerified'] == true;
+  String? get avatarUrl => profile['avatarUrl']?.toString();
+
+  String _resolveUrl(String value) {
+    if (value.startsWith('http://') || value.startsWith('https://')) return value;
+    final base = Uri.parse(apiBaseUrl);
+    final origin = '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
+    return '$origin$value';
+  }
+
+  Future<void> changePhoto() async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024, imageQuality: 85);
+    if (picked == null || !mounted) return;
+    setState(() => photoBusy = true);
+    try {
+      final bytes = await picked.readAsBytes();
+      final mime = _mimeForName(picked.name);
+      final updated = asMap(await widget.client.post('/v1/users/me/avatar', {
+        'fileName': picked.name,
+        'contentType': mime,
+        'dataBase64': base64Encode(bytes),
+      }));
+      if (!mounted) return;
+      setState(() => profile = updated);
+      widget.onUpdated(updated);
+      showAccountMessage(context, 'Profile photo updated.');
+    } catch (cause) {
+      if (mounted) showAccountMessage(context, cause.toString());
+    } finally {
+      if (mounted) setState(() => photoBusy = false);
+    }
+  }
+
+  Future<void> removePhoto() async {
+    setState(() => photoBusy = true);
+    try {
+      final updated = asMap(await widget.client.delete('/v1/users/me/avatar'));
+      if (!mounted) return;
+      setState(() => profile = updated);
+      widget.onUpdated(updated);
+      showAccountMessage(context, 'Profile photo removed.');
+    } catch (cause) {
+      if (mounted) showAccountMessage(context, cause.toString());
+    } finally {
+      if (mounted) setState(() => photoBusy = false);
+    }
+  }
+
+  String _mimeForName(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
 
   Future<void> save() async {
     final name = nameController.text.trim();
@@ -103,13 +160,31 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
             ),
             child: Row(
               children: [
-                CircleAvatar(
-                  radius: 26,
-                  backgroundColor: accountInk,
-                  child: Text(
-                    _initial(profile['displayName']?.toString() ?? phone),
-                    style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800),
-                  ),
+                Stack(
+                  children: [
+                    CircleAvatar(
+                      radius: 30,
+                      backgroundColor: accountInk,
+                      backgroundImage: avatarUrl != null && avatarUrl!.isNotEmpty ? NetworkImage(_resolveUrl(avatarUrl!)) : null,
+                      child: avatarUrl == null || avatarUrl!.isEmpty
+                          ? Text(
+                              _initial(profile['displayName']?.toString() ?? phone),
+                              style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800),
+                            )
+                          : null,
+                    ),
+                    Positioned(
+                      right: -4,
+                      bottom: -4,
+                      child: IconButton.filledTonal(
+                        onPressed: (busy || photoBusy) ? null : changePhoto,
+                        icon: photoBusy
+                            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.photo_camera_outlined, size: 16),
+                        style: IconButton.styleFrom(minimumSize: const Size(28, 28), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -120,6 +195,13 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                           style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
                       const SizedBox(height: 2),
                       Text(phone, style: theme.textTheme.bodySmall?.copyWith(color: accountMuted)),
+                      Row(
+                        children: [
+                          TextButton(onPressed: (busy || photoBusy) ? null : changePhoto, style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)), child: const Text('Change photo')),
+                          if (avatarUrl != null && avatarUrl!.isNotEmpty)
+                            TextButton(onPressed: (busy || photoBusy) ? null : removePhoto, style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)), child: const Text('Remove')),
+                        ],
+                      ),
                     ],
                   ),
                 ),

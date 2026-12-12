@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Delete, Get, Header, Param, Pars
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import type { FastifyReply } from "fastify";
 import { Type } from "class-transformer";
-import { IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateNested } from "class-validator";
+import { IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateNested } from "class-validator";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -14,6 +14,17 @@ class UpdateMerchantDto {
   @IsOptional() @IsString() @Length(2, 120) displayName?: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
   @IsOptional() @IsString() @Length(1, 500) logoUrl?: string;
+  @IsOptional() @IsString() @Length(1, 500) coverImageUrl?: string;
+  @IsOptional() @IsString() @Length(0, 160) legalName?: string;
+  @IsOptional() @IsString() @Length(0, 40) businessPhone?: string;
+  @IsOptional() @IsEmail() businessEmail?: string;
+  @IsOptional() @IsString() @Length(0, 300) websiteUrl?: string;
+  @IsOptional() @IsString() @Length(0, 120) taxId?: string;
+  @IsOptional() @IsString() @Length(0, 120) registrationNumber?: string;
+  @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/) establishedAt?: string;
+  @IsOptional() @IsString() @Length(0, 120) ownerDisplayName?: string;
+  @IsOptional() @IsString() @Length(0, 1000) verificationNote?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(12) @IsString({ each: true }) @Length(1, 500, { each: true }) galleryUrls?: string[];
   @IsOptional() @IsInt() @Min(0) @Max(10000) commissionBps?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(200) deliveryRadiusKm?: number;
   @IsOptional() @IsString() @Length(0, 1000) cancellationPolicy?: string;
@@ -42,11 +53,52 @@ class CategoryDto {
   @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) slug!: string;
   @IsString() @Length(1, 80) displayName!: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
+  @IsOptional() @IsUUID() parentId?: string;
+  @IsOptional() @IsString() @Length(0, 500) description?: string;
+  @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
+  @IsOptional() @IsString() @Length(0, 60) icon?: string;
+  @IsOptional() @IsBoolean() isActive?: boolean;
 }
 
 class CategoryUpdateDto {
   @IsOptional() @IsString() @Length(1, 80) displayName?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
+  @IsOptional() @IsUUID() parentId?: string | null;
+  @IsOptional() @IsString() @Length(0, 500) description?: string | null;
+  @IsOptional() @IsString() @Length(0, 500) imageUrl?: string | null;
+  @IsOptional() @IsString() @Length(0, 60) icon?: string | null;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
+class CategoryAttributeDto {
+  @IsString() @Matches(/^[a-z0-9_]+(?:-[a-z0-9_]+)*$/) key!: string;
+  @IsString() @Length(1, 120) label!: string;
+  @IsIn(["text","number","boolean","select","multiselect"]) fieldType!: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) options?: string[];
+  @IsOptional() @IsBoolean() isRequired?: boolean;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
+}
+
+class CategoryAttributeUpdateDto {
+  @IsOptional() @IsString() @Length(1, 120) label?: string;
+  @IsOptional() @IsIn(["text","number","boolean","select","multiselect"]) fieldType?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) options?: string[];
+  @IsOptional() @IsBoolean() isRequired?: boolean;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
+}
+
+class ProductImageDto {
+  @IsString() @Length(1, 500) imageUrl!: string;
+  @IsOptional() @IsString() @Length(0, 200) altText?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
+  @IsOptional() @IsBoolean() isPrimary?: boolean;
+}
+
+class ProductImageUpdateDto {
+  @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
+  @IsOptional() @IsString() @Length(0, 200) altText?: string | null;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
+  @IsOptional() @IsBoolean() isPrimary?: boolean;
 }
 
 class CreateProductDto {
@@ -56,8 +108,12 @@ class CreateProductDto {
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
   @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
   @Type(() => Number) @IsInt() @Min(0) basePriceMinor!: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) compareAtPriceMinor?: number;
   @IsString() @Matches(/^[A-Z]{3}$/) currency!: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) initialStock?: number;
+  @IsOptional() @IsString() @Length(0, 120) brand?: string;
+  @IsOptional() @IsObject() attributes?: Record<string, unknown>;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100000) prepMinutes?: number;
 }
 
 class UpdateProductDto {
@@ -65,10 +121,13 @@ class UpdateProductDto {
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
   @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) basePriceMinor?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) compareAtPriceMinor?: number | null;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
-  @IsOptional() @IsUUID() categoryId?: string;
+  @IsOptional() @IsUUID() categoryId?: string | null;
   @IsOptional() @IsBoolean() archived?: boolean;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100000) prepMinutes?: number;
+  @IsOptional() @IsString() @Length(0, 120) brand?: string;
+  @IsOptional() @IsObject() attributes?: Record<string, unknown>;
 }
 
 class BulkImportItemDto {
@@ -364,13 +423,13 @@ export class MerchantController {
   @Post("categories")
   @Roles("merchant_staff")
   createCategory(@Req() request: AuthenticatedRequest, @Body() body: CategoryDto) {
-    return this.service.createCategory(requireUser(request).id, { slug: body.slug, displayName: body.displayName, sortOrder: body.sortOrder ?? 0 });
+    return this.service.createCategory(requireUser(request).id, { slug: body.slug, displayName: body.displayName, sortOrder: body.sortOrder ?? 0, parentId: body.parentId, description: body.description, imageUrl: body.imageUrl, icon: body.icon, isActive: body.isActive });
   }
 
   @Patch("categories/:categoryId")
   @Roles("merchant_staff")
   updateCategory(@Req() request: AuthenticatedRequest, @Param("categoryId", ParseUUIDPipe) categoryId: string, @Body() body: CategoryUpdateDto) {
-    return this.service.updateCategory(requireUser(request).id, categoryId, { displayName: body.displayName, sortOrder: body.sortOrder }, requestId(request));
+    return this.service.updateCategory(requireUser(request).id, categoryId, { displayName: body.displayName, sortOrder: body.sortOrder, parentId: body.parentId ?? undefined, description: body.description, imageUrl: body.imageUrl, icon: body.icon, isActive: body.isActive }, requestId(request));
   }
 
   @Post("categories/:categoryId/archive")
@@ -378,6 +437,54 @@ export class MerchantController {
   archiveCategory(@Req() request: AuthenticatedRequest, @Param("categoryId", ParseUUIDPipe) categoryId: string) {
     const user = requireUser(request);
     return this.service.archiveCategory(user.id, categoryId, requestId(request));
+  }
+
+  @Get("categories/:categoryId/attributes")
+  @Roles("merchant_staff", "admin")
+  listCategoryAttributes(@Req() request: AuthenticatedRequest, @Param("categoryId", ParseUUIDPipe) categoryId: string) {
+    return this.service.listCategoryAttributes(requireUser(request).id, categoryId);
+  }
+
+  @Post("categories/:categoryId/attributes")
+  @Roles("merchant_staff")
+  createCategoryAttribute(@Req() request: AuthenticatedRequest, @Param("categoryId", ParseUUIDPipe) categoryId: string, @Body() body: CategoryAttributeDto) {
+    return this.service.createCategoryAttribute(requireUser(request).id, categoryId, body, requestId(request));
+  }
+
+  @Patch("category-attributes/:attributeId")
+  @Roles("merchant_staff")
+  updateCategoryAttribute(@Req() request: AuthenticatedRequest, @Param("attributeId", ParseUUIDPipe) attributeId: string, @Body() body: CategoryAttributeUpdateDto) {
+    return this.service.updateCategoryAttribute(requireUser(request).id, attributeId, body, requestId(request));
+  }
+
+  @Delete("category-attributes/:attributeId")
+  @Roles("merchant_staff")
+  deleteCategoryAttribute(@Req() request: AuthenticatedRequest, @Param("attributeId", ParseUUIDPipe) attributeId: string) {
+    return this.service.deleteCategoryAttribute(requireUser(request).id, attributeId, requestId(request));
+  }
+
+  @Get("products/:productId/images")
+  @Roles("merchant_staff", "admin")
+  listProductImages(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string) {
+    return this.service.listProductImages(requireUser(request).id, productId);
+  }
+
+  @Post("products/:productId/images")
+  @Roles("merchant_staff")
+  addProductImage(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string, @Body() body: ProductImageDto) {
+    return this.service.addProductImage(requireUser(request).id, productId, body, requestId(request));
+  }
+
+  @Patch("product-images/:imageId")
+  @Roles("merchant_staff")
+  updateProductImage(@Req() request: AuthenticatedRequest, @Param("imageId", ParseUUIDPipe) imageId: string, @Body() body: ProductImageUpdateDto) {
+    return this.service.updateProductImage(requireUser(request).id, imageId, body, requestId(request));
+  }
+
+  @Delete("product-images/:imageId")
+  @Roles("merchant_staff")
+  deleteProductImage(@Req() request: AuthenticatedRequest, @Param("imageId", ParseUUIDPipe) imageId: string) {
+    return this.service.deleteProductImage(requireUser(request).id, imageId, requestId(request));
   }
 
   @Post("products")

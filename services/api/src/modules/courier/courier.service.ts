@@ -32,7 +32,7 @@ type CourierDeliveryRow = {
 };
 
 type CourierProfileRow = {
-  user_id: string; status: string; full_name: string | null; email: string | null; vehicle_type: string; vehicle_plate: string | null;
+  user_id: string; status: string; full_name: string | null; email: string | null; avatar_url: string | null; vehicle_type: string; vehicle_plate: string | null;
   vehicle_model: string | null; license_number: string | null; service_zone_id: string | null; city_id: string | null;
   service_category_slug: string | null; capacity_units: number; rating_average: string; completed_deliveries: number;
   rejection_reason: string | null; last_decision_reason: string | null; availability_preferences: Record<string, unknown> | null;
@@ -77,9 +77,12 @@ export class CourierService {
 
   async profile(userId: string) {
     const result = await this.database.query<CourierProfileRow>(
-      `SELECT cp.*, ca.is_online, ca.accepting_offers, ca.last_seen_at, ca.active_order_id,
+      `SELECT cp.*, COALESCE(cp.avatar_url, u.avatar_url) AS avatar_url,
+              ca.is_online, ca.accepting_offers, ca.last_seen_at, ca.active_order_id,
               ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude
-       FROM courier_profiles cp LEFT JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
+       FROM courier_profiles cp
+       JOIN users u ON u.id = cp.user_id
+       LEFT JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
        WHERE cp.user_id = $1`,
       [userId]
     );
@@ -90,7 +93,7 @@ export class CourierService {
       this.database.query("SELECT id, vehicle_type, plate_number, make_model, is_active FROM courier_vehicles WHERE courier_user_id = $1 ORDER BY created_at DESC", [userId])
     ]);
     return {
-      userId: row.user_id, status: row.status, fullName: row.full_name, email: row.email, vehicleType: row.vehicle_type,
+      userId: row.user_id, status: row.status, fullName: row.full_name, email: row.email, avatarUrl: row.avatar_url ?? null, vehicleType: row.vehicle_type,
       vehicleModel: row.vehicle_model, vehiclePlate: row.vehicle_plate, licenseNumber: row.license_number,
       serviceZoneId: row.service_zone_id, cityId: row.city_id, serviceCategorySlug: row.service_category_slug,
       capacityUnits: row.capacity_units, ratingAverage: Number(row.rating_average), completedDeliveries: row.completed_deliveries,

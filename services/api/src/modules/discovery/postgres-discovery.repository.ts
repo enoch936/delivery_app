@@ -2,6 +2,7 @@ import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { Pool } from "pg";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 import type {
+  CategoryAttributeDefinitionRecord,
   DiscoveryBannerRecord,
   DiscoveryHomeRecord,
   DiscoveryOfferRecord,
@@ -16,6 +17,7 @@ import type {
   MerchantSummaryRecord,
   MerchantWeeklyHours,
   ProductCategoryRecord,
+  ProductImageRecord,
   ProductOptionGroupRecord,
   ProductOptionRecord,
   ProductRecord,
@@ -158,6 +160,8 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const eta = `discovery_eta(${distance}, m.eta_min_minutes, m.eta_max_minutes)`;
     const result = await this.getPool().query<MerchantRow>(
       `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url,
+              m.legal_name, m.business_phone, m.business_email, m.website_url, m.established_at,
+              m.owner_display_name, m.status, m.verification_note, m.gallery_urls,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
               m.is_featured, m.tags, m.supports_pickup, m.allows_scheduling, m.accepting_orders,
@@ -217,7 +221,16 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
         addressLine: location.address_line,
         latitude: location.latitude === null ? null : Number(location.latitude),
         longitude: location.longitude === null ? null : Number(location.longitude)
-      }))
+      })),
+      legalName: row.legal_name ?? null,
+      businessPhone: row.business_phone ?? null,
+      businessEmail: row.business_email ?? null,
+      websiteUrl: row.website_url ?? null,
+      establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),
+      ownerDisplayName: row.owner_display_name ?? null,
+      verificationStatus: row.status ?? "active",
+      verificationNote: row.verification_note ?? null,
+      galleryUrls: Array.isArray(row.gallery_urls) ? row.gallery_urls.filter((value): value is string => typeof value === "string") : []
     };
   }
 
@@ -233,13 +246,13 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       filters.push(`c.slug = $${params.length}`);
     }
     const where = filters.join(" AND ");
-    const categoriesPromise = this.getPool().query<{ id: string; slug: string; display_name: string; sort_order: number; product_count: number }>(
-      `SELECT c.id, c.slug, c.display_name, c.sort_order,
+    const categoriesPromise = this.getPool().query<{ id: string; parent_id: string | null; slug: string; display_name: string; description: string | null; image_url: string | null; icon: string | null; sort_order: number; is_active: boolean; product_count: number }>(
+      `SELECT c.id, c.parent_id, c.slug, c.display_name, c.description, c.image_url, c.icon, c.sort_order, COALESCE(c.is_active, true) AS is_active,
               count(p.id) FILTER (WHERE p.archived_at IS NULL)::int AS product_count
          FROM product_categories c
          LEFT JOIN products p ON p.category_id = c.id AND p.archived_at IS NULL
         WHERE c.merchant_id = $1 AND c.archived_at IS NULL
-        GROUP BY c.id, c.slug, c.display_name, c.sort_order
+        GROUP BY c.id, c.parent_id, c.slug, c.display_name, c.description, c.image_url, c.icon, c.sort_order, c.is_active
         ORDER BY c.sort_order, c.display_name`,
       [input.merchantId]
     );
@@ -253,7 +266,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const limitIndex = params.push(input.limit);
     const offsetIndex = params.push(input.offset);
     const result = await this.getPool().query<ProductRow & { category_id: string | null }>(
-      `SELECT p.id, p.merchant_id, p.category_id, p.sku, p.display_name, p.description, p.image_url, p.base_price_minor, p.currency, p.is_available, i.quantity_available,
+      `SELECT p.id, p.merchant_id, p.category_id, p.sku, p.display_name, p.description, p.image_url, p.base_price_minor, p.compare_at_price_minor, p.currency, p.is_available, p.brand, p.attributes, i.quantity_available,
               catalog_stock_state(p.is_available, i.quantity_available) AS stock_state
          FROM products p
          LEFT JOIN inventory i ON i.product_id = p.id
@@ -263,24 +276,55 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
         LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
       params
     );
-    const [categories, groups] = await Promise.all([
-      categoriesPromise,
-      this.loadProductOptionGroups(result.rows.map((row) => row.id))
+    const categoryRows = await categoriesPromise;
+    const [groups, imageRows, attrRows] = await Promise.all([
+      this.loadProductOptionGroups(result.rows.map((row) => row.id)),
+      this.getPool().query<{ id: string; product_id: string; image_url: string; alt_text: string | null; sort_order: number; is_primary: boolean }>(
+        `SELECT id, product_id, image_url, alt_text, sort_order, is_primary FROM product_images WHERE product_id = ANY($1::uuid[]) ORDER BY is_primary DESC, sort_order, created_at`,
+        [result.rows.map((row) => row.id)]
+      ).catch(() => ({ rows: [] as never[] })),
+      this.getPool().query<{ id: string; category_id: string; key: string; label: string; field_type: string; options: unknown; is_required: boolean; sort_order: number }>(
+        `SELECT id, category_id, key, label, field_type, options, is_required, sort_order FROM category_attribute_definitions WHERE category_id = ANY($1::uuid[]) ORDER BY sort_order, label`,
+        [categoryRows.rows.map((c) => c.id)]
+      ).catch(() => ({ rows: [] as never[] }))
     ]);
+    const imagesByProduct = new Map<string, ProductImageRecord[]>();
+    for (const row of imageRows.rows) {
+      const list = imagesByProduct.get(row.product_id) ?? [];
+      list.push({ id: row.id, imageUrl: row.image_url, altText: row.alt_text ?? null, sortOrder: Number(row.sort_order ?? 0), isPrimary: Boolean(row.is_primary) });
+      imagesByProduct.set(row.product_id, list);
+    }
+    const attrsByCategory = new Map<string, CategoryAttributeDefinitionRecord[]>();
+    for (const row of attrRows.rows as Array<{ id: string; category_id: string; key: string; label: string; field_type: string; options: unknown; is_required: boolean; sort_order: number }>) {
+      const list = attrsByCategory.get(row.category_id) ?? [];
+      list.push({ id: row.id, key: row.key, label: row.label, fieldType: (row.field_type as CategoryAttributeDefinitionRecord["fieldType"]) ?? "text", options: Array.isArray(row.options) ? row.options.filter((v): v is string => typeof v === "string") : [], isRequired: Boolean(row.is_required), sortOrder: Number(row.sort_order ?? 0) });
+      attrsByCategory.set(row.category_id, list);
+    }
     const items: readonly MerchantCatalogProductRecord[] = result.rows.map((row) => ({
-      ...mapProduct(row, groups.get(row.id) ?? []),
+      ...mapProduct(row, groups.get(row.id) ?? [], imagesByProduct.get(row.id) ?? []),
       categoryId: row.category_id ?? null
     }));
+    const flatCategories = categoryRows.rows.map((category): ProductCategoryRecord => ({
+      id: category.id,
+      parentId: category.parent_id ?? null,
+      slug: category.slug,
+      displayName: category.display_name,
+      description: category.description ?? null,
+      imageUrl: category.image_url ?? null,
+      icon: category.icon ?? null,
+      sortOrder: category.sort_order,
+      isActive: category.is_active !== false,
+      productCount: Number(category.product_count),
+      children: [],
+      attributeDefinitions: attrsByCategory.get(category.id) ?? []
+    }));
+    const byParent = new Map<string | null, ProductCategoryRecord[]>();
+    for (const c of flatCategories) { const list = byParent.get(c.parentId) ?? []; list.push(c); byParent.set(c.parentId, list); }
+    const nest = (parentId: string | null): ProductCategoryRecord[] => (byParent.get(parentId) ?? []).map((c) => ({ ...c, children: nest(c.id) }));
     return {
       items,
       total: Number(count.rows[0]?.count ?? "0"),
-      categories: categories.rows.map((category): ProductCategoryRecord => ({
-        id: category.id,
-        slug: category.slug,
-        displayName: category.display_name,
-        sortOrder: category.sort_order,
-        productCount: Number(category.product_count)
-      }))
+      categories: nest(null)
     };
   }
 
@@ -945,6 +989,15 @@ type MerchantRow = {
   description: string | null;
   logo_url: string | null;
   cover_image_url: string | null;
+  legal_name?: string | null;
+  business_phone?: string | null;
+  business_email?: string | null;
+  website_url?: string | null;
+  established_at?: Date | string | null;
+  owner_display_name?: string | null;
+  status?: string;
+  verification_note?: string | null;
+  gallery_urls?: unknown;
   rating: string;
   rating_count: number;
   price_level: number;
@@ -983,10 +1036,13 @@ type ProductRow = {
   description: string | null;
   image_url: string | null;
   base_price_minor: string;
+  compare_at_price_minor?: string | number | null;
   currency: string;
   is_available: boolean;
   quantity_available: number | null;
   stock_state: ProductStockState;
+  brand?: string | null;
+  attributes?: Record<string, unknown> | null;
 };
 
 type FavoriteProductRow = ProductRow & {
@@ -1116,19 +1172,24 @@ function weeklyHours(hours: Record<string, unknown>): readonly MerchantWeeklyHou
   });
 }
 
-function mapProduct(row: ProductRow, optionGroups: readonly ProductOptionGroupRecord[] = []): ProductRecord {
+function mapProduct(row: ProductRow, optionGroups: readonly ProductOptionGroupRecord[] = [], images: readonly { id: string; imageUrl: string; altText: string | null; sortOrder: number; isPrimary: boolean }[] = []): ProductRecord {
+  const primaryImage = row.image_url ?? images.find((image) => image.isPrimary)?.imageUrl ?? images[0]?.imageUrl ?? null;
   return {
     id: row.id,
     merchantId: row.merchant_id,
     sku: row.sku,
     displayName: row.display_name,
     description: row.description,
-    imageUrl: row.image_url,
+    imageUrl: primaryImage,
+    images,
     basePriceMinor: Number(row.base_price_minor),
+    compareAtPriceMinor: row.compare_at_price_minor === null || row.compare_at_price_minor === undefined ? null : Number(row.compare_at_price_minor),
     currency: row.currency,
     isAvailable: row.is_available && (row.quantity_available === null || row.quantity_available > 0),
     quantityAvailable: row.quantity_available,
     stockState: row.stock_state ?? (row.is_available ? "in_stock" : "out_of_stock"),
+    brand: row.brand ?? null,
+    attributes: row.attributes ?? {},
     optionGroups
   };
 }

@@ -9,6 +9,7 @@ type SessionRow = {
   user_id: string;
   phone_e164: string | null;
   display_name: string | null;
+  avatar_url: string | null;
   account_status: string;
   roles: UserRole[];
 };
@@ -61,10 +62,10 @@ export class PostgresIdentityRepository implements IdentityRepository {
         await client.query("UPDATE auth_challenges SET attempts = attempts + 1 WHERE id = $1", [input.challengeId]);
         return await this.rollback(client, { status: "invalid" });
       }
-      const userResult = await client.query<{ id: string; phone_e164: string | null; display_name: string | null; account_status: string }>(
+      const userResult = await client.query<{ id: string; phone_e164: string | null; display_name: string | null; avatar_url: string | null; account_status: string }>(
         `INSERT INTO users (phone_e164, account_status) VALUES ($1, 'active')
          ON CONFLICT (phone_e164) DO UPDATE SET updated_at = now()
-         RETURNING id, phone_e164, display_name, account_status`,
+         RETURNING id, phone_e164, display_name, avatar_url, account_status`,
         [input.phoneE164]
       );
       const user = userResult.rows[0];
@@ -109,7 +110,7 @@ export class PostgresIdentityRepository implements IdentityRepository {
       );
       await this.audit(client, user.id, "identity.phone_verified", "user", user.id, input.requestId, input.ipHash);
       await client.query("COMMIT");
-      return { status: "verified", session: { id: session.id, expiresAt: session.expires_at, user: { id: user.id, phoneE164: user.phone_e164, displayName: user.display_name, accountStatus: user.account_status, roles } } };
+      return { status: "verified", session: { id: session.id, expiresAt: session.expires_at, user: { id: user.id, phoneE164: user.phone_e164, displayName: user.display_name, avatarUrl: user.avatar_url, accountStatus: user.account_status, roles } } };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -120,7 +121,7 @@ export class PostgresIdentityRepository implements IdentityRepository {
 
   async findSessionByTokenHash(tokenHash: string): Promise<AuthSession | null> {
     const result = await this.getPool().query<SessionRow>(
-      `SELECT s.id AS session_id, s.expires_at, u.id AS user_id, u.phone_e164, u.display_name, u.account_status,
+      `SELECT s.id AS session_id, s.expires_at, u.id AS user_id, u.phone_e164, u.display_name, u.avatar_url, u.account_status,
               COALESCE(array_remove(array_agg(ura.role), NULL), '{}') AS roles
        FROM user_sessions s JOIN users u ON u.id = s.user_id
        LEFT JOIN user_role_assignments ura ON ura.user_id = u.id
@@ -204,7 +205,7 @@ export class PostgresIdentityRepository implements IdentityRepository {
   }
 
   private toSession(row: SessionRow): AuthSession {
-    const user: AuthenticatedUser = { id: row.user_id, phoneE164: row.phone_e164, displayName: row.display_name, accountStatus: row.account_status, roles: row.roles };
+    const user: AuthenticatedUser = { id: row.user_id, phoneE164: row.phone_e164, displayName: row.display_name, avatarUrl: row.avatar_url, accountStatus: row.account_status, roles: row.roles };
     return { id: row.session_id, expiresAt: row.expires_at, user };
   }
 

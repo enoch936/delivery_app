@@ -1,10 +1,13 @@
-import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+﻿import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { createHmac, randomUUID } from "node:crypto";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 
 const DELETION_GRACE_DAYS = 30;
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
 export type UpdateProfileInput = Readonly<{
   displayName?: string;
@@ -148,6 +151,82 @@ export class UsersService {
           }
         : null
     };
+  }
+
+  async uploadAvatar(
+    userId: string,
+    input: Readonly<{ fileName: string; contentType: string; dataBase64: string }>,
+    requestId: string | null = null
+  ) {
+    const payload = this.decodeImage(input);
+    const storageRoot = this.avatarStorageRoot();
+    await mkdir(storageRoot, { recursive: true });
+    const extension = extensionForContentType(input.contentType, input.fileName);
+    const key = `${userId}/${Date.now()}-${randomUUID()}${extension}`;
+    const absolute = join(storageRoot, key);
+    await mkdir(join(storageRoot, userId), { recursive: true });
+    await writeFile(absolute, payload);
+
+    const previous = await this.database.query<{ avatar_storage_key: string | null }>(
+      "SELECT avatar_storage_key FROM users WHERE id = $1",
+      [userId]
+    );
+    if ((previous.rowCount ?? 0) === 0) {
+      await unlink(absolute).catch(() => undefined);
+      throw new NotFoundException("User not found.");
+    }
+    const avatarUrl = `/v1/users/${userId}/avatar?v=${Date.now()}`;
+    await this.database.query(
+      `UPDATE users
+       SET avatar_url = $2, avatar_storage_key = $3, avatar_updated_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [userId, avatarUrl, key]
+    );
+    const oldKey = previous.rows[0]?.avatar_storage_key ?? null;
+    if (oldKey && oldKey !== key) await unlink(join(storageRoot, oldKey)).catch(() => undefined);
+    await this.audit.record({
+      actorUserId: userId,
+      action: "account.avatar_updated",
+      entityType: "user",
+      entityId: userId,
+      requestId,
+      metadata: { contentType: input.contentType, sizeBytes: payload.length }
+    });
+    return { avatarUrl };
+  }
+
+  async removeAvatar(userId: string, requestId: string | null = null) {
+    const previous = await this.database.query<{ avatar_storage_key: string | null }>(
+      "SELECT avatar_storage_key FROM users WHERE id = $1",
+      [userId]
+    );
+    if ((previous.rowCount ?? 0) === 0) throw new NotFoundException("User not found.");
+    await this.database.query(
+      "UPDATE users SET avatar_url = NULL, avatar_storage_key = NULL, avatar_updated_at = now(), updated_at = now() WHERE id = $1",
+      [userId]
+    );
+    const oldKey = previous.rows[0]?.avatar_storage_key ?? null;
+    if (oldKey) await unlink(join(this.avatarStorageRoot(), oldKey)).catch(() => undefined);
+    await this.audit.record({
+      actorUserId: userId,
+      action: "account.avatar_removed",
+      entityType: "user",
+      entityId: userId,
+      requestId
+    });
+    return { avatarUrl: null };
+  }
+
+  async avatarFile(userId: string): Promise<{ buffer: Buffer; contentType: string }> {
+    const result = await this.database.query<{ avatar_storage_key: string | null }>(
+      "SELECT avatar_storage_key FROM users WHERE id = $1",
+      [userId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("User not found.");
+    if (!row.avatar_storage_key) throw new NotFoundException("Profile photo not found.");
+    const buffer = await readFile(join(this.avatarStorageRoot(), row.avatar_storage_key));
+    return { buffer, contentType: contentTypeFromKey(row.avatar_storage_key) };
   }
 
   async update(userId: string, input: UpdateProfileInput, requestId: string | null = null) {
@@ -461,7 +540,43 @@ export class UsersService {
     throw new ServiceUnavailableException("Email recovery requires a verified email provider and reset policy configuration.");
   }
 
+  private avatarStorageRoot(): string {
+    return join(process.cwd(), "var", "user-avatars");
+  }
+
+  private decodeImage(input: Readonly<{ fileName: string; contentType: string; dataBase64: string }>): Buffer {
+    const allowed = new Set(["image/jpeg", "image/png", "image/webp"]);
+    if (!allowed.has(input.contentType)) throw new BadRequestException("Profile photo must be a JPEG, PNG, or WebP image.");
+    const base64 = input.dataBase64.includes(",") ? (input.dataBase64.split(",").pop() ?? "") : input.dataBase64;
+    let buffer: Buffer;
+    try {
+      buffer = Buffer.from(base64, "base64");
+    } catch {
+      throw new BadRequestException("Invalid image data.");
+    }
+    if (buffer.length < 64 || buffer.length > MAX_AVATAR_BYTES) {
+      throw new BadRequestException("Profile photo must be between 64 bytes and 2 MB.");
+    }
+    return buffer;
+  }
+
   private hashEmailCode(secret: string, challengeId: string, email: string, code: string): string {
     return createHmac("sha256", secret).update(`${challengeId}:${email.toLowerCase()}:${code}`).digest("hex");
   }
+}
+
+function extensionForContentType(contentType: string, fileName: string): string {
+  const byType: Record<string, string> = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
+  const fromType = byType[contentType];
+  if (fromType) return fromType;
+  const ext = extname(fileName).toLowerCase();
+  if ([".jpg", ".jpeg", ".png", ".webp"].includes(ext)) return ext === ".jpeg" ? ".jpg" : ext;
+  return ".jpg";
+}
+
+function contentTypeFromKey(key: string): string {
+  const ext = extname(key).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".webp") return "image/webp";
+  return "image/jpeg";
 }
