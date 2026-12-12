@@ -861,12 +861,12 @@ export class MerchantService {
   }
 
   private async assertCategoryOwned(merchantId: string, categoryId: string): Promise<void> {
-    const result = await this.database.query("SELECT 1 FROM product_categories WHERE id =  AND merchant_id =  AND archived_at IS NULL", [categoryId, merchantId]);
+    const result = await this.database.query("SELECT 1 FROM product_categories WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL", [categoryId, merchantId]);
     if ((result.rowCount ?? 0) === 0) throw new NotFoundException("Category not found.");
   }
 
   private async assertProductOwned(merchantId: string, productId: string): Promise<void> {
-    const result = await this.database.query("SELECT 1 FROM products WHERE id =  AND merchant_id =  AND archived_at IS NULL", [productId, merchantId]);
+    const result = await this.database.query("SELECT 1 FROM products WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL", [productId, merchantId]);
     if ((result.rowCount ?? 0) === 0) throw new NotFoundException("Product not found.");
   }
 
