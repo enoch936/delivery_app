@@ -124,8 +124,9 @@ export default function StorePage() {
     };
   }, [merchantId]);
 
-  const categories = catalog?.categories ?? [];
+  const categories = (catalog?.categories ?? []).filter((category) => category.productCount > 0);
   const products = catalog?.items ?? [];
+  const catalogTotal = catalog?.total ?? products.length;
 
   const groups = useMemo<ProductGroup[]>(() => {
     const query = search.trim().toLowerCase();
@@ -162,7 +163,7 @@ export default function StorePage() {
       }
     }
     if (uncategorised.length > 0) {
-      result.push({ key: "__other", label: "More items", items: uncategorised });
+      result.push({ key: "__other", label: "Other items", items: uncategorised });
     }
     return result;
   }, [products, categories, search, selectedCategoryId]);
@@ -281,28 +282,30 @@ export default function StorePage() {
           </label>
 
           {categories.length > 0 ? (
-            <div className="store-chips" role="tablist" aria-label="Categories">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selectedCategoryId === null}
-                className={selectedCategoryId === null ? "store-chip active" : "store-chip"}
-                onClick={() => selectCategory(null)}
-              >
-                All <span>{products.length}</span>
-              </button>
-              {categories.map((category) => (
+            <div className="store-categories">
+              <div className="store-chips" role="tablist" aria-label="Categories">
                 <button
-                  key={category.id}
                   type="button"
                   role="tab"
-                  aria-selected={selectedCategoryId === category.id}
-                  className={selectedCategoryId === category.id ? "store-chip active" : "store-chip"}
-                  onClick={() => selectCategory(category.id)}
+                  aria-selected={selectedCategoryId === null}
+                  className={selectedCategoryId === null ? "store-chip active" : "store-chip"}
+                  onClick={() => selectCategory(null)}
                 >
-                  {category.displayName} <span>{category.productCount}</span>
+                  All <span>{catalogTotal}</span>
                 </button>
-              ))}
+                {categories.map((category) => (
+                  <button
+                    key={category.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedCategoryId === category.id}
+                    className={selectedCategoryId === category.id ? "store-chip active" : "store-chip"}
+                    onClick={() => selectCategory(category.id)}
+                  >
+                    {category.displayName} <span>{category.productCount}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           ) : null}
 
@@ -328,7 +331,7 @@ export default function StorePage() {
                     <article className="store-product" key={product.id}>
                       {product.imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={product.imageUrl} alt={product.displayName} />
+                        <img src={product.imageUrl} alt={product.displayName} loading="lazy" />
                       ) : (
                         <div className="store-product-art" aria-hidden="true">
                           {product.displayName.trim().charAt(0).toUpperCase() || "•"}

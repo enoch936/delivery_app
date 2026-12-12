@@ -1417,6 +1417,13 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   }
 
   const categoriesById = useMemo(() => new Map((menu?.categories ?? []).map((category) => [category.id, category.displayName])), [menu]);
+  const productCountsByCategory = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const product of menu?.products ?? []) {
+      if (product.categoryId) counts.set(product.categoryId, (counts.get(product.categoryId) ?? 0) + 1);
+    }
+    return counts;
+  }, [menu]);
   const editingProduct = menu?.products.find((product) => product.id === editingId) ?? null;
   const editingCategory = menu?.categories.find((category) => category.id === editingCategoryId) ?? null;
 
@@ -1521,7 +1528,8 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
         </form>
       </section>
       <section className="panel">
-        <p className="eyebrow">CATEGORY</p><h2>New category</h2>
+        <p className="eyebrow">STORE CATEGORIES</p><h2>Categories</h2>
+        <p className="muted">These are the categories shoppers browse on your public storefront, shown in this order.</p>
         <form className="inline-form" onSubmit={createCategory}>
           <input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Main dishes" maxLength={80} />
           <button disabled={!categoryName.trim()}>Add</button>
@@ -1529,7 +1537,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
         <div className="stack">
           {(menu?.categories ?? []).map((category) => (
             <div className="flag-row" key={category.id}>
-              <div><strong>{category.displayName}</strong><small className="block">/{category.slug}</small></div>
+              <div><strong>{category.displayName}</strong><small className="block">/{category.slug} · {productCountsByCategory.get(category.id) ?? 0} products</small></div>
               <div className="actions">
                 <button className="ghost" onClick={() => startEditCategory(category)}>{editingCategoryId === category.id ? "Close" : "Edit"}</button>
                 <button className="ghost danger" onClick={() => void archiveCategory(category)}>Archive</button>
@@ -1544,7 +1552,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
             <button disabled={savingCategory}>{savingCategory ? "Saving…" : "Save category"}</button>
           </form>
         ) : null}
-        <p className="fine-print">{me.categories.length} categories currently on the menu.</p>
+        <p className="fine-print">{menu?.categories.length ?? 0} categories currently on the storefront.</p>
       </section>
       <section className="panel">
         <p className="eyebrow">CATALOGUE OPS</p><h2>Bulk import / export</h2>

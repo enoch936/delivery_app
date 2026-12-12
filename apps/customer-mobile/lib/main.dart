@@ -2263,6 +2263,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
   Map<String, dynamic>? merchant;
   List<Map<String, dynamic>> products = [];
   List<Map<String, dynamic>> categories = [];
+  int catalogTotal = 0;
   final TextEditingController _productSearchController =
       TextEditingController();
   String _productQuery = '';
@@ -2300,12 +2301,30 @@ class _MerchantScreenState extends State<MerchantScreen> {
           '/v1/merchants/${widget.merchantId}/products?limit=50&$locationQuery',
         ),
       ]);
+      final catalog = asMap(results[1]);
+      final items = asList(catalog['items']).toList();
+      final total = (catalog['total'] as num?)?.toInt() ?? items.length;
+      while (items.length < total) {
+        final page = asMap(
+          await widget.client.get(
+            '/v1/merchants/${widget.merchantId}/products?limit=50&offset=${items.length}&$locationQuery',
+          ),
+        );
+        final pageItems = asList(page['items']);
+        if (pageItems.isEmpty) break;
+        items.addAll(pageItems);
+      }
       if (!mounted) return;
       setState(() {
         merchant = asMap(results[0]);
-        final catalog = asMap(results[1]);
-        products = asList(catalog['items']);
-        categories = asList(catalog['categories']);
+        products = items;
+        catalogTotal = total;
+        categories = asList(catalog['categories'])
+            .where(
+              (category) =>
+                  ((category['productCount'] as num?)?.toInt() ?? 0) > 0,
+            )
+            .toList();
         if (selectedCategoryId != null &&
             !categories.any(
               (category) =>
@@ -3035,7 +3054,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
               separatorBuilder: (context, index) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
                 if (index == 0) {
-                  return _categoryChip(theme, 'All', null, products.length);
+                  return _categoryChip(theme, 'All', null, catalogTotal);
                 }
                 final category = categories[index - 1];
                 return _categoryChip(
@@ -3101,8 +3120,20 @@ class _MerchantScreenState extends State<MerchantScreen> {
         ),
       ];
     }
-    if (selectedCategoryId != null || categories.isEmpty) {
+    if (categories.isEmpty) {
       return filtered.map(buildProduct).toList();
+    }
+    if (selectedCategoryId != null) {
+      final selected = categories.firstWhere(
+        (category) => category['id']?.toString() == selectedCategoryId,
+        orElse: () => <String, dynamic>{},
+      );
+      final label = selected['displayName']?.toString();
+      return [
+        if (label != null && label.isNotEmpty)
+          _productCategoryHeader(theme, label, filtered.length),
+        ...filtered.map(buildProduct),
+      ];
     }
     final grouped = <String?, List<Map<String, dynamic>>>{
       null: <Map<String, dynamic>>[],
@@ -3136,7 +3167,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
     final uncategorised = grouped[null]!;
     if (uncategorised.isNotEmpty) {
       widgets.add(
-        _productCategoryHeader(theme, 'More items', uncategorised.length),
+        _productCategoryHeader(theme, 'Other items', uncategorised.length),
       );
       widgets.addAll(uncategorised.map(buildProduct));
     }

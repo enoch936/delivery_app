@@ -76,7 +76,7 @@ export class MerchantService {
         `SELECT id, name, address_line, ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude, opening_hours, is_active
          FROM merchant_locations WHERE merchant_id = $1 ORDER BY created_at`, [membership.merchantId]
       ),
-      this.database.query("SELECT id, slug, display_name, sort_order FROM product_categories WHERE merchant_id = $1 ORDER BY sort_order, display_name", [membership.merchantId]),
+      this.database.query("SELECT id, slug, display_name, sort_order FROM product_categories WHERE merchant_id = $1 AND archived_at IS NULL ORDER BY sort_order, display_name", [membership.merchantId]),
       this.database.query<{ today_orders: number; pending_orders: number; revenue_today: string }>(
         `SELECT count(*) FILTER (WHERE created_at::date = current_date)::int AS today_orders,
                 count(*) FILTER (WHERE status IN ('PENDING_CONFIRMATION','AWAITING_PAYMENT','CONFIRMED'))::int AS pending_orders,

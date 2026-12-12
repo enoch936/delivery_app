@@ -344,7 +344,8 @@ tr:last-child td { border-bottom: 0; }
 .store-search input { flex: 1; min-width: 0; border: 0; background: transparent; padding: .72rem 0; outline: none; color: var(--ink); }
 .store-search input::placeholder { color: var(--muted); }
 
-.store-chips { display: flex; gap: .45rem; overflow-x: auto; padding: .9rem 0 .2rem; scrollbar-width: none; }
+.store-categories { position: sticky; top: 0; z-index: 3; background: var(--panel); border-bottom: 1px solid var(--line); margin: 0 -.25rem .2rem; padding: 0 .25rem; }
+.store-chips { display: flex; gap: .45rem; overflow-x: auto; padding: .55rem 0 .55rem; scrollbar-width: none; }
 .store-chips::-webkit-scrollbar { display: none; }
 .store-chip { flex: 0 0 auto; border: 1px solid var(--line); background: #f0ede1; color: var(--muted); border-radius: 999px; padding: .42rem .8rem; font-size: .78rem; font-weight: 700; white-space: nowrap; transition: background .15s ease, color .15s ease, border-color .15s ease; }
 .store-chip span { margin-left: .3rem; opacity: .65; }
