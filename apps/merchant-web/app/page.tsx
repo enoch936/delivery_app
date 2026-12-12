@@ -1165,6 +1165,13 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
   </section>;
 }
 
+type MenuQrRow = { id: string; code: string; label: string | null; locationId: string | null; isActive: boolean; createdAt: string };
+
+function menuQrPublicUrl(code: string) {
+  if (typeof window === "undefined") return `/menu/qr/${code}`;
+  return `${window.location.origin}/menu/qr/${code}`;
+}
+
 function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<void>; notify: (message: string) => void }) {
   const [menu, setMenu] = useState<MenuResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1192,16 +1199,25 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [categoryDraft, setCategoryDraft] = useState<{ displayName: string; sortOrder: string; parentId: string; description: string } | null>(null);
   const [savingCategory, setSavingCategory] = useState(false);
+  const [attrDraft, setAttrDraft] = useState({ key: "", label: "", fieldType: "text", options: "", isRequired: false });
   const [optionGroups, setOptionGroups] = useState<MerchantOptionGroup[]>([]);
   const [optionGroupName, setOptionGroupName] = useState("");
   const [optionName, setOptionName] = useState("");
   const [optionPriceDelta, setOptionPriceDelta] = useState("0");
   const [busyOption, setBusyOption] = useState(false);
+  const [qrCodes, setQrCodes] = useState<MenuQrRow[]>([]);
+  const [qrLabel, setQrLabel] = useState("");
+  const [qrBusy, setQrBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
     try {
-      setMenu(await api<MenuResponse>("/v1/merchant/menu"));
+      const [m, qr] = await Promise.all([
+        api<MenuResponse>("/v1/merchant/menu"),
+        api<{ items: MenuQrRow[] }>("/v1/merchant/menu-qr").catch(() => ({ items: [] as MenuQrRow[] }))
+      ]);
+      setMenu(m);
+      setQrCodes(qr.items ?? []);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load the menu.");
     } finally {
@@ -1258,6 +1274,23 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   async function startEditCategory(category: { id: string; displayName: string; sortOrder: number; parentId?: string | null; description?: string | null }) {
     setEditingCategoryId(category.id);
     setCategoryDraft({ displayName: category.displayName, sortOrder: String(category.sortOrder), parentId: category.parentId ?? "", description: category.description ?? "" });
+  }
+
+  async function addCategoryAttribute(categoryId: string) {
+    if (!attrDraft.label.trim()) return notify("Enter an attribute label.");
+    const key = (attrDraft.key.trim() || attrDraft.label.toLowerCase().trim().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""));
+    const options = attrDraft.options.split(",").map((v)=>v.trim()).filter(Boolean);
+    try {
+      await api(`/v1/merchant/categories/${categoryId}/attributes`, { method: "POST", body: JSON.stringify({ key, label: attrDraft.label.trim(), fieldType: attrDraft.fieldType, isRequired: attrDraft.isRequired, options: options.length ? options : undefined }) });
+      setAttrDraft({ key: "", label: "", fieldType: "text", options: "", isRequired: false });
+      notify("Attribute added.");
+      await load();
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not add attribute."); }
+  }
+
+  async function removeCategoryAttribute(attributeId: string) {
+    try { await api(`/v1/merchant/category-attributes/${attributeId}`, { method: "DELETE" }); notify("Attribute removed."); await load(); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not remove attribute."); }
   }
 
   async function saveCategoryEdit(event: React.FormEvent) {
@@ -1459,6 +1492,25 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     }
   }
 
+  async function createMenuQr(event: React.FormEvent) {
+    event.preventDefault();
+    setQrBusy(true);
+    try {
+      const created = await api<{ id: string; code: string }>("/v1/merchant/menu-qr", {
+        method: "POST",
+        body: JSON.stringify({ label: qrLabel.trim() || undefined })
+      });
+      notify(`QR code created: ${created.code}`);
+      setQrLabel("");
+      const qr = await api<{ items: MenuQrRow[] }>("/v1/merchant/menu-qr").catch(() => ({ items: [] as MenuQrRow[] }));
+      setQrCodes(qr.items ?? []);
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not create QR code.");
+    } finally {
+      setQrBusy(false);
+    }
+  }
+
   const categoriesById = useMemo(() => new Map((menu?.categories ?? []).map((category) => [category.id, category.displayName])), [menu]);
   const productCountsByCategory = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1502,21 +1554,27 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
                 <label>Description<textarea value={edit?.description ?? ""} onChange={(event) => setEdit((current) => current ? { ...current, description: event.target.value } : current)} rows={3} maxLength={2000} /></label>
                 <div className="form-grid">
                   <label>Price (ETB)<input value={edit?.basePriceMinor ?? ""} onChange={(event) => setEdit((current) => current ? { ...current, basePriceMinor: event.target.value } : current)} inputMode="decimal" required /></label>
-                  <label>Preparation minutes<input value={edit?.prepMinutes ?? "0"} onChange={(event) => setEdit((current) => current ? { ...current, prepMinutes: event.target.value } : current)} type="number" min={0} /></label>
+                  <label>Compare-at price (ETB)<input value={edit?.compareAtPriceMinor ?? ""} onChange={(event) => setEdit((current) => current ? { ...current, compareAtPriceMinor: event.target.value } : current)} inputMode="decimal" placeholder="Optional" /></label>
                 </div>
                 <div className="form-grid">
-                  <label>Category<select value={edit?.categoryId ?? ""} onChange={(event) => setEdit((current) => current ? { ...current, categoryId: event.target.value } : current)}><option value="">Uncategorised</option>{menu?.categories.map((category) => <option key={category.id} value={category.id}>{category.displayName}</option>)}</select></label>
-                  <div className="stack" style={{ gap: "0.3rem" }}>
-                    <span>Availability</span>
-                    <div className="stack" style={{ flexDirection: "row", gap: "0.5rem" }}>
-                      <button type="button" className={edit?.isAvailable ? "toggle on" : "toggle"} onClick={() => setEdit((current) => current ? { ...current, isAvailable: true } : current)}>Available</button>
-                      <button type="button" className={!edit?.isAvailable ? "toggle on" : "toggle"} onClick={() => setEdit((current) => current ? { ...current, isAvailable: false } : current)}>Hidden</button>
-                    </div>
-                  </div>
+                  <label>Prep minutes<input value={edit?.prepMinutes ?? "0"} onChange={(event) => setEdit((current) => current ? { ...current, prepMinutes: event.target.value } : current)} type="number" min={0} /></label>
+                  <label>Brand<input value={edit?.brand ?? ""} onChange={(event) => setEdit((current) => current ? { ...current, brand: event.target.value } : current)} maxLength={120} /></label>
                 </div>
-                <label>Image URL<input value={edit?.imageUrl ?? ""} onChange={(event) => setEdit((current) => current ? { ...current, imageUrl: event.target.value } : current)} maxLength={500} placeholder="https://cdn.example.com/item.png" /></label>
-                <button disabled={creating}>{creating ? "Saving…" : "Save product"}</button>
+                <div className="form-grid">
+                  <label>Category<select value={edit?.categoryId ?? ""} onChange={(event) => setEdit((current) => current ? { ...current, categoryId: event.target.value } : current)}><option value="">Uncategorised</option>{menu?.categories.map((category) => <option key={category.id} value={category.id}>{category.parentId ? `? ${category.displayName}` : category.displayName}</option>)}</select></label>
+                  <div className="stack" style={{ gap: "0.3rem" }}><span>Availability</span><div className="stack" style={{ flexDirection: "row", gap: "0.5rem" }}><button type="button" className={edit?.isAvailable ? "toggle on" : "toggle"} onClick={() => setEdit((current) => current ? { ...current, isAvailable: true } : current)}>Available</button><button type="button" className={!edit?.isAvailable ? "toggle on" : "toggle"} onClick={() => setEdit((current) => current ? { ...current, isAvailable: false } : current)}>Hidden</button></div></div>
+                </div>
+                <label>Primary image URL<input value={edit?.imageUrl ?? ""} onChange={(event) => setEdit((current) => current ? { ...current, imageUrl: event.target.value } : current)} maxLength={2000000} placeholder="https://... or pick file below" /></label>
+                <label>Attributes (JSON)<textarea value={edit?.attributesJson ?? "{}"} onChange={(event) => setEdit((current) => current ? { ...current, attributesJson: event.target.value } : current)} rows={3} /></label>
+                <button disabled={creating}>{creating ? "Saving?" : "Save product"}</button>
               </form>
+              <section className="panel stack">
+                <div className="panel-head"><div><p className="eyebrow">IMAGES</p><h2>Product gallery</h2></div></div>
+                <div className="stack">{(editingProduct.images ?? []).map((img) => <div className="flag-row" key={img.id}><div style={{display:"flex",gap:10,alignItems:"center"}}>{img.imageUrl ? <img src={img.imageUrl} alt={img.altText ?? "Product image"} style={{width:52,height:52,objectFit:"cover",borderRadius:10,border:"1px solid #eee"}} /> : null}<small style={{wordBreak:"break-all"}}>{img.isPrimary ? "Primary ? " : ""}{img.imageUrl.startsWith("data:") ? "Uploaded image" : img.imageUrl}</small></div><button className="ghost danger" type="button" onClick={() => void removeProductImage(img.id)}>Remove</button></div>)}{!(editingProduct.images ?? []).length ? <p className="muted">No gallery images yet.</p> : null}</div>
+                <div className="inline-form"><input value={newImageUrl.startsWith("data:") ? "" : newImageUrl} onChange={(event) => setNewImageUrl(event.target.value)} placeholder="https://image-url" maxLength={2000000} /><button type="button" className="ghost" onClick={() => void addProductImage()}>Add image</button></div>
+                <label className="ghost" style={{display:"inline-block",cursor:"pointer",width:"fit-content"}}>Pick image file<input type="file" accept="image/*" style={{display:"none"}} onChange={async (e)=>{ const f=e.target.files?.[0]; if(!f) return; const r=new FileReader(); r.onload=()=>{ if(typeof r.result==="string") setNewImageUrl(r.result); }; r.readAsDataURL(f); e.target.value=""; }} /></label>
+                {newImageUrl.startsWith("data:") ? <small className="muted">Image file selected. Click ?Add image?.</small> : null}
+              </section>
               <section className="panel stack">
                 <div className="panel-head"><div><p className="eyebrow">OPTIONS</p><h2>Variants & customisations</h2></div></div>
                 <p className="muted">Sizes, packs and customisation extras with price adjustments. Customers pick one option per line at checkout.</p>
@@ -1591,13 +1649,44 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
           ))}
         </div>
         {editingCategory ? (
-          <form className="stack" onSubmit={saveCategoryEdit}>
-            <label>Name<input value={categoryDraft?.displayName ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, displayName: event.target.value } : current)} required /></label>
-            <label>Sort order<input value={categoryDraft?.sortOrder ?? "0"} onChange={(event) => setCategoryDraft((current) => current ? { ...current, sortOrder: event.target.value } : current)} type="number" min={0} /></label>
-            <button disabled={savingCategory}>{savingCategory ? "Saving…" : "Save category"}</button>
-          </form>
+          <div className="stack">
+            <form className="stack" onSubmit={saveCategoryEdit}>
+              <label>Name<input value={categoryDraft?.displayName ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, displayName: event.target.value } : current)} required /></label>
+              <label>Parent<select value={categoryDraft?.parentId ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, parentId: event.target.value } : current)}><option value="">No parent</option>{(menu?.categories ?? []).filter((c)=>c.id!==editingCategoryId).map((category) => <option key={category.id} value={category.id}>{category.displayName}</option>)}</select></label>
+              <label>Description<input value={categoryDraft?.description ?? ""} onChange={(event) => setCategoryDraft((current) => current ? { ...current, description: event.target.value } : current)} maxLength={500} /></label>
+              <label>Sort order<input value={categoryDraft?.sortOrder ?? "0"} onChange={(event) => setCategoryDraft((current) => current ? { ...current, sortOrder: event.target.value } : current)} type="number" min={0} /></label>
+              <button disabled={savingCategory}>{savingCategory ? "Saving?" : "Save category"}</button>
+            </form>
+            <div className="stack">
+              <p className="eyebrow">CATEGORY ATTRIBUTES</p>
+              {(editingCategory.attributeDefinitions ?? []).map((attr) => <div className="flag-row" key={attr.id}><div><strong>{attr.label}</strong><small className="block">{attr.key} ? {attr.fieldType}{attr.isRequired ? " ? required" : ""}{attr.options?.length ? ` ? ${attr.options.join(", ")}` : ""}</small></div><button className="ghost danger" type="button" onClick={() => void removeCategoryAttribute(attr.id)}>Remove</button></div>)}
+              {!(editingCategory.attributeDefinitions ?? []).length ? <p className="muted">No attributes defined.</p> : null}
+              <div className="form-grid"><label>Label<input value={attrDraft.label} onChange={(e)=>setAttrDraft((d)=>({...d,label:e.target.value}))} placeholder="Size" /></label><label>Key<input value={attrDraft.key} onChange={(e)=>setAttrDraft((d)=>({...d,key:e.target.value}))} placeholder="size" /></label></div>
+              <div className="form-grid"><label>Type<select value={attrDraft.fieldType} onChange={(e)=>setAttrDraft((d)=>({...d,fieldType:e.target.value}))}><option value="text">text</option><option value="number">number</option><option value="boolean">boolean</option><option value="select">select</option><option value="multiselect">multiselect</option></select></label><label>Options (comma)<input value={attrDraft.options} onChange={(e)=>setAttrDraft((d)=>({...d,options:e.target.value}))} placeholder="S, M, L" /></label></div>
+              <label className="check-row"><input type="checkbox" checked={attrDraft.isRequired} onChange={(e)=>setAttrDraft((d)=>({...d,isRequired:e.target.checked}))} />Required</label>
+              <button type="button" className="ghost" onClick={() => void addCategoryAttribute(editingCategory.id)}>Add attribute</button>
+            </div>
+          </div>
         ) : null}
         <p className="fine-print">{menu?.categories.length ?? 0} categories currently on the storefront.</p>
+      </section>
+      <section className="panel">
+        <p className="eyebrow">DIGITAL MENU / QR</p><h2>QR codes</h2>
+        <p className="muted">Create codes for tables or pickup points; customers open the resolved menu link.</p>
+        <form className="stack" onSubmit={(event) => void createMenuQr(event)}>
+          <label>Label (optional)<input value={qrLabel} onChange={(e) => setQrLabel(e.target.value)} placeholder="Table 3" maxLength={120} /></label>
+          <button disabled={qrBusy}>{qrBusy ? "Creating…" : "Create QR code"}</button>
+        </form>
+        {qrCodes.length === 0 ? <p className="muted">No QR codes yet.</p> : (
+          <ul className="stack" style={{ listStyle: "none", padding: 0 }}>
+            {qrCodes.map((q) => (
+              <li key={q.id} className="flag-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                <div style={{ flex: "1 1 200px" }}><strong>{q.code}</strong>{q.label ? <small className="block">{q.label}</small> : null}<small className="block muted">{menuQrPublicUrl(q.code)}</small></div>
+                <span className="tag">{q.isActive ? "Active" : "Off"}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
       <section className="panel">
         <p className="eyebrow">CATALOGUE OPS</p><h2>Bulk import / export</h2>

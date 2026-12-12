@@ -710,6 +710,111 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     }
   }
 
+  void _openProductDetail(Map<String, dynamic> product) {
+    final merchant = asMap(product['merchant']);
+    final images = <String>[];
+    final rawImages = (product['images'] as List?) ?? const [];
+    for (final item in rawImages) {
+      final url = asMap(item)['imageUrl']?.toString();
+      if (url != null && url.isNotEmpty) images.add(url);
+    }
+    final primary = product['imageUrl']?.toString();
+    if (primary != null && primary.isNotEmpty && !images.contains(primary)) {
+      images.insert(0, primary);
+    }
+    final attrs = asMap(product['attributes']);
+    final compareAt = (product['compareAtPriceMinor'] as num?)?.toInt();
+    final base = (product['basePriceMinor'] as num?)?.toInt() ?? 0;
+    final currency = product['currency']?.toString() ?? 'ETB';
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) {
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.82,
+          minChildSize: 0.5,
+          maxChildSize: 0.95,
+          builder: (context, scrollController) {
+            return ListView(
+              controller: scrollController,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              children: [
+                if (images.isNotEmpty)
+                  SizedBox(
+                    height: 260,
+                    child: PageView.builder(
+                      itemCount: images.length,
+                      itemBuilder: (context, index) => Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Image.network(
+                            images[index],
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => const ColoredBox(
+                              color: Color(0xFFF0EAD9),
+                              child: Icon(Icons.local_mall_rounded, size: 48, color: Color(0xFFE8613D)),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    height: 180,
+                    decoration: BoxDecoration(color: const Color(0xFFF0EAD9), borderRadius: BorderRadius.circular(16)),
+                    child: const Icon(Icons.local_mall_rounded, size: 48, color: Color(0xFFE8613D)),
+                  ),
+                if (images.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text('${images.length} photos ? swipe to view', textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: Color(0xFF7A6A5F))),
+                  ),
+                const SizedBox(height: 14),
+                Text(product['displayName']?.toString() ?? 'Item', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                Text(merchant['displayName']?.toString() ?? 'Merchant', style: const TextStyle(color: Color(0xFF6B7468))),
+                const SizedBox(height: 8),
+                Row(children: [
+                  Text('$currency ${(base / 100).toStringAsFixed(2)}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFFE8613D))),
+                  if (compareAt != null && compareAt > base) ...[
+                    const SizedBox(width: 8),
+                    Text('$currency ${(compareAt / 100).toStringAsFixed(2)}', style: const TextStyle(color: Color(0xFF9A8D82), decoration: TextDecoration.lineThrough)),
+                  ],
+                ]),
+                if ((product['brand']?.toString() ?? '').isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text('Brand: ${product['brand']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                ],
+                if ((product['description']?.toString() ?? '').isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(product['description'].toString(), style: const TextStyle(height: 1.4)),
+                ],
+                if (attrs.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  const Text('Details', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 6),
+                  ...attrs.entries.map((e) => Padding(padding: const EdgeInsets.only(bottom: 4), child: Text('${e.key}: ${e.value is List ? (e.value as List).join(', ') : e.value}'))),
+                ],
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _openMerchant(merchant['id']?.toString() ?? product['merchantId']?.toString());
+                  },
+                  child: const Text('Open merchant'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _openMerchant(String? id) {
     if (id == null) return;
     Navigator.of(context).push(
@@ -1579,10 +1684,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             child: Card(
               clipBehavior: Clip.antiAlias,
               child: InkWell(
-                onTap: () => _openMerchant(
-                  merchant['id']?.toString() ??
-                      product['merchantId']?.toString(),
-                ),
+                onTap: () => _openProductDetail(product),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [

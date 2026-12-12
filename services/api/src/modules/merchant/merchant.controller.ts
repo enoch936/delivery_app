@@ -60,7 +60,7 @@ class CategoryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsUUID() parentId?: string;
   @IsOptional() @IsString() @Length(0, 500) description?: string;
-  @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
+  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
   @IsOptional() @IsString() @Length(0, 60) icon?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -93,14 +93,14 @@ class CategoryAttributeUpdateDto {
 }
 
 class ProductImageDto {
-  @IsString() @Length(1, 500) imageUrl!: string;
+  @IsString() @Length(1, 2000000) imageUrl!: string;
   @IsOptional() @IsString() @Length(0, 200) altText?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsBoolean() isPrimary?: boolean;
 }
 
 class ProductImageUpdateDto {
-  @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
+  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
   @IsOptional() @IsString() @Length(0, 200) altText?: string | null;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsBoolean() isPrimary?: boolean;
@@ -111,7 +111,7 @@ class CreateProductDto {
   @IsOptional() @IsString() @Length(0, 80) sku?: string;
   @IsString() @Length(1, 160) displayName!: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
+  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
   @Type(() => Number) @IsInt() @Min(0) basePriceMinor!: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) compareAtPriceMinor?: number;
   @IsString() @Matches(/^[A-Z]{3}$/) currency!: string;
@@ -124,7 +124,7 @@ class CreateProductDto {
 class UpdateProductDto {
   @IsOptional() @IsString() @Length(1, 160) displayName?: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
+  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) basePriceMinor?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) compareAtPriceMinor?: number | null;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
@@ -140,7 +140,7 @@ class BulkImportItemDto {
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @Length(0, 60) sku?: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsString() @Length(1, 500) imageUrl?: string;
+  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
   @IsInt() @Min(0) basePriceMinor!: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) initialStock?: number;
   @IsString() @Length(3, 3) currency!: string;
