@@ -3529,6 +3529,53 @@ class _MerchantScreenState extends State<MerchantScreen> {
                         color: const Color(0xFF6B7468),
                       ),
                     ),
+                  if (merchant?['isVerified'] == true ||
+                      merchant?['ownerDisplayName'] != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (merchant?['isVerified'] == true)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE6F4EA),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                '✓ VERIFIED BUSINESS',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF1B6B3A),
+                                ),
+                              ),
+                            ),
+                          if ((merchant?['completedOrders'] as num?) != null &&
+                              (merchant!['completedOrders'] as num) > 0)
+                            Text(
+                              '${merchant!['completedOrders']} orders delivered',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: const Color(0xFF6B7468),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          if (merchant?['ownerDisplayName'] != null)
+                            Text(
+                              'Represented by ${merchant!['ownerDisplayName']}',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: const Color(0xFF6B7468),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   const SizedBox(height: 18),
                   _productsHeader(theme),
                   ..._productGroups(

@@ -92,6 +92,10 @@ export type MerchantDetailRecord = MerchantSummaryRecord &
     establishedAt: string | null;
     ownerDisplayName: string | null;
     verificationStatus: string;
+    /** True when an operator has approved at least one business document. */
+    isVerified: boolean;
+    /** Delivered orders, shown publicly as business history. */
+    completedOrders: number;
     galleryUrls: readonly string[];
   }>;
 

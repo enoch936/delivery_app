@@ -366,6 +366,11 @@ tr:last-child td { border-bottom: 0; }
 .store-title h1 { margin: .15rem 0 .4rem; font-size: clamp(1.7rem, 4.5vw, 2.8rem); letter-spacing: -.02em; line-height: 1.05; }
 .store-kind { margin: -.15rem 0 .45rem; color: var(--muted); font-size: .82rem; font-weight: 650; }
 .store-stats { display: flex; flex-wrap: wrap; gap: .5rem .9rem; margin: 0; color: var(--muted); font-size: .8rem; font-weight: 600; }
+.store-verified { display: inline-flex; align-items: center; gap: .3rem; margin-left: .6rem; padding: .18rem .6rem; border-radius: 999px; background: #e6f4ea; color: #1b6b3a; font-size: .7rem; font-weight: 800; letter-spacing: .02em; vertical-align: middle; }
+.store-branches { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.store-branches li { display: grid; gap: .15rem; padding: .8rem 1rem; border: 1px solid #e6e8e4; border-radius: 12px; }
+.store-branches li span { color: var(--muted); font-size: .82rem; }
+.store-branches li a { font-size: .78rem; font-weight: 700; }
 .store-address { margin: .45rem 0 0; color: var(--muted); font-size: .82rem; }
 .store-tags { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .6rem; }
 .store-tags span { border-radius: 999px; padding: .18rem .6rem; background: #e9ede8; font-size: .68rem; font-weight: 700; color: var(--muted); }

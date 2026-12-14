@@ -95,7 +95,7 @@ export class DiscoveryService {
       parseCoordinate(longitude, 180)
     );
     if (!merchant) throw new NotFoundException("Storefront is not available.");
-    return publicStorefrontDetail(merchant);
+    return merchant;
   }
 
   async getStorefrontById(merchantId: string, latitude?: number | undefined, longitude?: number | undefined) {
@@ -106,7 +106,7 @@ export class DiscoveryService {
       parseCoordinate(longitude, 180)
     );
     if (!merchant) throw new NotFoundException("Storefront is not available.");
-    return publicStorefrontDetail(merchant);
+    return merchant;
   }
 
   listProducts(merchantId: string, input: Readonly<{ q?: string | undefined; category?: string | undefined; limit?: number | undefined; offset?: number | undefined }>) {
@@ -271,11 +271,6 @@ function normalizeStorefrontSlug(value: string): string {
     throw new BadRequestException("Invalid storefront URL.");
   }
   return normalized;
-}
-
-function publicStorefrontDetail<T extends MerchantDetailRecord>(merchant: T): Omit<T, "ownerDisplayName" | "verificationStatus"> {
-  const { ownerDisplayName: _ownerDisplayName, verificationStatus: _verificationStatus, ...publicDetails } = merchant;
-  return publicDetails;
 }
 
 function parseSort(value: string | undefined): MerchantSort {

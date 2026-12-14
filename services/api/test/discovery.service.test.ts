@@ -83,6 +83,8 @@ const detail: MerchantDetailRecord = {
   establishedAt: "2024-01-01",
   ownerDisplayName: "Owner",
   verificationStatus: "active",
+  isVerified: true,
+  completedOrders: 128,
   galleryUrls: []
 };
 
@@ -183,8 +185,13 @@ test("loads a published storefront by a validated public slug", async () => {
   const service = new DiscoveryService(new MemoryDiscoveryRepository(), config);
   const storefront = await service.getStorefront("harvest-grocery");
   assert.equal(storefront.id, merchant.id);
-  assert.equal("ownerDisplayName" in storefront, false);
-  assert.equal("verificationStatus" in storefront, false);
+  // Customers must be able to identify the business representative and trust status.
+  assert.equal(storefront.ownerDisplayName, "Owner");
+  assert.equal(storefront.isVerified, true);
+  assert.equal(storefront.completedOrders, 128);
+  // Verification paperwork stays private; only the badge is public.
+  assert.equal("taxId" in storefront, false);
+  assert.equal("registrationNumber" in storefront, false);
   await assert.rejects(() => service.getStorefront("not a slug"), /Invalid storefront URL/);
   await assert.rejects(() => service.getStorefront(merchant.id), /Invalid storefront URL/);
 });
@@ -193,8 +200,8 @@ test("loads a published storefront by stable ID without launch-city scoping", as
   const service = new DiscoveryService(new MemoryDiscoveryRepository(), config);
   const storefront = await service.getStorefrontById(merchant.id);
   assert.equal(storefront.slug, "harvest-grocery");
-  assert.equal("ownerDisplayName" in storefront, false);
-  assert.equal("verificationStatus" in storefront, false);
+  assert.equal(storefront.ownerDisplayName, "Owner");
+  assert.equal(storefront.isVerified, true);
 });
 
 test("returns empty search results for blank queries", async () => {

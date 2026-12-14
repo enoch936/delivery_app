@@ -200,6 +200,8 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
               discovery_is_open(ml.opening_hours) AS is_open,
               discovery_today_hours(ml.opening_hours) AS today_hours,
               CASE WHEN discovery_is_open(ml.opening_hours) THEN NULL ELSE discovery_next_open(ml.opening_hours) END AS next_open_at,
+              (SELECT count(*)::int FROM orders o WHERE o.merchant_id = m.id AND o.status = 'DELIVERED') AS completed_orders,
+              EXISTS (SELECT 1 FROM merchant_documents d WHERE d.merchant_id = m.id AND d.status = 'approved') AS is_verified,
               ${deliverable} AS is_deliverable,
               ${distance} AS distance_km
        FROM merchants m
@@ -258,6 +260,8 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),
       ownerDisplayName: row.owner_display_name ?? null,
       verificationStatus: row.status ?? "active",
+      isVerified: row.is_verified === true,
+      completedOrders: row.completed_orders ?? 0,
       galleryUrls: Array.isArray(row.gallery_urls) ? row.gallery_urls.filter((value): value is string => typeof value === "string") : []
     };
   }
@@ -1069,6 +1073,8 @@ type MerchantRow = {
   distance_km: number | string | null;
   today_hours: Record<string, { open?: string; close?: string; closed?: boolean }> | null;
   next_open_at: string | null;
+  completed_orders?: number;
+  is_verified?: boolean;
 };
 
 type ProductRow = {

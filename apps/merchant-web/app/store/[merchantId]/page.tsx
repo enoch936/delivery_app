@@ -36,6 +36,11 @@ type StoreMerchant = {
   websiteUrl: string | null;
   establishedAt: string | null;
   galleryUrls: string[];
+  ownerDisplayName: string | null;
+  verificationStatus: string;
+  isVerified: boolean;
+  completedOrders: number;
+  pickupLocations: Array<{ id: string; name: string; addressLine: string | null; latitude: number | null; longitude: number | null }>;
 };
 type StoreCategory = { id: string; parentId: string | null; slug: string; displayName: string; description: string | null; imageUrl: string | null; icon: string | null; sortOrder: number; isActive: boolean; productCount: number; children?: StoreCategory[] };
 type StoreCategoryView = StoreCategory & { label: string; totalProductCount: number };
@@ -327,11 +332,15 @@ export default function StorePage() {
               <p className={`store-open ${merchant.isOpen ? "open" : "closed"}`}>
                 {merchant.isOpen ? "Open now" : "Closed"} · {hoursLabel}
               </p>
-              <h1>{merchant.displayName}</h1>
+              <h1>
+                {merchant.displayName}
+                {merchant.isVerified ? <span className="store-verified" title="Business documents reviewed and approved">✓ Verified business</span> : null}
+              </h1>
               {businessKindLabel(merchant.businessKind) ? <p className="store-kind">{businessKindLabel(merchant.businessKind)}</p> : null}
               <p className="store-stats">
                 <span>★ {merchant.rating.toFixed(1)}</span>
                 <span>{merchant.ratingCount} ratings</span>
+                {merchant.completedOrders > 0 ? <span>{merchant.completedOrders.toLocaleString()} orders delivered</span> : null}
                 <span>{merchant.etaMinMinutes}–{merchant.etaMaxMinutes} min</span>
                 <span>Delivery {money(merchant.deliveryFeeMinor)}</span>
                 <span>Min {money(merchant.minOrderMinor)}</span>
@@ -518,7 +527,7 @@ export default function StorePage() {
           ) : null}
         </section>
 
-        {(merchant.legalName || merchant.businessPhone || merchant.businessEmail || merchant.websiteUrl || merchant.establishedAt) ? (
+        {(merchant.legalName || merchant.businessPhone || merchant.businessEmail || merchant.websiteUrl || merchant.establishedAt || merchant.ownerDisplayName) ? (
           <section className="store-panel" aria-labelledby="store-business">
             <div className="store-section-head">
               <div>
@@ -528,11 +537,37 @@ export default function StorePage() {
             </div>
             <dl className="detail-list">
               {merchant.legalName ? <div><dt>Legal name</dt><dd>{merchant.legalName}</dd></div> : null}
+              {merchant.ownerDisplayName ? <div><dt>Owner / representative</dt><dd>{merchant.ownerDisplayName}</dd></div> : null}
               {merchant.establishedAt ? <div><dt>Established</dt><dd>{merchant.establishedAt}</dd></div> : null}
+              {merchant.completedOrders > 0 ? <div><dt>Completed orders</dt><dd>{merchant.completedOrders.toLocaleString()}</dd></div> : null}
+              <div><dt>Verification</dt><dd>{merchant.isVerified ? "Verified business" : "Documents under review"}</dd></div>
               {merchant.businessPhone ? <div><dt>Phone</dt><dd>{merchant.businessPhone}</dd></div> : null}
               {merchant.businessEmail ? <div><dt>Email</dt><dd>{merchant.businessEmail}</dd></div> : null}
               {websiteUrl ? <div><dt>Website</dt><dd><a href={websiteUrl} target="_blank" rel="noopener noreferrer">{websiteUrl}</a></dd></div> : null}
             </dl>
+          </section>
+        ) : null}
+
+        {merchant.pickupLocations?.length ? (
+          <section className="store-panel" aria-labelledby="store-branches">
+            <div className="store-section-head">
+              <div>
+                <p className="store-eyebrow">LOCATIONS</p>
+                <h2 id="store-branches">Branches</h2>
+              </div>
+              <span className="store-count">{merchant.pickupLocations.length} {merchant.pickupLocations.length === 1 ? "location" : "locations"}</span>
+            </div>
+            <ul className="store-branches">
+              {merchant.pickupLocations.map((location) => (
+                <li key={location.id}>
+                  <strong>{location.name}</strong>
+                  <span>{location.addressLine ?? "Address not published"}</span>
+                  {location.latitude !== null && location.longitude !== null ? (
+                    <a href={`https://www.google.com/maps/search/?api=1&query=${location.latitude},${location.longitude}`} target="_blank" rel="noopener noreferrer">Open in maps</a>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
           </section>
         ) : null}
 
