@@ -28,10 +28,17 @@ if (folder === "seeds" && (baselineName || onlyName || planOnly)) {
 
 const databaseUrl = local
   ? "postgresql://delivery_app:delivery_app@127.0.0.1:5433/delivery_app"
-  : process.env.DATABASE_URL;
+  : process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
 if (!databaseUrl) {
-  console.error("DATABASE_URL is required. Use --local for the Docker Compose development database.");
+  console.error("DATABASE_URL_UNPOOLED (preferred) or DATABASE_URL is required. Use --local for the Docker Compose development database.");
   process.exit(1);
+}
+if (!local) {
+  const hostname = new URL(databaseUrl).hostname.toLowerCase();
+  if (hostname.includes("-pooler.")) {
+    console.error("Schema migrations require a direct database connection. Set DATABASE_URL_UNPOOLED instead of a pooled DATABASE_URL.");
+    process.exit(1);
+  }
 }
 
 const directory = join(process.cwd(), "infrastructure", "postgres", folder);

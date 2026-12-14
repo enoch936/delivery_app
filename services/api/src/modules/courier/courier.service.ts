@@ -573,8 +573,90 @@ export class CourierService {
     }
     const reference = input.payoutId ? `Ref payout ${input.payoutId}. ` : "";
     return this.support.create(userId, {
-      subject: input.subject, category: "earnings", orderId: input.orderId ?? null, priority: "NORMAL",
-      message: `${reference}${input.message}`
+      subject: input.subject,
+      category: "earnings",
+      subcategory: "payout_discrepancy",
+      orderId: input.orderId ?? null,
+      priority: "NORMAL",
+      message: `${reference}${input.message}`,
+      source: "app",
+      requesterRole: "courier"
     });
+  }
+
+  async supportTickets(userId: string, limit: number, offset: number) {
+    const result = await this.database.query(
+      `SELECT t.id, t.ticket_number, t.subject, t.description, t.category, t.subcategory, t.status, t.priority, t.created_at, t.updated_at, t.last_message_at, t.rating,
+              t.resolution_note, t.reopen_count, o.order_number,
+              (SELECT count(*)::int FROM support_messages sm WHERE sm.ticket_id = t.id AND sm.is_internal = false) AS message_count
+       FROM support_tickets t
+       LEFT JOIN orders o ON o.id = t.order_id
+       WHERE t.user_id = $1
+       ORDER BY COALESCE(t.last_message_at, t.updated_at) DESC LIMIT $2 OFFSET $3`,
+      [userId, limit, offset]
+    );
+    return { items: result.rows.map((row) => ({
+      id: row.id as string,
+      ticketNumber: row.ticket_number ? `T-${String(row.ticket_number).padStart(6, "0")}` : `T-${String(row.id).slice(0, 8).toUpperCase()}`,
+      subject: row.subject as string, description: row.description as string | null,
+      category: row.category as string, subcategory: row.subcategory as string | null,
+      status: row.status as string, priority: row.priority as string,
+      orderNumber: row.order_number as string | null, messageCount: row.message_count as number,
+      rating: row.rating as number | null, resolutionNote: row.resolution_note as string | null,
+      reopenCount: row.reopen_count as number,
+      lastMessageAt: (row.last_message_at as Date | null)?.toISOString() ?? null,
+      createdAt: (row.created_at as Date).toISOString(), updatedAt: (row.updated_at as Date).toISOString()
+    })) };
+  }
+
+  async supportTicketDetail(userId: string, ticketId: string) {
+    return this.support.detail(userId, ticketId, false);
+  }
+
+  async createSupportTicket(userId: string, input: Readonly<{ subject: string; category: string; subcategory?: string | null; orderId: string | null; priority: string; message: string; attachmentIds?: readonly string[] }>, requestIdValue: string | null) {
+    if (input.orderId) {
+      const assignment = await this.database.query(
+        `SELECT 1 FROM orders o WHERE o.id = $1 AND (
+           EXISTS (SELECT 1 FROM delivery_assignments da WHERE da.order_id = o.id AND da.courier_user_id = $2)
+           OR EXISTS (SELECT 1 FROM dispatch_offers dof WHERE dof.order_id = o.id AND dof.courier_user_id = $2)
+         )`,
+        [input.orderId, userId]
+      );
+      if ((assignment.rowCount ?? 0) === 0) throw new NotFoundException("Order not found.");
+    }
+    const result = await this.support.create(userId, {
+      subject: input.subject,
+      category: input.category,
+      subcategory: input.subcategory ?? null,
+      orderId: input.orderId,
+      priority: input.priority,
+      message: input.message,
+      source: "app",
+      requesterRole: "courier",
+      attachmentIds: input.attachmentIds ?? []
+    });
+    await this.database.query(
+      `INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,'support_ticket',$3,$4,$5::jsonb)`,
+      [userId, "courier.support_ticket_created", result.id, requestIdValue, JSON.stringify({ category: input.category, subcategory: input.subcategory ?? null, orderId: input.orderId, attachmentCount: (input.attachmentIds ?? []).length })]
+    ).catch(() => undefined);
+    return result;
+  }
+
+  async replySupportTicket(userId: string, ticketId: string, body: string, requestIdValue: string | null, attachmentIds: readonly string[] = []) {
+    const result = await this.support.reply(userId, ticketId, body, false, false, attachmentIds);
+    await this.database.query(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,'support_ticket',$3,$4,$5::jsonb)`, [userId, "courier.support_ticket_replied", ticketId, requestIdValue, JSON.stringify({ attachmentCount: attachmentIds.length })]).catch(() => undefined);
+    return result;
+  }
+
+  async reopenSupportTicket(userId: string, ticketId: string, reason: string | null, requestIdValue: string | null) {
+    const result = await this.support.reopen(userId, ticketId, reason);
+    await this.database.query(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,'support_ticket',$3,$4,'{}'::jsonb)`, [userId, "courier.support_ticket_reopened", ticketId, requestIdValue]).catch(() => undefined);
+    return result;
+  }
+
+  async rateSupportTicket(userId: string, ticketId: string, rating: number, comment: string | null, requestIdValue: string | null) {
+    const result = await this.support.rate(userId, ticketId, rating, comment);
+    await this.database.query(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,'support_ticket',$3,$4,$5::jsonb)`, [userId, "courier.support_ticket_rated", ticketId, requestIdValue, JSON.stringify({ rating })]).catch(() => undefined);
+    return result;
   }
 }

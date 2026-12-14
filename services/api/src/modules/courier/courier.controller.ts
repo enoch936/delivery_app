@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsLatitude, IsLongitude, IsNumber, IsObject, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
+import { ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsLatitude, IsLongitude, IsNumber, IsObject, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
 import { FAILURE_REASONS, isCourierAction, type CourierAction, type FailureReasonCode } from "@delivery-app/domain";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
@@ -78,6 +78,23 @@ class EarningsDisputeDto {
   @IsOptional() @IsUUID() orderId?: string;
   @IsOptional() @IsUUID() payoutId?: string;
 }
+
+class CourierSupportTicketDto {
+  @IsString() @Length(3, 160) subject!: string;
+  @IsString() @Length(1, 40) category!: string;
+  @IsOptional() @IsString() @Length(1, 60) subcategory?: string;
+  @IsOptional() @IsUUID() orderId?: string;
+  @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority?: string;
+  @IsString() @Length(1, 4000) message!: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(5) @IsUUID("4", { each: true }) attachmentIds?: string[];
+}
+
+class CourierSupportReplyDto {
+  @IsString() @Length(1, 4000) body!: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(5) @IsUUID("4", { each: true }) attachmentIds?: string[];
+}
+class CourierSupportReopenDto { @IsOptional() @IsString() @Length(0, 1000) reason?: string; }
+class CourierSupportRateDto { @Type(() => Number) @IsInt() @Min(1) @Max(5) rating!: number; @IsOptional() @IsString() @Length(0, 1000) comment?: string; }
 
 class TransitionDto {
   @IsOptional() @IsString() @Length(4, 256) proofCode?: string;
@@ -211,5 +228,45 @@ export class CourierController {
       orderId: body.orderId ?? null,
       payoutId: body.payoutId ?? null,
     });
+  }
+
+  @Get("support/tickets")
+  @Roles("courier")
+  supportTickets(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
+    return this.service.supportTickets(requireUser(request).id, query.limit ?? 30, query.offset ?? 0);
+  }
+
+  @Post("support/tickets")
+  @Roles("courier")
+  createSupportTicket(@Req() request: AuthenticatedRequest, @Body() body: CourierSupportTicketDto) {
+    return this.service.createSupportTicket(requireUser(request).id, {
+      subject: body.subject, category: body.category, subcategory: body.subcategory ?? null,
+      orderId: body.orderId ?? null, priority: body.priority ?? "NORMAL", message: body.message,
+      attachmentIds: body.attachmentIds ?? []
+    }, requestId(request));
+  }
+
+  @Get("support/tickets/:ticketId")
+  @Roles("courier")
+  supportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string) {
+    return this.service.supportTicketDetail(requireUser(request).id, ticketId);
+  }
+
+  @Post("support/tickets/:ticketId/messages")
+  @Roles("courier")
+  replySupportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: CourierSupportReplyDto) {
+    return this.service.replySupportTicket(requireUser(request).id, ticketId, body.body, requestId(request), body.attachmentIds ?? []);
+  }
+
+  @Post("support/tickets/:ticketId/reopen")
+  @Roles("courier")
+  reopenSupportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: CourierSupportReopenDto) {
+    return this.service.reopenSupportTicket(requireUser(request).id, ticketId, body.reason ?? null, requestId(request));
+  }
+
+  @Post("support/tickets/:ticketId/rating")
+  @Roles("courier")
+  rateSupportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: CourierSupportRateDto) {
+    return this.service.rateSupportTicket(requireUser(request).id, ticketId, body.rating, body.comment ?? null, requestId(request));
   }
 }

@@ -1,11 +1,11 @@
 ﻿import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { createHmac, randomUUID } from "node:crypto";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
-import { decodeAvatarImage, extensionForAvatarContentType } from "./avatar-image.js";
+import { decodeAvatarImage } from "./avatar-image.js";
 
 const DELETION_GRACE_DAYS = 30;
 
@@ -189,31 +189,24 @@ export class UsersService {
   ) {
     const image = decodeAvatarImage(input);
     const payload = image.data;
-    const storageRoot = this.avatarStorageRoot();
-    await mkdir(storageRoot, { recursive: true });
-    const extension = extensionForAvatarContentType(image.contentType);
-    const key = `${userId}/${Date.now()}-${randomUUID()}${extension}`;
-    const absolute = join(storageRoot, key);
-    await mkdir(join(storageRoot, userId), { recursive: true });
-    await writeFile(absolute, payload, { mode: 0o600 });
-
     const previous = await this.database.query<{ avatar_storage_key: string | null }>(
       "SELECT avatar_storage_key FROM users WHERE id = $1",
       [userId]
     );
-    if ((previous.rowCount ?? 0) === 0) {
-      await unlink(absolute).catch(() => undefined);
-      throw new NotFoundException("User not found.");
-    }
+    if ((previous.rowCount ?? 0) === 0) throw new NotFoundException("User not found.");
+
+    // The bytes live with the user row so every instance serves the same photo
+    // and a redeploy does not drop it. Any legacy filesystem file is removed.
     const avatarUrl = `/v1/users/${userId}/avatar?v=${Date.now()}`;
     await this.database.query(
       `UPDATE users
-       SET avatar_url = $2, avatar_storage_key = $3, avatar_updated_at = now(), updated_at = now()
+       SET avatar_url = $2, avatar_data = $3, avatar_content_type = $4, avatar_storage_key = NULL,
+           avatar_updated_at = now(), updated_at = now()
        WHERE id = $1`,
-      [userId, avatarUrl, key]
+      [userId, avatarUrl, payload, image.contentType]
     );
     const oldKey = previous.rows[0]?.avatar_storage_key ?? null;
-    if (oldKey && oldKey !== key) await unlink(join(storageRoot, oldKey)).catch(() => undefined);
+    if (oldKey) await unlink(join(this.avatarStorageRoot(), oldKey)).catch(() => undefined);
     await this.audit.record({
       actorUserId: userId,
       action: "account.avatar_updated",
@@ -232,7 +225,10 @@ export class UsersService {
     );
     if ((previous.rowCount ?? 0) === 0) throw new NotFoundException("User not found.");
     await this.database.query(
-      "UPDATE users SET avatar_url = NULL, avatar_storage_key = NULL, avatar_updated_at = now(), updated_at = now() WHERE id = $1",
+      `UPDATE users
+       SET avatar_url = NULL, avatar_storage_key = NULL, avatar_data = NULL, avatar_content_type = NULL,
+           avatar_updated_at = now(), updated_at = now()
+       WHERE id = $1`,
       [userId]
     );
     const oldKey = previous.rows[0]?.avatar_storage_key ?? null;
@@ -248,12 +244,18 @@ export class UsersService {
   }
 
   async avatarFile(userId: string): Promise<{ buffer: Buffer; contentType: string }> {
-    const result = await this.database.query<{ avatar_storage_key: string | null }>(
-      "SELECT avatar_storage_key FROM users WHERE id = $1",
+    const result = await this.database.query<{
+      avatar_storage_key: string | null; avatar_data: Buffer | null; avatar_content_type: string | null;
+    }>(
+      "SELECT avatar_storage_key, avatar_data, avatar_content_type FROM users WHERE id = $1",
       [userId]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("User not found.");
+    if (row.avatar_data && row.avatar_content_type) {
+      return { buffer: row.avatar_data, contentType: row.avatar_content_type };
+    }
+    // Fallback for photos written before storage moved into the database.
     if (!row.avatar_storage_key) throw new NotFoundException("Profile photo not found.");
     let buffer: Buffer;
     try {

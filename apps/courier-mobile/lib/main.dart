@@ -10,6 +10,7 @@ import 'design/floating_bars.dart';
 
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'app_localizations.dart';
 import 'app_storage.dart';
@@ -3561,6 +3562,26 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text('Help & safety', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                const Text('For accidents, threats, or medical emergencies contact local emergency services first. Support tickets are not an emergency response.', style: TextStyle(color: Color(0xFF8A4B2A), fontSize: 12)),
+                const SizedBox(height: 10),
+                Row(children: [
+                  Expanded(child: FilledButton.icon(onPressed: () => _openEmergencyDialer(), icon: const Icon(Icons.emergency_share_outlined), label: const Text('Emergency call'))),
+                  const SizedBox(width: 10),
+                  Expanded(child: OutlinedButton.icon(onPressed: () => _openCourierSupport(), icon: const Icon(Icons.support_agent_outlined), label: const Text('Support tickets'))),
+                ]),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -3807,6 +3828,18 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Future<void> _openEmergencyDialer() async {
+    final uri = Uri(scheme: 'tel', path: '991');
+    final ok = await launchUrl(uri);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open the emergency dialer. Call your local emergency number directly.')));
+    }
+  }
+
+  Future<void> _openCourierSupport() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => CourierSupportScreen(client: widget.client, profile: profile ?? const {})));
+  }
 }
 
 class OnboardingScreen extends StatefulWidget {
@@ -3996,6 +4029,209 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               height: 1.5,
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+
+class CourierSupportScreen extends StatefulWidget {
+  const CourierSupportScreen({super.key, required this.client, required this.profile});
+  final ApiClient client;
+  final Map<String, dynamic> profile;
+  @override
+  State<CourierSupportScreen> createState() => _CourierSupportScreenState();
+}
+
+class _CourierSupportScreenState extends State<CourierSupportScreen> {
+  bool loading = true;
+  bool submitting = false;
+  String? error;
+  List<Map<String, dynamic>> tickets = [];
+  Map<String, dynamic>? detail;
+  final subject = TextEditingController();
+  final message = TextEditingController();
+  final reply = TextEditingController();
+  final orderId = TextEditingController();
+  final ratingComment = TextEditingController();
+  String category = 'delivery';
+  String subcategory = 'failed_delivery';
+  String priority = 'NORMAL';
+  int rating = 5;
+  final List<XFile> files = [];
+  final List<XFile> replyFiles = [];
+
+  static const categories = <Map<String, dynamic>>[
+    {'code': 'delivery', 'label': 'Pickup / delivery problem', 'subs': ['failed_pickup','failed_delivery','incorrect_address','customer_unavailable','courier_delay','pickup_issue','other']},
+    {'code': 'order', 'label': 'Customer / order dispute', 'subs': ['wrong_order','missing_items','damaged_order','cancelation','other']},
+    {'code': 'safety', 'label': 'Safety / accident / breakdown', 'subs': ['accident','safety_incident','harassment_threat','medical_emergency','vehicle_breakdown','other']},
+    {'code': 'earnings', 'label': 'Payment / cash collection', 'subs': ['cash_collection','payout_discrepancy','missing_payment','commission_discrepancy','other']},
+    {'code': 'assignment', 'label': 'Assignment / app issue', 'subs': ['assignment_problem','app_issue','navigation_issue','account_access','other']},
+    {'code': 'general', 'label': 'General', 'subs': ['question','feedback','other']},
+  ];
+
+  @override
+  void initState() { super.initState(); _load(); }
+  @override
+  void dispose() { subject.dispose(); message.dispose(); reply.dispose(); orderId.dispose(); ratingComment.dispose(); super.dispose(); }
+
+  List<String> get subs => List<String>.from((categories.firstWhere((c) => c['code'] == category, orElse: () => categories.first)['subs'] as List));
+
+  Future<void> _load({String? openId}) async {
+    setState(() { loading = true; error = null; });
+    try {
+      final result = asMap(await widget.client.get('/v1/courier/support/tickets'));
+      final items = asList(result['items']).map(asMap).toList();
+      Map<String, dynamic>? nextDetail = detail;
+      final target = openId ?? detail?['id']?.toString();
+      if (target != null && target.isNotEmpty) {
+        nextDetail = asMap(await widget.client.get('/v1/courier/support/tickets/$target'));
+      } else {
+        nextDetail = null;
+      }
+      if (!mounted) return;
+      setState(() { tickets = items; detail = nextDetail; loading = false; });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { error = e.toString(); loading = false; });
+    }
+  }
+
+  Future<List<String>> _upload(List<XFile> selected) async {
+    final ids = <String>[];
+    for (final file in selected.take(5)) {
+      final bytes = await file.readAsBytes();
+      if (bytes.length > 5 * 1024 * 1024) throw Exception('${file.name} is larger than 5 MB.');
+      final lower = file.name.toLowerCase();
+      final contentType = lower.endsWith('.png') ? 'image/png'
+          : lower.endsWith('.webp') ? 'image/webp'
+          : lower.endsWith('.pdf') ? 'application/pdf'
+          : lower.endsWith('.txt') ? 'text/plain'
+          : 'image/jpeg';
+      final res = asMap(await widget.client.post('/v1/support/attachments', {
+        'fileName': file.name,
+        'contentType': contentType,
+        'dataBase64': base64Encode(bytes),
+      }));
+      ids.add(res['id'].toString());
+    }
+    return ids;
+  }
+
+  Future<void> _create() async {
+    if (subject.text.trim().length < 3 || message.text.trim().isEmpty) return;
+    setState(() => submitting = true);
+    try {
+      final attachmentIds = await _upload(files);
+      final created = asMap(await widget.client.post('/v1/courier/support/tickets', {
+        'subject': subject.text.trim(),
+        'category': category,
+        'subcategory': subcategory,
+        'orderId': orderId.text.trim().isEmpty ? null : orderId.text.trim(),
+        'priority': priority,
+        'message': message.text.trim(),
+        'attachmentIds': attachmentIds,
+      }));
+      subject.clear(); message.clear(); orderId.clear(); files.clear(); priority = 'NORMAL';
+      await _load(openId: created['id']?.toString());
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Support ticket submitted.')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally { if (mounted) setState(() => submitting = false); }
+  }
+
+  Future<void> _reply() async {
+    final id = detail?['id']?.toString();
+    if (id == null || reply.text.trim().isEmpty) return;
+    setState(() => submitting = true);
+    try {
+      final attachmentIds = await _upload(replyFiles);
+      await widget.client.post('/v1/courier/support/tickets/$id/messages', {'body': reply.text.trim(), 'attachmentIds': attachmentIds});
+      reply.clear(); replyFiles.clear();
+      await _load(openId: id);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally { if (mounted) setState(() => submitting = false); }
+  }
+
+  Future<void> _reopen() async {
+    final id = detail?['id']?.toString(); if (id == null) return;
+    setState(() => submitting = true);
+    try { await widget.client.post('/v1/courier/support/tickets/$id/reopen', {'reason': 'Issue still not resolved'}); await _load(openId: id); }
+    catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
+    finally { if (mounted) setState(() => submitting = false); }
+  }
+
+  Future<void> _rate() async {
+    final id = detail?['id']?.toString(); if (id == null) return;
+    setState(() => submitting = true);
+    try {
+      await widget.client.post('/v1/courier/support/tickets/$id/rating', {'rating': rating, 'comment': ratingComment.text.trim().isEmpty ? null : ratingComment.text.trim()});
+      ratingComment.clear(); await _load(openId: id);
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
+    finally { if (mounted) setState(() => submitting = false); }
+  }
+
+  Future<void> _pickFiles({required bool forReply}) async {
+    final picker = ImagePicker();
+    final picked = await picker.pickMultiImage(imageQuality: 85);
+    if (!mounted) return;
+    setState(() { if (forReply) { replyFiles..clear()..addAll(picked.take(5)); } else { files..clear()..addAll(picked.take(5)); } });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = detail;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Courier support')),
+      body: loading ? const Center(child: CircularProgressIndicator()) : ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (error != null) Padding(padding: const EdgeInsets.only(bottom: 12), child: ErrorBanner(message: error!)),
+          Card(color: const Color(0xFFFFF6EF), child: const Padding(padding: EdgeInsets.all(14), child: Text('Emergency? Call local emergency services first. This ticket is for support follow-up, not emergency dispatch.', style: TextStyle(color: Color(0xFF8A4B2A))))),
+          const SizedBox(height: 12),
+          Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Report an issue', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(value: category, decoration: const InputDecoration(labelText: 'Category'), items: categories.map((c) => DropdownMenuItem(value: c['code'] as String, child: Text(c['label'] as String))).toList(), onChanged: (v) => setState(() { category = v ?? category; subcategory = subs.first; })),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(value: subs.contains(subcategory) ? subcategory : subs.first, decoration: const InputDecoration(labelText: 'Subcategory'), items: subs.map((s) => DropdownMenuItem(value: s, child: Text(label(s)))).toList(), onChanged: (v) => setState(() => subcategory = v ?? subcategory)),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(value: priority, decoration: const InputDecoration(labelText: 'Priority'), items: const ['LOW','NORMAL','HIGH','URGENT'].map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(), onChanged: (v) => setState(() => priority = v ?? priority)),
+            const SizedBox(height: 8),
+            TextField(controller: orderId, decoration: const InputDecoration(labelText: 'Related order ID (optional)')),
+            const SizedBox(height: 8),
+            TextField(controller: subject, decoration: const InputDecoration(labelText: 'Subject'), maxLength: 160),
+            TextField(controller: message, decoration: const InputDecoration(labelText: 'Details'), minLines: 3, maxLines: 6, maxLength: 4000),
+            const SizedBox(height: 6),
+            Row(children: [OutlinedButton.icon(onPressed: submitting ? null : () => _pickFiles(forReply: false), icon: const Icon(Icons.attach_file), label: const Text('Add photos')), const SizedBox(width: 8), Expanded(child: Text(files.isEmpty ? 'No photos selected' : files.map((f)=>f.name).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis))]),
+            const SizedBox(height: 10),
+            FilledButton(onPressed: submitting ? null : _create, child: Text(submitting ? 'Submitting...' : 'Submit ticket')),
+          ]))),
+          const SizedBox(height: 14),
+          const Text('Your tickets', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
+          ...tickets.map((t) => Card(child: ListTile(onTap: () => _load(openId: t['id']?.toString()), title: Text('${t['ticketNumber'] ?? t['id'].toString().substring(0,8)} · ${t['subject'] ?? ''}'), subtitle: Text('${label(t['category']?.toString())} · ${label(t['status']?.toString())}${t['orderNumber'] != null ? ' · ${t['orderNumber']}' : ''}'), trailing: const Icon(Icons.chevron_right)))),
+          if (d != null) ...[
+            const SizedBox(height: 14),
+            Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${d['ticketNumber'] ?? ''} · ${d['subject'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              Text('${label(d['category']?.toString())} / ${label(d['subcategory']?.toString())} · ${label(d['status']?.toString())}'),
+              if ((d['resolutionNote']?.toString() ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Resolution: ${d['resolutionNote']}', style: const TextStyle(color: Color(0xFF2F6B4F)))),
+              const Divider(height: 20),
+              ...asList(d['messages']).map(asMap).map((m) => Padding(padding: const EdgeInsets.only(bottom: 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(m['body']?.toString() ?? ''), if (asList(m['attachments']).isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text('Attachments: ${asList(m['attachments']).map((a)=>asMap(a)['fileName']).join(', ')}', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468)))), Text(m['createdAt']?.toString() ?? '', style: const TextStyle(fontSize: 11, color: Color(0xFF6B7468)))]))),
+              if (d['canReopen'] == true) Align(alignment: Alignment.centerLeft, child: OutlinedButton(onPressed: submitting ? null : _reopen, child: const Text('Reopen ticket'))),
+              TextField(controller: reply, decoration: const InputDecoration(labelText: 'Reply to support'), minLines: 2, maxLines: 5),
+              const SizedBox(height: 8),
+              Row(children: [OutlinedButton.icon(onPressed: submitting ? null : () => _pickFiles(forReply: true), icon: const Icon(Icons.attach_file), label: const Text('Reply photos')), const SizedBox(width: 8), Expanded(child: Text(replyFiles.isEmpty ? 'No photos' : replyFiles.map((f)=>f.name).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis))]),
+              const SizedBox(height: 8),
+              FilledButton(onPressed: submitting ? null : _reply, child: const Text('Send reply')),
+              if (d['canRate'] == true) ...[const Divider(height: 20), const Text('Rate support', style: TextStyle(fontWeight: FontWeight.w700)), DropdownButtonFormField<int>(value: rating, items: [5,4,3,2,1].map((v)=>DropdownMenuItem(value:v, child: Text('$v star${v==1?'':'s'}'))).toList(), onChanged: (v)=>setState(()=>rating=v??5)), TextField(controller: ratingComment, decoration: const InputDecoration(labelText: 'Feedback (optional)')), const SizedBox(height: 8), OutlinedButton(onPressed: submitting ? null : _rate, child: const Text('Submit rating'))],
+              if (d['rating'] != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Rated: ${d['rating']}/5')),
+            ]))),
+          ],
         ],
       ),
     );

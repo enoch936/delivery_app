@@ -42,6 +42,20 @@ export class SupportService {
         const row = order.rows[0];
         if (!row) throw new NotFoundException("Order not found.");
         orderNumber = row.order_number;
+      } else if (input.requesterRole === "courier") {
+        const order = await this.database.query<{ merchant_id: string; order_number: string }>(
+          `SELECT o.merchant_id, o.order_number
+           FROM orders o
+           WHERE o.id = $1 AND (
+             EXISTS (SELECT 1 FROM delivery_assignments da WHERE da.order_id = o.id AND da.courier_user_id = $2)
+             OR EXISTS (SELECT 1 FROM dispatch_offers dof WHERE dof.order_id = o.id AND dof.courier_user_id = $2)
+           )`,
+          [input.orderId, userId]
+        );
+        const row = order.rows[0];
+        if (!row) throw new NotFoundException("Order not found.");
+        merchantId = row.merchant_id;
+        orderNumber = row.order_number;
       } else {
         const order = await this.database.query<{ merchant_id: string; order_number: string }>("SELECT merchant_id, order_number FROM orders WHERE id = $1 AND user_id = $2", [input.orderId, userId]);
         const row = order.rows[0];
@@ -114,14 +128,14 @@ export class SupportService {
     return { body, fileName: row.file_name, contentType: row.content_type };
   }
 
-  async mine(userId: string, status: string | undefined, limit: number, offset: number) {
+  async mine(userId: string, status: string | undefined, limit: number, offset: number, category?: string) {
     const result = await this.database.query(
       `SELECT t.id, t.ticket_number, t.subject, t.description, t.category, t.subcategory, t.status, t.priority, t.created_at, t.updated_at, t.last_message_at, t.rating,
               o.order_number, (SELECT count(*)::int FROM support_messages sm WHERE sm.ticket_id = t.id AND sm.is_internal = false) AS message_count
        FROM support_tickets t LEFT JOIN orders o ON o.id = t.order_id
-       WHERE t.user_id = $1 AND ($2::text IS NULL OR t.status = $2)
-       ORDER BY COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC LIMIT $3 OFFSET $4`,
-      [userId, status ?? null, limit, offset]
+       WHERE t.user_id = $1 AND ($2::text IS NULL OR t.status = $2) AND ($3::text IS NULL OR t.category = $3)
+       ORDER BY COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC LIMIT $4 OFFSET $5`,
+      [userId, status ?? null, category ?? null, limit, offset]
     );
     return { items: result.rows.map((row) => ({
       id: row.id as string, ticketNumber: this.ticketNumber(row.ticket_number as string | number | null, row.id as string),

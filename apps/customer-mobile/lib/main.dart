@@ -1439,7 +1439,10 @@ class _CustomerHomeState extends State<CustomerHome> {
         controller: _pageController,
         onPageChanged: (value) => setState(() => index = value),
         children: [
-          DiscoveryScreen(client: widget.client),
+          DiscoveryScreen(
+            client: widget.client,
+            onOpenSocial: () => _onTabTapped(3),
+          ),
           OrdersScreen(client: widget.client),
           ParcelScreen(client: widget.client),
           SocialScreen(client: widget.client),

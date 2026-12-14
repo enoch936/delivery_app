@@ -24,6 +24,22 @@ export type DecodedAvatarImage = Readonly<{
   height: number;
 }>;
 
+export type RasterImageInfo = Readonly<{
+  contentType: AvatarContentType;
+  width: number;
+  height: number;
+}>;
+
+/** Read image type and pixel dimensions without decoding or allocating pixels. */
+export function inspectRasterImage(data: Buffer, contentType: string): RasterImageInfo | null {
+  if (!isAllowedContentType(contentType)) return null;
+  const detected = detectFormat(data);
+  if (!detected || detected !== contentType) return null;
+  const dimensions = readDimensions(data, detected);
+  if (!dimensions || dimensions.width < 1 || dimensions.height < 1) return null;
+  return { contentType: detected, ...dimensions };
+}
+
 export function decodeAvatarImage(input: Readonly<{ contentType: string; dataBase64: string }>): DecodedAvatarImage {
   if (!isAllowedContentType(input.contentType)) {
     throw new BadRequestException("Profile photo must be a JPEG, PNG, or WebP image.");

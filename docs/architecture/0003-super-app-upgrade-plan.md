@@ -63,7 +63,7 @@ Migration 0035 gives existing merchant rows the additive default `business_kind=
 
 ### Social workflow verification on 2026-12-15
 
-- Social backend unit tests, including private follow requests, visibility filtering, author/tenant deletion permissions, moderation, and authenticated chunked media, passed as part of 115 API unit tests. API typecheck and production compilation passed; customer Flutter analysis and merchant/admin TypeScript checks passed.
+- Social backend unit tests, including private follow requests, visibility filtering, author/tenant deletion permissions, moderation, authenticated chunked media, and oversized image-dimension rejection, passed as part of 116 API unit tests. API typecheck and production compilation passed; customer Flutter analysis/tests and merchant/admin TypeScript checks passed.
 - Migration filename checks passed. Migration 0048 has not been applied or validated against PostgreSQL; social database integration, full client runtime, and deployment checks remain open.
 - Uploads currently use a local directory (`SOCIAL_MEDIA_STORAGE_DIR`, defaulting to `services/api/var/social-media`). Production must mount durable shared storage for API instances or replace the storage adapter before horizontal scaling. Rate limiting currently inherits the existing process-local limiter.
 

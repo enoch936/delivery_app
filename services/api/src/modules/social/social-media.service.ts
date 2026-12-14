@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
+import { inspectRasterImage, MAX_AVATAR_EDGE, MAX_AVATAR_PIXELS } from "../users/avatar-image.js";
 import { SocialService } from "./social.service.js";
 
 const CHUNK_BYTES = 512 * 1024;
@@ -158,7 +159,15 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
       if (file.length !== Number(upload.size_bytes)) throw new ConflictException("The assembled file size does not match its upload manifest.");
       const checksum = createHash("sha256").update(file).digest("hex");
       if (checksum !== upload.checksum_sha256.trim()) throw new BadRequestException("The uploaded file checksum does not match its manifest.");
-      if (!this.detectContentType(file, upload.content_type)) throw new BadRequestException("The media file signature does not match the selected file type.");
+      if (upload.content_type.startsWith("image/")) {
+        const image = inspectRasterImage(file, upload.content_type);
+        if (!image) throw new BadRequestException("The media file signature does not match the selected image type.");
+        if (image.width > MAX_AVATAR_EDGE || image.height > MAX_AVATAR_EDGE || image.width * image.height > MAX_AVATAR_PIXELS) {
+          throw new BadRequestException("Image dimensions exceed the safe upload limit.");
+        }
+      } else if (!this.detectContentType(file, upload.content_type)) {
+        throw new BadRequestException("The media file signature does not match the selected video type.");
+      }
       const extension = TYPES.get(upload.content_type)?.extension;
       if (!extension) throw new BadRequestException("Unsupported media type.");
       const storageKey = `${uploadId}/media.${extension}`;
@@ -230,9 +239,6 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
   }
 
   private detectContentType(buffer: Buffer, contentType: string) {
-    if (contentType === "image/jpeg") return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-    if (contentType === "image/png") return buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
-    if (contentType === "image/webp") return buffer.length >= 12 && buffer.toString("ascii",0,4) === "RIFF" && buffer.toString("ascii",8,12) === "WEBP";
     if (contentType === "video/mp4") return buffer.length >= 12 && buffer.toString("ascii",4,8) === "ftyp";
     if (contentType === "video/webm") return buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
     return false;
