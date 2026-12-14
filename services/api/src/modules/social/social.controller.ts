@@ -1,39 +1,79 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { IsIn, IsInt, IsOptional, IsString, Length, Max, Min } from "class-validator";
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
+import type { FastifyReply } from "fastify";
 import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
+import { SocialMediaService } from "./social-media.service.js";
 import { SocialService } from "./social.service.js";
 
-class UpsertSocialProfileDto {
-  @IsOptional() @IsString() handle?: string | null;
-  @IsOptional() @IsString() bio?: string | null;
-  @IsOptional() @IsString() avatarUrl?: string | null;
+class UpsertProfileDto {
+  @IsOptional() @IsString() @Length(0, 30) handle?: string | null;
+  @IsOptional() @IsString() @Length(0, 500) bio?: string | null;
+  @IsOptional() @IsString() @Length(0, 2048) avatarUrl?: string | null;
   @IsOptional() @IsIn(["public", "private"]) visibility?: "public" | "private";
 }
-
-class CreatePostDto {
-  @IsString() @Length(1, 2000) body!: string;
+class EntityProfileDto extends UpsertProfileDto {
+  @IsOptional() @IsUUID() merchantId?: string | null;
+  @IsOptional() @IsUUID() businessAccountId?: string | null;
 }
-
+class CreatePostDto {
+  @IsOptional() @IsString() @Length(0, 2000) body?: string | null;
+  @IsOptional() @IsIn(["public", "followers", "private"]) visibility?: "public" | "followers" | "private";
+  @IsOptional() @IsUUID() productId?: string | null;
+  @IsOptional() @IsUUID() promotionId?: string | null;
+  @IsOptional() @IsUUID() communityId?: string | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(5) @IsUUID(undefined, { each: true }) mediaUploadIds?: string[];
+}
 class ReportPostDto {
   @IsIn(["spam", "harassment", "hate", "misinformation", "unsafe", "other"]) reason!: string;
   @IsOptional() @IsString() @Length(0, 500) details?: string;
 }
-
 class ModerateReportDto {
   @IsIn(["hide_post", "dismiss"]) decision!: "hide_post" | "dismiss";
   @IsOptional() @IsString() @Length(0, 500) note?: string;
 }
-
+class FollowDecisionDto { @IsIn(["accept", "decline"]) decision!: "accept" | "decline"; }
 class PageQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
   @IsOptional() @IsIn(["open", "resolved", "dismissed"]) status?: "open" | "resolved" | "dismissed";
+  @IsOptional() @IsBoolean() mine?: boolean;
+  @IsOptional() @IsString() @Length(1, 120) q?: string;
+}
+class DiscoverQuery extends PageQuery {
+  @IsOptional() @IsString() @Length(0, 120) declare q?: string;
+}
+class CommentDto { @IsString() @Length(1, 2000) body!: string; }
+class ShareDto { @IsOptional() @IsString() @Length(0, 500) caption?: string; }
+class CommunityDto {
+  @IsString() @Length(2, 80) name!: string;
+  @IsString() @Length(3, 60) slug!: string;
+  @IsString() @Length(1, 1200) description!: string;
+  @IsIn(["public", "private"]) visibility!: "public" | "private";
+  @IsOptional() @IsUUID() merchantId?: string | null;
+  @IsOptional() @IsUUID() businessAccountId?: string | null;
+}
+class MessageStartDto {
+  @IsOptional() @IsUUID() userId?: string | null;
+  @IsOptional() @IsUUID() merchantId?: string | null;
+  @IsOptional() @IsUUID() businessAccountId?: string | null;
+  @IsString() @Length(1, 4000) body!: string;
+}
+class MessageDto { @IsString() @Length(1, 4000) body!: string; }
+class UploadStartDto {
+  @IsString() @Length(1, 255) fileName!: string;
+  @IsString() @Length(3, 80) contentType!: string;
+  @Type(() => Number) @IsInt() @Min(1) sizeBytes!: number;
+  @IsString() @Length(64, 64) checksumSha256!: string;
+}
+class UploadChunkDto {
+  @IsString() @Length(4, 700000) dataBase64!: string;
+  @IsString() @Length(64, 64) checksumSha256!: string;
 }
 
 @ApiTags("social")
@@ -41,69 +81,333 @@ class PageQuery {
 @UseGuards(SessionGuard, RolesGuard, RateLimitGuard)
 @Controller("v1/social")
 export class SocialController {
-  constructor(private readonly social: SocialService) {}
+  constructor(private readonly social: SocialService, private readonly media: SocialMediaService) {}
 
   @Get("profile/me")
-  me(@Req() request: AuthenticatedRequest) {
-    return this.social.getProfile(requireUser(request).id);
+  me(@Req() request: AuthenticatedRequest) { return this.social.getProfile(requireUser(request).id); }
+
+  @Get("profiles/:userId")
+  profile(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string) {
+    return this.social.userProfile(requireUser(request).id,userId);
   }
 
   @Post("profile")
-  upsert(@Req() request: AuthenticatedRequest, @Body() body: UpsertSocialProfileDto) {
-    return this.social.upsertProfile(requireUser(request).id, body);
+  profileUpdate(@Req() request: AuthenticatedRequest, @Body() body: UpsertProfileDto) {
+    return this.social.upsertProfile(requireUser(request).id,body);
+  }
+
+  @Get("actors/me")
+  actors(@Req() request: AuthenticatedRequest) { return this.social.managedActors(requireUser(request).id); }
+
+  @Get("discover")
+  discover(@Req() request: AuthenticatedRequest, @Query() query: DiscoverQuery) {
+    return this.social.discover(requireUser(request).id,query.q,query.limit ?? 15,query.offset ?? 0);
   }
 
   @Post("follow/:userId")
   @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-follow" })
   follow(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string) {
-    return this.social.follow(requireUser(request).id, userId);
+    return this.social.follow(requireUser(request).id,userId);
   }
 
   @Delete("follow/:userId")
-  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-unfollow" })
-  unfollow(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string) {
-    return this.social.unfollow(requireUser(request).id, userId);
+  unfollowUser(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string) {
+    return this.social.unfollow(requireUser(request).id,{ userId });
+  }
+
+  @Get("follow-requests")
+  followRequests(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
+    return this.social.followRequests(requireUser(request).id,query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Post("follow-requests/:userId/respond")
+  respondFollow(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string, @Body() body: FollowDecisionDto) {
+    return this.social.respondFollow(requireUser(request).id,userId,body.decision,requestId(request));
+  }
+
+  @Get("merchants/:merchantId/profile")
+  merchantProfile(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string) {
+    return this.social.merchantProfile(requireUser(request).id,id);
+  }
+
+  @Post("merchants/:merchantId/profile")
+  updateMerchantProfile(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Body() body: UpsertProfileDto) {
+    return this.social.upsertEntityProfile(requireUser(request).id,{ ...body,merchantId:id });
+  }
+
+  @Post("merchants/:merchantId/follow")
+  followMerchant(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string) {
+    return this.social.followEntity(requireUser(request).id,{ merchantId:id });
+  }
+
+  @Delete("merchants/:merchantId/follow")
+  unfollowMerchant(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string) {
+    return this.social.unfollow(requireUser(request).id,{ merchantId:id });
+  }
+
+  @Get("merchants/:merchantId/follow-requests")
+  merchantFollowRequests(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.entityFollowRequests(requireUser(request).id,"merchant",id,query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Post("merchants/:merchantId/follow-requests/:userId/respond")
+  merchantFollowResponse(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Param("userId", ParseUUIDPipe) userId: string, @Body() body: FollowDecisionDto) {
+    return this.social.respondEntityFollow(requireUser(request).id,"merchant",id,userId,body.decision,requestId(request));
+  }
+
+  @Get("businesses/:businessAccountId/profile")
+  businessProfile(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
+    return this.social.businessProfile(requireUser(request).id,id);
+  }
+
+  @Post("businesses/:businessAccountId/profile")
+  updateBusinessProfile(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Body() body: UpsertProfileDto) {
+    return this.social.upsertEntityProfile(requireUser(request).id,{ ...body,businessAccountId:id });
+  }
+
+  @Post("businesses/:businessAccountId/follow")
+  followBusiness(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
+    return this.social.followEntity(requireUser(request).id,{ businessAccountId:id });
+  }
+
+  @Delete("businesses/:businessAccountId/follow")
+  unfollowBusiness(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
+    return this.social.unfollow(requireUser(request).id,{ businessAccountId:id });
+  }
+
+  @Get("businesses/:businessAccountId/follow-requests")
+  businessFollowRequests(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.entityFollowRequests(requireUser(request).id,"business",id,query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Post("businesses/:businessAccountId/follow-requests/:userId/respond")
+  businessFollowResponse(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Param("userId", ParseUUIDPipe) userId: string, @Body() body: FollowDecisionDto) {
+    return this.social.respondEntityFollow(requireUser(request).id,"business",id,userId,body.decision,requestId(request));
   }
 
   @Post("posts")
   @RateLimit({ points: 10, durationSeconds: 60, keyPrefix: "social-post" })
   createPost(@Req() request: AuthenticatedRequest, @Body() body: CreatePostDto) {
-    return this.social.createPost(requireUser(request).id, body.body);
+    return this.social.createPost(requireUser(request).id,body,requestId(request));
+  }
+
+  @Post("merchants/:merchantId/posts")
+  @RateLimit({ points: 10, durationSeconds: 60, keyPrefix: "social-post" })
+  merchantPost(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Body() body: CreatePostDto) {
+    return this.social.createPost(requireUser(request).id,{ ...body,merchantId:id },requestId(request));
+  }
+
+  @Get("merchants/:merchantId/posts")
+  merchantPosts(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.entityFeed(requireUser(request).id,{ merchantId:id },query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Post("businesses/:businessAccountId/posts")
+  @RateLimit({ points: 10, durationSeconds: 60, keyPrefix: "social-post" })
+  businessPost(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Body() body: CreatePostDto) {
+    return this.social.createPost(requireUser(request).id,{ ...body,businessAccountId:id },requestId(request));
+  }
+
+  @Get("businesses/:businessAccountId/posts")
+  businessPosts(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.entityFeed(requireUser(request).id,{ businessAccountId:id },query.limit ?? 20,query.offset ?? 0);
   }
 
   @Get("feed")
   feed(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
-    return this.social.feed(requireUser(request).id, query.limit ?? 20, query.offset ?? 0);
+    return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Delete("posts/:postId")
+  deletePost(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) {
+    return this.social.deletePost(requireUser(request).id,id,requestId(request));
+  }
+
+  @Get("communities/:communityId/posts")
+  communityFeed(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0,id);
+  }
+
+  @Get("trending")
+  trending(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) { return this.social.trending(requireUser(request).id,query.limit ?? 20); }
+
+  @Post("posts/:postId/like")
+  @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "social-like" })
+  like(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) { return this.social.like(requireUser(request).id,id,true); }
+
+  @Delete("posts/:postId/like")
+  unlike(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) { return this.social.like(requireUser(request).id,id,false); }
+
+  @Get("posts/:postId/comments")
+  comments(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.comments(requireUser(request).id,id,query.limit ?? 50,query.offset ?? 0);
+  }
+
+  @Post("posts/:postId/comments")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-comment" })
+  comment(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: CommentDto) {
+    return this.social.comment(requireUser(request).id,id,body.body,requestId(request));
+  }
+
+  @Delete("comments/:commentId")
+  deleteComment(@Req() request: AuthenticatedRequest, @Param("commentId", ParseUUIDPipe) id: string) { return this.social.deleteComment(requireUser(request).id,id); }
+
+  @Post("posts/:postId/share")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-share" })
+  share(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: ShareDto) {
+    return this.social.share(requireUser(request).id,id,body.caption,requestId(request));
   }
 
   @Post("blocks/:userId")
   @RateLimit({ points: 20, durationSeconds: 60, keyPrefix: "social-block" })
-  block(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string) {
-    return this.social.block(requireUser(request).id, userId);
-  }
+  block(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) id: string) { return this.social.block(requireUser(request).id,id); }
 
   @Delete("blocks/:userId")
-  @RateLimit({ points: 20, durationSeconds: 60, keyPrefix: "social-unblock" })
-  unblock(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string) {
-    return this.social.unblock(requireUser(request).id, userId);
-  }
+  unblock(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) id: string) { return this.social.unblock(requireUser(request).id,id); }
 
   @Post("posts/:postId/report")
   @RateLimit({ points: 5, durationSeconds: 3600, keyPrefix: "social-report" })
-  reportPost(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) postId: string, @Body() body: ReportPostDto) {
-    return this.social.reportPost(requireUser(request).id, postId, body.reason, body.details);
+  reportPost(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: ReportPostDto) {
+    return this.social.reportPost(requireUser(request).id,id,body.reason,body.details);
   }
 
   @Get("admin/reports")
   @Roles("admin")
-  listReports(@Query() query: PageQuery) {
-    return this.social.listReports(query.limit ?? 20, query.offset ?? 0, query.status ?? "open");
-  }
+  listReports(@Query() query: PageQuery) { return this.social.listReports(query.limit ?? 20,query.offset ?? 0,query.status ?? "open"); }
 
   @Patch("admin/reports/:reportId")
   @Roles("admin")
   @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "social-moderate" })
-  moderateReport(@Req() request: AuthenticatedRequest, @Param("reportId", ParseUUIDPipe) reportId: string, @Body() body: ModerateReportDto) {
-    return this.social.moderateReport(requireUser(request).id, reportId, body.decision, body.note, requestId(request));
+  moderateReport(@Req() request: AuthenticatedRequest, @Param("reportId", ParseUUIDPipe) id: string, @Body() body: ModerateReportDto) {
+    return this.social.moderateReport(requireUser(request).id,id,body.decision,body.note,requestId(request));
+  }
+
+  @Get("communities")
+  communities(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
+    return this.social.communities(requireUser(request).id,query.q,query.limit ?? 30,query.offset ?? 0,false);
+  }
+
+  @Get("communities/mine")
+  myCommunities(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
+    return this.social.communities(requireUser(request).id,query.q,query.limit ?? 30,query.offset ?? 0,true);
+  }
+
+  @Post("communities")
+  @RateLimit({ points: 5, durationSeconds: 3600, keyPrefix: "social-community-create" })
+  createCommunity(@Req() request: AuthenticatedRequest, @Body() body: CommunityDto) {
+    return this.social.createCommunity(requireUser(request).id,body,requestId(request));
+  }
+
+  @Post("communities/:communityId/join")
+  joinCommunity(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) id: string) { return this.social.joinCommunity(requireUser(request).id,id); }
+
+  @Delete("communities/:communityId/membership")
+  leaveCommunity(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) id: string) { return this.social.leaveCommunity(requireUser(request).id,id); }
+
+  @Get("communities/:communityId/requests")
+  communityRequests(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.communityRequests(requireUser(request).id,id,query.limit ?? 30,query.offset ?? 0);
+  }
+
+  @Post("communities/:communityId/requests/:userId/respond")
+  respondCommunityRequest(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) communityId: string, @Param("userId", ParseUUIDPipe) userId: string, @Body() body: FollowDecisionDto) {
+    return this.social.respondCommunityRequest(requireUser(request).id,communityId,userId,body.decision,requestId(request));
+  }
+
+  @Post("conversations")
+  @RateLimit({ points: 10, durationSeconds: 60, keyPrefix: "social-dm-start" })
+  startConversation(@Req() request: AuthenticatedRequest, @Body() body: MessageStartDto) {
+    return this.social.createConversation(requireUser(request).id,body,body.body,requestId(request));
+  }
+
+  @Get("conversations")
+  conversations(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
+    return this.social.conversations(requireUser(request).id,{ userId: requireUser(request).id },query.limit ?? 30,query.offset ?? 0);
+  }
+
+  @Get("conversations/:conversationId/messages")
+  messages(@Req() request: AuthenticatedRequest, @Param("conversationId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.messages(requireUser(request).id,id,{ userId: requireUser(request).id },query.limit ?? 50,query.offset ?? 0);
+  }
+
+  @Post("conversations/:conversationId/messages")
+  @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "social-dm" })
+  sendMessage(@Req() request: AuthenticatedRequest, @Param("conversationId", ParseUUIDPipe) id: string, @Body() body: MessageDto) {
+    return this.social.sendMessage(requireUser(request).id,id,body.body,{ userId: requireUser(request).id },requestId(request));
+  }
+
+  @Post("conversations/:conversationId/respond")
+  respondConversation(@Req() request: AuthenticatedRequest, @Param("conversationId", ParseUUIDPipe) id: string, @Body() body: FollowDecisionDto) {
+    return this.social.respondConversation(requireUser(request).id,id,{ userId: requireUser(request).id },body.decision,requestId(request));
+  }
+
+  @Get("merchants/:merchantId/conversations")
+  merchantConversations(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.conversations(requireUser(request).id,{ merchantId:id },query.limit ?? 30,query.offset ?? 0);
+  }
+
+  @Get("merchants/:merchantId/conversations/:conversationId/messages")
+  merchantMessages(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) merchantId: string, @Param("conversationId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.messages(requireUser(request).id,id,{ merchantId },query.limit ?? 50,query.offset ?? 0);
+  }
+
+  @Post("merchants/:merchantId/conversations/:conversationId/messages")
+  merchantSendMessage(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) merchantId: string, @Param("conversationId", ParseUUIDPipe) id: string, @Body() body: MessageDto) {
+    return this.social.sendMessage(requireUser(request).id,id,body.body,{ merchantId },requestId(request));
+  }
+
+  @Post("merchants/:merchantId/conversations/:conversationId/respond")
+  merchantRespondConversation(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) merchantId: string, @Param("conversationId", ParseUUIDPipe) id: string, @Body() body: FollowDecisionDto) {
+    return this.social.respondConversation(requireUser(request).id,id,{ merchantId },body.decision,requestId(request));
+  }
+
+  @Get("businesses/:businessAccountId/conversations")
+  businessConversations(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.conversations(requireUser(request).id,{ businessAccountId:id },query.limit ?? 30,query.offset ?? 0);
+  }
+
+  @Get("businesses/:businessAccountId/conversations/:conversationId/messages")
+  businessMessages(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) businessAccountId: string, @Param("conversationId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.messages(requireUser(request).id,id,{ businessAccountId },query.limit ?? 50,query.offset ?? 0);
+  }
+
+  @Post("businesses/:businessAccountId/conversations/:conversationId/messages")
+  businessSendMessage(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) businessAccountId: string, @Param("conversationId", ParseUUIDPipe) id: string, @Body() body: MessageDto) {
+    return this.social.sendMessage(requireUser(request).id,id,body.body,{ businessAccountId },requestId(request));
+  }
+
+  @Post("businesses/:businessAccountId/conversations/:conversationId/respond")
+  businessRespondConversation(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) businessAccountId: string, @Param("conversationId", ParseUUIDPipe) id: string, @Body() body: FollowDecisionDto) {
+    return this.social.respondConversation(requireUser(request).id,id,{ businessAccountId },body.decision,requestId(request));
+  }
+
+  @Post("media/uploads")
+  @RateLimit({ points: 10, durationSeconds: 3600, keyPrefix: "social-media-start" })
+  startMediaUpload(@Req() request: AuthenticatedRequest, @Body() body: UploadStartDto) { return this.media.startUpload(requireUser(request).id,body,requestId(request)); }
+
+  @Put("media/uploads/:uploadId/chunks/:chunkIndex")
+  @RateLimit({ points: 120, durationSeconds: 60, keyPrefix: "social-media-chunk" })
+  uploadMediaChunk(@Req() request: AuthenticatedRequest, @Param("uploadId", ParseUUIDPipe) uploadId: string, @Param("chunkIndex", ParseIntPipe) chunkIndex: number, @Body() body: UploadChunkDto) {
+    return this.media.uploadChunk(requireUser(request).id,uploadId,chunkIndex,body.dataBase64,body.checksumSha256);
+  }
+
+  @Post("media/uploads/:uploadId/complete")
+  completeMediaUpload(@Req() request: AuthenticatedRequest, @Param("uploadId", ParseUUIDPipe) uploadId: string) { return this.media.completeUpload(requireUser(request).id,uploadId,requestId(request)); }
+
+  @Delete("media/uploads/:uploadId")
+  abortMediaUpload(@Req() request: AuthenticatedRequest, @Param("uploadId", ParseUUIDPipe) uploadId: string) {
+    return this.media.abortUpload(requireUser(request).id,uploadId,requestId(request));
+  }
+
+  @Get("media/:uploadId")
+  @Header("Cache-Control", "private, no-store")
+  async mediaFile(@Req() request: AuthenticatedRequest, @Param("uploadId", ParseUUIDPipe) id: string, @Res({ passthrough: true }) reply: FastifyReply) {
+    const file = await this.media.download(requireUser(request).id,id);
+    reply.header("Content-Type",file.contentType);
+    reply.header("Content-Length",file.sizeBytes);
+    reply.header("Content-Disposition",`inline; filename="${file.fileName.replace(/"/g,"")}"`);
+    reply.header("X-Content-Type-Options","nosniff");
+    reply.header("Content-Security-Policy","default-src 'none'; sandbox");
+    return new StreamableFile(file.body);
   }
 }

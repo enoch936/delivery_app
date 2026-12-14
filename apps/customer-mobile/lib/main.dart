@@ -1,9 +1,13 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:video_player/video_player.dart';
 
 import 'parcel/parcel_screen.dart';
 
@@ -14,6 +18,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'account/accessibility_controller.dart';
 import 'account/account_screen.dart';
+import 'account/support_screen.dart';
 import 'app_localizations.dart';
 import 'app_storage.dart';
 import 'discovery/discovery_screen.dart';
@@ -21,7 +26,9 @@ import 'menu/qr_menu_code.dart';
 import 'menu/qr_scan_screen.dart';
 import 'push_service.dart';
 
+part 'orders/courier_profile_screen.dart';
 part 'orders/order_experience.dart';
+part 'social/social_screen.dart';
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -81,10 +88,11 @@ class _DeliveryAppState extends State<DeliveryApp> {
 
   @override
   Widget build(BuildContext context) {
+    const canvas = Color(0xFFF6F6F2);
     final scheme = ColorScheme.fromSeed(
       seedColor: const Color(0xFFE8613D),
       brightness: Brightness.light,
-      surface: const Color(0xFFFFFDF7),
+      surface: canvas,
     );
     return MaterialApp(
       title: 'delivery_app',
@@ -95,24 +103,24 @@ class _DeliveryAppState extends State<DeliveryApp> {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: scheme,
-        scaffoldBackgroundColor: const Color(0xFFF6F3EA),
+        scaffoldBackgroundColor: canvas,
         splashFactory: InkSparkle.splashFactory,
         visualDensity: VisualDensity.adaptivePlatformDensity,
         textTheme: const TextTheme(
           displaySmall: TextStyle(
             fontSize: 30,
             fontWeight: FontWeight.w800,
-            letterSpacing: -1,
+            letterSpacing: 0,
           ),
           headlineSmall: TextStyle(
             fontSize: 24,
             fontWeight: FontWeight.w800,
-            letterSpacing: -0.7,
+            letterSpacing: 0,
           ),
           titleLarge: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.w800,
-            letterSpacing: -0.5,
+            letterSpacing: 0,
           ),
           titleMedium: TextStyle(
             fontSize: 16,
@@ -123,14 +131,10 @@ class _DeliveryAppState extends State<DeliveryApp> {
           bodyMedium: TextStyle(fontSize: 14, height: 1.35),
           bodySmall: TextStyle(fontSize: 12, height: 1.35),
           labelLarge: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-          labelSmall: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.2,
-          ),
+          labelSmall: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
         ),
         appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFFF6F3EA),
+          backgroundColor: canvas,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           scrolledUnderElevation: 0,
@@ -140,18 +144,17 @@ class _DeliveryAppState extends State<DeliveryApp> {
             color: Color(0xFF20261F),
             fontSize: 22,
             fontWeight: FontWeight.w800,
-            letterSpacing: -0.7,
+            letterSpacing: 0,
           ),
         ),
         cardTheme: const CardThemeData(
-          color: Color(0xFFFFFDF7),
+          color: canvas,
           surfaceTintColor: Colors.transparent,
-          elevation: 1,
-          shadowColor: Color(0x14000000),
+          elevation: 0,
           margin: EdgeInsets.zero,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(20)),
-            side: BorderSide(color: Color(0xFFEDE8DA)),
+            borderRadius: BorderRadius.all(Radius.circular(12)),
+            side: BorderSide.none,
           ),
         ),
         inputDecorationTheme: InputDecorationTheme(
@@ -254,7 +257,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
           ),
         ),
         dividerTheme: const DividerThemeData(
-          color: Color(0xFFEDE8DA),
+          color: Color(0xFFD8DCD7),
           thickness: 1,
           space: 1,
         ),
@@ -362,6 +365,38 @@ class ApiClient {
       _send('PUT', path, body: body);
 
   Future<dynamic> delete(String path) => _send('DELETE', path);
+
+  Future<Map<String, dynamic>> uploadBytes(
+    String path, {
+    required String fieldName,
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+    Map<String, String>? fields,
+  }) async {
+    final result = await _send('POST', path, body: {
+      'fileName': fileName,
+      'contentType': contentType,
+      'dataBase64': base64Encode(bytes),
+    });
+    return asMap(result);
+  }
+
+  Future<Uint8List> getBytes(String path) async {
+    final request = await _http.openUrl('GET', Uri.parse('$apiBaseUrl$path'));
+    request.headers.set('x-device-id', storage.ensureDeviceId());
+    if (session != null) {
+      request.headers.set('authorization', 'Bearer ${session!.accessToken}');
+    }
+    final response = await request.close();
+    final builder = BytesBuilder();
+    await for (final chunk in response) { builder.add(chunk); }
+    final bytes = builder.takeBytes();
+    if (response.statusCode >= 200 && response.statusCode < 300) return Uint8List.fromList(bytes);
+    String message = 'Request failed.';
+    try { final decoded = jsonDecode(utf8.decode(bytes)); message = _message(decoded, response.statusCode); } catch (_) {}
+    throw ApiException(message, response.statusCode);
+  }
 
   String? get accessToken => session?.accessToken;
 
@@ -1342,7 +1377,7 @@ class _CustomerHomeState extends State<CustomerHome> {
   Widget build(BuildContext context) {
     final user = widget.client.session?.user ?? <String, dynamic>{};
     final l10n = AppLocalizations.of(context);
-    final titles = [l10n.discover, l10n.orders, 'Parcel', l10n.profile];
+    final titles = [l10n.discover, l10n.orders, 'Parcel', 'Social', l10n.profile];
     return Scaffold(
       appBar: AppBar(
         title: Text(titles[index]),
@@ -1389,6 +1424,7 @@ class _CustomerHomeState extends State<CustomerHome> {
           DiscoveryScreen(client: widget.client),
           OrdersScreen(client: widget.client),
           ParcelScreen(client: widget.client),
+          SocialScreen(client: widget.client),
           AccountScreen(
             user: user,
             client: widget.client,
@@ -1418,6 +1454,11 @@ class _CustomerHomeState extends State<CustomerHome> {
               icon: Icons.local_shipping_outlined,
               selectedIcon: Icons.local_shipping,
               label: 'Parcel',
+            ),
+            const FloatingBarItem(
+              icon: Icons.forum_outlined,
+              selectedIcon: Icons.forum_rounded,
+              label: 'Social',
             ),
             FloatingBarItem(
               icon: Icons.person_outline,
@@ -2197,30 +2238,17 @@ class MerchantCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(16),
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child:
-                        merchant['logoUrl'] != null ||
-                            merchant['coverImageUrl'] != null
-                        ? Image.network(
-                            (merchant['logoUrl'] ?? merchant['coverImageUrl'])
-                                as String,
-                            fit: BoxFit.cover,
-                            cacheWidth: 200,
-                            errorBuilder: (context, error, stack) =>
-                                const Icon(Icons.storefront_rounded),
-                          )
-                        : Center(
-                            child: Text(
-                              (merchant['displayName']?.toString() ?? 'S')
-                                  .characters
-                                  .first
-                                  .toUpperCase(),
-                              style: const TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.w800,
-                                color: Color(0xFFE8613D),
-                              ),
-                            ),
-                          ),
+                    child: AppNetworkImage(
+                      url: (merchant['logoUrl'] ?? merchant['coverImageUrl'])?.toString(),
+                      fit: BoxFit.cover,
+                      cacheWidth: 200,
+                      fallback: Center(
+                        child: Text(
+                          (merchant['displayName']?.toString() ?? 'S').characters.first.toUpperCase(),
+                          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: Color(0xFFE8613D)),
+                        ),
+                      ),
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -5211,32 +5239,30 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
         children: [
-          Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: const Color(0xFF1E2A24),
-              borderRadius: BorderRadius.circular(22),
-            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Icon(
                   Icons.check_circle_outline,
-                  color: Color(0xFF88C9A3),
+                  color: Color(0xFF2F6B4F),
                   size: 36,
                 ),
                 const SizedBox(height: 14),
                 Text(
                   current['orderNumber']?.toString() ?? 'Order',
                   style: theme.textTheme.headlineSmall?.copyWith(
-                    color: const Color(0xFFEEF0E6),
+                    color: theme.colorScheme.onSurface,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   '${label(current['status']?.toString())} · ${money(totals['totalMinor'] as num?, current['currency']?.toString())}',
-                  style: const TextStyle(color: Color(0xFFB7C1B8)),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
@@ -5246,19 +5272,21 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               decoration: BoxDecoration(
-                color: const Color(0xFFE6F4EA),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0xFFB7DCC6)),
+                color: theme.colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(12),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.verified_rounded, color: Color(0xFF2F6B4F)),
+                  Icon(
+                    Icons.verified_rounded,
+                    color: theme.colorScheme.primary,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       'Payment confirmed — your order is being prepared.',
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: const Color(0xFF23553D),
+                        color: theme.colorScheme.onSecondaryContainer,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -6345,18 +6373,18 @@ class MerchantCardSkeleton extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Row(
-          children: [
-            const SkeletonBox(width: 62, height: 62, borderRadius: 15),
-            const SizedBox(width: 14),
+          children: const [
+            SkeletonBox(width: 66, height: 66, borderRadius: 16),
+            SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  SkeletonBox(width: 140, height: 16),
+                children: [
+                  SkeletonBox(width: 160, height: 16),
                   SizedBox(height: 8),
-                  SkeletonBox(width: 200, height: 12),
-                  SizedBox(height: 8),
-                  SkeletonBox(width: 100, height: 10),
+                  SkeletonBox(width: 220, height: 12),
+                  SizedBox(height: 10),
+                  SkeletonBox(width: 180, height: 20),
                 ],
               ),
             ),
@@ -6366,3 +6394,40 @@ class MerchantCardSkeleton extends StatelessWidget {
     );
   }
 }
+
+class AppNetworkImage extends StatelessWidget {
+  const AppNetworkImage({
+    super.key,
+    required this.url,
+    required this.fallback,
+    this.fit = BoxFit.cover,
+    this.cacheWidth,
+  });
+
+  final String? url;
+  final Widget fallback;
+  final BoxFit fit;
+  final int? cacheWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = url?.trim();
+    if (value == null || value.isEmpty) return fallback;
+    return Image.network(
+      value,
+      fit: fit,
+      cacheWidth: cacheWidth,
+      gaplessPlayback: true,
+      filterQuality: FilterQuality.low,
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (wasSynchronouslyLoaded || frame != null) return child;
+        return fallback;
+      },
+      errorBuilder: (_, _, _) => fallback,
+    );
+  }
+}
+
+
+
+

@@ -73,10 +73,11 @@ class _CourierAppState extends State<CourierApp> {
 
   @override
   Widget build(BuildContext context) {
+    const canvas = Color(0xFFF6F6F2);
     final scheme = ColorScheme.fromSeed(
       seedColor: const Color(0xFF2F6B4F),
       brightness: Brightness.light,
-      surface: const Color(0xFFFFFDF7),
+      surface: canvas,
     );
     return MaterialApp(
       title: 'delivery_app courier',
@@ -87,9 +88,19 @@ class _CourierAppState extends State<CourierApp> {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: scheme,
-        scaffoldBackgroundColor: const Color(0xFFF4F1E7),
+        scaffoldBackgroundColor: canvas,
+        textTheme: const TextTheme(
+          headlineSmall: TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+          titleLarge: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+          titleMedium: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          titleSmall: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          bodyMedium: TextStyle(fontSize: 14, height: 1.4),
+          bodySmall: TextStyle(fontSize: 12, height: 1.4),
+          labelLarge: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          labelSmall: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+        ),
         appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFFF4F1E7),
+          backgroundColor: canvas,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           titleTextStyle: TextStyle(
@@ -100,12 +111,13 @@ class _CourierAppState extends State<CourierApp> {
           ),
         ),
         cardTheme: const CardThemeData(
-          color: Color(0xFFFFFDF7),
+          color: canvas,
+          surfaceTintColor: Colors.transparent,
           elevation: 0,
           margin: EdgeInsets.zero,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(18)),
-            side: BorderSide(color: Color(0xFFD9D5C7)),
+            borderRadius: BorderRadius.all(Radius.circular(12)),
+            side: BorderSide.none,
           ),
         ),
         inputDecorationTheme: InputDecorationTheme(
@@ -1731,113 +1743,99 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                     margin: const EdgeInsets.only(bottom: 12),
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFF4EDDA),
-                      borderRadius: BorderRadius.circular(14),
+                      color: theme.colorScheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           'Account ${label(status)}',
-                          style: const TextStyle(fontWeight: FontWeight.w800),
+                          style: TextStyle(
+                            color: theme.colorScheme.onSecondaryContainer,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           status == 'pending'
                               ? 'Operations are reviewing your documents. You can go online after approval.'
                               : profile?['rejectionReason']?.toString() ?? 'Contact support to restore your courier account.',
-                          style: const TextStyle(fontSize: 13, height: 1.4),
+                          style: TextStyle(
+                            color: theme.colorScheme.onSecondaryContainer,
+                            fontSize: 13,
+                            height: 1.4,
+                          ),
                         ),
                       ],
                     ),
                   ),
                 if (showStatus)
-                  Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E2A24),
-                      borderRadius: BorderRadius.circular(22),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'YOU ARE',
-                                    style: TextStyle(
-                                      color: Color(0xFF98A59A),
-                                      fontSize: 11,
-                                      letterSpacing: 1.6,
-                                      fontWeight: FontWeight.w800,
-                                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Availability',
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
                                   ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    online ? 'Online' : 'Offline',
-                                    style: theme.textTheme.headlineMedium
-                                        ?.copyWith(
-                                          color: const Color(0xFFEEF0E6),
-                                          fontWeight: FontWeight.w800,
-                                          letterSpacing: -1,
-                                        ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  online ? 'Online' : 'Offline',
+                                  style: theme.textTheme.titleLarge?.copyWith(
+                                    color: online
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.onSurface,
+                                    fontWeight: FontWeight.w700,
                                   ),
-                                ],
-                              ),
-                            ),
-                            Switch(
-                              value: online,
-                              onChanged: approved && !busy
-                                  ? (value) => _setAvailability(
-                                      online: value,
-                                      accepting: value,
-                                    )
-                                  : null,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        const Divider(color: Color(0xFF38453D), height: 1),
-                        SwitchListTile.adaptive(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text(
-                            'Accept new offers',
-                            style: TextStyle(color: Color(0xFFEEF0E6)),
-                          ),
-                          subtitle: const Text(
-                            'Pause this while you are on a delivery.',
-                            style: TextStyle(
-                              color: Color(0xFF98A59A),
-                              fontSize: 12,
+                                ),
+                              ],
                             ),
                           ),
-                          value: availability['acceptingOffers'] == true,
-                          onChanged: online && approved && !busy
-                              ? (value) => _setAvailability(accepting: value)
-                              : null,
-                          activeThumbColor: const Color(0xFF88C9A3),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed:
-                              busy ||
-                                  !_locationConsent ||
-                                  (!online && activeDelivery == null)
-                              ? null
-                              : _sendLocation,
-                          icon: const Icon(Icons.my_location),
-                          label: const Text('Send location heartbeat'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: const Color(0xFFEEF0E6),
-                            side: const BorderSide(color: Color(0xFF536259)),
+                          Switch(
+                            value: online,
+                            onChanged: approved && !busy
+                                ? (value) => _setAvailability(
+                                    online: value,
+                                    accepting: value,
+                                  )
+                                : null,
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Divider(color: theme.dividerTheme.color, height: 1),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Accept new offers'),
+                        subtitle: const Text(
+                          'Pause this while you are on a delivery.',
                         ),
-                      ],
-                    ),
+                        value: availability['acceptingOffers'] == true,
+                        onChanged: online && approved && !busy
+                            ? (value) => _setAvailability(accepting: value)
+                            : null,
+                        activeThumbColor: const Color(0xFF88C9A3),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed:
+                            busy ||
+                                !_locationConsent ||
+                                (!online && activeDelivery == null)
+                            ? null
+                            : _sendLocation,
+                        icon: const Icon(Icons.my_location),
+                        label: const Text('Send location heartbeat'),
+                      ),
+                    ],
                   ),
                 const SizedBox(height: 12),
                 if (showStatus)
@@ -2005,11 +2003,6 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     return Container(
       margin: const EdgeInsets.fromLTRB(20, 10, 20, 2),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFFDF7),
-        border: Border.all(color: const Color(0xFFD9D5C7)),
-        borderRadius: BorderRadius.circular(10),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2796,32 +2789,22 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   const SizedBox(height: 12),
                 ],
                 if (showSummary) ...[
-                  Container(
-                    padding: const EdgeInsets.all(22),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E2A24),
-                      borderRadius: BorderRadius.circular(22),
-                    ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'LIFETIME EARNINGS',
-                          style: TextStyle(
-                            color: Color(0xFF98A59A),
-                            fontSize: 11,
-                            letterSpacing: 1.5,
-                            fontWeight: FontWeight.w800,
+                        Text(
+                          'Lifetime earnings',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
                         const SizedBox(height: 8),
                         Text(
                           money(data['lifetimeEarningsMinor'] as num?),
-                          style: const TextStyle(
-                            color: Color(0xFFEEF0E6),
-                            fontSize: 34,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -1,
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                         const SizedBox(height: 16),
@@ -3108,19 +3091,21 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       (data['settledEarningsMinor'] as num?) ?? _settledEarnings(payouts);
 
   Widget _darkStat(String title, String value) {
+    final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           title,
-          style: const TextStyle(color: Color(0xFF98A59A), fontSize: 11),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
         ),
         const SizedBox(height: 2),
         Text(
           value,
-          style: const TextStyle(
-            color: Color(0xFFEEF0E6),
-            fontWeight: FontWeight.w700,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            fontWeight: FontWeight.w600,
           ),
         ),
       ],
@@ -3915,27 +3900,25 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 30),
         children: [
-          Container(
-            padding: const EdgeInsets.all(22),
-            decoration: BoxDecoration(
-              color: const Color(0xFF1E2A24),
-              borderRadius: BorderRadius.circular(22),
-            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Earn on your schedule.',
                   style: theme.textTheme.headlineMedium?.copyWith(
-                    color: const Color(0xFFEEF0E6),
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -1,
+                    color: theme.colorScheme.onSurface,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   'Tell us about your vehicle. Operations will review your profile before you can go online.',
-                  style: TextStyle(color: Color(0xFFB7C1B8), height: 1.5),
+                  style: TextStyle(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    height: 1.5,
+                  ),
                 ),
               ],
             ),

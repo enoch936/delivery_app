@@ -15,19 +15,22 @@ import {
   type Session
 } from "../lib/api";
 import { FloatingCategoryBar, FloatingDock, FloatingNav, type FloatingItem } from "./floating-bar";
+import { BusinessNetwork } from "./business-network";
 import { LiveMap } from "./live-map";
 
-type Tab = "overview" | "live" | "orders" | "menu" | "sales" | "settlements" | "finance" | "business" | "control";
+type Tab = "overview" | "live" | "orders" | "menu" | "promotions" | "sales" | "settlements" | "finance" | "business" | "network" | "control";
 
 const NAV_ITEMS: FloatingItem[] = [
   { value: "overview", label: "Overview", icon: "overview" },
   { value: "live", label: "Live", icon: "live" },
   { value: "orders", label: "Orders", icon: "orders" },
   { value: "menu", label: "Menu", icon: "menu" },
+  { value: "promotions", label: "Campaigns", icon: "sales" },
   { value: "sales", label: "Sales", icon: "sales" },
   { value: "settlements", label: "Settlements", icon: "settlements" },
   { value: "finance", label: "Finance", icon: "finance" },
   { value: "business", label: "Business", icon: "business" },
+  { value: "network", label: "Network", icon: "business" },
   { value: "control", label: "Control", icon: "control" }
 ];
 
@@ -76,6 +79,11 @@ type SupportTicket = { id: string; subject: string; category: string; status: st
 type SupportTicketDetail = SupportTicket & {
   orderId: string | null; requesterName: string | null; requesterPhone: string | null;
   messages: Array<{ id: string; senderUserId: string; body: string; createdAt: string }>;
+};
+type MerchantPromotion = {
+  id: string; code: string; displayName: string; kind: "PERCENT" | "FIXED"; value: number; currency: string;
+  minimumOrderMinor: number; maximumDiscountMinor: number | null; usageLimit: number | null; perUserLimit: number;
+  startsAt: string; endsAt: string | null; isActive: boolean; totalRedemptions: number;
 };
 const MERCHANT_PERMISSIONS = [
   "orders:manage", "catalog:manage", "settings:manage", "staff:manage",
@@ -369,7 +377,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
 
   const name = me?.merchant.displayName ?? session.user.displayName ?? "Merchant";
   const initials = name.split(/\s+/).map((word) => word[0]).join("").slice(0, 2).toUpperCase();
-  const navItems = NAV_ITEMS.map((item) => item.value === "orders" && me?.stats.pendingOrders
+  const navItems = NAV_ITEMS.filter((item) => item.value !== "promotions" || me?.membership.permissions.includes("catalog:manage") === true).map((item) => item.value === "orders" && me?.stats.pendingOrders
     ? { ...item, badge: me.stats.pendingOrders }
     : item
   );
@@ -419,10 +427,12 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
       </section> : null}
       {me && tab === "orders" ? <Orders notify={setToast} status={orderStatus} /> : null}
       {me && tab === "menu" ? <Menu me={me} reload={refresh} notify={setToast} /> : null}
+      {me && tab === "promotions" ? <Promotions notify={setToast} /> : null}
       {me && tab === "sales" ? <Sales notify={setToast} /> : null}
       {me && tab === "settlements" ? <Settlements /> : null}
       {me && tab === "finance" ? <Finance /> : null}
       {me && tab === "business" ? <Business me={me} reload={refresh} notify={setToast} /> : null}
+      {me && tab === "network" ? <BusinessNetwork merchantId={me.merchant.id} merchantName={me.merchant.displayName} merchantOwner={me.membership.role === "owner"} notify={setToast} /> : null}
       {me && tab === "control" ? <ControlCenter me={me} notify={setToast} /> : null}
     </main>
     <FloatingDock>
@@ -446,12 +456,33 @@ function tabTitle(tab: Tab, name: string): string {
     case "live": return "Live delivery map";
     case "orders": return "Order queue";
     case "menu": return "Menu & stock";
+    case "promotions": return "Campaigns & discounts";
     case "sales": return "Sales & analytics";
     case "settlements": return "Settlement history";
     case "finance": return "Finance";
     case "business": return "Store & business";
+    case "network": return "Business network";
     case "control": return "People, security & support";
   }
+}
+
+function businessKindLabel(value: string | null | undefined): string {
+  const labels: Record<string, string> = {
+    restaurant: "Restaurant",
+    grocery: "Grocery",
+    retail: "Retail",
+    pharmacy: "Pharmacy",
+    electronics: "Electronics",
+    fashion: "Fashion",
+    industrial: "Industrial supplier",
+    agriculture: "Agriculture",
+    wholesale: "Wholesale",
+    services: "Services",
+    logistics: "Logistics",
+    individual_seller: "Independent seller",
+    other: "Other business"
+  };
+  return labels[value ?? "restaurant"] ?? "Other business";
 }
 
 function Overview({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<void>; notify: (message: string) => void }) {
@@ -534,7 +565,10 @@ function Overview({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
       <section className="panel">
         <div className="panel-head">
           <div><p className="eyebrow">PROFILE</p><h2>{me.merchant.displayName}</h2></div>
-          {canEdit ? <button className="ghost" onClick={() => setEditing((value) => !value)}>{editing ? "Cancel" : "Edit"}</button> : null}
+          <div className="toolbar-inline">
+            {m.storefrontEnabled !== false && m.status === "active" ? <a className="ghost" href={`/store/${encodeURIComponent(m.storefrontSlug || m.id)}`} target="_blank" rel="noopener noreferrer">View storefront</a> : null}
+            {canEdit ? <button className="ghost" onClick={() => setEditing((value) => !value)}>{editing ? "Cancel" : "Edit"}</button> : null}
+          </div>
         </div>
         {editing ? <form className="stack" onSubmit={saveProfile}>
           <label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} minLength={2} maxLength={120} required /></label>
@@ -543,17 +577,19 @@ function Overview({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
             <select value={businessKind} onChange={(event) => setBusinessKind(event.target.value)}>
               <option value="restaurant">Restaurant</option><option value="grocery">Grocery</option><option value="retail">Retail</option><option value="pharmacy">Pharmacy</option><option value="electronics">Electronics</option><option value="fashion">Fashion</option><option value="industrial">Industrial</option><option value="agriculture">Agriculture</option><option value="wholesale">Wholesale</option><option value="services">Services</option><option value="logistics">Logistics</option><option value="individual_seller">Individual seller</option><option value="other">Other</option>
             </select>
+            {businessKind === "pharmacy" ? <small className="muted">A public pharmacy storefront requires an operator-approved operating permit.</small> : null}
           </label>
           <label><input type="checkbox" checked={storefrontEnabled} onChange={(event) => setStorefrontEnabled(event.target.checked)} /> Storefront enabled</label>
-          <label>Storefront slug (optional)<input value={storefrontSlug} onChange={(event) => setStorefrontSlug(event.target.value)} placeholder="my-shop-slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" /></label>
+          <label>Public storefront slug (optional)<input value={storefrontSlug} onChange={(event) => setStorefrontSlug(event.target.value)} placeholder="my-shop-slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" /><small className="muted">Your public link uses this slug. Leave it empty to use the store ID link.</small></label>
           <label>Tags (comma-separated)<input value={tagsText} onChange={(event) => setTagsText(event.target.value)} placeholder="halal, fast, delivery" /></label>
           <button disabled={saving}>{saving ? "Saving…" : "Save profile"}</button>
         </form> : <>
           <p className="muted">{me.merchant.description ?? "No public description yet."}</p>
           <dl className="detail-list">
             <div><dt>Slug</dt><dd>/{me.merchant.slug}</dd></div>
-            <div><dt>Business type</dt><dd>{me.merchant.businessKind ?? "restaurant"}</dd></div>
+            <div><dt>Business type</dt><dd>{businessKindLabel(me.merchant.businessKind)}</dd></div>
             <div><dt>Storefront</dt><dd>{me.merchant.storefrontEnabled === false ? "Disabled" : "Enabled"}{me.merchant.storefrontSlug ? ` (/${me.merchant.storefrontSlug})` : ""}</dd></div>
+            {me.merchant.storefrontEnabled !== false && m.status === "active" ? <div><dt>Public link</dt><dd><a href={`/store/${encodeURIComponent(m.storefrontSlug || m.id)}`} target="_blank" rel="noopener noreferrer">Open storefront</a></dd></div> : null}
             <div><dt>Tags</dt><dd>{(me.merchant.tags ?? []).length ? (me.merchant.tags ?? []).join(", ") : "None"}</dd></div>
             <div><dt>Your role</dt><dd>{me.membership.role}</dd></div>
             <div><dt>Locations</dt><dd>{me.locations.length}</dd></div>
@@ -1635,7 +1671,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
       </section>
     </aside>
     <section className="panel category-browser-panel">
-      <div className="panel-head"><div><p className="eyebrow">CATALOGUE</p><h2>Menu categories <span className="category-total">{menu?.categories.length ?? 0}</span></h2></div><div className="toolbar-inline"><a className="ghost" href={`/store/${me.merchant.id}`} target="_blank" rel="noreferrer">View storefront</a><button className="ghost" onClick={() => void load()}>Refresh</button></div></div>
+      <div className="panel-head"><div><p className="eyebrow">CATALOGUE</p><h2>Menu categories <span className="category-total">{menu?.categories.length ?? 0}</span></h2></div><div className="toolbar-inline"><a className="ghost" href={`/store/${encodeURIComponent(me.merchant.storefrontSlug || me.merchant.id)}`} target="_blank" rel="noopener noreferrer">View storefront</a><button className="ghost" onClick={() => void load()}>Refresh</button></div></div>
       <div className="category-tabs" role="group" aria-label="Filter products by category">
         <button type="button" aria-pressed={selectedCategoryId === "all"} className={selectedCategoryId === "all" ? "category-tab active" : "category-tab"} onClick={() => setSelectedCategoryId("all")}><span>All products</span><small>{menu?.products.length ?? 0}</small></button>
         {(menu?.categories ?? []).map((category) => <button type="button" aria-pressed={selectedCategoryId === category.id} className={selectedCategoryId === category.id ? "category-tab active" : "category-tab"} key={category.id} onClick={() => setSelectedCategoryId(category.id)}><span>{category.displayName}</span><small>{productCountsByCategory.get(category.id) ?? 0}</small></button>)}
@@ -1784,6 +1820,113 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
         <button className="ghost" onClick={() => void exportMenu()}>Export menu JSON</button>
       </section>
     </aside>
+  </div>;
+}
+
+function Promotions({ notify }: { notify: (message: string) => void }) {
+  const [items, setItems] = useState<MerchantPromotion[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState({ code: "", displayName: "", kind: "PERCENT" as "PERCENT" | "FIXED", value: "10", currency: "ETB", minimumOrder: "0", maximumDiscount: "", usageLimit: "", startsAt: "", endsAt: "" });
+
+  const load = useCallback(async () => {
+    try {
+      const result = await api<{ items: MerchantPromotion[] }>("/v1/merchant/promotions");
+      setItems(result.items);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load campaigns.");
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  async function create(event: React.FormEvent) {
+    event.preventDefault();
+    const value = Number(draft.value);
+    const minimumOrder = Number(draft.minimumOrder || "0");
+    const maximumDiscount = draft.maximumDiscount.trim() ? Number(draft.maximumDiscount) : null;
+    if (!Number.isFinite(value) || value < 1 || (draft.kind === "PERCENT" && value > 100)
+      || !Number.isFinite(minimumOrder) || minimumOrder < 0
+      || (maximumDiscount !== null && (!Number.isFinite(maximumDiscount) || maximumDiscount < 0))) {
+      notify("Enter a valid discount, minimum spend, and discount limit.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api("/v1/merchant/promotions", { method: "POST", body: JSON.stringify({
+        code: draft.code.trim().toUpperCase(), displayName: draft.displayName.trim(), kind: draft.kind,
+        value: draft.kind === "PERCENT" ? Math.round(value) : Math.round(value * 100),
+        currency: draft.currency.trim().toUpperCase(), minimumOrderMinor: Math.round(minimumOrder * 100),
+        maximumDiscountMinor: maximumDiscount === null ? undefined : Math.round(maximumDiscount * 100),
+        usageLimit: draft.usageLimit.trim() ? Number(draft.usageLimit) : undefined,
+        startsAt: draft.startsAt ? new Date(draft.startsAt).toISOString() : undefined,
+        endsAt: draft.endsAt ? new Date(draft.endsAt).toISOString() : undefined
+      }) });
+      setDraft({ code: "", displayName: "", kind: "PERCENT", value: "10", currency: "ETB", minimumOrder: "0", maximumDiscount: "", usageLimit: "", startsAt: "", endsAt: "" });
+      notify("Campaign created.");
+      await load();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not create the campaign.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggle(promotion: MerchantPromotion) {
+    try {
+      await api(`/v1/merchant/promotions/${promotion.id}`, { method: "PATCH", body: JSON.stringify({ isActive: !promotion.isActive }) });
+      await load();
+      notify(promotion.isActive ? "Campaign paused." : "Campaign activated.");
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not update the campaign.");
+    }
+  }
+
+  function stateOf(promotion: MerchantPromotion): string {
+    if (!promotion.isActive) return "Paused";
+    if (new Date(promotion.startsAt).getTime() > Date.now()) return "Scheduled";
+    if (promotion.endsAt && new Date(promotion.endsAt).getTime() <= Date.now()) return "Ended";
+    return "Live";
+  }
+
+  return <div className="stack">
+    <section className="panel stack">
+      <div className="panel-head"><div><p className="eyebrow">MERCHANT CAMPAIGNS</p><h2>Create a discount</h2></div></div>
+      <p className="muted">Campaigns are attached to this merchant account. Discount limits are checked again during checkout.</p>
+      <form className="stack" onSubmit={(event) => void create(event)}>
+        <div className="form-grid">
+          <label>Campaign name<input required maxLength={120} value={draft.displayName} onChange={(event) => setDraft({ ...draft, displayName: event.target.value })} /></label>
+          <label>Promotion code<input required minLength={3} maxLength={40} pattern="[A-Za-z0-9-]+" value={draft.code} onChange={(event) => setDraft({ ...draft, code: event.target.value })} placeholder="HARVEST10" /></label>
+        </div>
+        <div className="form-grid">
+          <label>Discount type<select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as "PERCENT" | "FIXED" })}><option value="PERCENT">Percentage</option><option value="FIXED">Fixed amount</option></select></label>
+          <label>{draft.kind === "PERCENT" ? "Percent off" : "Amount off"}<input type="number" min="1" max={draft.kind === "PERCENT" ? 100 : undefined} step={draft.kind === "PERCENT" ? 1 : 0.01} required value={draft.value} onChange={(event) => setDraft({ ...draft, value: event.target.value })} /></label>
+        </div>
+        <div className="form-grid">
+          <label>Currency<input required minLength={3} maxLength={3} pattern="[A-Z]{3}" value={draft.currency} onChange={(event) => setDraft({ ...draft, currency: event.target.value.toUpperCase() })} /></label>
+          <label>Minimum order amount<input type="number" min="0" step="0.01" value={draft.minimumOrder} onChange={(event) => setDraft({ ...draft, minimumOrder: event.target.value })} /></label>
+        </div>
+        <div className="form-grid">
+          <label>Maximum discount amount<input type="number" min="0" step="0.01" value={draft.maximumDiscount} onChange={(event) => setDraft({ ...draft, maximumDiscount: event.target.value })} /></label>
+          <label>Total uses limit<input type="number" min="1" step="1" value={draft.usageLimit} onChange={(event) => setDraft({ ...draft, usageLimit: event.target.value })} placeholder="No limit" /></label>
+        </div>
+        <div className="form-grid">
+          <label>Starts at (optional)<input type="datetime-local" value={draft.startsAt} onChange={(event) => setDraft({ ...draft, startsAt: event.target.value })} /></label>
+          <label>Ends at (optional)<input type="datetime-local" value={draft.endsAt} onChange={(event) => setDraft({ ...draft, endsAt: event.target.value })} /></label>
+        </div>
+        <div><button disabled={busy}>{busy ? "Creating…" : "Create campaign"}</button></div>
+      </form>
+    </section>
+    <section className="panel stack">
+      <div className="panel-head"><div><p className="eyebrow">CAMPAIGN PERFORMANCE</p><h2>Campaigns</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
+      {error ? <p className="form-error">{error}</p> : items === null ? <p className="muted">Loading campaigns…</p> : items.length === 0 ? <div className="empty"><h3>No campaigns yet</h3><p>Create a discount to publish an offer on your storefront.</p></div> : <div className="table-wrap"><table><thead><tr><th>Campaign</th><th>Discount</th><th>Uses</th><th>Status</th><th /></tr></thead><tbody>{items.map((promotion) => <tr key={promotion.id}>
+        <td><strong>{promotion.displayName}</strong><small className="block">{promotion.code} · {promotion.currency}</small></td>
+        <td>{promotion.kind === "PERCENT" ? `${promotion.value}%` : money(promotion.value, promotion.currency)}{promotion.maximumDiscountMinor !== null ? <small className="block">Up to {money(promotion.maximumDiscountMinor, promotion.currency)}</small> : null}</td>
+        <td>{promotion.totalRedemptions}{promotion.usageLimit === null ? "" : ` / ${promotion.usageLimit}`}</td>
+        <td><span className="status-pill">{stateOf(promotion)}</span></td>
+        <td><button className="ghost" onClick={() => void toggle(promotion)}>{promotion.isActive ? "Pause" : "Activate"}</button></td>
+      </tr>)}</tbody></table></div>}
+    </section>
   </div>;
 }
 
@@ -2318,8 +2461,8 @@ function Business({ me, reload, notify }: { me: MerchantMe; reload: () => Promis
           <label>Logo URL<input value={logoUrl} onChange={(event) => setLogoUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/logo.png" /></label>
           <label>Cover image URL<input value={coverImageUrl} onChange={(event) => setCoverImageUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/cover.jpg" /></label>
         </div>
-        <label>Gallery image URLs (one per line)<textarea value={galleryText} onChange={(event) => setGalleryText(event.target.value)} rows={4} maxLength={6000} placeholder="https://..." /></label>
-        <label>Verification note (internal/public-facing note)<textarea value={verificationNote} onChange={(event) => setVerificationNote(event.target.value)} rows={2} maxLength={1000} /></label>
+        <label>Gallery image or video URLs (one per line)<textarea value={galleryText} onChange={(event) => setGalleryText(event.target.value)} rows={4} maxLength={6000} placeholder="https://..." /><small className="muted">Use HTTPS links where available. MP4, WebM, and OGG videos play in your public storefront.</small></label>
+        <label>Private verification note<textarea value={verificationNote} onChange={(event) => setVerificationNote(event.target.value)} rows={2} maxLength={1000} /><small className="muted">Visible only in your merchant workspace.</small></label>
         <div className="form-grid">
           <label>Commission (bps)<input type="number" min={0} max={10000} value={commissionBps} onChange={(event) => setCommissionBps(event.target.value)} /></label>
           <label>Delivery radius (km)<input type="number" min={0} max={200} value={deliveryRadiusKm} onChange={(event) => setDeliveryRadiusKm(event.target.value)} /></label>

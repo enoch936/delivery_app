@@ -3,6 +3,8 @@ import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { OrdersService } from "../orders/orders.service.js";
+import { PromotionsService } from "../promotions/promotions.service.js";
+import { validateProductAttributes } from "./product-attributes.js";
 import {
   hasMerchantPermission,
   normalizeInvitationPermissions,
@@ -44,7 +46,8 @@ export class MerchantService {
     private readonly database: DatabaseService,
     private readonly orders: OrdersService,
     private readonly audit: AuditService,
-    private readonly notifications: NotificationsService
+    private readonly notifications: NotificationsService,
+    private readonly promotions: PromotionsService
   ) {}
 
   async membership(userId: string): Promise<Membership> {
@@ -122,6 +125,34 @@ export class MerchantService {
       categories: categories.rows,
       stats: { todayOrders: stats.rows[0]?.today_orders ?? 0, pendingOrders: stats.rows[0]?.pending_orders ?? 0, revenueTodayMinor: Number(stats.rows[0]?.revenue_today ?? 0) }
     };
+  }
+
+  async merchantPromotions(userId: string) {
+    const membership = await this.requirePermission(userId, "catalog:manage");
+    return this.promotions.listMerchant(membership.merchantId);
+  }
+
+  async createMerchantPromotion(userId: string, input: Readonly<{
+    code: string; displayName: string; kind: "PERCENT" | "FIXED"; value: number; currency: string;
+    minimumOrderMinor: number; maximumDiscountMinor: number | null; usageLimit: number | null;
+    perUserLimit: number; startsAt: Date | null; endsAt: Date | null;
+  }>, requestId: string | null) {
+    const membership = await this.requirePermission(userId, "catalog:manage");
+    if (input.kind === "PERCENT" && input.value > 100) throw new BadRequestException("Percentage discounts must be between 1 and 100.");
+    if (input.startsAt && input.endsAt && input.endsAt <= input.startsAt) throw new BadRequestException("The campaign end must be after its start.");
+    const promotion = await this.promotions.create({ ...input, merchantId: membership.merchantId });
+    await this.recordAudit(userId, "merchant.promotion_created", "promotion", promotion.id, requestId, { code: promotion.code });
+    return promotion;
+  }
+
+  async updateMerchantPromotion(userId: string, promotionId: string, input: Readonly<{
+    displayName?: string | undefined; isActive?: boolean | undefined; endsAt?: string | undefined;
+    usageLimit?: number | undefined; maximumDiscountMinor?: number | undefined;
+  }>, requestId: string | null) {
+    const membership = await this.requirePermission(userId, "catalog:manage");
+    const promotion = await this.promotions.updateMerchant(membership.merchantId, promotionId, input);
+    await this.recordAudit(userId, "merchant.promotion_updated", "promotion", promotion.id, requestId, { isActive: promotion.isActive });
+    return promotion;
   }
 
   async members(userId: string) {
@@ -555,10 +586,13 @@ export class MerchantService {
     legalName?: string | undefined; businessPhone?: string | undefined; businessEmail?: string | undefined; websiteUrl?: string | undefined;
     taxId?: string | undefined; registrationNumber?: string | undefined; establishedAt?: string | undefined; ownerDisplayName?: string | undefined;
     verificationNote?: string | undefined; galleryUrls?: string[] | undefined;
-    businessKind?: string | undefined; storefrontEnabled?: boolean | undefined; storefrontSlug?: string | null | undefined; tags?: string[] | undefined; complianceFlags?: Record<string, unknown> | undefined;
+    businessKind?: string | undefined; storefrontEnabled?: boolean | undefined; storefrontSlug?: string | null | undefined; tags?: string[] | undefined;
     commissionBps?: number | undefined; deliveryRadiusKm?: number | undefined; cancellationPolicy?: string | undefined; refundPolicy?: string | undefined;
   }>) {
     const membership = await this.requireManager(userId);
+    if (input.storefrontSlug && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.storefrontSlug)) {
+      throw new BadRequestException("Storefront slugs cannot use the reserved merchant ID format.");
+    }
     const galleryUrls = input.galleryUrls?.map((value) => value.trim()).filter((value) => value.length > 0) ?? null;
     const tags = input.tags?.map((value) => value.trim().toLowerCase()).filter((value) => value.length > 0 && value.length <= 48).slice(0, 20) ?? null;
     await this.database.query(
@@ -581,11 +615,10 @@ export class MerchantService {
               storefront_enabled = COALESCE($17, storefront_enabled),
               storefront_slug = CASE WHEN $18::boolean THEN $19 ELSE storefront_slug END,
               tags = COALESCE($20::text[], tags),
-              compliance_flags = COALESCE($21::jsonb, compliance_flags),
-              commission_bps = COALESCE($22, commission_bps),
-              delivery_radius_km = COALESCE($23, delivery_radius_km),
-              cancellation_policy = COALESCE($24, cancellation_policy),
-              refund_policy = COALESCE($25, refund_policy),
+              commission_bps = COALESCE($21, commission_bps),
+              delivery_radius_km = COALESCE($22, delivery_radius_km),
+              cancellation_policy = COALESCE($23, cancellation_policy),
+              refund_policy = COALESCE($24, refund_policy),
               updated_at = now()
        WHERE id = $1`,
       [
@@ -609,7 +642,6 @@ export class MerchantService {
         input.storefrontSlug !== undefined,
         input.storefrontSlug ?? null,
         tags,
-        input.complianceFlags ? JSON.stringify(input.complianceFlags) : null,
         input.commissionBps ?? null,
         input.deliveryRadiusKm ?? null,
         input.cancellationPolicy ?? null,
@@ -800,8 +832,9 @@ export class MerchantService {
     const membership = await this.requireManager(userId);
     return this.database.withTransaction(async (client) => {
       if (input.categoryId) {
-        const category = await client.query("SELECT 1 FROM product_categories WHERE id = $1 AND merchant_id = $2", [input.categoryId, membership.merchantId]);
+        const category = await client.query("SELECT 1 FROM product_categories WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL", [input.categoryId, membership.merchantId]);
         if ((category.rowCount ?? 0) === 0) throw new NotFoundException("Category not found.");
+        await this.validateProductAttributeValues(client.query.bind(client) as DatabaseService["query"], membership.merchantId, input.categoryId, input.attributes ?? {});
       }
       const product = await client.query<{ id: string }>(
         `INSERT INTO products (merchant_id, category_id, sku, display_name, description, image_url, base_price_minor, compare_at_price_minor, currency, prep_minutes, brand, attributes)
@@ -820,7 +853,17 @@ export class MerchantService {
 
   async updateProduct(userId: string, productId: string, input: Readonly<{ displayName?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; basePriceMinor?: number | undefined; compareAtPriceMinor?: number | null | undefined; isAvailable?: boolean | undefined; categoryId?: string | null | undefined; prepMinutes?: number | undefined; brand?: string | undefined; attributes?: Record<string, unknown> | undefined; archived?: boolean | undefined }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
-    if (input.categoryId) await this.assertCategoryOwned(membership.merchantId, input.categoryId);
+    const existing = await this.database.query<{ category_id: string | null; attributes: Record<string, unknown> | null }>(
+      "SELECT category_id, attributes FROM products WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL",
+      [productId, membership.merchantId]
+    );
+    const existingProduct = existing.rows[0];
+    if (!existingProduct) throw new NotFoundException("Product not found.");
+    const nextCategoryId = input.categoryId !== undefined ? input.categoryId : existingProduct.category_id;
+    if (nextCategoryId) {
+      await this.assertCategoryOwned(membership.merchantId, nextCategoryId);
+      await this.validateProductAttributeValues(this.database.query.bind(this.database), membership.merchantId, nextCategoryId, input.attributes ?? existingProduct.attributes ?? {});
+    }
     const result = await this.database.query(
       `UPDATE products SET display_name = COALESCE($3, display_name), description = COALESCE($4, description),
               image_url = COALESCE($5, image_url), base_price_minor = COALESCE($6, base_price_minor),
@@ -840,6 +883,50 @@ export class MerchantService {
     if (result.rowCount === 0) throw new NotFoundException("Product not found.");
     await this.recordAudit(userId, "merchant.product_update", "product", productId, requestId, { prepMinutes: input.prepMinutes ?? null, archived: input.archived ?? null });
     return { updated: true };
+  }
+
+  private async validateProductAttributeValues(
+    query: DatabaseService["query"],
+    merchantId: string,
+    categoryId: string,
+    attributes: Record<string, unknown>
+  ) {
+    const result = await query<{
+      key: string;
+      label: string;
+      field_type: string;
+      options: unknown;
+      is_required: boolean;
+    }>(
+      `WITH RECURSIVE category_chain AS (
+         SELECT id, parent_id, ARRAY[id]::uuid[] AS visited_ids, 0 AS depth
+           FROM product_categories
+          WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL
+         UNION ALL
+         SELECT parent.id, parent.parent_id, array_append(chain.visited_ids, parent.id), chain.depth + 1
+           FROM product_categories parent
+           JOIN category_chain chain ON chain.parent_id = parent.id
+          WHERE parent.merchant_id = $2 AND parent.archived_at IS NULL
+            AND NOT parent.id = ANY(chain.visited_ids)
+       )
+       SELECT cad.key, cad.label, cad.field_type, cad.options, cad.is_required
+         FROM category_chain chain
+         JOIN category_attribute_definitions cad ON cad.category_id = chain.id
+        ORDER BY chain.depth DESC, cad.sort_order, cad.label`,
+      [categoryId, merchantId]
+    );
+    const definitionsByKey = new Map<string, { key: string; label: string; fieldType: string; options: string[]; isRequired: boolean }>();
+    for (const row of result.rows) {
+      definitionsByKey.set(row.key, {
+        key: row.key,
+        label: row.label,
+        fieldType: row.field_type,
+        options: Array.isArray(row.options) ? row.options.filter((option): option is string => typeof option === "string") : [],
+        isRequired: Boolean(row.is_required)
+      });
+    }
+    const errors = validateProductAttributes([...definitionsByKey.values()], attributes);
+    if (errors.length > 0) throw new BadRequestException(errors);
   }
 
   async archiveProduct(userId: string, productId: string, requestId: string | null) {
@@ -875,6 +962,22 @@ export class MerchantService {
     if (input.parentId) {
       if (input.parentId === categoryId) throw new BadRequestException("Category cannot be its own parent.");
       await this.assertCategoryOwned(membership.merchantId, input.parentId);
+      const ancestry = await this.database.query(
+        `WITH RECURSIVE category_ancestors AS (
+           SELECT id, parent_id, ARRAY[id]::uuid[] AS visited_ids
+             FROM product_categories
+            WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL
+           UNION ALL
+           SELECT parent.id, parent.parent_id, array_append(ancestors.visited_ids, parent.id)
+             FROM product_categories parent
+             JOIN category_ancestors ancestors ON ancestors.parent_id = parent.id
+            WHERE parent.merchant_id = $2 AND parent.archived_at IS NULL
+              AND NOT parent.id = ANY(ancestors.visited_ids)
+         )
+         SELECT 1 FROM category_ancestors WHERE id = $3 LIMIT 1`,
+        [input.parentId, membership.merchantId, categoryId]
+      );
+      if ((ancestry.rowCount ?? 0) > 0) throw new BadRequestException("Category cannot be nested under one of its descendants.");
     }
     const result = await this.database.query(
       `UPDATE product_categories SET

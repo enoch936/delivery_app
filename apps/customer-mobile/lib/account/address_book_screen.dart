@@ -14,6 +14,8 @@ class AddressBookScreen extends StatefulWidget {
 }
 
 class _AddressBookScreenState extends State<AddressBookScreen> {
+  static const maxAddresses = 20;
+
   List<Map<String, dynamic>> addresses = [];
   bool loading = true;
   String? error;
@@ -41,12 +43,17 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
   }
 
   Future<void> _openForm([Map<String, dynamic>? address]) async {
+    if (address == null && addresses.length >= maxAddresses) {
+      showAccountMessage(
+        context,
+        'You can save up to $maxAddresses addresses. Delete one to add another.',
+      );
+      return;
+    }
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => AddressFormScreen(
-          client: widget.client,
-          address: address,
-        ),
+        builder: (_) =>
+            AddressFormScreen(client: widget.client, address: address),
       ),
     );
     if (changed == true) await _load();
@@ -54,7 +61,9 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
 
   Future<void> _setDefault(Map<String, dynamic> address) async {
     try {
-      await widget.client.patch('/v1/addresses/${address['id']}', {'isDefault': true});
+      await widget.client.patch('/v1/addresses/${address['id']}', {
+        'isDefault': true,
+      });
       await _load();
       if (mounted) showAccountMessage(context, 'Default address updated.');
     } catch (cause) {
@@ -66,7 +75,8 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
     final confirmed = await confirmAccountAction(
       context,
       title: 'Delete this address?',
-      message: '${address['label']} will be removed from your saved addresses and cannot be selected at checkout.',
+      message:
+          '${address['label']} will be removed from your saved addresses and cannot be selected at checkout.',
       confirmLabel: 'Delete address',
       destructive: true,
     );
@@ -115,26 +125,35 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
               itemBuilder: (context, index) {
                 final address = addresses[index];
                 final isDefault = address['isDefault'] == true;
-                final instructions = address['deliveryInstructions']?.toString();
-                return Container(
-                  decoration: BoxDecoration(
-                    color: accountSurface,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: isDefault ? accountAccent.withValues(alpha: 0.5) : accountBorder),
-                  ),
-                  padding: const EdgeInsets.all(16),
+                final instructions = address['deliveryInstructions']
+                    ?.toString();
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          const Icon(Icons.location_on, color: accountAccent, size: 20),
+                          const Icon(
+                            Icons.location_on,
+                            color: accountAccent,
+                            size: 20,
+                          ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text(address['label']?.toString() ?? 'Address',
-                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                            child: Text(
+                              address['label']?.toString() ?? 'Address',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 15,
+                              ),
+                            ),
                           ),
-                          if (isDefault) const StatusPill(label: 'Default', color: accountAccent),
+                          if (isDefault)
+                            const StatusPill(
+                              label: 'Default',
+                              color: accountAccent,
+                            ),
                           PopupMenuButton<String>(
                             onSelected: (value) {
                               if (value == 'edit') _openForm(address);
@@ -142,22 +161,44 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                               if (value == 'delete') _delete(address);
                             },
                             itemBuilder: (_) => [
-                              const PopupMenuItem(value: 'edit', child: Text('Edit')),
-                              if (!isDefault) const PopupMenuItem(value: 'default', child: Text('Set as default')),
-                              const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: Text('Edit'),
+                              ),
+                              if (!isDefault)
+                                const PopupMenuItem(
+                                  value: 'default',
+                                  child: Text('Set as default'),
+                                ),
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: Text('Delete'),
+                              ),
                             ],
                           ),
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Text(address['addressLine']?.toString() ?? '', style: const TextStyle(color: accountMuted, height: 1.4)),
+                      Text(
+                        address['addressLine']?.toString() ?? '',
+                        style: const TextStyle(
+                          color: accountMuted,
+                          height: 1.4,
+                        ),
+                      ),
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 16,
                         runSpacing: 6,
                         children: [
-                          _meta(Icons.person_outline, address['recipientName']?.toString() ?? ''),
-                          _meta(Icons.call_outlined, address['phoneE164']?.toString() ?? ''),
+                          _meta(
+                            Icons.person_outline,
+                            address['recipientName']?.toString() ?? '',
+                          ),
+                          _meta(
+                            Icons.call_outlined,
+                            address['phoneE164']?.toString() ?? '',
+                          ),
                         ],
                       ),
                       if (instructions != null && instructions.isNotEmpty) ...[
@@ -172,10 +213,21 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(Icons.sticky_note_2_outlined, size: 15, color: accountMuted),
+                              const Icon(
+                                Icons.sticky_note_2_outlined,
+                                size: 15,
+                                color: accountMuted,
+                              ),
                               const SizedBox(width: 6),
                               Expanded(
-                                child: Text(instructions, style: const TextStyle(color: accountMuted, fontSize: 12, height: 1.35)),
+                                child: Text(
+                                  instructions,
+                                  style: const TextStyle(
+                                    color: accountMuted,
+                                    fontSize: 12,
+                                    height: 1.35,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
@@ -234,10 +286,16 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
     super.initState();
     final address = widget.address ?? const <String, dynamic>{};
     label = TextEditingController(text: address['label']?.toString() ?? '');
-    recipient = TextEditingController(text: address['recipientName']?.toString() ?? '');
+    recipient = TextEditingController(
+      text: address['recipientName']?.toString() ?? '',
+    );
     phone = TextEditingController(text: address['phoneE164']?.toString() ?? '');
-    line = TextEditingController(text: address['addressLine']?.toString() ?? '');
-    instructions = TextEditingController(text: address['deliveryInstructions']?.toString() ?? '');
+    line = TextEditingController(
+      text: address['addressLine']?.toString() ?? '',
+    );
+    instructions = TextEditingController(
+      text: address['deliveryInstructions']?.toString() ?? '',
+    );
     isDefault = address['isDefault'] == true;
     latitude = (address['latitude'] as num?)?.toDouble();
     longitude = (address['longitude'] as num?)?.toDouble();
@@ -276,7 +334,10 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
   Future<void> save() async {
     if (!(formKey.currentState?.validate() ?? false)) return;
     if (latitude == null || longitude == null) {
-      showAccountMessage(context, 'Pin the delivery location on the map before saving.');
+      showAccountMessage(
+        context,
+        'Pin the delivery location on the map before saving.',
+      );
       return;
     }
     setState(() => busy = true);
@@ -285,14 +346,19 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
       'recipientName': recipient.text.trim(),
       'phoneE164': phone.text.trim(),
       'addressLine': line.text.trim(),
-      'deliveryInstructions': instructions.text.trim().isEmpty ? null : instructions.text.trim(),
+      'deliveryInstructions': instructions.text.trim().isEmpty
+          ? null
+          : instructions.text.trim(),
       'latitude': latitude,
       'longitude': longitude,
       'isDefault': isDefault,
     };
     try {
       if (editing) {
-        await widget.client.patch('/v1/addresses/${widget.address!['id']}', payload);
+        await widget.client.patch(
+          '/v1/addresses/${widget.address!['id']}',
+          payload,
+        );
       } else {
         await widget.client.post('/v1/addresses', payload);
       }
@@ -316,25 +382,42 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
             TextFormField(
               controller: label,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(labelText: 'Label', hintText: 'Home, Work, Parents…'),
-              validator: (value) => (value ?? '').trim().isEmpty ? 'Add a short label.' : null,
+              maxLength: 40,
+              decoration: const InputDecoration(
+                labelText: 'Label',
+                hintText: 'Home, Work, Parents…',
+                counterText: '',
+              ),
+              validator: (value) =>
+                  (value ?? '').trim().isEmpty ? 'Add a short label.' : null,
             ),
             const SizedBox(height: 14),
             TextFormField(
               controller: recipient,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(labelText: 'Recipient name'),
-              validator: (value) => (value ?? '').trim().length < 2 ? 'Enter the recipient name.' : null,
+              maxLength: 120,
+              decoration: const InputDecoration(
+                labelText: 'Recipient name',
+                counterText: '',
+              ),
+              validator: (value) => (value ?? '').trim().length < 2
+                  ? 'Enter the recipient name.'
+                  : null,
             ),
             const SizedBox(height: 14),
             TextFormField(
               controller: phone,
               keyboardType: TextInputType.phone,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(labelText: 'Phone number', hintText: '+2519XXXXXXXX'),
+              decoration: const InputDecoration(
+                labelText: 'Phone number',
+                hintText: '+2519XXXXXXXX',
+              ),
               validator: (value) {
                 final text = (value ?? '').trim();
-                return RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(text) ? null : 'Use international format, e.g. +251911234567.';
+                return RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(text)
+                    ? null
+                    : 'Use international format, e.g. +251911234567.';
               },
             ),
             const SizedBox(height: 14),
@@ -342,8 +425,15 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
               controller: line,
               textInputAction: TextInputAction.next,
               maxLines: 2,
-              decoration: const InputDecoration(labelText: 'Address', hintText: 'Building, street, area, city'),
-              validator: (value) => (value ?? '').trim().length < 5 ? 'Enter a complete address.' : null,
+              maxLength: 400,
+              decoration: const InputDecoration(
+                labelText: 'Address',
+                hintText: 'Building, street, area, city',
+                counterText: '',
+              ),
+              validator: (value) => (value ?? '').trim().length < 5
+                  ? 'Enter a complete address.'
+                  : null,
             ),
             const SizedBox(height: 14),
             InkWell(
@@ -352,17 +442,25 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
               child: Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: latitude == null ? const Color(0xFFFFF4E8) : accountSurface,
+                  color: latitude == null
+                      ? const Color(0xFFFFF4E8)
+                      : accountSurface,
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                    color: latitude == null ? const Color(0xFFF0A34A) : accountBorder,
+                    color: latitude == null
+                        ? const Color(0xFFF0A34A)
+                        : accountBorder,
                   ),
                 ),
                 child: Row(
                   children: [
                     Icon(
-                      latitude == null ? Icons.add_location_alt_outlined : Icons.location_on_rounded,
-                      color: latitude == null ? const Color(0xFFB26A00) : accountAccent,
+                      latitude == null
+                          ? Icons.add_location_alt_outlined
+                          : Icons.location_on_rounded,
+                      color: latitude == null
+                          ? const Color(0xFFB26A00)
+                          : accountAccent,
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -370,23 +468,32 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            latitude == null ? 'Pin the exact delivery point' : 'Map location pinned',
+                            latitude == null
+                                ? 'Pin the exact delivery point'
+                                : 'Map location pinned',
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                           const SizedBox(height: 2),
                           Text(
                             latitude == null
                                 ? 'Required for checkout and courier navigation.'
-                                : (pinnedAddress ?? 'Tap to adjust the pin or search again.'),
+                                : (pinnedAddress ??
+                                      'Tap to adjust the pin or search again.'),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: accountMuted, fontSize: 12, height: 1.35),
+                            style: const TextStyle(
+                              color: accountMuted,
+                              fontSize: 12,
+                              height: 1.35,
+                            ),
                           ),
                         ],
                       ),
                     ),
                     Icon(
-                      latitude == null ? Icons.chevron_right_rounded : Icons.edit_location_alt_outlined,
+                      latitude == null
+                          ? Icons.chevron_right_rounded
+                          : Icons.edit_location_alt_outlined,
                       color: accountMuted,
                     ),
                   ],
@@ -413,7 +520,10 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
               onChanged: (value) => setState(() => isDefault = value),
             ),
             const SizedBox(height: 16),
-            FilledButton(onPressed: busy ? null : save, child: Text(busy ? 'Saving…' : 'Save address')),
+            FilledButton(
+              onPressed: busy ? null : save,
+              child: Text(busy ? 'Saving…' : 'Save address'),
+            ),
           ],
         ),
       ),

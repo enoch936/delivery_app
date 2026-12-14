@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, U
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { IsBoolean, IsDateString, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from "class-validator";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { requireUser } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -43,14 +44,20 @@ class PageQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
 }
 
+class ActivePromotionsQuery {
+  @IsOptional() @IsUUID() merchantId?: string;
+}
+
 @ApiTags("promotions")
 @Controller("v1")
 export class PromotionsController {
   constructor(private readonly service: PromotionsService) {}
 
   @Get("promotions")
-  list(@Query("merchantId") merchantId: string | undefined) {
-    return this.service.listActive(merchantId);
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 60, durationSeconds: 60 })
+  list(@Query() query: ActivePromotionsQuery) {
+    return this.service.listActive(query.merchantId);
   }
 
   @Post("promotions/validate")

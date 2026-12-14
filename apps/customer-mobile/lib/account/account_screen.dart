@@ -5,10 +5,12 @@ import '../main.dart';
 import 'accessibility_controller.dart';
 import 'accessibility_screen.dart';
 import 'account_ui.dart';
+import 'activity_screen.dart';
 import 'address_book_screen.dart';
 import 'notifications_screen.dart';
 import 'personal_info_screen.dart';
 import 'privacy_screen.dart';
+import 'reviews_screen.dart';
 import 'security_screen.dart';
 import 'support_screen.dart';
 import 'loyalty_screen.dart';
@@ -77,12 +79,15 @@ class _AccountScreenState extends State<AccountScreen> {
   }
 
   Future<void> _open(Widget screen) async {
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => screen));
     if (mounted) await _load();
   }
 
   Future<void> _changeLanguage() async {
-    final current = Localizations.localeOf(context).languageCode == 'am' ? 'am' : 'en';
+    final current = Localizations.localeOf(context).languageCode == 'am'
+        ? 'am'
+        : 'en';
     final selected = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -94,20 +99,27 @@ class _AccountScreenState extends State<AccountScreen> {
               padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text('App language', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                child: Text(
+                  'App language',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
               ),
             ),
             ListTile(
               onTap: () => Navigator.pop(sheetContext, 'en'),
               title: const Text('English'),
               subtitle: const Text('Default'),
-              trailing: current == 'en' ? const Icon(Icons.check_circle, color: accountAccent) : const Icon(Icons.circle_outlined),
+              trailing: current == 'en'
+                  ? const Icon(Icons.check_circle, color: accountAccent)
+                  : const Icon(Icons.circle_outlined),
             ),
             ListTile(
               onTap: () => Navigator.pop(sheetContext, 'am'),
               title: const Text('አማርኛ'),
               subtitle: const Text('Amharic'),
-              trailing: current == 'am' ? const Icon(Icons.check_circle, color: accountAccent) : const Icon(Icons.circle_outlined),
+              trailing: current == 'am'
+                  ? const Icon(Icons.check_circle, color: accountAccent)
+                  : const Icon(Icons.circle_outlined),
             ),
             const SizedBox(height: 8),
           ],
@@ -119,7 +131,11 @@ class _AccountScreenState extends State<AccountScreen> {
     widget.onLocaleChanged(selected);
     setState(() => profile['preferredLocale'] = selected);
     try {
-      final updated = asMap(await widget.client.patch('/v1/users/me', {'preferredLocale': selected}));
+      final updated = asMap(
+        await widget.client.patch('/v1/users/me', {
+          'preferredLocale': selected,
+        }),
+      );
       if (mounted) _updateProfile(updated);
     } catch (cause) {
       if (!mounted) return;
@@ -166,11 +182,18 @@ class _AccountScreenState extends State<AccountScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Common topics:', style: TextStyle(fontWeight: FontWeight.w700)),
+            Text(
+              'Common topics:',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
             SizedBox(height: 8),
             Text('• Missing or late order — open the order and request help.'),
-            Text('• Refund status — refunds return to the original payment method.'),
-            Text('• Address changes — update the address before the courier is assigned.'),
+            Text(
+              '• Refund status — refunds return to the original payment method.',
+            ),
+            Text(
+              '• Address changes — update the address before the courier is assigned.',
+            ),
             SizedBox(height: 12),
             Text(
               'Support hours are 08:00–20:00 (EAT), every day. Order-specific help is fastest from the Orders tab.',
@@ -186,7 +209,10 @@ class _AccountScreenState extends State<AccountScreen> {
             },
             child: const Text('Open cart'),
           ),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
         ],
       ),
     );
@@ -196,7 +222,9 @@ class _AccountScreenState extends State<AccountScreen> {
     var score = 0;
     if ((profile['displayName']?.toString() ?? '').trim().isNotEmpty) score++;
     if (profile['emailVerified'] == true) score++;
-    if (profile['phoneVerified'] == true || profile['phoneE164'] != null) score++;
+    if (profile['phoneVerified'] == true || profile['phoneE164'] != null) {
+      score++;
+    }
     if (addressCount > 0) score++;
     if (profile['termsAcceptedAt'] != null) score++;
     return score;
@@ -204,48 +232,37 @@ class _AccountScreenState extends State<AccountScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
     final deletion = profile['deletion'];
     final pendingDeletion = deletion is Map ? asMap(deletion) : null;
     final name = profile['displayName']?.toString();
-    final displayName = (name == null || name.trim().isEmpty) ? 'Delivery customer' : name;
+    final displayName = (name == null || name.trim().isEmpty)
+        ? 'Delivery customer'
+        : name;
     final phone = profile['phoneE164']?.toString() ?? '';
     final email = profile['email']?.toString();
     final score = _completeness;
-    final localeCode = Localizations.localeOf(context).languageCode == 'am' ? 'am' : 'en';
+    final localeCode = Localizations.localeOf(context).languageCode == 'am'
+        ? 'am'
+        : 'en';
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
           Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF20261F), Color(0xFF33452F)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(22),
-            ),
+            padding: const EdgeInsets.symmetric(vertical: 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    Container(
-                      width: 60,
-                      height: 60,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        displayName.characters.first.toUpperCase(),
-                        style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800),
-                      ),
+                    AccountAvatar(
+                      name: displayName,
+                      url: profile['avatarUrl']?.toString(),
+                      size: 60,
+                      radius: BorderRadius.circular(18),
                     ),
                     const SizedBox(width: 14),
                     Expanded(
@@ -254,22 +271,39 @@ class _AccountScreenState extends State<AccountScreen> {
                         children: [
                           Text(
                             displayName,
-                            style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                           const SizedBox(height: 4),
-                          Text(phone, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                          Text(
+                            phone,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
                           if (email != null && email.isNotEmpty) ...[
                             const SizedBox(height: 2),
                             Row(
                               children: [
                                 Flexible(
-                                  child: Text(email, style: const TextStyle(color: Colors.white70, fontSize: 12), overflow: TextOverflow.ellipsis),
+                                  child: Text(
+                                    email,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                                 const SizedBox(width: 6),
                                 Icon(
-                                  profile['emailVerified'] == true ? Icons.verified : Icons.error_outline,
+                                  profile['emailVerified'] == true
+                                      ? Icons.verified
+                                      : Icons.error_outline,
                                   size: 13,
-                                  color: profile['emailVerified'] == true ? const Color(0xFF9BE2A6) : const Color(0xFFF2C46B),
+                                  color: profile['emailVerified'] == true
+                                      ? const Color(0xFF9BE2A6)
+                                      : const Color(0xFFF2C46B),
                                 ),
                               ],
                             ),
@@ -288,19 +322,29 @@ class _AccountScreenState extends State<AccountScreen> {
                         child: LinearProgressIndicator(
                           value: score / 5,
                           minHeight: 6,
-                          backgroundColor: Colors.white.withValues(alpha: 0.16),
-                          valueColor: const AlwaysStoppedAnimation(Color(0xFFE8613D)),
+                          backgroundColor:
+                              theme.colorScheme.surfaceContainerHighest,
+                          valueColor: AlwaysStoppedAnimation(
+                            theme.colorScheme.primary,
+                          ),
                         ),
                       ),
                     ),
                     const SizedBox(width: 10),
-                    Text('$score/5 complete', style: const TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w700)),
+                    Text(
+                      '$score/5 complete',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 6),
                 Text(
                   score >= 5 ? 'Your account is fully set up.' : 'Finish setting up for smoother checkouts and recovery.',
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
@@ -322,15 +366,27 @@ class _AccountScreenState extends State<AccountScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Deletion scheduled', style: TextStyle(color: accountDanger, fontWeight: FontWeight.w800)),
+                        const Text(
+                          'Deletion scheduled',
+                          style: TextStyle(
+                            color: accountDanger,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
                         Text(
                           'Permanent deletion on ${shortDate(pendingDeletion['scheduledFor']?.toString())}.',
-                          style: const TextStyle(color: accountDanger, fontSize: 12),
+                          style: const TextStyle(
+                            color: accountDanger,
+                            fontSize: 12,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  TextButton(onPressed: _cancelDeletion, child: const Text('Cancel')),
+                  TextButton(
+                    onPressed: _cancelDeletion,
+                    child: const Text('Cancel'),
+                  ),
                 ],
               ),
             ),
@@ -339,10 +395,7 @@ class _AccountScreenState extends State<AccountScreen> {
             const SizedBox(height: 14),
             ErrorBanner(message: error!),
           ],
-          if (loading) ...[
-            const SizedBox(height: 18),
-            const AccountLoading(),
-          ],
+          if (loading) ...[const SizedBox(height: 18), const AccountLoading()],
           const SizedBox(height: 20),
           AccountSection(
             title: 'Account',
@@ -351,36 +404,67 @@ class _AccountScreenState extends State<AccountScreen> {
                 icon: Icons.badge_outlined,
                 title: 'Personal information',
                 subtitle: 'Name, phone, email and verification',
-                onTap: () => _open(PersonalInfoScreen(client: widget.client, profile: profile, onUpdated: _updateProfile)),
+                onTap: () => _open(
+                  PersonalInfoScreen(
+                    client: widget.client,
+                    profile: profile,
+                    onUpdated: _updateProfile,
+                  ),
+                ),
               ),
               AccountTile(
                 icon: Icons.location_on_outlined,
                 title: 'Saved addresses',
-                subtitle: addressCount == 0 ? 'No addresses yet' : '$addressCount saved',
+                subtitle: addressCount == 0
+                    ? 'No addresses yet'
+                    : '$addressCount saved',
                 onTap: () => _open(AddressBookScreen(client: widget.client)),
+              ),
+              AccountTile(
+                icon: Icons.history,
+                title: 'Activity history',
+                subtitle: 'Orders, reviews and account changes',
+                onTap: () => _open(ActivityScreen(client: widget.client)),
+              ),
+              AccountTile(
+                icon: Icons.star_outline_rounded,
+                title: 'Reviews & ratings',
+                subtitle: profile['ratingCount'] == 0
+                    ? 'Rate merchants, couriers and deliveries'
+                    : '${profile['ratingCount']} reviews · ${(profile['ratingAverage'] as num? ?? 0).toStringAsFixed(1)} average',
+                onTap: () => _open(ReviewsScreen(client: widget.client)),
               ),
               AccountTile(
                 icon: Icons.shield_outlined,
                 title: 'Security & sign-in',
                 subtitle: 'Active sessions and sign-in methods',
-                onTap: () => _open(SecurityScreen(client: widget.client, profile: profile, onSignedOut: widget.onSignOut)),
+                onTap: () => _open(
+                  SecurityScreen(
+                    client: widget.client,
+                    profile: profile,
+                    onSignedOut: widget.onSignOut,
+                  ),
+                ),
               ),
               AccountTile(
                 icon: Icons.notifications_none_outlined,
                 title: l10n.notificationPreferences,
                 subtitle: 'Push, SMS, email and alerts',
-                onTap: () => _open(NotificationPreferencesScreen(client: widget.client)),
+                onTap: () =>
+                    _open(NotificationPreferencesScreen(client: widget.client)),
               ),
               AccountTile(
                 icon: Icons.privacy_tip_outlined,
                 title: 'Privacy & data',
                 subtitle: 'Consent, export and account deletion',
-                onTap: () => _open(PrivacyDataScreen(
-                  client: widget.client,
-                  profile: profile,
-                  onUpdated: _updateProfile,
-                  onAccountClosed: widget.onSignOut,
-                )),
+                onTap: () => _open(
+                  PrivacyDataScreen(
+                    client: widget.client,
+                    profile: profile,
+                    onUpdated: _updateProfile,
+                    onAccountClosed: widget.onSignOut,
+                  ),
+                ),
               ),
             ],
           ),
@@ -400,12 +484,14 @@ class _AccountScreenState extends State<AccountScreen> {
                 subtitle: accessibilityController.value.textScale == 1.0
                     ? 'Text size, motion and contrast'
                     : 'Text size ${(accessibilityController.value.textScale * 100).round()}%',
-                onTap: () => _open(AccessibilityScreen(
-                  client: widget.client,
-                  storage: widget.client.storage,
-                  profile: profile,
-                  onUpdated: _updateProfile,
-                )),
+                onTap: () => _open(
+                  AccessibilityScreen(
+                    client: widget.client,
+                    storage: widget.client.storage,
+                    profile: profile,
+                    onUpdated: _updateProfile,
+                  ),
+                ),
               ),
               AccountTile(
                 icon: Icons.shopping_bag_outlined,

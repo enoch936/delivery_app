@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiCreatedResponse, ApiHeader, ApiTags } from "@nestjs/s
 import { Type } from "class-transformer";
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
 import { hashIp, requireUser, requestId } from "../../common/auth-context.js";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
@@ -117,6 +118,14 @@ export class OrdersController {
   detail(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string) {
     const user = requireUser(request);
     return this.service.detail(orderId, { userId: user.id, roles: user.roles });
+  }
+
+  @Get(":orderId/courier")
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 60, durationSeconds: 60 })
+  courierProfile(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string) {
+    const user = requireUser(request);
+    return this.service.courierProfile(orderId, { userId: user.id, roles: user.roles });
   }
 
   @Get(":orderId/issues")

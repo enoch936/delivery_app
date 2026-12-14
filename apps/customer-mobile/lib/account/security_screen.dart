@@ -85,9 +85,16 @@ class _SecurityScreenState extends State<SecurityScreen> {
     );
     if (!confirmed || !mounted) return;
     try {
-      final result = asMap(await widget.client.post('/v1/users/me/sessions/revoke-others'));
+      final result = asMap(
+        await widget.client.post('/v1/users/me/sessions/revoke-others'),
+      );
       await _load();
-      if (mounted) showAccountMessage(context, '${result['revokedCount'] ?? 0} session(s) ended.');
+      if (mounted) {
+        showAccountMessage(
+          context,
+          '${result['revokedCount'] ?? 0} session(s) ended.',
+        );
+      }
     } catch (cause) {
       if (mounted) showAccountMessage(context, cause.toString());
     }
@@ -112,15 +119,25 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   icon: Icons.phone_iphone,
                   title: 'Phone number',
                   subtitle: phone,
-                  trailing: const StatusPill(label: 'Primary', color: accountSuccess),
+                  trailing: const StatusPill(
+                    label: 'Primary',
+                    color: accountSuccess,
+                  ),
                 ),
                 AccountTile(
                   icon: Icons.alternate_email,
                   title: 'Email',
-                  subtitle: email == null || email.isEmpty ? 'Not added' : email,
+                  subtitle: email == null || email.isEmpty
+                      ? 'Not added'
+                      : email,
                   trailing: email == null || email.isEmpty
                       ? const StatusPill(label: 'Missing', color: accountMuted)
-                      : StatusPill(label: emailVerified ? 'Verified' : 'Unverified', color: emailVerified ? accountSuccess : const Color(0xFF9A6B00)),
+                      : StatusPill(
+                          label: emailVerified ? 'Verified' : 'Unverified',
+                          color: emailVerified
+                              ? accountSuccess
+                              : const Color(0xFF9A6B00),
+                        ),
                 ),
               ],
             ),
@@ -128,7 +145,14 @@ class _SecurityScreenState extends State<SecurityScreen> {
             Row(
               children: [
                 const Expanded(
-                  child: Text('ACTIVE SESSIONS', style: TextStyle(color: accountMuted, fontSize: 11, letterSpacing: 1.1, fontWeight: FontWeight.w800)),
+                  child: Text(
+                    'Active sessions',
+                    style: TextStyle(
+                      color: accountMuted,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
                 TextButton(
                   onPressed: sessions.length > 1 ? _revokeOthers : null,
@@ -139,25 +163,29 @@ class _SecurityScreenState extends State<SecurityScreen> {
             const SizedBox(height: 4),
             if (loading) const AccountLoading(),
             if (error != null)
-              AccountEmpty(icon: Icons.cloud_off_outlined, title: 'Could not load sessions', message: error!),
+              AccountEmpty(
+                icon: Icons.cloud_off_outlined,
+                title: 'Could not load sessions',
+                message: error!,
+              ),
             if (!loading && error == null)
               ...sessions.map((session) {
                 final isCurrent = session['id']?.toString() == currentSessionId;
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: accountSurface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: isCurrent ? accountAccent.withValues(alpha: 0.45) : accountBorder),
-                  ),
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Row(
                     children: [
                       Container(
                         width: 40,
                         height: 40,
-                        decoration: BoxDecoration(color: accountCanvas, borderRadius: BorderRadius.circular(12)),
-                        child: Icon(_deviceIcon(session['userAgent']?.toString()), color: accountInk),
+                        decoration: BoxDecoration(
+                          color: accountCanvas,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          _deviceIcon(session['userAgent']?.toString()),
+                          color: accountInk,
+                        ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -167,20 +195,39 @@ class _SecurityScreenState extends State<SecurityScreen> {
                             Row(
                               children: [
                                 Flexible(
-                                  child: Text(_deviceName(session['userAgent']?.toString()),
-                                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                                  child: Text(
+                                    _deviceName(
+                                      session['userAgent']?.toString(),
+                                    ),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
                                 ),
                                 if (isCurrent) ...[
                                   const SizedBox(width: 8),
-                                  const StatusPill(label: 'This device', color: accountAccent),
+                                  const StatusPill(
+                                    label: 'This device',
+                                    color: accountAccent,
+                                  ),
                                 ],
                               ],
                             ),
                             const SizedBox(height: 4),
-                            Text('Signed in ${shortDate(session['createdAt']?.toString())}',
-                                style: const TextStyle(color: accountMuted, fontSize: 12)),
-                            Text('Expires ${shortDate(session['expiresAt']?.toString())}',
-                                style: const TextStyle(color: accountMuted, fontSize: 12)),
+                            Text(
+                              'Signed in ${shortDate(session['createdAt']?.toString())}',
+                              style: const TextStyle(
+                                color: accountMuted,
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              'Expires ${shortDate(session['expiresAt']?.toString())}',
+                              style: const TextStyle(
+                                color: accountMuted,
+                                fontSize: 12,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -200,8 +247,12 @@ class _SecurityScreenState extends State<SecurityScreen> {
                 const AccountTile(
                   icon: Icons.shield_outlined,
                   title: 'One-time codes',
-                  subtitle: 'Codes expire after five minutes and can be used once.',
-                  trailing: Icon(Icons.verified_user_outlined, color: accountSuccess),
+                  subtitle:
+                      'Codes expire after five minutes and can be used once.',
+                  trailing: Icon(
+                    Icons.verified_user_outlined,
+                    color: accountSuccess,
+                  ),
                 ),
                 const AccountTile(
                   icon: Icons.lock_outline,
@@ -218,9 +269,19 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
   IconData _deviceIcon(String? userAgent) {
     final agent = (userAgent ?? '').toLowerCase();
-    if (agent.contains('iphone') || agent.contains('ipad') || agent.contains('ios')) return Icons.phone_iphone;
-    if (agent.contains('android')) return Icons.phone_android;
-    if (agent.contains('mac') || agent.contains('windows') || agent.contains('linux')) return Icons.laptop_mac;
+    if (agent.contains('iphone') ||
+        agent.contains('ipad') ||
+        agent.contains('ios')) {
+      return Icons.phone_iphone;
+    }
+    if (agent.contains('android')) {
+      return Icons.phone_android;
+    }
+    if (agent.contains('mac') ||
+        agent.contains('windows') ||
+        agent.contains('linux')) {
+      return Icons.laptop_mac;
+    }
     return Icons.devices_other;
   }
 

@@ -4,6 +4,7 @@ import { Type } from "class-transformer";
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { ReviewsService } from "./reviews.service.js";
 import type { ReviewSubjectType } from "./reviews.types.js";
 
@@ -72,6 +73,8 @@ export class ReviewsController {
   }
 
   @Get("merchant/:merchantId")
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 60, durationSeconds: 60 })
   forMerchant(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: PageQuery) {
     return this.service.forMerchant(merchantId, query.limit ?? 20, query.offset ?? 0);
   }

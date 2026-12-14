@@ -1,17 +1,46 @@
-﻿import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+﻿import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
+import { decodeAvatarImage, extensionForAvatarContentType } from "./avatar-image.js";
 
 const DELETION_GRACE_DAYS = 30;
-const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+
+const ACTIVITY_ACTIONS = [
+  "account.avatar_updated",
+  "account.avatar_removed",
+  "account.consent_recorded",
+  "account.accessibility_updated",
+  "account.email_verified",
+  "account.data_exported",
+  "account.address_created",
+  "account.address_updated",
+  "account.address_deleted",
+  "identity.phone_changed",
+  "identity.session_revoked_by_user",
+  "identity.other_sessions_revoked"
+] as const;
+
+const ACTIVITY_LABELS: Record<string, string> = {
+  "account.avatar_updated": "Profile photo updated",
+  "account.avatar_removed": "Profile photo removed",
+  "account.consent_recorded": "Consent preferences updated",
+  "account.accessibility_updated": "Accessibility settings updated",
+  "account.email_verified": "Email address verified",
+  "account.data_exported": "Account data exported",
+  "account.address_created": "Delivery address added",
+  "account.address_updated": "Delivery address updated",
+  "account.address_deleted": "Delivery address removed",
+  "identity.phone_changed": "Phone number changed",
+  "identity.session_revoked_by_user": "Sign-in session revoked",
+  "identity.other_sessions_revoked": "Other sessions signed out"
+};
 
 export type UpdateProfileInput = Readonly<{
   displayName?: string;
-  avatarUrl?: string;
   email?: string;
   preferredLocale?: string;
   marketingConsent?: boolean;
@@ -158,14 +187,15 @@ export class UsersService {
     input: Readonly<{ fileName: string; contentType: string; dataBase64: string }>,
     requestId: string | null = null
   ) {
-    const payload = this.decodeImage(input);
+    const image = decodeAvatarImage(input);
+    const payload = image.data;
     const storageRoot = this.avatarStorageRoot();
     await mkdir(storageRoot, { recursive: true });
-    const extension = extensionForContentType(input.contentType, input.fileName);
+    const extension = extensionForAvatarContentType(image.contentType);
     const key = `${userId}/${Date.now()}-${randomUUID()}${extension}`;
     const absolute = join(storageRoot, key);
     await mkdir(join(storageRoot, userId), { recursive: true });
-    await writeFile(absolute, payload);
+    await writeFile(absolute, payload, { mode: 0o600 });
 
     const previous = await this.database.query<{ avatar_storage_key: string | null }>(
       "SELECT avatar_storage_key FROM users WHERE id = $1",
@@ -190,9 +220,9 @@ export class UsersService {
       entityType: "user",
       entityId: userId,
       requestId,
-      metadata: { contentType: input.contentType, sizeBytes: payload.length }
+      metadata: { contentType: image.contentType, sizeBytes: payload.length, width: image.width, height: image.height }
     });
-    return { avatarUrl };
+    return this.profile(userId);
   }
 
   async removeAvatar(userId: string, requestId: string | null = null) {
@@ -214,7 +244,7 @@ export class UsersService {
       entityId: userId,
       requestId
     });
-    return { avatarUrl: null };
+    return this.profile(userId);
   }
 
   async avatarFile(userId: string): Promise<{ buffer: Buffer; contentType: string }> {
@@ -225,7 +255,12 @@ export class UsersService {
     const row = result.rows[0];
     if (!row) throw new NotFoundException("User not found.");
     if (!row.avatar_storage_key) throw new NotFoundException("Profile photo not found.");
-    const buffer = await readFile(join(this.avatarStorageRoot(), row.avatar_storage_key));
+    let buffer: Buffer;
+    try {
+      buffer = await readFile(join(this.avatarStorageRoot(), row.avatar_storage_key));
+    } catch {
+      throw new NotFoundException("Profile photo not found.");
+    }
     return { buffer, contentType: contentTypeFromKey(row.avatar_storage_key) };
   }
 
@@ -243,17 +278,14 @@ export class UsersService {
         if ((conflict.rowCount ?? 0) > 0) throw new ConflictException("That email address is already in use.");
       }
       const emailChanged = nextEmail !== current.email;
-      const avatarProvided = input.avatarUrl !== undefined;
-      const avatarUrl = avatarProvided ? (input.avatarUrl?.trim() || null) : null;
       await client.query(
         `UPDATE users SET
            display_name = COALESCE($2, display_name),
-           avatar_url = CASE WHEN $5 THEN $6 ELSE avatar_url END,
            email = $3,
            email_verified_at = CASE WHEN $4 THEN NULL ELSE email_verified_at END,
            updated_at = now()
          WHERE id = $1`,
-        [userId, input.displayName?.trim() ?? null, nextEmail, emailChanged, avatarProvided, avatarUrl]
+        [userId, input.displayName?.trim() || null, nextEmail, emailChanged]
       );
       await client.query(
         `INSERT INTO user_profiles (user_id, preferred_locale, marketing_consent, analytics_consent,
@@ -534,6 +566,83 @@ export class UsersService {
     return this.profile(userId);
   }
 
+  async activity(userId: string, limit: number, offset: number) {
+    const actions = [...ACTIVITY_ACTIONS];
+    const result = await this.database.query<{
+      type: "order" | "review" | "account";
+      id: string;
+      created_at: Date;
+      order_number: string | null;
+      status: string | null;
+      total_minor: string | null;
+      currency: string | null;
+      rating: number | null;
+      subject_type: string | null;
+      action: string | null;
+    }>(
+      `SELECT * FROM (
+         SELECT 'order'::text AS type, o.id, o.created_at, o.order_number, o.status,
+                o.total_minor::text AS total_minor, o.currency, NULL::smallint AS rating,
+                NULL::text AS subject_type, NULL::text AS action
+           FROM orders o WHERE o.user_id = $1
+         UNION ALL
+         SELECT 'review'::text, pr.id, pr.created_at, NULL, NULL, NULL, NULL,
+                pr.rating, pr.subject_type, NULL
+           FROM party_reviews pr WHERE pr.author_user_id = $1
+         UNION ALL
+         SELECT 'account'::text, a.id, a.created_at, NULL, NULL, NULL, NULL,
+                NULL, NULL, a.action
+           FROM audit_log a WHERE a.actor_user_id = $1 AND a.action = ANY($2::text[])
+       ) events
+       ORDER BY created_at DESC, id DESC
+       LIMIT $3 OFFSET $4`,
+      [userId, actions, limit, offset]
+    );
+    const items = result.rows.map((row) => {
+      const occurredAt = row.created_at.toISOString();
+      if (row.type === "order") {
+        const status = row.status ?? "pending";
+        const title = ["delivered", "completed"].includes(status)
+          ? "Order delivered"
+          : status === "cancelled"
+            ? "Order cancelled"
+            : "Order placed";
+        const amount = row.total_minor === null ? null : Number(row.total_minor) / 100;
+        return {
+          id: row.id,
+          type: "order" as const,
+          title,
+          detail: amount === null
+            ? `#${row.order_number ?? ""}`
+            : `#${row.order_number ?? ""} · ${amount.toFixed(2)} ${row.currency ?? "ETB"}`,
+          occurredAt,
+          orderNumber: row.order_number,
+          status
+        };
+      }
+      if (row.type === "review") {
+        const subject = row.subject_type === "courier" ? "courier" : row.subject_type === "merchant" ? "merchant" : "delivery";
+        return {
+          id: row.id,
+          type: "review" as const,
+          title: `You reviewed a ${subject}`,
+          detail: `${row.rating ?? 0} of 5 stars`,
+          occurredAt,
+          rating: row.rating
+        };
+      }
+      return {
+        id: row.id,
+        type: "account" as const,
+        title: ACTIVITY_LABELS[row.action ?? ""] ?? "Account updated",
+        detail: null,
+        occurredAt,
+        action: row.action
+      };
+    });
+    return { items, limit, offset, hasMore: items.length === limit };
+  }
+
   async requestEmailRecovery(email: string) {
     const config = readRuntimeConfig();
     if (config.emailProvider === "disabled") throw new ServiceUnavailableException("Email recovery is not configured yet.");
@@ -544,34 +653,9 @@ export class UsersService {
     return join(process.cwd(), "var", "user-avatars");
   }
 
-  private decodeImage(input: Readonly<{ fileName: string; contentType: string; dataBase64: string }>): Buffer {
-    const allowed = new Set(["image/jpeg", "image/png", "image/webp"]);
-    if (!allowed.has(input.contentType)) throw new BadRequestException("Profile photo must be a JPEG, PNG, or WebP image.");
-    const base64 = input.dataBase64.includes(",") ? (input.dataBase64.split(",").pop() ?? "") : input.dataBase64;
-    let buffer: Buffer;
-    try {
-      buffer = Buffer.from(base64, "base64");
-    } catch {
-      throw new BadRequestException("Invalid image data.");
-    }
-    if (buffer.length < 64 || buffer.length > MAX_AVATAR_BYTES) {
-      throw new BadRequestException("Profile photo must be between 64 bytes and 2 MB.");
-    }
-    return buffer;
-  }
-
   private hashEmailCode(secret: string, challengeId: string, email: string, code: string): string {
     return createHmac("sha256", secret).update(`${challengeId}:${email.toLowerCase()}:${code}`).digest("hex");
   }
-}
-
-function extensionForContentType(contentType: string, fileName: string): string {
-  const byType: Record<string, string> = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
-  const fromType = byType[contentType];
-  if (fromType) return fromType;
-  const ext = extname(fileName).toLowerCase();
-  if ([".jpg", ".jpeg", ".png", ".webp"].includes(ext)) return ext === ".jpeg" ? ".jpg" : ext;
-  return ".jpg";
 }
 
 function contentTypeFromKey(key: string): string {

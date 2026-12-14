@@ -172,13 +172,25 @@ export class BusinessService {
   }
 
   async addLocation(userId: string, accountId: string, input: Readonly<{ label: string; addressLine: string; contactName: string | null; contactPhone: string | null; latitude: number | null; longitude: number | null }>) {
-    await this.requireMember(userId, accountId);
-    const result = await this.database.query<{ id: string }>(
-      `INSERT INTO business_locations (business_account_id, label, address_line, contact_name, contact_phone_e164, location)
-       VALUES ($1,$2,$3,$4,$5, CASE WHEN $6::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($7,$6),4326) END) RETURNING id`,
-      [accountId, input.label, input.addressLine, input.contactName, input.contactPhone, input.latitude, input.longitude]
-    );
-    return { id: result.rows[0]?.id };
+    return this.database.withTransaction(async (client) => {
+      const membership = await client.query<{ member_role: string }>(
+        `SELECT bm.member_role FROM business_members bm
+         JOIN business_accounts ba ON ba.id = bm.business_account_id AND ba.status = 'active'
+         WHERE bm.business_account_id = $1 AND bm.user_id = $2 FOR UPDATE OF bm, ba`, [accountId, userId]
+      );
+      const role = membership.rows[0]?.member_role;
+      if (!role) throw new ForbiddenException("An active business account membership is required.");
+      if (role !== "owner" && role !== "admin") throw new ForbiddenException("Only business owners and admins can manage delivery locations.");
+      const result = await client.query<{ id: string }>(
+        `INSERT INTO business_locations (business_account_id, label, address_line, contact_name, contact_phone_e164, location)
+         VALUES ($1,$2,$3,$4,$5, CASE WHEN $6::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($7,$6),4326) END) RETURNING id`,
+        [accountId, input.label, input.addressLine, input.contactName, input.contactPhone, input.latitude, input.longitude]
+      );
+      const id = result.rows[0]?.id;
+      if (!id) throw new Error("Business location could not be created.");
+      await this.audit.record({ actorUserId: userId, action: "business.location_created", entityType: "business_location", entityId: id, requestId: null, metadata: { businessAccountId: accountId } }, client);
+      return { id };
+    });
   }
 
   async attachOrder(userId: string, accountId: string, orderId: string, input: Readonly<{ costCenter: string | null; referenceCode: string | null }>) {

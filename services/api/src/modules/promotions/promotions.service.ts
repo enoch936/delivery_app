@@ -14,9 +14,10 @@ export class PromotionsService {
 
   async listActive(merchantId: string | undefined) {
     const result = await this.database.query<PromotionRow>(
-      `SELECT * FROM promotions WHERE is_active = true AND starts_at <= now() AND (ends_at IS NULL OR ends_at > now())
-         AND (merchant_id IS NULL OR merchant_id = $1)
-       ORDER BY created_at DESC`,
+      `SELECT p.* FROM promotions p WHERE p.is_active = true AND p.starts_at <= now() AND (p.ends_at IS NULL OR p.ends_at > now())
+         AND (p.merchant_id IS NULL OR p.merchant_id = $1)
+         AND (p.usage_limit IS NULL OR (SELECT count(*) FROM promotion_redemptions pr WHERE pr.promotion_id = p.id) < p.usage_limit)
+       ORDER BY p.created_at DESC LIMIT 100`,
       [merchantId ?? null]
     );
     return { items: result.rows.map((row) => this.toView(row)) };
@@ -38,14 +39,31 @@ export class PromotionsService {
     return { items: result.rows.map((row) => ({ ...this.toView(row), totalRedemptions: row.total_redemptions ?? 0 })) };
   }
 
-  async create(input: Readonly<{ code: string; displayName: string; kind: "PERCENT" | "FIXED"; value: number; currency: string; minimumOrderMinor: number; maximumDiscountMinor: number | null; merchantId: string | null; usageLimit: number | null; perUserLimit: number; startsAt: Date | null; endsAt: Date | null }>) {
+  async listMerchant(merchantId: string) {
     const result = await this.database.query<PromotionRow>(
-      `INSERT INTO promotions (code, display_name, kind, value, currency, minimum_order_minor, maximum_discount_minor, merchant_id, usage_limit, per_user_limit, starts_at, ends_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,now()),$12) RETURNING *`,
-      [input.code.toUpperCase(), input.displayName, input.kind, input.value, input.currency, input.minimumOrderMinor,
-        input.maximumDiscountMinor, input.merchantId, input.usageLimit, input.perUserLimit, input.startsAt, input.endsAt]
+      `SELECT p.*, (SELECT count(*)::int FROM promotion_redemptions pr WHERE pr.promotion_id = p.id) AS total_redemptions
+       FROM promotions p WHERE p.merchant_id = $1 ORDER BY p.created_at DESC LIMIT 100`,
+      [merchantId]
     );
-    const row = result.rows[0];
+    return { items: result.rows.map((row) => ({ ...this.toView(row), totalRedemptions: row.total_redemptions ?? 0 })) };
+  }
+
+  async create(input: Readonly<{ code: string; displayName: string; kind: "PERCENT" | "FIXED"; value: number; currency: string; minimumOrderMinor: number; maximumDiscountMinor: number | null; merchantId: string | null; usageLimit: number | null; perUserLimit: number; startsAt: Date | null; endsAt: Date | null }>) {
+    let row: PromotionRow | undefined;
+    try {
+      const result = await this.database.query<PromotionRow>(
+        `INSERT INTO promotions (code, display_name, kind, value, currency, minimum_order_minor, maximum_discount_minor, merchant_id, usage_limit, per_user_limit, starts_at, ends_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,now()),$12) RETURNING *`,
+        [input.code.trim().toUpperCase(), input.displayName.trim(), input.kind, input.value, input.currency, input.minimumOrderMinor,
+          input.maximumDiscountMinor, input.merchantId, input.usageLimit, input.perUserLimit, input.startsAt, input.endsAt]
+      );
+      row = result.rows[0];
+    } catch (cause) {
+      if (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "23505") {
+        throw new ConflictException("This promotion code is already in use.");
+      }
+      throw cause;
+    }
     if (!row) throw new Error("Promotion creation failed.");
     return this.toView(row);
   }
@@ -57,6 +75,20 @@ export class PromotionsService {
               maximum_discount_minor = COALESCE($6, maximum_discount_minor)
        WHERE id = $1 RETURNING *`,
       [promotionId, input.displayName ?? null, input.isActive ?? null, input.endsAt ?? null, input.usageLimit ?? null, input.maximumDiscountMinor ?? null]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Promotion not found.");
+    return this.toView(row);
+  }
+
+  async updateMerchant(merchantId: string, promotionId: string, input: Readonly<{ displayName?: string | undefined; isActive?: boolean | undefined; endsAt?: string | undefined; usageLimit?: number | undefined; maximumDiscountMinor?: number | undefined }>) {
+    const result = await this.database.query<PromotionRow>(
+      `UPDATE promotions SET display_name = COALESCE($3, display_name), is_active = COALESCE($4, is_active),
+              ends_at = COALESCE($5::timestamptz, ends_at), usage_limit = COALESCE($6, usage_limit),
+              maximum_discount_minor = COALESCE($7, maximum_discount_minor)
+       WHERE id = $1 AND merchant_id = $2 RETURNING *`,
+      [promotionId, merchantId, input.displayName ?? null, input.isActive ?? null, input.endsAt ?? null,
+        input.usageLimit ?? null, input.maximumDiscountMinor ?? null]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Promotion not found.");

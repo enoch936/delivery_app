@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { apiBaseUrl, money } from "../../../lib/api";
+import { flattenCategoryTree, getCategorySubtreeIds } from "../../../lib/category-tree";
 
 type StoreDayHours = { closed: boolean; open: string | null; close: string | null };
 type StoreWeeklyHours = { day: string; label: string; open: string | null; close: string | null; closed: boolean };
@@ -21,6 +22,8 @@ type StoreMerchant = {
   etaMinMinutes: number;
   etaMaxMinutes: number;
   tags: string[];
+  businessKind: string | null;
+  storefrontSlug: string | null;
   isOpen: boolean;
   todayHours: StoreDayHours | null;
   addressLine: string | null;
@@ -32,12 +35,10 @@ type StoreMerchant = {
   businessEmail: string | null;
   websiteUrl: string | null;
   establishedAt: string | null;
-  ownerDisplayName: string | null;
-  verificationStatus: string;
-  verificationNote: string | null;
   galleryUrls: string[];
 };
 type StoreCategory = { id: string; parentId: string | null; slug: string; displayName: string; description: string | null; imageUrl: string | null; icon: string | null; sortOrder: number; isActive: boolean; productCount: number; children?: StoreCategory[] };
+type StoreCategoryView = StoreCategory & { label: string; totalProductCount: number };
 type StoreProductImage = { id: string; imageUrl: string; altText: string | null; sortOrder: number; isPrimary: boolean };
 type StoreProduct = {
   id: string;
@@ -53,9 +54,13 @@ type StoreProduct = {
   isAvailable: boolean;
   stockState: "in_stock" | "low_stock" | "out_of_stock";
   brand?: string | null;
+  attributes?: Record<string, unknown>;
 };
 type StoreCatalog = { items: StoreProduct[]; total: number; categories: StoreCategory[] };
 type ProductGroup = { key: string; label: string; items: StoreProduct[] };
+type StorePromotion = { id: string; code: string; displayName: string; kind: "PERCENT" | "FIXED"; value: number; currency: string; minimumOrderMinor: number; maximumDiscountMinor: number | null; endsAt: string | null };
+type StoreReview = { rating: number; comment: string | null; createdAt: string };
+type StoreReviews = { average: number; count: number; items: StoreReview[] };
 
 async function fetchJson<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(`${apiBaseUrl()}${path}`, { signal, cache: "no-store" });
@@ -79,18 +84,73 @@ async function fetchJson<T>(path: string, signal: AbortSignal): Promise<T> {
 
 async function fetchCatalog(merchantId: string, signal: AbortSignal): Promise<StoreCatalog> {
   const encoded = encodeURIComponent(merchantId);
-  const first = await fetchJson<StoreCatalog>(`/v1/merchants/${encoded}/products?limit=50&offset=0`, signal);
+  const route = isUuid(merchantId) ? `/v1/storefronts/id/${encoded}` : `/v1/storefronts/${encoded}`;
+  const first = await fetchJson<StoreCatalog>(`${route}/products?limit=50&offset=0`, signal);
   if (first.items.length >= first.total) return first;
   const items = [...first.items];
   while (items.length < first.total) {
     const page = await fetchJson<StoreCatalog>(
-      `/v1/merchants/${encoded}/products?limit=50&offset=${items.length}`,
+      `${route}/products?limit=50&offset=${items.length}`,
       signal
     );
     if (page.items.length === 0) break;
     items.push(...page.items);
   }
   return { ...first, items };
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function safePublicUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function isVideoMedia(value: string): boolean {
+  try {
+    return /\.(mp4|webm|ogg)$/i.test(new URL(value).pathname);
+  } catch {
+    return false;
+  }
+}
+
+function businessKindLabel(kind: string | null): string | null {
+  const labels: Record<string, string> = {
+    restaurant: "Restaurant",
+    grocery: "Grocery",
+    retail: "Retail",
+    pharmacy: "Pharmacy",
+    electronics: "Electronics",
+    fashion: "Fashion",
+    industrial: "Industrial supplier",
+    agriculture: "Agriculture",
+    wholesale: "Wholesale",
+    services: "Services",
+    logistics: "Logistics",
+    individual_seller: "Independent seller",
+    other: "Business"
+  };
+  return kind ? labels[kind] ?? "Business" : null;
+}
+
+function flattenCategories(nodes: readonly StoreCategory[], parentLabels: readonly string[] = []): StoreCategoryView[] {
+  return nodes.flatMap((node) => {
+    const labels = [...parentLabels, node.displayName];
+    const children = flattenCategories(node.children ?? [], labels);
+    const totalProductCount = node.productCount + children.reduce((sum, child) => sum + (child.parentId === node.id ? child.totalProductCount : 0), 0);
+    return [{ ...node, label: labels.join(" / "), totalProductCount }, ...children];
+  });
+}
+
+function categorySelectionIds(nodes: readonly StoreCategory[], selectedId: string): Set<string> {
+  return getCategorySubtreeIds(flattenCategoryTree(nodes), selectedId);
 }
 
 function stockLabel(product: StoreProduct): string {
@@ -104,6 +164,8 @@ export default function StorePage() {
   const merchantId = params.merchantId;
   const [merchant, setMerchant] = useState<StoreMerchant | null>(null);
   const [catalog, setCatalog] = useState<StoreCatalog | null>(null);
+  const [promotions, setPromotions] = useState<StorePromotion[]>([]);
+  const [reviews, setReviews] = useState<StoreReviews | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -117,13 +179,17 @@ export default function StorePage() {
     setError(null);
     void (async () => {
       try {
-        const [detail, products] = await Promise.all([
-          fetchJson<StoreMerchant>(`/v1/merchants/${encodeURIComponent(merchantId)}`, controller.signal),
-          fetchCatalog(merchantId, controller.signal)
+        const detail = await fetchJson<StoreMerchant>(`${isUuid(merchantId) ? "/v1/storefronts/id" : "/v1/storefronts"}/${encodeURIComponent(merchantId)}`, controller.signal);
+        const [products, campaignResult, reviewResult] = await Promise.all([
+          fetchCatalog(merchantId, controller.signal),
+          fetchJson<{ items: StorePromotion[] }>(`${apiBaseUrl()}/v1/promotions?merchantId=${encodeURIComponent(detail.id)}`, controller.signal).catch(() => ({ items: [] as StorePromotion[] })),
+          fetchJson<StoreReviews>(`${apiBaseUrl()}/v1/reviews/merchant/${encodeURIComponent(detail.id)}?limit=3&offset=0`, controller.signal).catch(() => null)
         ]);
         if (!active) return;
         setMerchant(detail);
         setCatalog(products);
+        setPromotions(campaignResult.items);
+        setReviews(reviewResult);
       } catch (cause) {
         if (!active || controller.signal.aborted) return;
         setError(cause instanceof Error ? cause.message : "The storefront could not be loaded.");
@@ -137,14 +203,18 @@ export default function StorePage() {
     };
   }, [merchantId]);
 
-  const categories = (catalog?.categories ?? []).filter((category) => category.productCount > 0);
+  const categoryTree = catalog?.categories ?? [];
+  const categories = flattenCategories(categoryTree).filter((category) => category.totalProductCount > 0);
   const products = catalog?.items ?? [];
   const catalogTotal = catalog?.total ?? products.length;
 
   const groups = useMemo<ProductGroup[]>(() => {
     const query = search.trim().toLowerCase();
+    const selectedCategoryIds = selectedCategoryId
+      ? categorySelectionIds(categoryTree, selectedCategoryId)
+      : null;
     const matches = products.filter((product) => {
-      if (selectedCategoryId && product.categoryId !== selectedCategoryId) return false;
+      if (selectedCategoryIds && (!product.categoryId || !selectedCategoryIds.has(product.categoryId))) return false;
       if (!query) return true;
       const haystack = `${product.displayName} ${product.description ?? ""} ${product.sku ?? ""}`.toLowerCase();
       return haystack.includes(query);
@@ -154,7 +224,7 @@ export default function StorePage() {
     }
     if (selectedCategoryId) {
       const category = categories.find((entry) => entry.id === selectedCategoryId);
-      return [{ key: selectedCategoryId, label: category?.displayName ?? "Products", items: matches }];
+      return [{ key: selectedCategoryId, label: category?.label ?? "Products", items: matches }];
     }
     const knownIds = new Set(categories.map((category) => category.id));
     const byCategory = new Map<string, StoreProduct[]>();
@@ -172,7 +242,7 @@ export default function StorePage() {
     for (const category of categories) {
       const items = byCategory.get(category.id);
       if (items && items.length > 0) {
-        result.push({ key: category.id, label: category.displayName, items });
+        result.push({ key: category.id, label: category.label, items });
       }
     }
     if (uncategorised.length > 0) {
@@ -221,6 +291,9 @@ export default function StorePage() {
       ? "Closed today"
       : `${todayHours.open ?? ""} – ${todayHours.close ?? ""}`
     : "Hours unavailable";
+  const coverUrl = safePublicUrl(merchant.coverImageUrl);
+  const logoUrl = safePublicUrl(merchant.logoUrl);
+  const websiteUrl = safePublicUrl(merchant.websiteUrl);
 
   return (
     <main className="storefront">
@@ -231,10 +304,10 @@ export default function StorePage() {
           </a>
         </div>
         <header className="store-hero">
-          {merchant.coverImageUrl ? (
+          {coverUrl ? (
             <div
               className="store-cover"
-              style={{ backgroundImage: `url(${merchant.coverImageUrl})` }}
+              style={{ backgroundImage: `url("${coverUrl}")` }}
               role="img"
               aria-label={`${merchant.displayName} cover image`}
             />
@@ -243,9 +316,9 @@ export default function StorePage() {
           )}
           <div className="store-identity">
             <div className="store-logo">
-              {merchant.logoUrl ? (
+              {logoUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={merchant.logoUrl} alt={`${merchant.displayName} logo`} />
+                <img src={logoUrl} alt={`${merchant.displayName} logo`} />
               ) : (
                 <span>{initial}</span>
               )}
@@ -255,6 +328,7 @@ export default function StorePage() {
                 {merchant.isOpen ? "Open now" : "Closed"} · {hoursLabel}
               </p>
               <h1>{merchant.displayName}</h1>
+              {businessKindLabel(merchant.businessKind) ? <p className="store-kind">{businessKindLabel(merchant.businessKind)}</p> : null}
               <p className="store-stats">
                 <span>★ {merchant.rating.toFixed(1)}</span>
                 <span>{merchant.ratingCount} ratings</span>
@@ -279,6 +353,25 @@ export default function StorePage() {
           </div>
         </header>
 
+        {promotions.length > 0 ? (
+          <section className="store-panel" aria-labelledby="store-offers">
+            <div className="store-section-head">
+              <div><p className="store-eyebrow">LIMITED OFFERS</p><h2 id="store-offers">Current campaigns</h2></div>
+              <span className="store-count">{promotions.length} offers</span>
+            </div>
+            <div className="store-offers">
+              {promotions.map((promotion) => (
+                <article className="store-offer" key={promotion.id}>
+                  <div><strong>{promotion.displayName}</strong><p>{promotion.kind === "PERCENT" ? `${promotion.value}% off` : `${money(promotion.value, promotion.currency)} off`}{promotion.maximumDiscountMinor !== null ? ` · up to ${money(promotion.maximumDiscountMinor, promotion.currency)}` : ""}</p></div>
+                  <div className="store-offer-code"><small>USE CODE</small><strong>{promotion.code}</strong></div>
+                  {promotion.minimumOrderMinor > 0 ? <small>From {money(promotion.minimumOrderMinor, promotion.currency)}</small> : null}
+                  {promotion.endsAt ? <small>Ends {new Date(promotion.endsAt).toLocaleDateString()}</small> : null}
+                </article>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         <section className="store-panel" aria-labelledby="store-products">
           <div className="store-section-head">
             <div>
@@ -301,26 +394,29 @@ export default function StorePage() {
 
           {categories.length > 0 ? (
             <div className="store-categories">
-              <div className="store-chips" role="tablist" aria-label="Categories">
+              <div className="store-chips" role="group" aria-label="Filter products by category">
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={selectedCategoryId === null}
+                  aria-pressed={selectedCategoryId === null}
                   className={selectedCategoryId === null ? "store-chip active" : "store-chip"}
                   onClick={() => selectCategory(null)}
                 >
-                  All <span>{catalogTotal}</span>
+                  <span className="store-chip-label">All</span><span className="store-chip-count">{catalogTotal}</span>
                 </button>
                 {categories.map((category) => (
                   <button
                     key={category.id}
                     type="button"
-                    role="tab"
-                    aria-selected={selectedCategoryId === category.id}
+                    aria-pressed={selectedCategoryId === category.id}
                     className={selectedCategoryId === category.id ? "store-chip active" : "store-chip"}
                     onClick={() => selectCategory(category.id)}
                   >
-                    {category.parentId ? `? ${category.displayName}` : category.displayName} <span>{category.productCount}</span>
+                    {safePublicUrl(category.imageUrl) ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img className="store-chip-image" src={safePublicUrl(category.imageUrl) ?? undefined} alt="" loading="lazy" />
+                    ) : category.icon ? <span className="store-chip-icon" aria-hidden="true">{category.icon}</span> : null}
+                    <span className="store-chip-label">{category.label}</span>
+                    <span className="store-chip-count">{category.totalProductCount}</span>
                   </button>
                 ))}
               </div>
@@ -345,11 +441,15 @@ export default function StorePage() {
                   <small>{group.items.length}</small>
                 </h3>
                 <div className="store-grid">
-                  {group.items.map((product) => (
-                    <article className="store-product" key={product.id}>
-                      {product.imageUrl ? (
+                  {group.items.map((product) => {
+                    const imageUrl = safePublicUrl(product.images?.[0]?.imageUrl) ?? safePublicUrl(product.imageUrl);
+                    const specs = Object.entries(product.attributes ?? {})
+                      .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value))
+                      .slice(0, 3);
+                    return <article className="store-product" key={product.id}>
+                      {imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={product.imageUrl} alt={product.displayName} loading="lazy" />
+                        <img src={imageUrl} alt={product.images?.[0]?.altText ?? product.displayName} loading="lazy" />
                       ) : (
                         <div className="store-product-art" aria-hidden="true">
                           {product.displayName.trim().charAt(0).toUpperCase() || "•"}
@@ -357,21 +457,43 @@ export default function StorePage() {
                       )}
                       <div className="store-product-body">
                         <strong>{product.displayName}</strong>
+                        {product.brand ? <small className="store-product-brand">{product.brand}</small> : null}
                         {product.description ? <p>{product.description}</p> : null}
+                        {specs.length > 0 ? <p className="store-product-specs">{specs.map(([key, value]) => `${key}: ${String(value)}`).join(" · ")}</p> : null}
+                        {(product.images?.length ?? 0) > 1 ? <small className="store-product-brand">{product.images?.length} photos</small> : null}
                         <div className="store-product-foot">
-                          <b>{money(product.basePriceMinor, product.currency || "ETB")}</b>
+                          <span><b>{money(product.basePriceMinor, product.currency || "ETB")}</b>{product.compareAtPriceMinor && product.compareAtPriceMinor > product.basePriceMinor ? <del>{money(product.compareAtPriceMinor, product.currency || "ETB")}</del> : null}</span>
                           <span className={`store-stock ${!product.isAvailable || product.stockState === "out_of_stock" ? "out" : ""}`}>
                             {stockLabel(product)}
                           </span>
                         </div>
                       </div>
-                    </article>
-                  ))}
+                    </article>;
+                  })}
                 </div>
               </div>
             ))
           )}
         </section>
+
+        {reviews && reviews.count > 0 ? (
+          <section className="store-panel" aria-labelledby="store-reviews">
+            <div className="store-section-head">
+              <div><p className="store-eyebrow">CUSTOMER FEEDBACK</p><h2 id="store-reviews">Ratings &amp; reviews</h2></div>
+              <span className="store-count">★ {reviews.average.toFixed(1)} · {reviews.count} ratings</span>
+            </div>
+            {reviews.items.some((review) => review.comment?.trim()) ? (
+              <div className="store-reviews">
+                {reviews.items.filter((review) => review.comment?.trim()).map((review, index) => (
+                  <article className="store-review" key={`${review.createdAt}-${index}`}>
+                    <div><strong>Customer</strong><span aria-label={`${review.rating} out of 5 stars`}>{"★".repeat(Math.max(0, Math.min(5, review.rating)))}</span></div>
+                    <p>{review.comment}</p><small>{new Date(review.createdAt).toLocaleDateString()}</small>
+                  </article>
+                ))}
+              </div>
+            ) : <p className="store-note">Customers have left {reviews.count} ratings.</p>}
+          </section>
+        ) : null}
 
         <section className="store-panel" aria-labelledby="store-hours">
           <div className="store-section-head">
@@ -396,40 +518,39 @@ export default function StorePage() {
           ) : null}
         </section>
 
-        {(merchant.ownerDisplayName || merchant.legalName || merchant.businessPhone || merchant.businessEmail || merchant.websiteUrl || merchant.establishedAt || merchant.verificationStatus) ? (
+        {(merchant.legalName || merchant.businessPhone || merchant.businessEmail || merchant.websiteUrl || merchant.establishedAt) ? (
           <section className="store-panel" aria-labelledby="store-business">
             <div className="store-section-head">
               <div>
                 <p className="store-eyebrow">BUSINESS</p>
                 <h2 id="store-business">Store details</h2>
               </div>
-              <span className={`store-count ${merchant.verificationStatus === "active" ? "open" : "closed"}`}>{merchant.verificationStatus === "active" ? "Verified" : merchant.verificationStatus}</span>
             </div>
             <dl className="detail-list">
-              {merchant.ownerDisplayName ? <div><dt>Owner / contact</dt><dd>{merchant.ownerDisplayName}</dd></div> : null}
               {merchant.legalName ? <div><dt>Legal name</dt><dd>{merchant.legalName}</dd></div> : null}
               {merchant.establishedAt ? <div><dt>Established</dt><dd>{merchant.establishedAt}</dd></div> : null}
               {merchant.businessPhone ? <div><dt>Phone</dt><dd>{merchant.businessPhone}</dd></div> : null}
               {merchant.businessEmail ? <div><dt>Email</dt><dd>{merchant.businessEmail}</dd></div> : null}
-              {merchant.websiteUrl ? <div><dt>Website</dt><dd><a href={merchant.websiteUrl} target="_blank" rel="noreferrer">{merchant.websiteUrl}</a></dd></div> : null}
+              {websiteUrl ? <div><dt>Website</dt><dd><a href={websiteUrl} target="_blank" rel="noopener noreferrer">{websiteUrl}</a></dd></div> : null}
             </dl>
-            {merchant.verificationNote ? <p className="store-note">{merchant.verificationNote}</p> : null}
           </section>
         ) : null}
 
         {merchant.galleryUrls?.length ? (
           <section className="store-panel" aria-labelledby="store-gallery">
-            <div className="store-section-head">
+              <div className="store-section-head">
               <div>
                 <p className="store-eyebrow">GALLERY</p>
-                <h2 id="store-gallery">Photos</h2>
+                  <h2 id="store-gallery">Media gallery</h2>
               </div>
             </div>
             <div className="store-grid">
               {merchant.galleryUrls.map((url) => (
                 <article className="store-product" key={url}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={url} alt={`${merchant.displayName} photo`} loading="lazy" />
+                    {safePublicUrl(url) ? isVideoMedia(url)
+                      ? <video controls preload="metadata" aria-label={`${merchant.displayName} video`} src={safePublicUrl(url) ?? undefined}>Video playback is not supported by this browser.</video>
+                      : <img src={safePublicUrl(url) ?? undefined} alt={`${merchant.displayName} photo`} loading="lazy" />
+                      : <span>Media unavailable</span>}
                 </article>
               ))}
             </div>

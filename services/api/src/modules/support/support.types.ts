@@ -1,2 +1,22 @@
-import type { RuntimeConfig } from "../../config/runtime-config.js";
+﻿export const SUPPORT_CATEGORIES = [
+  { code: "order", label: "Order issue", subcategories: ["missing_items", "wrong_order", "late_delivery", "damaged_order", "cancelation", "other"] },
+  { code: "delivery", label: "Delivery issue", subcategories: ["courier_delay", "courier_behavior", "pickup_issue", "delivery_address", "other"] },
+  { code: "payment", label: "Payment & refund", subcategories: ["payment_failed", "double_charge", "refund_request", "wallet_issue", "invoice", "other"] },
+  { code: "merchant", label: "Merchant issue", subcategories: ["merchant_behavior", "product_quality", "store_unavailable", "other"] },
+  { code: "courier", label: "Courier issue", subcategories: ["misconduct", "unsafe_driving", "unprofessional_behavior", "other"] },
+  { code: "account", label: "Account & access", subcategories: ["login", "profile", "phone_number", "security", "other"] },
+  { code: "technical", label: "Technical problem", subcategories: ["app_bug", "notification_issue", "performance", "other"] },
+  { code: "general", label: "General inquiry", subcategories: ["question", "feedback", "other"] }
+] as const;
+
+export type SupportCategory = (typeof SUPPORT_CATEGORIES)[number]["code"];
+
+export const SUPPORT_FAQS = [
+  { id: "faq-order-late", category: "order", question: "My order is late. What should I do?", answer: "Open your order details and check live tracking first. If the courier is delayed beyond the estimate, create a support ticket from that order so we can investigate with full context." },
+  { id: "faq-missing-item", category: "order", question: "An item was missing from my order", answer: "Report the issue from the order details screen and include a photo if possible. Support will review the order and arrange a refund or replacement when eligible." },
+  { id: "faq-refund", category: "payment", question: "When will my refund arrive?", answer: "Approved refunds are returned to the original payment method. Processing times depend on the provider, but you can track status in the ticket and your order details." },
+  { id: "faq-payment-failed", category: "payment", question: "My payment failed but money was deducted", answer: "Create a payment ticket and include the order number. We will verify the payment status and either confirm the order or initiate a refund." },
+  { id: "faq-account", category: "account", question: "I can't access my account", answer: "Use the sign-in help flow first. If the issue continues, submit an account ticket with the phone number on the account and a screenshot of the error." }
+] as const;
+
 export const RUNTIME_CONFIG = Symbol("RUNTIME_CONFIG");

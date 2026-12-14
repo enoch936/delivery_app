@@ -38,6 +38,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   List<Map<String, dynamic>> suggestions = [];
   String location = 'Bole, Addis Ababa';
   String? selectedCategory;
+  String? selectedBusinessKind;
   String searchType = 'all';
   String sort = 'recommended';
   bool openNow = false;
@@ -59,8 +60,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   double? _longitude;
 
   Timer? _debounce;
-  Timer? _promoTimer;
-
   static const _locations = <String, List<double>>{
     'Bole, Addis Ababa': [9.0110, 38.7865],
     'Kazanchis, Addis Ababa': [9.0186, 38.7801],
@@ -80,6 +79,22 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     'courier': Icons.delivery_dining_rounded,
   };
 
+  static const _businessKinds = <(String, String, IconData)>[
+    ('restaurant', 'Food', Icons.restaurant_rounded),
+    ('grocery', 'Grocery', Icons.local_grocery_store_rounded),
+    ('retail', 'Retail', Icons.shopping_bag_rounded),
+    ('pharmacy', 'Pharmacy', Icons.local_pharmacy_rounded),
+    ('electronics', 'Electronics', Icons.devices_rounded),
+    ('fashion', 'Fashion', Icons.checkroom_rounded),
+    ('industrial', 'Industrial', Icons.factory_outlined),
+    ('agriculture', 'Agriculture', Icons.agriculture_rounded),
+    ('wholesale', 'Wholesale', Icons.inventory_2_rounded),
+    ('services', 'Services', Icons.home_repair_service_rounded),
+    ('logistics', 'Logistics', Icons.local_shipping_rounded),
+    ('individual_seller', 'Independent', Icons.storefront_rounded),
+    ('other', 'Other', Icons.more_horiz_rounded),
+  ];
+
   double get latitude => _latitude ?? _locations[location]?.first ?? 9.0110;
   double get longitude => _longitude ?? _locations[location]?.last ?? 38.7865;
 
@@ -91,22 +106,37 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     location = widget.client.storage.selectedLocation;
     _latitude = widget.client.storage.selectedLatitude;
     _longitude = widget.client.storage.selectedLongitude;
+    _hydrateFromCache();
     _bootstrap();
-    _promoTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!mounted ||
-          banners.isEmpty ||
-          MediaQuery.of(context).disableAnimations) {
-        return;
-      }
-      setState(() => promoIndex = (promoIndex + 1) % banners.length);
-      if (pageController.hasClients) {
-        pageController.animateToPage(
-          promoIndex,
-          duration: const Duration(milliseconds: 450),
-          curve: Curves.easeOutCubic,
-        );
-      }
-    });
+  }
+
+  void _hydrateFromCache() {
+    final cachedFeed = asMap(
+      widget.client.storage.readCachedResponse(
+        '/v1/discovery/home?lat=$latitude&lng=$longitude',
+      ),
+    );
+    final cachedMerchants = asMap(
+      widget.client.storage.readCachedResponse(
+        '/v1/merchants?${_merchantQuery()}',
+      ),
+    );
+    if (cachedFeed.isEmpty && cachedMerchants.isEmpty) return;
+    home = cachedFeed.isNotEmpty ? cachedFeed : home;
+    banners = asList(home['banners']);
+    offers = asList(home['offers']);
+    recommendations = asList(home['recommendations']);
+    categories = asList(home['categories']);
+    featured = asList(home['featured']);
+    products = asList(home['popularProducts']);
+    recentlyOrdered = asList(home['recentlyOrdered']);
+    recentlyOrderedProducts = asList(home['recentlyOrderedProducts']);
+    final items = asList(cachedMerchants['items']);
+    if (items.isNotEmpty) {
+      merchants = items;
+      merchantTotal = (cachedMerchants['total'] as num?)?.toInt() ?? items.length;
+    }
+    loading = home.isEmpty && merchants.isEmpty;
   }
 
   @override
@@ -114,32 +144,34 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     searchController.dispose();
     pageController.dispose();
     _debounce?.cancel();
-    _promoTimer?.cancel();
     super.dispose();
   }
 
   Future<void> _bootstrap() async {
     final generation = ++_feedGeneration;
-    ++_listGeneration;
+    final listGeneration = ++_listGeneration;
+    final hasContent = home.isNotEmpty || merchants.isNotEmpty;
     setState(() {
-      loading = true;
+      loading = !hasContent;
       error = null;
     });
     try {
       Future<dynamic> safeGet(String path) =>
           widget.client.get(path).catchError((_) => <String, dynamic>{});
-      var feed = asMap(
-        await safeGet('/v1/discovery/home?lat=$latitude&lng=$longitude'),
-      );
-      var merchantPayload = asMap(
-        await safeGet('/v1/merchants?${_merchantQuery()}'),
-      );
+      final results = await Future.wait<dynamic>([
+        safeGet('/v1/discovery/home?lat=$latitude&lng=$longitude'),
+        safeGet('/v1/merchants?${_merchantQuery()}'),
+      ]);
+      var feed = asMap(results[0]);
+      var merchantPayload = asMap(results[1]);
       var usedCitywide = false;
       if (_feedIsEmpty(feed) && _listIsEmpty(merchantPayload)) {
-        final cityFeed = asMap(await safeGet('/v1/discovery/home'));
-        final cityMerchants = asMap(
-          await safeGet('/v1/merchants?${_merchantQuery(withLocation: false)}'),
-        );
+        final cityResults = await Future.wait<dynamic>([
+          safeGet('/v1/discovery/home'),
+          safeGet('/v1/merchants?${_merchantQuery(withLocation: false)}'),
+        ]);
+        final cityFeed = asMap(cityResults[0]);
+        final cityMerchants = asMap(cityResults[1]);
         if (!_feedIsEmpty(cityFeed) || !_listIsEmpty(cityMerchants)) {
           feed = cityFeed;
           merchantPayload = cityMerchants;
@@ -147,7 +179,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         }
       }
       if (!mounted || generation != _feedGeneration) return;
-      if (feed.isEmpty) throw StateError('Could not load the home feed.');
+      if (_feedIsEmpty(feed) && _listIsEmpty(merchantPayload) && !hasContent) {
+        throw StateError('Could not load the home feed.');
+      }
       final extras = await Future.wait<dynamic>([
         if (widget.client.session != null)
           safeGet('/v1/favorites?lat=$latitude&lng=$longitude'),
@@ -157,19 +191,25 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       ]);
       if (!mounted || generation != _feedGeneration) return;
       setState(() {
-        home = feed;
-        banners = asList(feed['banners']);
-        offers = asList(feed['offers']);
-        recommendations = asList(feed['recommendations']);
-        categories = asList(feed['categories']);
-        featured = asList(feed['featured']);
-        products = asList(feed['popularProducts']);
-        recentlyOrdered = asList(feed['recentlyOrdered']);
-        recentlyOrderedProducts = asList(feed['recentlyOrderedProducts']);
-        merchants = asList(merchantPayload['items']);
-        merchantTotal =
-            (merchantPayload['total'] as num?)?.toInt() ?? merchants.length;
-        citywideMode = usedCitywide;
+        if (!_feedIsEmpty(feed)) {
+          home = feed;
+          banners = asList(feed['banners']);
+          offers = asList(feed['offers']);
+          recommendations = asList(feed['recommendations']);
+          categories = asList(feed['categories']);
+          featured = asList(feed['featured']);
+          products = asList(feed['popularProducts']);
+          recentlyOrdered = asList(feed['recentlyOrdered']);
+          recentlyOrderedProducts = asList(feed['recentlyOrderedProducts']);
+        }
+        if (listGeneration == _listGeneration && !_listIsEmpty(merchantPayload)) {
+          merchants = asList(merchantPayload['items']);
+          merchantTotal =
+              (merchantPayload['total'] as num?)?.toInt() ?? merchants.length;
+          citywideMode = usedCitywide;
+        } else if (listGeneration == _listGeneration && !citywideMode) {
+          citywideMode = usedCitywide;
+        }
         if (widget.client.session != null && extras.isNotEmpty) {
           favorites = {};
           for (final merchant in asList(asMap(extras[0])['items'])) {
@@ -192,7 +232,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         }
       });
     } catch (cause) {
-      if (mounted && generation == _feedGeneration) {
+      if (mounted && generation == _feedGeneration && !hasContent) {
         setState(() => error = cause.toString());
       }
     } finally {
@@ -225,6 +265,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (withLocation) 'lat=$latitude',
       if (withLocation) 'lng=$longitude',
       if (selectedCategory != null) 'category=$selectedCategory',
+      if (selectedBusinessKind != null)
+        'businessKind=${Uri.encodeQueryComponent(selectedBusinessKind!)}',
       if (openNow) 'openNow=true',
       if (favoritesOnly) 'favorites=true',
       if (withSearch && searchController.text.trim().isNotEmpty)
@@ -233,24 +275,26 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     return query.join('&');
   }
 
-  Future<void> _loadMerchants({bool append = false}) async {
+  Future<void> _loadMerchants({bool append = false, bool preserveExisting = true}) async {
     final generation = ++_listGeneration;
     setState(() {
       loadingList = true;
       error = null;
+      if (!append && !preserveExisting) {
+        merchantTotal = merchantTotal == 0 ? merchants.length : merchantTotal;
+        merchants = [];
+      }
     });
     try {
       final offset = append ? merchants.length : 0;
-      var payload = asMap(
+      final primary = asMap(
         await widget.client.get(
           '/v1/merchants?${_merchantQuery(withLocation: !citywideMode)}&offset=$offset',
         ),
       );
+      var payload = primary;
       var usedFallback = citywideMode;
-      if (!citywideMode &&
-          !favoritesOnly &&
-          !append &&
-          _listIsEmpty(payload)) {
+      if (!citywideMode && !favoritesOnly && !append && _listIsEmpty(payload)) {
         final cityPayload = asMap(
           await widget.client.get(
             '/v1/merchants?${_merchantQuery(withLocation: false)}&offset=$offset',
@@ -269,7 +313,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         citywideMode = usedFallback;
       });
     } catch (cause) {
-      if (mounted && generation == _listGeneration) {
+      if (mounted && generation == _listGeneration && merchants.isEmpty) {
         setState(() => error = cause.toString());
       }
     } finally {
@@ -337,6 +381,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           'sort=$sort',
           'type=$searchType',
           if (selectedCategory != null) 'category=$selectedCategory',
+          if (selectedBusinessKind != null)
+            'businessKind=${Uri.encodeQueryComponent(selectedBusinessKind!)}',
           if (openNow) 'openNow=true',
         ];
         return '/v1/search?${filters.join('&')}';
@@ -346,9 +392,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         await widget.client.get(buildPath(withLocation: !citywideMode)),
       );
       var usedFallback = citywideMode;
-      if (!citywideMode &&
-          !favoritesOnly &&
-          asList(result['items']).isEmpty) {
+      if (!citywideMode && !favoritesOnly && asList(result['items']).isEmpty) {
         final cityResult = asMap(
           await widget.client.get(buildPath(withLocation: false)),
         );
@@ -710,6 +754,16 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     }
   }
 
+  void _selectBusinessKind(String? businessKind) {
+    if (selectedBusinessKind == businessKind) return;
+    setState(() => selectedBusinessKind = businessKind);
+    if (searchController.text.trim().isNotEmpty) {
+      _runSearch(searchController.text.trim());
+    } else {
+      _loadMerchants();
+    }
+  }
+
   void _openProductDetail(Map<String, dynamic> product) {
     final merchant = asMap(product['merchant']);
     final images = <String>[];
@@ -755,7 +809,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                             fit: BoxFit.cover,
                             errorBuilder: (_, _, _) => const ColoredBox(
                               color: Color(0xFFF0EAD9),
-                              child: Icon(Icons.local_mall_rounded, size: 48, color: Color(0xFFE8613D)),
+                              child: Icon(
+                                Icons.local_mall_rounded,
+                                size: 48,
+                                color: Color(0xFFE8613D),
+                              ),
                             ),
                           ),
                         ),
@@ -765,45 +823,102 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 else
                   Container(
                     height: 180,
-                    decoration: BoxDecoration(color: const Color(0xFFF0EAD9), borderRadius: BorderRadius.circular(16)),
-                    child: const Icon(Icons.local_mall_rounded, size: 48, color: Color(0xFFE8613D)),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0EAD9),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Icon(
+                      Icons.local_mall_rounded,
+                      size: 48,
+                      color: Color(0xFFE8613D),
+                    ),
                   ),
                 if (images.length > 1)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
-                    child: Text('${images.length} photos ? swipe to view', textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: Color(0xFF7A6A5F))),
+                    child: Text(
+                      '${images.length} photos ? swipe to view',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF7A6A5F),
+                      ),
+                    ),
                   ),
                 const SizedBox(height: 14),
-                Text(product['displayName']?.toString() ?? 'Item', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                Text(
+                  product['displayName']?.toString() ?? 'Item',
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
                 const SizedBox(height: 4),
-                Text(merchant['displayName']?.toString() ?? 'Merchant', style: const TextStyle(color: Color(0xFF6B7468))),
+                Text(
+                  merchant['displayName']?.toString() ?? 'Merchant',
+                  style: const TextStyle(color: Color(0xFF6B7468)),
+                ),
                 const SizedBox(height: 8),
-                Row(children: [
-                  Text('$currency ${(base / 100).toStringAsFixed(2)}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFFE8613D))),
-                  if (compareAt != null && compareAt > base) ...[
-                    const SizedBox(width: 8),
-                    Text('$currency ${(compareAt / 100).toStringAsFixed(2)}', style: const TextStyle(color: Color(0xFF9A8D82), decoration: TextDecoration.lineThrough)),
+                Row(
+                  children: [
+                    Text(
+                      '$currency ${(base / 100).toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFFE8613D),
+                      ),
+                    ),
+                    if (compareAt != null && compareAt > base) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        '$currency ${(compareAt / 100).toStringAsFixed(2)}',
+                        style: const TextStyle(
+                          color: Color(0xFF9A8D82),
+                          decoration: TextDecoration.lineThrough,
+                        ),
+                      ),
+                    ],
                   ],
-                ]),
+                ),
                 if ((product['brand']?.toString() ?? '').isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Text('Brand: ${product['brand']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(
+                    'Brand: ${product['brand']}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                 ],
                 if ((product['description']?.toString() ?? '').isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  Text(product['description'].toString(), style: const TextStyle(height: 1.4)),
+                  Text(
+                    product['description'].toString(),
+                    style: const TextStyle(height: 1.4),
+                  ),
                 ],
                 if (attrs.isNotEmpty) ...[
                   const SizedBox(height: 12),
-                  const Text('Details', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const Text(
+                    'Details',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
                   const SizedBox(height: 6),
-                  ...attrs.entries.map((e) => Padding(padding: const EdgeInsets.only(bottom: 4), child: Text('${e.key}: ${e.value is List ? (e.value as List).join(', ') : e.value}'))),
+                  ...attrs.entries.map(
+                    (e) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        '${e.key}: ${e.value is List ? (e.value as List).join(', ') : e.value}',
+                      ),
+                    ),
+                  ),
                 ],
                 const SizedBox(height: 16),
                 FilledButton(
                   onPressed: () {
                     Navigator.pop(context);
-                    _openMerchant(merchant['id']?.toString() ?? product['merchantId']?.toString());
+                    _openMerchant(
+                      merchant['id']?.toString() ??
+                          product['merchantId']?.toString(),
+                    );
                   },
                   child: const Text('Open merchant'),
                 ),
@@ -844,10 +959,16 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (searching) ...[
-                _floatingSearchTypeBar(),
-                const SizedBox(height: 8),
-              ],
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                child: searching
+                    ? Padding(
+                        key: const ValueKey('search-type-bar'),
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _floatingSearchTypeBar(),
+                      )
+                    : const SizedBox.shrink(key: ValueKey('search-type-none')),
+              ),
               _floatingCategoryBar(),
             ],
           ),
@@ -868,134 +989,56 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                         _locationHeader(),
                         const SizedBox(height: 12),
                         _searchBar(),
+                        const SizedBox(height: 8),
+                        _businessKindRail(),
                         if (citywideMode && !searching) ...[
                           const SizedBox(height: 10),
                           _citywideBanner(),
                         ],
-                        if (searching) ...[
-                          const SizedBox(height: 12),
-                          _searchBody(),
-                        ] else ...[
-                          if (recentSearches.isNotEmpty) ...[
-                            const SizedBox(height: 14),
-                            _recentSearches(),
-                          ],
-                          const SizedBox(height: 16),
-                          if (loading && banners.isEmpty)
-                            _homeSkeleton()
-                          else if (error != null && home.isEmpty)
-                            _errorState()
-                          else ...[
-                            if (banners.isNotEmpty) ...[
-                              _bannerCarousel(),
-                              const SizedBox(height: 16),
-                            ],
-                            _statsRow(),
-                            if (offers.isNotEmpty) ...[
-                              const SizedBox(height: 22),
-                              _sectionHeader(
-                                'Offers for you',
-                                'Eligibility is checked again at checkout',
-                              ),
-                              const SizedBox(height: 10),
-                              ...offers.map(
-                                (offer) => Padding(
-                                  padding: const EdgeInsets.only(bottom: 8),
-                                  child: Card(
-                                    child: ListTile(
-                                      leading: const Icon(
-                                        Icons.local_offer_outlined,
-                                        color: Color(0xFFE8613D),
-                                      ),
-                                      title: Text(
-                                        offer['displayName']?.toString() ??
-                                            'Offer',
-                                      ),
-                                      subtitle: Text(
-                                        'Minimum ${money(offer['minimumOrderMinor'] as num?, offer['currency']?.toString())} · ${offer['code']}',
-                                      ),
-                                      trailing: const Icon(Icons.copy_rounded),
-                                      onTap: () async {
-                                        await Clipboard.setData(
-                                          ClipboardData(
-                                            text: offer['code'].toString(),
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 180),
+                          child: searching
+                              ? KeyedSubtree(
+                                  key: const ValueKey('search-body'),
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(top: 12),
+                                    child: _searchBody(),
+                                  ),
+                                )
+                              : KeyedSubtree(
+                                  key: const ValueKey('discover-body'),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      if (recentSearches.isNotEmpty) ...[
+                                        const SizedBox(height: 14),
+                                        _recentSearches(),
+                                      ],
+                                      const SizedBox(height: 16),
+                                      if (loading && home.isEmpty && merchants.isEmpty)
+                                        _homeSkeleton()
+                                      else if (error != null && home.isEmpty && merchants.isEmpty)
+                                        _errorState()
+                                      else ...[
+                                        _homeFeedSection(),
+                                        const SizedBox(height: 24),
+                                        _allMerchantsHeader(),
+                                        const SizedBox(height: 10),
+                                        _merchantsSection(),
+                                        if (merchants.length < merchantTotal &&
+                                            !loadingList) ...[
+                                          const SizedBox(height: 10),
+                                          OutlinedButton.icon(
+                                            onPressed: () => _loadMerchants(append: true),
+                                            icon: const Icon(Icons.expand_more_rounded),
+                                            label: const Text('Load more stores'),
                                           ),
-                                        );
-                                        if (!context.mounted) return;
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('Offer code copied'),
-                                          ),
-                                        );
-                                      },
-                                    ),
+                                        ],
+                                      ],
+                                    ],
                                   ),
                                 ),
-                              ),
-                            ],
-                            if (recommendations.isNotEmpty) ...[
-                              const SizedBox(height: 22),
-                              _sectionHeader(
-                                'Recommended for you',
-                                'Highly rated stores serving your location',
-                              ),
-                              const SizedBox(height: 10),
-                              _merchantGrid(recommendations.take(3).toList()),
-                            ],
-                            if (featured.isNotEmpty) ...[
-                              const SizedBox(height: 22),
-                              _sectionHeader(
-                                'Featured near you',
-                                'Curated for ${location.split(',').first}',
-                              ),
-                              const SizedBox(height: 10),
-                              _featuredRail(),
-                            ],
-                            if (products.isNotEmpty) ...[
-                              const SizedBox(height: 22),
-                              _sectionHeader(
-                                'Popular picks',
-                                'Ready to add to your cart',
-                              ),
-                              const SizedBox(height: 10),
-                              _productRail(products),
-                            ],
-                            if (recentlyOrdered.isNotEmpty) ...[
-                              const SizedBox(height: 22),
-                              _sectionHeader(
-                                'Order again',
-                                'Your recent favorites',
-                              ),
-                              const SizedBox(height: 10),
-                              _recentOrderRail(),
-                            ],
-                            if (recentlyOrderedProducts.isNotEmpty) ...[
-                              const SizedBox(height: 22),
-                              _sectionHeader(
-                                'Buy it again',
-                                'Products from your previous orders',
-                              ),
-                              const SizedBox(height: 10),
-                              _productRail(recentlyOrderedProducts),
-                            ],
-                            const SizedBox(height: 24),
-                            _allMerchantsHeader(),
-                            const SizedBox(height: 10),
-                            _merchantsSection(),
-                            if (merchants.length < merchantTotal &&
-                                !loadingList) ...[
-                              const SizedBox(height: 10),
-                              OutlinedButton.icon(
-                                onPressed: () =>
-                                    _loadMerchants(append: true),
-                                icon: const Icon(Icons.expand_more_rounded),
-                                label: const Text('Load more stores'),
-                              ),
-                            ],
-                          ],
-                        ],
+                        ),
                       ],
                     ),
                   ),
@@ -1009,26 +1052,22 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   Widget _citywideBanner() {
+    final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF4E5),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFF3D9B0)),
+        color: theme.colorScheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         children: [
-          const Icon(
-            Icons.explore_rounded,
-            size: 20,
-            color: Color(0xFFB26500),
-          ),
+          const Icon(Icons.explore_rounded, size: 20),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               'Nearby coverage is limited, so we are showing every store in the city.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: const Color(0xFF7A4A00),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSecondaryContainer,
                 height: 1.3,
               ),
             ),
@@ -1036,7 +1075,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           TextButton(
             onPressed: _showNearbyAgain,
             style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFFB26500),
+              foregroundColor: theme.colorScheme.onSecondaryContainer,
               visualDensity: VisualDensity.compact,
             ),
             child: const Text('Try nearby'),
@@ -1063,34 +1102,25 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 _greeting(),
                 style: theme.textTheme.titleLarge?.copyWith(
                   fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
+                  letterSpacing: 0,
                 ),
               ),
             ),
             if (widget.client.offline)
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF3E0),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.cloud_off, size: 14, color: Color(0xFFE65100)),
-                    SizedBox(width: 4),
-                    Text(
-                      'Offline',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFFE65100),
-                      ),
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.cloud_off, size: 14, color: Color(0xFFE65100)),
+                  SizedBox(width: 5),
+                  Text(
+                    'Offline',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFE65100),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
           ],
         ),
@@ -1100,23 +1130,18 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           borderRadius: BorderRadius.circular(18),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFFFFFDF7),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xFFE6E1D3)),
-            ),
             child: Row(
               children: [
                 Container(
                   width: 38,
                   height: 38,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFBEAE7),
+                    color: theme.colorScheme.primaryContainer,
                     borderRadius: BorderRadius.circular(13),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.near_me_rounded,
-                    color: Color(0xFFE8613D),
+                    color: theme.colorScheme.primary,
                     size: 19,
                   ),
                 ),
@@ -1126,9 +1151,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'DELIVER TO',
+                        'Deliver to',
                         style: theme.textTheme.labelSmall?.copyWith(
-                          letterSpacing: 1.1,
                           color: const Color(0xFF6B7468),
                           fontWeight: FontWeight.w700,
                         ),
@@ -1224,6 +1248,50 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
+  Widget _businessKindRail() {
+    final theme = Theme.of(context);
+    return Semantics(
+      label: 'Browse businesses by type',
+      child: SizedBox(
+      height: 52,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          children: [
+            _businessKindChip(
+              null,
+              'All businesses',
+              Icons.apps_rounded,
+              theme,
+            ),
+            for (final (kind, label, icon) in _businessKinds)
+              _businessKindChip(kind, label, icon, theme),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _businessKindChip(
+    String? kind,
+    String label,
+    IconData icon,
+    ThemeData theme,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ChoiceChip(
+        avatar: Icon(icon, size: 16),
+        label: Text(label),
+        selected: selectedBusinessKind == kind,
+        showCheckmark: false,
+        side: BorderSide.none,
+        visualDensity: VisualDensity.compact,
+        selectedColor: theme.colorScheme.secondaryContainer,
+        onSelected: (_) => _selectBusinessKind(kind),
+      ),
+    );
+  }
+
   Widget _floatingSearchTypeBar() {
     const options = <String, String>{
       'all': 'Everything',
@@ -1264,10 +1332,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   Widget _workWithText(String text) {
     return Text(
       text,
-      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-        fontWeight: FontWeight.w800,
-        letterSpacing: -0.3,
-      ),
+      style: Theme.of(context).textTheme.titleMedium
+          ?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.3),
     );
   }
 
@@ -1351,9 +1417,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       FloatingBarItem(
         icon: Icons.tune_rounded,
         label: 'Filters',
-        badge: (openNow || favoritesOnly || sort != 'recommended')
-            ? 'ON'
-            : null,
+        badge: (openNow || favoritesOnly || sort != 'recommended') ? 'ON' : null,
       ),
     ];
     final selectedSlug = selectedCategory;
@@ -1364,32 +1428,36 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       );
       if (categoryIndex >= 0) selectedIndex = categoryIndex + 1;
     }
-    return FloatingCategoryBar(
-      semanticsLabel: 'Service categories and filters',
-      selectedIndex: selectedIndex,
-      minItemWidth: 82,
-      onSelected: (index) {
-        if (index == items.length - 1) {
-          _openFilters();
-          return;
-        }
-        if (index == 0) {
-          _selectCategory(null);
-          return;
-        }
-        _selectCategory(categories[index - 1]['slug']?.toString());
-      },
-      items: items,
+    return SizedBox(
+      height: 54,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 150),
+        child: loading && categories.isEmpty
+            ? const _CategoryBarSkeleton(key: ValueKey('category-skeleton'))
+            : FloatingCategoryBar(
+                key: const ValueKey('category-bar'),
+                semanticsLabel: 'Service categories and filters',
+                selectedIndex: selectedIndex,
+                minItemWidth: 82,
+                onSelected: (index) {
+                  if (index == items.length - 1) {
+                    _openFilters();
+                    return;
+                  }
+                  if (index == 0) {
+                    _selectCategory(null);
+                    return;
+                  }
+                  _selectCategory(categories[index - 1]['slug']?.toString());
+                },
+                items: items,
+              ),
+      ),
     );
   }
 
   Widget _bannerCarousel() {
-    final width = MediaQuery.sizeOf(context).width;
-    final bannerHeight = width >= 700
-        ? 240.0
-        : width >= 400
-        ? 190.0
-        : 170.0;
+    final bannerHeight = _bannerHeight(context);
     return Column(
       children: [
         SizedBox(
@@ -1408,8 +1476,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     borderRadius: BorderRadius.circular(22),
                     onTap: () {
                       final merchantId = banner['targetMerchantId']?.toString();
-                      final categorySlug = banner['targetCategorySlug']
-                          ?.toString();
+                      final categorySlug = banner['targetCategorySlug']?.toString();
                       if (merchantId != null && merchantId.isNotEmpty) {
                         _openMerchant(merchantId);
                         return;
@@ -1434,13 +1501,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                         fit: StackFit.expand,
                         children: [
                           if (banner['imageUrl'] != null)
-                            Image.network(
-                              banner['imageUrl'].toString(),
+                            AppNetworkImage(
+                              url: banner['imageUrl'].toString(),
                               fit: BoxFit.cover,
-                              color: Colors.black.withValues(alpha: 0.32),
-                              colorBlendMode: BlendMode.darken,
-                              errorBuilder: (context, error, stack) =>
-                                  const SizedBox.shrink(),
+                              cacheWidth: 900,
+                              fallback: const SizedBox.shrink(),
                             ),
                           Positioned.fill(
                             child: DecoratedBox(
@@ -1456,82 +1521,85 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                               ),
                             ),
                           ),
-                        Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
-                              if (banner['code'] != null)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.2),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    'CODE ${banner['code']}',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 0.8,
+                          Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                if (banner['code'] != null)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.2,
+                                      ),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      'CODE ${banner['code']}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.8,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              const SizedBox(height: 8),
-                              Text(
-                                banner['title']?.toString() ?? 'Offer',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 22,
-                                  height: 1.05,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                banner['subtitle']?.toString() ?? '',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.85),
-                                  fontSize: 12,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Row(
-                                children: [
-                                  Text(
-                                    banner['ctaLabel']?.toString() ?? 'Explore',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  const Icon(
-                                    Icons.arrow_forward_rounded,
+                                const SizedBox(height: 8),
+                                Text(
+                                  banner['title']?.toString() ?? 'Offer',
+                                  style: const TextStyle(
                                     color: Colors.white,
-                                    size: 15,
+                                    fontSize: 22,
+                                    height: 1.05,
+                                    fontWeight: FontWeight.w800,
                                   ),
-                                ],
-                              ),
-                            ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  banner['subtitle']?.toString() ?? '',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.85),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Text(
+                                      banner['ctaLabel']?.toString() ??
+                                          'Explore',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    const Icon(
+                                      Icons.arrow_forward_rounded,
+                                      color: Colors.white,
+                                      size: 15,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
-        ),
         ),
         if (banners.length > 1) ...[
           const SizedBox(height: 8),
@@ -1602,13 +1670,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   Widget _statTile(String labelText, String value, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFFDF7),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE6E1D3)),
-      ),
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1616,23 +1680,27 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             width: 30,
             height: 30,
             decoration: BoxDecoration(
-              color: const Color(0xFFFBEAE7),
+              color: theme.colorScheme.primaryContainer,
               borderRadius: BorderRadius.circular(9),
             ),
-            child: Icon(icon, size: 17, color: const Color(0xFFE8613D)),
+            child: Icon(icon, size: 17, color: theme.colorScheme.primary),
           ),
           const SizedBox(height: 8),
           Text(
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
           ),
           Text(
             labelText,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 10, color: Color(0xFF6B7468)),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
         ],
       ),
@@ -1650,6 +1718,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         itemBuilder: (context, index) {
           final merchant = featured[index];
           return _FeaturedMerchantCard(
+            key: ValueKey('featured-${merchant['id'] ?? index}'),
             merchant: merchant,
             width: wide ? 260 : 224,
             isFavorite: favorites.contains(merchant['id']?.toString()),
@@ -1673,7 +1742,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           final product = items[index];
           final merchant = asMap(product['merchant']);
           final images = (product['images'] as List?) ?? const [];
-          final image = (images.isNotEmpty ? (images.first as Map)['imageUrl'] : null)?.toString() ?? product['imageUrl']?.toString();
+          final image =
+              (images.isNotEmpty ? (images.first as Map)['imageUrl'] : null)
+                  ?.toString() ??
+              product['imageUrl']?.toString();
           final compareAt = (product['compareAtPriceMinor'] as num?)?.toInt();
           final base = (product['basePriceMinor'] as num?)?.toInt() ?? 0;
           final productId = product['id']?.toString() ?? '';
@@ -1693,25 +1765,15 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                       width: double.infinity,
                       child: Stack(
                         children: [
-                          image == null
-                              ? const ColoredBox(
-                                  color: Color(0xFFF0EAD9),
-                                  child: Icon(
-                                    Icons.local_mall_rounded,
-                                    color: Color(0xFFE8613D),
-                                  ),
-                                )
-                              : Image.network(
-                                  image,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => const ColoredBox(
-                                    color: Color(0xFFF0EAD9),
-                                    child: Icon(
-                                      Icons.local_mall_rounded,
-                                      color: Color(0xFFE8613D),
-                                    ),
-                                  ),
-                                ),
+                          AppNetworkImage(
+                            url: image,
+                            fit: BoxFit.cover,
+                            cacheWidth: 320,
+                            fallback: const ColoredBox(
+                              color: Color(0xFFF0EAD9),
+                              child: Icon(Icons.local_mall_rounded, color: Color(0xFFE8613D)),
+                            ),
+                          ),
                           Positioned(
                             top: 6,
                             right: 6,
@@ -1763,11 +1825,42 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          Row(children: [
-                            Expanded(child: Text(money(product['basePriceMinor'] as num?, product['currency']?.toString() ?? 'ETB'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12))),
-                            if (compareAt != null && compareAt > base) Text(money(compareAt, product['currency']?.toString() ?? 'ETB'), style: const TextStyle(fontSize: 10, color: Color(0xFF8A7B72), decoration: TextDecoration.lineThrough)),
-                          ]),
-                          if (images.length > 1) Text('${images.length} photos', style: const TextStyle(fontSize: 10, color: Color(0xFF7A6A5F))),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  money(
+                                    product['basePriceMinor'] as num?,
+                                    product['currency']?.toString() ?? 'ETB',
+                                  ),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                              if (compareAt != null && compareAt > base)
+                                Text(
+                                  money(
+                                    compareAt,
+                                    product['currency']?.toString() ?? 'ETB',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    color: Color(0xFF8A7B72),
+                                    decoration: TextDecoration.lineThrough,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          if (images.length > 1)
+                            Text(
+                              '${images.length} photos',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: Color(0xFF7A6A5F),
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -1831,17 +1924,27 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
   Widget _allMerchantsHeader() {
     final activeFilters = <String>[
+      if (selectedBusinessKind != null)
+        _businessKinds
+            .firstWhere((entry) => entry.$1 == selectedBusinessKind)
+            .$2,
       if (openNow) 'Open now',
       if (favoritesOnly) 'Favorites',
       if (sort != 'recommended') 'Sort: ${_sortLabel(sort)}',
     ];
     return _sectionHeader(
-      selectedCategory == null ? 'All stores' : 'Stores in this category',
+      selectedBusinessKind != null
+          ? _businessKinds
+                .firstWhere((entry) => entry.$1 == selectedBusinessKind)
+                .$2
+          : selectedCategory == null
+          ? 'All businesses'
+          : 'Businesses in this category',
       '${merchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} stores · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
     );
   }
 
-  Widget _merchantGrid(List<Map<String, dynamic>> items) {
+  Widget _merchantGrid(List<Map<String, dynamic>> items, {bool skeleton = false}) {
     if (items.isEmpty) return const SizedBox.shrink();
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1850,41 +1953,39 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             : constraints.maxWidth >= 640
             ? 2
             : 1;
+        Widget cardFor(Map<String, dynamic> merchant, int index) {
+          if (skeleton) {
+            return const MerchantCardSkeleton(key: ValueKey('merchant-skeleton'));
+          }
+          final id = merchant['id']?.toString() ?? 'merchant-$index';
+          return MerchantCard(
+            key: ValueKey('merchant-$id'),
+            merchant: merchant,
+            isFavorite: favorites.contains(merchant['id']?.toString()),
+            onFavoriteToggle: () => _toggleFavorite(merchant['id']?.toString() ?? ''),
+            onTap: () => _openMerchant(merchant['id']?.toString()),
+          );
+        }
+
         if (columns == 1) {
           return Column(
             children: [
-              for (final merchant in items)
+              for (var i = 0; i < items.length; i++)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
-                  child: MerchantCard(
-                    merchant: merchant,
-                    isFavorite: favorites.contains(merchant['id']?.toString()),
-                    onFavoriteToggle: () =>
-                        _toggleFavorite(merchant['id']?.toString() ?? ''),
-                    onTap: () => _openMerchant(merchant['id']?.toString()),
-                  ),
+                  child: cardFor(items[i], i),
                 ),
             ],
           );
         }
         const spacing = 12.0;
-        final itemWidth =
-            (constraints.maxWidth - spacing * (columns - 1)) / columns;
+        final itemWidth = (constraints.maxWidth - spacing * (columns - 1)) / columns;
         return Wrap(
           spacing: spacing,
           runSpacing: spacing,
           children: [
-            for (final merchant in items)
-              SizedBox(
-                width: itemWidth,
-                child: MerchantCard(
-                  merchant: merchant,
-                  isFavorite: favorites.contains(merchant['id']?.toString()),
-                  onFavoriteToggle: () =>
-                      _toggleFavorite(merchant['id']?.toString() ?? ''),
-                  onTap: () => _openMerchant(merchant['id']?.toString()),
-                ),
-              ),
+            for (var i = 0; i < items.length; i++)
+              SizedBox(width: itemWidth, child: cardFor(items[i], i)),
           ],
         );
       },
@@ -1892,25 +1993,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   Widget _merchantsSection() {
-    if (loadingList) {
-      return Column(
-        children: List.generate(
-          3,
-          (_) => const Padding(
-            padding: EdgeInsets.only(bottom: 10),
-            child: MerchantCardSkeleton(),
-          ),
-        ),
-      );
-    }
-    if (error != null) return _errorState();
-    if (merchants.isEmpty) {
+    if (error != null && merchants.isEmpty) return _errorState();
+    if (!loadingList && merchants.isEmpty) {
       return Column(
         children: [
           EmptyState(
-            icon: favoritesOnly
-                ? Icons.favorite_border
-                : Icons.storefront_outlined,
+            icon: favoritesOnly ? Icons.favorite_border : Icons.storefront_outlined,
             title: favoritesOnly ? 'No favorites yet' : 'No stores found',
             message: favoritesOnly
                 ? 'Tap the heart on a store to save it here.'
@@ -1922,11 +2010,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             runSpacing: 10,
             alignment: WrapAlignment.center,
             children: [
-              if (selectedCategory != null || openNow || favoritesOnly)
+              if (selectedCategory != null || selectedBusinessKind != null || openNow || favoritesOnly)
                 FilledButton.tonalIcon(
                   onPressed: () {
                     setState(() {
                       selectedCategory = null;
+                      selectedBusinessKind = null;
                       openNow = false;
                       favoritesOnly = false;
                     });
@@ -1945,7 +2034,27 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         ],
       );
     }
-    return _merchantGrid(merchants);
+
+    final itemCount = merchants.isNotEmpty ? merchants.length : 3;
+    return Column(
+      children: [
+        if (loadingList && merchants.isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 10),
+            child: LinearProgressIndicator(minHeight: 2),
+          ),
+        AnimatedOpacity(
+          duration: const Duration(milliseconds: 150),
+          opacity: loadingList && merchants.isNotEmpty ? 0.72 : 1,
+          child: _merchantGrid(
+            merchants.isNotEmpty
+                ? merchants
+                : List<Map<String, dynamic>>.generate(itemCount, (_) => const <String, dynamic>{}),
+            skeleton: merchants.isEmpty,
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _errorState() {
@@ -1973,15 +2082,104 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
+  Widget _homeFeedSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          height: (loading && banners.isEmpty) || banners.isNotEmpty ? _bannerHeight(context) : 0,
+          child: loading && banners.isEmpty
+              ? const SkeletonBox(width: double.infinity, height: double.infinity, borderRadius: 22)
+              : banners.isNotEmpty
+                  ? _bannerCarousel()
+                  : const SizedBox.shrink(),
+        ),
+        const SizedBox(height: 16),
+        _statsRow(),
+        if (offers.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          _sectionHeader('Offers for you', 'Eligibility is checked again at checkout'),
+          const SizedBox(height: 10),
+          ...offers.map(
+            (offer) => Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Card(
+                child: ListTile(
+                  leading: const Icon(Icons.local_offer_outlined, color: Color(0xFFE8613D)),
+                  title: Text(offer['displayName']?.toString() ?? 'Offer'),
+                  subtitle: Text(
+                    'Minimum ${money(offer['minimumOrderMinor'] as num?, offer['currency']?.toString())} · ${offer['code']}',
+                  ),
+                  trailing: const Icon(Icons.copy_rounded),
+                  onTap: () async {
+                    await Clipboard.setData(ClipboardData(text: offer['code'].toString()));
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Offer code copied')),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ],
+        if (recommendations.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          _sectionHeader('Recommended for you', 'Highly rated stores serving your location'),
+          const SizedBox(height: 10),
+          _merchantGrid(recommendations.take(3).toList()),
+        ],
+        AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          alignment: Alignment.topCenter,
+          child: featured.isNotEmpty
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 22),
+                    _sectionHeader('Featured near you', 'Curated for ${location.split(',').first}'),
+                    const SizedBox(height: 10),
+                    _featuredRail(),
+                  ],
+                )
+              : const SizedBox.shrink(),
+        ),
+        if (products.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          _sectionHeader('Popular picks', 'Ready to add to your cart'),
+          const SizedBox(height: 10),
+          _productRail(products),
+        ],
+        if (recentlyOrdered.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          _sectionHeader('Order again', 'Your recent favorites'),
+          const SizedBox(height: 10),
+          _recentOrderRail(),
+        ],
+        if (recentlyOrderedProducts.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          _sectionHeader('Buy it again', 'Products from your previous orders'),
+          const SizedBox(height: 10),
+          _productRail(recentlyOrderedProducts),
+        ],
+      ],
+    );
+  }
+
+  double _bannerHeight(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    return width >= 700
+        ? 240.0
+        : width >= 400
+            ? 190.0
+            : 170.0;
+  }
+
   Widget _homeSkeleton() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SkeletonBox(
-          width: double.infinity,
-          height: 170,
-          borderRadius: 22,
-        ),
+        const SkeletonBox(width: double.infinity, height: 170, borderRadius: 22),
         const SizedBox(height: 18),
         const SkeletonBox(width: 180, height: 20),
         const SizedBox(height: 10),
@@ -2026,7 +2224,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             child: const Text('Retry search'),
           ),
         ],
-        if (searchLoading) const LinearProgressIndicator(),
+        SizedBox(
+          height: 2,
+          child: searchLoading ? const LinearProgressIndicator(minHeight: 2) : const SizedBox.shrink(),
+        ),
         if (searchResult.isEmpty && searchError == null)
           Column(
             children: List.generate(
@@ -2103,8 +2304,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               EmptyState(
                 icon: Icons.search_off_rounded,
                 title: 'No matches yet',
-                message:
-                    'Try a dish, store, product or service name, or switch the filter above.',
+                message: 'Try a dish, store, product or service name, or switch the filter above.',
                 action: OutlinedButton.icon(
                   onPressed: () => _runSearch(searchController.text.trim()),
                   icon: const Icon(Icons.refresh_rounded),
@@ -2239,8 +2439,24 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 }
 
+class _CategoryBarSkeleton extends StatelessWidget {
+  const _CategoryBarSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.separated(
+      scrollDirection: Axis.horizontal,
+      itemCount: 6,
+      separatorBuilder: (_, _) => const SizedBox(width: 8),
+      itemBuilder: (_, _) =>
+          const SkeletonBox(width: 86, height: 54, borderRadius: 27),
+    );
+  }
+}
+
 class _FeaturedMerchantCard extends StatelessWidget {
   const _FeaturedMerchantCard({
+    super.key,
     required this.merchant,
     required this.isFavorite,
     required this.onFavorite,
@@ -2273,30 +2489,17 @@ class _FeaturedMerchantCard extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox(
-                    height: 118,
-                    width: double.infinity,
-                    child: cover == null
-                        ? const ColoredBox(
-                            color: Color(0xFFF0EAD9),
-                            child: Icon(
-                              Icons.storefront_rounded,
-                              size: 42,
-                              color: Color(0xFFE8613D),
-                            ),
-                          )
-                        : Image.network(
-                            cover.toString(),
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => const ColoredBox(
-                              color: Color(0xFFF0EAD9),
-                              child: Icon(
-                                Icons.storefront_rounded,
-                                size: 42,
-                                color: Color(0xFFE8613D),
-                              ),
-                            ),
-                          ),
+                  AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: AppNetworkImage(
+                      url: cover?.toString(),
+                      fit: BoxFit.cover,
+                      cacheWidth: 600,
+                      fallback: const ColoredBox(
+                        color: Color(0xFFF0EAD9),
+                        child: Icon(Icons.storefront_rounded, size: 42, color: Color(0xFFE8613D)),
+                      ),
+                    ),
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),

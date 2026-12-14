@@ -259,7 +259,7 @@ export class DispatchService {
     );
   }
 
-  async offerOrder(input: Readonly<{ orderId: string; actorUserId: string | null; requestId: string | null }>): Promise<{ assignmentId: string; offersCreated: number; candidatesEvaluated: number }> {
+  async offerOrder(input: Readonly<{ orderId: string; actorUserId: string | null; requestId: string | null; allowExisting?: boolean }>): Promise<{ assignmentId: string; offersCreated: number; candidatesEvaluated: number }> {
     return this.database.withTransaction(async (client) => {
       const order = await client.query<{ id: string; status: string; fulfillment_type: string; delivery_fee_minor: string; tip_minor: string; currency: string; user_id: string }>(
         "SELECT id, status, fulfillment_type, delivery_fee_minor, tip_minor, currency, user_id FROM orders WHERE id = $1 FOR UPDATE",
@@ -272,8 +272,18 @@ export class DispatchService {
         throw new ConflictException("Only orders that are ready for pickup can be dispatched.");
       }
       await this.releaseOrphanedAssignments(client, row.id);
-      const active = await client.query("SELECT 1 FROM delivery_assignments WHERE order_id = $1 AND status IN ('offered','accepted','arrived_pickup','picked_up')", [row.id]);
-      if ((active.rowCount ?? 0) > 0) throw new ConflictException("This order already has an active delivery assignment.");
+      const active = await client.query<{ id: string }>(
+        "SELECT id FROM delivery_assignments WHERE order_id = $1 AND status IN ('offered','accepted','arrived_pickup','picked_up') ORDER BY created_at DESC LIMIT 1",
+        [row.id]
+      );
+      if (active.rows[0]) {
+        if (!input.allowExisting) throw new ConflictException("This order already has an active delivery assignment.");
+        const offerCount = await client.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM dispatch_offers WHERE assignment_id = $1 AND status IN ('pending','accepted')",
+          [active.rows[0].id]
+        );
+        return { assignmentId: active.rows[0].id, offersCreated: Number(offerCount.rows[0]?.count ?? 0), candidatesEvaluated: 0 };
+      }
       const candidates = await this.findCandidates(row.id);
       if (candidates.length === 0) return { assignmentId: "", offersCreated: 0, candidatesEvaluated: 0 };
       const assignment = await client.query<{ id: string }>(
@@ -327,7 +337,10 @@ export class DispatchService {
               ml.address_line AS pickup_address,
               COALESCE(ord.delivery_address_snapshot->>'addressLine', ca.address_line) AS delivery_address,
               o.distance_to_pickup_meters AS distance_meters,
-              ST_DistanceSphere(ml.location::geometry, ca.location::geometry)::float8 AS distance_to_delivery,
+              COALESCE(
+                ST_DistanceSphere(ml.location::geometry, ca.location::geometry)::float8,
+                ST_DistanceSphere(ml.location::geometry, ST_SetSRID(ST_MakePoint(ord.delivery_lng, ord.delivery_lat), 4326))::float8
+              ) AS distance_to_delivery,
               ord.delivery_estimate_minutes, ord.delivery_fee_minor, ord.tip_minor, ord.currency, o.expires_at, o.created_at
        FROM dispatch_offers o
        JOIN orders ord ON ord.id = o.order_id

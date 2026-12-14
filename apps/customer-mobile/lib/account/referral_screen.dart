@@ -60,8 +60,11 @@ class _ReferralScreenState extends State<ReferralScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final referrals = _referrals;
-    final items = referrals == null ? <Map<String, dynamic>>[] : asList(referrals['items']);
+    final items = referrals == null
+        ? <Map<String, dynamic>>[]
+        : asList(referrals['items']);
     return Scaffold(
       appBar: AppBar(title: const Text('Referrals & rewards')),
       body: RefreshIndicator(
@@ -72,7 +75,11 @@ class _ReferralScreenState extends State<ReferralScreen> {
             ? ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 children: [
-                  AccountEmpty(icon: Icons.celebration, title: 'Could not load referrals', message: _error!),
+                  AccountEmpty(
+                    icon: Icons.celebration,
+                    title: 'Could not load referrals',
+                    message: _error!,
+                  ),
                   const SizedBox(height: 20),
                 ],
               )
@@ -81,35 +88,56 @@ class _ReferralScreenState extends State<ReferralScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF20261F), Color(0xFF33452F)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(22),
-                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Give a friend a reward', style: TextStyle(color: Colors.white, fontSize: 12, letterSpacing: 1.1, fontWeight: FontWeight.w800)),
+                        Text(
+                          'Give a friend a reward',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
                         const SizedBox(height: 6),
-                        Text('Share your code and you both earn loyalty points.', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                        Text(
+                          'Share your code and you both earn loyalty points.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
                         const SizedBox(height: 14),
                         Row(
                           children: [
                             Expanded(
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                                decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(14)),
-                                child: Text(_code ?? '—', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: 1.5)),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 12,
+                                ),
+                                decoration: BoxDecoration(
+                                  color:
+                                      theme.colorScheme.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  _code ?? '—',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    color: theme.colorScheme.onSurface,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                               ),
                             ),
                             const SizedBox(width: 10),
                             FilledButton(
-                              onPressed: _code == null || _code!.isEmpty ? _issueCode : () => _copyCode(_code!),
-                              child: Text(_code == null || _code!.isEmpty ? 'Generate code' : 'Copy code'),
+                              onPressed: _code == null || _code!.isEmpty
+                                  ? _issueCode
+                                  : () => _copyCode(_code!),
+                              child: Text(
+                                _code == null || _code!.isEmpty
+                                    ? 'Generate code'
+                                    : 'Copy code',
+                              ),
                             ),
                           ],
                         ),
@@ -117,7 +145,11 @@ class _ReferralScreenState extends State<ReferralScreen> {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  Text('Your referrals', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+                  Text(
+                    'Your referrals',
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w800),
+                  ),
                   const SizedBox(height: 10),
                   if (items.isEmpty)
                     const AccountEmpty(
@@ -129,11 +161,23 @@ class _ReferralScreenState extends State<ReferralScreen> {
                     ...items.map(
                       (referral) => Card(
                         child: ListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                          title: Text('Referral ${referral['code']?.toString() ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 4,
+                          ),
+                          title: Text(
+                            'Referral ${referral['code']?.toString() ?? ''}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
                           subtitle: Text(
                             'Friend ${(referral['refereeUserId'] as String?)?.substring(0, 8) ?? ''} · ${referral['status']?.toString() ?? ''}',
-                            style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12),
+                            style: const TextStyle(
+                              color: Color(0xFF6B7468),
+                              fontSize: 12,
+                            ),
                           ),
                         ),
                       ),

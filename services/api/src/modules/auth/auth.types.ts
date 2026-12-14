@@ -28,9 +28,33 @@ export type VerifyChallengeResult =
   | Readonly<{ status: "verified"; session: AuthSession }>
   | Readonly<{ status: "invalid" | "expired" | "locked" | "consumed" | "suspended" }>;
 
+export type VerifyPhoneChangeResult =
+  | Readonly<{ status: "verified"; phoneE164: string }>
+  | Readonly<{ status: "invalid" | "expired" | "locked" | "consumed" | "conflict" }>;
+
 export interface IdentityRepository {
   countOtpRequestsSince(phoneE164: string, since: Date): Promise<number>;
   createChallenge(challenge: AuthChallenge & Readonly<{ provider: string; requestId: string | null; ipHash: string | null }>): Promise<void>;
+  isPhoneInUse(phoneE164: string, excludeUserId: string): Promise<boolean>;
+  createPhoneChangeChallenge(input: Readonly<{
+    id: string;
+    userId: string;
+    phoneE164: string;
+    codeHash: string;
+    provider: string;
+    expiresAt: Date;
+    requestId: string | null;
+    ipHash: string | null;
+  }>): Promise<void>;
+  verifyPhoneChange(input: Readonly<{
+    challengeId: string;
+    userId: string;
+    phoneE164: string;
+    codeHash: string;
+    currentSessionId: string | null;
+    requestId: string | null;
+    ipHash: string | null;
+  }>): Promise<VerifyPhoneChangeResult>;
   verifyChallengeAndCreateSession(input: Readonly<{
     challengeId: string;
     phoneE164: string;

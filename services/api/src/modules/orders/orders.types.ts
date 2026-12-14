@@ -42,6 +42,49 @@ export type OrderDeliveryRecord = Readonly<{
   lastLocation: { latitude: number; longitude: number; recordedAt: string; stale: boolean } | null;
 }>;
 
+export type OrderCourierProfileRecord = Readonly<{
+  orderId: string;
+  orderStatus: string;
+  assignment: {
+    id: string;
+    status: string;
+    acceptedAt: string | null;
+    pickedUpAt: string | null;
+    deliveredAt: string | null;
+  } | null;
+  courier: {
+    userId: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+    ratingAverage: number;
+    ratingCount: number;
+    verification: { status: string | null; verified: boolean; approvedAt: string | null };
+    completedDeliveries: number;
+    memberSince: string;
+    vehicle: { type: string | null; plate: string | null; model: string | null };
+    contact: { phoneE164: string | null; chatAvailable: boolean };
+    reviews: {
+      average: number;
+      count: number;
+      items: readonly {
+        id: string;
+        rating: number;
+        comment: string | null;
+        authorName: string | null;
+        authorAvatarUrl: string | null;
+        createdAt: string;
+      }[];
+    };
+    live: {
+      active: boolean;
+      status: string;
+      online: boolean;
+      lastSeenAt: string | null;
+      location: { latitude: number; longitude: number } | null;
+    };
+  } | null;
+}>;
+
 export type OrderProofRecord = Readonly<{
   id: string;
   type: string;

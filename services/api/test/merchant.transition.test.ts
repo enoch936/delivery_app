@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ForbiddenException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException } from "@nestjs/common";
 import type { AuditService } from "../src/common/audit.service.js";
 import type { DatabaseService } from "../src/database/database.service.js";
 import { MerchantService } from "../src/modules/merchant/merchant.service.js";
 import type { NotificationsService } from "../src/modules/notifications/notifications.service.js";
 import type { OrdersService } from "../src/modules/orders/orders.service.js";
+import { PromotionsService } from "../src/modules/promotions/promotions.service.js";
 
 test("merchant order transitions enforce orders:manage on the server", async () => {
   let queries = 0;
@@ -29,7 +30,8 @@ test("merchant order transitions enforce orders:manage on the server", async () 
     database,
     {} as OrdersService,
     {} as AuditService,
-    {} as NotificationsService
+    {} as NotificationsService,
+    {} as import("../src/modules/promotions/promotions.service.js").PromotionsService
   );
 
   await assert.rejects(
@@ -56,7 +58,7 @@ test("merchant category creation checks parent ownership with bound IDs", async 
     }
   } as unknown as DatabaseService;
   const audit = { record: async () => undefined } as unknown as AuditService;
-  const service = new MerchantService(database, {} as OrdersService, audit, {} as NotificationsService);
+  const service = new MerchantService(database, {} as OrdersService, audit, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService);
 
   const result = await service.createCategory("owner-1", {
     slug: "drinks",
@@ -68,4 +70,115 @@ test("merchant category creation checks parent ownership with bound IDs", async 
   assert.equal(result.id, "category-1");
   assert.match(ownershipQuery.sql ?? "", /id = \$1 AND merchant_id = \$2/);
   assert.deepEqual(ownershipQuery.values, ["parent-category-1", "merchant-1"]);
+});
+
+test("merchant category updates reject descendant parent cycles before writing", async () => {
+  let updateAttempted = false;
+  const database = {
+    query: async (sql: string) => {
+      if (sql.includes("FROM merchant_members")) {
+        return { rows: [{ merchant_id: "merchant-1", role: "owner", permissions: [], is_active: true, display_name: "Example Merchant", commission_bps: 500 }], rowCount: 1 };
+      }
+      if (sql.includes("FROM product_categories WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL")) {
+        return { rows: [{ exists: 1 }], rowCount: 1 };
+      }
+      if (sql.includes("WITH RECURSIVE category_ancestors")) return { rows: [{ exists: 1 }], rowCount: 1 };
+      if (sql.startsWith("UPDATE product_categories SET")) {
+        updateAttempted = true;
+        return { rows: [{ id: "category-1" }], rowCount: 1 };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    }
+  } as unknown as DatabaseService;
+  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService);
+
+  await assert.rejects(
+    service.updateCategory("owner-1", "category-1", { parentId: "descendant-1" }, null),
+    BadRequestException
+  );
+  assert.equal(updateAttempted, false);
+});
+
+test("merchant product creation rejects missing required category attributes before insert", async () => {
+  let productInsertAttempted = false;
+  const membershipRow = {
+    merchant_id: "merchant-1",
+    role: "owner",
+    permissions: [],
+    is_active: true,
+    display_name: "Example Merchant",
+    commission_bps: 500
+  };
+  const database = {
+    query: async (sql: string) => {
+      if (sql.includes("FROM merchant_members")) return { rows: [membershipRow], rowCount: 1 };
+      throw new Error(`Unexpected non-transaction query: ${sql}`);
+    },
+    withTransaction: async (work: (client: never) => Promise<unknown>) => work({
+      query: async (sql: string) => {
+        if (sql.startsWith("SELECT 1 FROM product_categories")) return { rows: [{ exists: 1 }], rowCount: 1 };
+        if (sql.includes("WITH RECURSIVE category_chain")) {
+          return { rows: [{ key: "model", label: "Model", field_type: "text", options: [], is_required: true }], rowCount: 1 };
+        }
+        if (sql.startsWith("INSERT INTO products")) productInsertAttempted = true;
+        throw new Error(`Unexpected transaction query: ${sql}`);
+      }
+    } as never)
+  } as unknown as DatabaseService;
+  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService);
+
+  await assert.rejects(service.createProduct("owner-1", {
+    categoryId: "phone-category",
+    displayName: "Phone",
+    basePriceMinor: 100,
+    currency: "ETB"
+  }), BadRequestException);
+  assert.equal(productInsertAttempted, false);
+});
+
+test("campaign management is blocked for staff without catalog permission", async () => {
+  let campaignReads = 0;
+  const database = {
+    query: async () => ({ rows: [{
+      merchant_id: "merchant-1", role: "staff", permissions: ["communication:manage"], is_active: true,
+      display_name: "Example Merchant", commission_bps: 500
+    }], rowCount: 1 })
+  } as unknown as DatabaseService;
+  const promotions = { listMerchant: async () => { campaignReads += 1; return { items: [] }; } };
+  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, promotions as never);
+  await assert.rejects(service.merchantPromotions("staff-1"), ForbiddenException);
+  assert.equal(campaignReads, 0);
+});
+
+test("campaign percentage validation runs before promotion creation", async () => {
+  let creates = 0;
+  const database = {
+    query: async () => ({ rows: [{
+      merchant_id: "merchant-1", role: "owner", permissions: [], is_active: true,
+      display_name: "Example Merchant", commission_bps: 500
+    }], rowCount: 1 })
+  } as unknown as DatabaseService;
+  const promotions = { create: async () => { creates += 1; return { id: "promotion-1" }; } };
+  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, promotions as never);
+  await assert.rejects(service.createMerchantPromotion("owner-1", {
+    code: "SAVE101", displayName: "Invalid discount", kind: "PERCENT", value: 101, currency: "ETB",
+    minimumOrderMinor: 0, maximumDiscountMinor: null, usageLimit: null, perUserLimit: 1, startsAt: null, endsAt: null
+  }, null), BadRequestException);
+  assert.equal(creates, 0);
+});
+
+test("campaign update is tenant scoped in SQL", async () => {
+  let statement = "";
+  let parameters: readonly unknown[] = [];
+  const database = {
+    query: async (sql: string, values: readonly unknown[] = []) => {
+      statement = sql;
+      parameters = values;
+      return { rows: [], rowCount: 0 };
+    }
+  } as unknown as DatabaseService;
+  const promotions = new PromotionsService(database);
+  await assert.rejects(promotions.updateMerchant("merchant-a", "promotion-b", { isActive: false }));
+  assert.match(statement, /WHERE id = \$1 AND merchant_id = \$2/);
+  assert.deepEqual(parameters.slice(0, 2), ["promotion-b", "merchant-a"]);
 });

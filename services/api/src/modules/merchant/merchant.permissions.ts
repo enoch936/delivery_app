@@ -5,6 +5,7 @@ export const MERCHANT_PERMISSIONS = [
   "staff:manage",
   "finance:view",
   "communication:manage",
+  "social:manage",
   "support:manage",
   "audit:view"
 ] as const;
@@ -17,6 +18,7 @@ const MANAGER_PERMISSIONS: readonly MerchantPermission[] = [
   "settings:manage",
   "finance:view",
   "communication:manage",
+  "social:manage",
   "support:manage",
   "audit:view"
 ];

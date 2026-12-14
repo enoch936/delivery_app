@@ -4,6 +4,7 @@ import { Transform, Type } from "class-transformer";
 import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
+import { BUSINESS_KINDS } from "@delivery-app/domain";
 import { OptionalSessionGuard, SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { DiscoveryService } from "./discovery.service.js";
 
@@ -29,6 +30,9 @@ class PaginationQuery {
 class DiscoveryQuery extends PaginationQuery {
   @IsOptional() @IsString()
   category?: string;
+
+  @IsOptional() @IsIn([...BUSINESS_KINDS])
+  businessKind?: (typeof BUSINESS_KINDS)[number];
 
   @IsOptional() @IsString()
   q?: string;
@@ -62,6 +66,9 @@ class SearchQuery extends PaginationQuery implements LocationQuery {
 
   @IsOptional() @IsString()
   category?: string;
+
+  @IsOptional() @IsIn([...BUSINESS_KINDS])
+  businessKind?: (typeof BUSINESS_KINDS)[number];
 
   @IsOptional() @IsIn(SORTS)
   sort?: (typeof SORTS)[number];
@@ -134,6 +141,7 @@ export class DiscoveryController {
   async merchants(@Req() request: AuthenticatedRequest, @Query() query: MerchantListQuery) {
     return this.discoveryService.listMerchants({
       categorySlug: query.category,
+      businessKind: query.businessKind,
       q: query.q,
       limit: query.limit,
       offset: query.offset,
@@ -146,12 +154,44 @@ export class DiscoveryController {
     });
   }
 
+  @RateLimit({ points: 90, durationSeconds: 60 })
   @Get("merchants/:merchantId")
   @ApiOkResponse({ description: "Merchant storefront details." })
   merchant(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: LocationQuery) {
     return this.discoveryService.getMerchant(merchantId, query.lat, query.lng);
   }
 
+  @RateLimit({ points: 60, durationSeconds: 60 })
+  @Get("storefronts/:storefrontSlug")
+  @ApiOkResponse({ description: "Published merchant storefront by its public URL slug." })
+  storefront(@Param("storefrontSlug") storefrontSlug: string, @Query() query: LocationQuery) {
+    return this.discoveryService.getStorefront(storefrontSlug, query.lat, query.lng);
+  }
+
+  @RateLimit({ points: 60, durationSeconds: 60 })
+  @Get("storefronts/id/:merchantId")
+  @ApiOkResponse({ description: "Published merchant storefront by its stable merchant ID." })
+  storefrontById(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: LocationQuery) {
+    return this.discoveryService.getStorefrontById(merchantId, query.lat, query.lng);
+  }
+
+  @RateLimit({ points: 60, durationSeconds: 60 })
+  @Get("storefronts/:storefrontSlug/products")
+  @ApiOkResponse({ description: "Published products and services for a merchant storefront." })
+  async storefrontProducts(@Param("storefrontSlug") storefrontSlug: string, @Query() query: ProductListQuery) {
+    const merchant = await this.discoveryService.getStorefront(storefrontSlug, query.lat, query.lng);
+    return this.discoveryService.listProducts(merchant.id, { q: query.q, category: query.category, limit: query.limit, offset: query.offset });
+  }
+
+  @RateLimit({ points: 60, durationSeconds: 60 })
+  @Get("storefronts/id/:merchantId/products")
+  @ApiOkResponse({ description: "Published catalog for a merchant storefront identified by its stable ID." })
+  async storefrontProductsById(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: ProductListQuery) {
+    const merchant = await this.discoveryService.getStorefrontById(merchantId, query.lat, query.lng);
+    return this.discoveryService.listProducts(merchant.id, { q: query.q, category: query.category, limit: query.limit, offset: query.offset });
+  }
+
+  @RateLimit({ points: 90, durationSeconds: 60 })
   @Get("merchants/:merchantId/products")
   @ApiOkResponse({ description: "Products offered by a merchant." })
   async products(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: ProductListQuery) {
@@ -168,6 +208,7 @@ export class DiscoveryController {
       q: query.q,
       type: query.type,
       categorySlug: query.category,
+      businessKind: query.businessKind,
       limit: query.limit,
       offset: query.offset,
       sort: query.sort,

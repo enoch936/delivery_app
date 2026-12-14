@@ -327,17 +327,15 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     } on ApiException catch (cause) {
       if (mounted) {
         setState(() => _busy = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(cause.message)),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(cause.message)));
       }
       return;
     } catch (cause) {
       if (mounted) {
         setState(() => _busy = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(cause.toString())),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(cause.toString())));
       }
       return;
     }
@@ -562,9 +560,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                         vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFFFF3D8),
-                        border: Border.all(color: const Color(0xFFE7D3A4)),
-                        borderRadius: BorderRadius.circular(8),
+                        color: theme.colorScheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(12),
                       ),
                       child: Row(
                         children: [
@@ -579,7 +576,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                               !widget.client.connected.value
                                   ? 'Offline${widget.client.pendingSync.value > 0 ? ' · ${widget.client.pendingSync.value} updates pending' : '; saved delivery data available'}'
                                   : '${widget.client.pendingSync.value} update${widget.client.pendingSync.value == 1 ? '' : 's'} waiting for server confirmation',
-                              style: const TextStyle(
+                              style: TextStyle(
+                                color: theme.colorScheme.onSecondaryContainer,
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -681,12 +679,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
       ('En route', inTransit),
       ('Delivered', delivered),
     ];
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E2A24),
-        borderRadius: BorderRadius.circular(22),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -696,21 +690,18 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'CURRENT STEP',
-                      style: TextStyle(
-                        color: Color(0xFF98A59A),
-                        fontSize: 10,
-                        letterSpacing: 1.4,
-                        fontWeight: FontWeight.w800,
+                    Text(
+                      'Current step',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
                     const SizedBox(height: 4),
                     Text(
                       _currentStepLabel(delivery),
                       style: theme.textTheme.titleLarge?.copyWith(
-                        color: const Color(0xFFEEF0E6),
-                        fontWeight: FontWeight.w800,
+                        color: theme.colorScheme.onSurface,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ],
@@ -721,10 +712,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                   delivery['courierEarningMinor'] as num?,
                   delivery['currency']?.toString(),
                 ),
-                style: const TextStyle(
-                  color: Color(0xFFEEF0E6),
-                  fontWeight: FontWeight.w800,
-                ),
+                style: const TextStyle(fontWeight: FontWeight.w800),
               ),
             ],
           ),
@@ -742,8 +730,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                         ),
                         decoration: BoxDecoration(
                           color: steps[i].$2
-                              ? const Color(0xFF88C9A3)
-                              : const Color(0xFF38453D),
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.outlineVariant,
                           borderRadius: BorderRadius.circular(99),
                         ),
                       ),
@@ -753,9 +741,9 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: steps[i].$2
-                              ? const Color(0xFFCFE3D6)
-                              : const Color(0xFF7C8A80),
-                          fontSize: 9,
+                              ? theme.colorScheme.onSurface
+                              : theme.colorScheme.onSurfaceVariant,
+                          fontSize: 10,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -1021,7 +1009,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     final primary = _primaryAction();
     final canFail = _can('failed');
     final failure = asMap(delivery['failure']);
-    final delivered = delivery['assignmentStatus']?.toString() == 'delivered' ||
+    final delivered =
+        delivery['assignmentStatus']?.toString() == 'delivered' ||
         delivery['orderStatus']?.toString() == 'DELIVERED';
     final closed = _allowed.isEmpty;
     return Card(
@@ -1921,7 +1910,11 @@ class _SignaturePainter extends CustomPainter {
 }
 
 class _CourierStarRating extends StatelessWidget {
-  const _CourierStarRating({required this.value, this.onChanged, this.size = 32});
+  const _CourierStarRating({
+    required this.value,
+    this.onChanged,
+    this.size = 32,
+  });
 
   final int value;
   final ValueChanged<int>? onChanged;
@@ -1954,10 +1947,7 @@ class _CourierStarRating extends StatelessWidget {
 }
 
 class _CourierReviewAvatar extends StatelessWidget {
-  const _CourierReviewAvatar({
-    required this.name,
-    required this.avatarUrl,
-  });
+  const _CourierReviewAvatar({required this.name, required this.avatarUrl});
 
   final String? name;
   final String? avatarUrl;
@@ -2311,16 +2301,14 @@ Future<void> showCourierReviewFlow(
     reviewContext = asMap(await client.get('/v1/reviews/order/$orderId'));
   } on ApiException catch (cause) {
     if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(cause.message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.message)));
     }
     return;
   } catch (cause) {
     if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(cause.toString())));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
     }
     return;
   }

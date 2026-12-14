@@ -159,13 +159,15 @@ type LiveException = { id: string; orderNumber: string; status: string; merchant
 type LiveSnapshot = { activeOrders: LiveActiveOrder[]; unassignedOrders: LiveUnassigned[]; couriers: LiveCourier[]; exceptions: LiveException[] };
 
 type TicketRow = {
-  id: string; subject: string; category: string; status: string; priority: string;
-  requesterPhone: string | null; orderNumber: string | null;
-  assignedTo: string | null; createdAt: string; updatedAt: string;
+  id: string; ticketNumber?: string | null; subject: string; category: string; subcategory?: string | null; status: string; priority: string;
+  requesterPhone: string | null; requesterName?: string | null; orderNumber: string | null;
+  assignedTo: string | null; assigneeName?: string | null; lastMessagePreview?: string | null; createdAt: string; updatedAt: string;
 };
-type TicketMessage = { id: string; senderUserId: string; body: string; isInternal: boolean; createdAt: string };
-type TicketDetail = TicketRow & { orderId: string | null; requesterName: string | null; messages: TicketMessage[] };
-type SupportStats = { open: number; inProgress: number; resolved: number; closed: number; urgent: number; opened24h: number; resolved24h: number };
+type TicketMessage = { id: string; senderUserId: string | null; senderRole?: string | null; senderName?: string | null; body: string; isInternal: boolean; createdAt: string };
+type TicketAttachment = { id: string; messageId: string | null; fileName: string; contentType: string; sizeBytes: number; createdAt: string };
+type TicketEvent = { id: string; eventType: string; note: string | null; createdAt: string; actorName?: string | null; fromStatus?: string | null; toStatus?: string | null };
+type TicketDetail = TicketRow & { orderId: string | null; requesterName: string | null; resolutionNote?: string | null; messages: TicketMessage[]; attachments?: TicketAttachment[]; events?: TicketEvent[]; canReopen?: boolean; canRate?: boolean; rating?: number | null };
+type SupportStats = { open: number; inProgress: number; resolved: number; closed: number; urgent: number; opened24h: number; resolved24h: number; waitingForCustomer?: number; escalated?: number };
 
 type OperatorRow = {
   id: string; phoneE164: string | null; displayName: string | null;
@@ -740,6 +742,8 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   const [supportStats, setSupportStats] = useState<SupportStats | null>(null);
   const [ticketDetail, setTicketDetail] = useState<TicketDetail | null>(null);
   const [ticketReply, setTicketReply] = useState("");
+  const [ticketStatus, setTicketStatus] = useState("IN_PROGRESS");
+  const [ticketResolution, setTicketResolution] = useState("");
 
   function notify(message: string) {
     setToast(message);
@@ -1001,7 +1005,12 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   }
 
   async function openTicket(ticketId: string) {
-    try { setTicketDetail(await api<TicketDetail>(`/v1/admin/support/tickets/${ticketId}`)); }
+    try {
+      const detail = await api<TicketDetail>(`/v1/admin/support/tickets/${ticketId}`);
+      setTicketDetail(detail);
+      setTicketStatus(detail.status === "OPEN" ? "IN_PROGRESS" : detail.status);
+      setTicketResolution(detail.resolutionNote ?? "");
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load ticket."); }
   }
 
@@ -1014,6 +1023,28 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       await openTicket(ticketDetail.id);
       notify("Support reply sent.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not reply to ticket."); }
+  }
+  async function openAttachment(attachmentId: string, fileName: string) {
+    try {
+      const base = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
+      const token = loadSession()?.accessToken;
+      const res = await fetch(`${base}/v1/support/attachments/${attachmentId}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = fileName || 'attachment'; a.click();
+      URL.revokeObjectURL(url);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not download attachment."); }
+  }
+  async function updateTicketStatus() {
+    if (!ticketDetail) return;
+    try {
+      await api(`/v1/admin/support/tickets/${ticketDetail.id}/status`, { method: "POST", body: JSON.stringify({ status: ticketStatus, resolutionNote: ticketResolution.trim() || undefined }) });
+      await openTicket(ticketDetail.id);
+      await load();
+      notify("Ticket updated.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update ticket."); }
   }
 
   async function replayWebhook(event: WebhookEventRow) {
@@ -1348,8 +1379,19 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       </section>}
 
       {tab === "support" && <section className="two-column">
-        <div className="panel table-wrap"><div className="panel-head"><div><p className="eyebrow">CASE QUEUE</p><h2>Support & disputes</h2></div>{supportStats ? <span className="status-pill active">{supportStats.open + supportStats.inProgress} open</span> : null}</div><table><thead><tr><th>Subject</th><th>Priority</th><th>Status</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.subject}</strong><small className="block">{ticket.requesterPhone ?? "Unknown requester"} · {ticket.orderNumber ?? "No order"}</small></td><td>{ticket.priority}</td><td><span className="status-text">{ticket.status}</span></td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases.</p>}</div>
-        <div className="panel stack">{ticketDetail ? <><div className="panel-head"><div><p className="eyebrow">CASE {ticketDetail.id.slice(0, 8)}</p><h2>{ticketDetail.subject}</h2><p className="muted">{ticketDetail.requesterName ?? ticketDetail.requesterPhone ?? "Unknown requester"} · {ticketDetail.status}</p></div></div><div className="message-list">{ticketDetail.messages.map((message) => <article className="message" key={message.id}><strong>{message.isInternal ? "Internal note" : message.senderUserId === session.user.id ? "You" : "Requester"}</strong><p>{message.body}</p><small>{shortDate(message.createdAt)}</small></article>)}</div><form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester" maxLength={4000} required /><button>Send reply</button></form></> : <div className="empty"><h3>Select a case</h3><p>Open a support ticket to review its history and reply.</p></div>}</div>
+        <div className="panel table-wrap"><div className="panel-head"><div><p className="eyebrow">CASE QUEUE</p><h2>Support & disputes</h2></div>{supportStats ? <span className="status-pill active">{supportStats.open + supportStats.inProgress + (supportStats.waitingForCustomer ?? 0)} active</span> : null}</div><table><thead><tr><th>Subject</th><th>Priority</th><th>Status</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.ticketNumber ? `${ticket.ticketNumber} · ` : ""}{ticket.subject}</strong><small className="block">{ticket.requesterName ?? ticket.requesterPhone ?? "Unknown requester"} · {ticket.orderNumber ?? "No order"} · {ticket.category}</small></td><td>{ticket.priority}</td><td><span className="status-text">{ticket.status}</span></td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases.</p>}</div>
+        <div className="panel stack">{ticketDetail ? <><div className="panel-head"><div><p className="eyebrow">CASE {ticketDetail.ticketNumber ?? ticketDetail.id.slice(0, 8)}</p><h2>{ticketDetail.subject}</h2><p className="muted">{ticketDetail.requesterName ?? ticketDetail.requesterPhone ?? "Unknown requester"} · {ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""} · {ticketDetail.status}</p>{ticketDetail.orderNumber ? <p className="muted">Order {ticketDetail.orderNumber}</p> : null}</div></div>
+          <div className="inline-form" style={{marginBottom:12}}>
+            <select value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)}>
+              {['OPEN','IN_PROGRESS','WAITING_FOR_CUSTOMER','WAITING_FOR_SUPPORT','RESOLVED','CLOSED','ESCALATED'].map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+            <input value={ticketResolution} onChange={(e) => setTicketResolution(e.target.value)} placeholder="Resolution note (optional)" maxLength={2000} />
+            <button type="button" onClick={() => void updateTicketStatus()}>Update</button>
+          </div>
+          <div className="message-list">{ticketDetail.messages.map((message) => <article className="message" key={message.id}><strong>{message.isInternal ? "Internal note" : (message.senderName ?? (message.senderRole === 'CUSTOMER' ? 'Customer' : 'Support'))}</strong><p>{message.body}</p>{(ticketDetail.attachments ?? []).filter((a) => a.messageId === message.id).map((a) => <small key={a.id} className="block">Attachment: <button type="button" className="link-button" onClick={() => void openAttachment(a.id, a.fileName)}>{a.fileName}</button></small>)}<small>{shortDate(message.createdAt)}</small></article>)}</div>
+          {(ticketDetail.events?.length ?? 0) > 0 && <div className="stack" style={{marginTop:12}}><p className="eyebrow">TIMELINE</p>{(ticketDetail.events ?? []).slice(0,8).map((ev) => <small key={ev.id} className="block">{ev.eventType}{ev.toStatus ? ` → ${ev.toStatus}` : ""} · {shortDate(ev.createdAt)}</small>)}</div>}
+          <form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester" maxLength={4000} required /><button>Send reply</button></form>
+        </> : <div className="empty"><h3>Select a case</h3><p>Open a support ticket to review its history and reply.</p></div>}</div>
       </section>}
 
       {tab === "config" && <section className="stack">

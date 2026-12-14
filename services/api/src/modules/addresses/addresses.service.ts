@@ -1,6 +1,9 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import type { AddressRecord } from "./addresses.types.js";
+
+const MAX_ADDRESSES_PER_USER = 20;
 
 type AddressRow = {
   id: string;
@@ -30,7 +33,10 @@ export type AddressInput = Readonly<{
 
 @Injectable()
 export class AddressesService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly audit: AuditService
+  ) {}
 
   async list(userId: string): Promise<{ items: AddressRecord[] }> {
     const result = await this.database.query<AddressRow>(
@@ -43,11 +49,21 @@ export class AddressesService {
     return { items: result.rows.map(mapAddress) };
   }
 
-  async create(userId: string, input: Required<Pick<AddressInput, "label" | "recipientName" | "phoneE164" | "addressLine">> & AddressInput): Promise<AddressRecord> {
+  async create(
+    userId: string,
+    input: Required<Pick<AddressInput, "label" | "recipientName" | "phoneE164" | "addressLine">> & AddressInput,
+    requestId: string | null = null
+  ): Promise<AddressRecord> {
     return this.database.withTransaction(async (client) => {
+      const count = await client.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM customer_addresses WHERE user_id = $1",
+        [userId]
+      );
+      if ((count.rows[0]?.count ?? 0) >= MAX_ADDRESSES_PER_USER) {
+        throw new BadRequestException(`You can save up to ${MAX_ADDRESSES_PER_USER} delivery addresses.`);
+      }
       if (input.isDefault) await client.query("UPDATE customer_addresses SET is_default = false WHERE user_id = $1 AND is_default = true", [userId]);
-      const hasAddress = await client.query("SELECT 1 FROM customer_addresses WHERE user_id = $1 LIMIT 1", [userId]);
-      const isDefault = input.isDefault || hasAddress.rowCount === 0;
+      const isDefault = input.isDefault || (count.rows[0]?.count ?? 0) === 0;
       const result = await client.query<AddressRow>(
         `INSERT INTO customer_addresses (user_id, label, recipient_name, phone_e164, address_line, delivery_instructions, location, is_default)
          VALUES ($1, $2, $3, $4, $5, $6,
@@ -68,11 +84,19 @@ export class AddressesService {
            AND ST_Contains(sz.boundary, ca.location::geometry)`,
         [row.id]
       );
+      await this.audit.record({
+        actorUserId: userId,
+        action: "account.address_created",
+        entityType: "customer_address",
+        entityId: row.id,
+        requestId,
+        metadata: { label: row.label }
+      }, client);
       return mapAddress(row);
     });
   }
 
-  async update(userId: string, addressId: string, input: AddressInput): Promise<AddressRecord> {
+  async update(userId: string, addressId: string, input: AddressInput, requestId: string | null = null): Promise<AddressRecord> {
     return this.database.withTransaction(async (client) => {
       const existing = await client.query<AddressRow>(
         `SELECT id, label, recipient_name, phone_e164, address_line, delivery_instructions,
@@ -100,8 +124,8 @@ export class AddressesService {
          RETURNING id, label, recipient_name, phone_e164, address_line, delivery_instructions,
                    ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude,
                    service_zone_id, is_default, created_at, updated_at`,
-        [addressId, userId, input.label, input.recipientName, input.phoneE164, input.addressLine,
-          input.deliveryInstructions !== undefined, input.deliveryInstructions ?? null, latitude, longitude, input.isDefault]
+        [addressId, userId, input.label ?? null, input.recipientName ?? null, input.phoneE164 ?? null, input.addressLine ?? null,
+          input.deliveryInstructions !== undefined, input.deliveryInstructions ?? null, latitude, longitude, input.isDefault ?? null]
       );
       const row = result.rows[0];
       if (!row) throw new Error("Address update did not return a row.");
@@ -112,13 +136,44 @@ export class AddressesService {
          WHERE ca.id = $1`,
         [addressId]
       );
+      await this.audit.record({
+        actorUserId: userId,
+        action: "account.address_updated",
+        entityType: "customer_address",
+        entityId: addressId,
+        requestId,
+        metadata: { label: row.label }
+      }, client);
       return mapAddress(row);
     });
   }
 
-  async remove(userId: string, addressId: string): Promise<void> {
-    const result = await this.database.query("DELETE FROM customer_addresses WHERE id = $1 AND user_id = $2", [addressId, userId]);
-    if (result.rowCount === 0) throw new NotFoundException("Address not found.");
+  async remove(userId: string, addressId: string, requestId: string | null = null): Promise<void> {
+    await this.database.withTransaction(async (client) => {
+      const deleted = await client.query<{ is_default: boolean; label: string }>(
+        "DELETE FROM customer_addresses WHERE id = $1 AND user_id = $2 RETURNING is_default, label",
+        [addressId, userId]
+      );
+      const row = deleted.rows[0];
+      if (!row) throw new NotFoundException("Address not found.");
+      if (row.is_default) {
+        // Keep one default address so checkout always preselects a saved option.
+        await client.query(
+          `UPDATE customer_addresses SET is_default = true
+           WHERE id = (SELECT id FROM customer_addresses WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1)
+             AND NOT EXISTS (SELECT 1 FROM customer_addresses WHERE user_id = $1 AND is_default = true)`,
+          [userId]
+        );
+      }
+      await this.audit.record({
+        actorUserId: userId,
+        action: "account.address_deleted",
+        entityType: "customer_address",
+        entityId: addressId,
+        requestId,
+        metadata: { label: row.label }
+      }, client);
+    });
   }
 }
 

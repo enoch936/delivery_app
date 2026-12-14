@@ -2,6 +2,7 @@ import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Post, Req, UseGua
 import { ApiAcceptedResponse, ApiBearerAuth, ApiCreatedResponse, ApiNoContentResponse, ApiTags, ApiUnauthorizedResponse } from "@nestjs/swagger";
 import { IsOptional, IsString, Length, Matches } from "class-validator";
 import type { FastifyRequest } from "fastify";
+import { requireUser } from "../../common/auth-context.js";
 import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { AuthService } from "./auth.service.js";
 import { SessionGuard, type AuthenticatedRequest } from "./session.guard.js";
@@ -19,6 +20,21 @@ class VerifyOtpDto extends RequestOtpDto {
   @IsString()
   @Length(36, 36)
   challengeId!: string;
+}
+
+class PhoneChangeRequestDto {
+  @Matches(/^\+[1-9]\d{7,14}$/)
+  phoneE164!: string;
+}
+
+class PhoneChangeVerifyDto extends PhoneChangeRequestDto {
+  @IsString()
+  @Length(36, 36)
+  challengeId!: string;
+
+  @IsString()
+  @Matches(/^\d{6}$/)
+  code!: string;
 }
 
 class RefreshTokenDto {
@@ -62,6 +78,35 @@ export class AuthController {
   @ApiBearerAuth()
   async me(@Req() request: AuthenticatedRequest) {
     return { user: request.authSession?.user };
+  }
+
+  @Post("phone/change/request")
+  @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(SessionGuard, RateLimitGuard)
+  @RateLimit({ points: 3, durationSeconds: 900, keyPrefix: "phone-change-request" })
+  @ApiBearerAuth()
+  @ApiAcceptedResponse({ description: "A one-time code was sent to the new phone number." })
+  async requestPhoneChange(@Req() request: AuthenticatedRequest, @Body() body: PhoneChangeRequestDto, @Headers("x-request-id") requestId: string | undefined) {
+    return this.authService.requestPhoneChange(requireUser(request).id, body.phoneE164, {
+      requestId: requestId ?? null,
+      ipAddress: request.ip ?? null
+    });
+  }
+
+  @Post("phone/change/verify")
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(SessionGuard, RateLimitGuard)
+  @RateLimit({ points: 5, durationSeconds: 900, keyPrefix: "phone-change-verify" })
+  @ApiBearerAuth()
+  async verifyPhoneChange(@Req() request: AuthenticatedRequest, @Body() body: PhoneChangeVerifyDto, @Headers("x-request-id") requestId: string | undefined) {
+    return this.authService.verifyPhoneChange(requireUser(request).id, {
+      challengeId: body.challengeId,
+      phoneE164: body.phoneE164,
+      code: body.code,
+      currentSessionId: request.authSession?.id ?? null,
+      requestId: requestId ?? null,
+      ipAddress: request.ip ?? null
+    });
   }
 
   @Post("refresh")

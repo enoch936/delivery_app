@@ -31,6 +31,16 @@ import type {
   ServiceCategoryRecord
 } from "./discovery.types.js";
 
+function publicMerchantEligibility(alias: string): string {
+  return `${alias}.status = 'active' AND ${alias}.storefront_enabled = true
+    AND (${alias}.business_kind <> 'pharmacy' OR EXISTS (
+      SELECT 1 FROM merchant_documents approved_permit
+      WHERE approved_permit.merchant_id = ${alias}.id
+        AND approved_permit.document_type = 'operating_permit'
+        AND approved_permit.status = 'approved'
+    ))`;
+}
+
 @Injectable()
 export class PostgresDiscoveryRepository implements DiscoveryRepository {
   private pool: Pool | null = null;
@@ -48,7 +58,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       `SELECT sc.id, sc.slug, sc.display_name, sc.description, sc.sort_order,
               (SELECT count(DISTINCT msc.merchant_id)
                  FROM merchant_service_categories msc
-                 JOIN merchants m ON m.id = msc.merchant_id AND m.status = 'active'
+                 JOIN merchants m ON m.id = msc.merchant_id AND ${publicMerchantEligibility("m")}
                 WHERE msc.service_category_id = sc.id)::int AS merchant_count
          FROM service_categories sc
         WHERE sc.is_active = true
@@ -60,8 +70,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
   async listMerchants(input: MerchantListInput): Promise<{ items: readonly MerchantSummaryRecord[]; total: number }> {
     const params: unknown[] = [input.citySlug];
     const filters = [
-      "m.status = 'active'",
-      "m.accepting_orders = true",
+      publicMerchantEligibility("m"),
       `NOT EXISTS (
         SELECT 1 FROM merchant_closures mc
         WHERE mc.merchant_id = m.id AND now() >= mc.starts_at AND now() < mc.ends_at
@@ -76,6 +85,10 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
         JOIN service_categories sc ON sc.id = msc.service_category_id
         WHERE msc.merchant_id = m.id AND sc.slug = $${params.length} AND sc.is_active = true
       )`);
+    }
+    if (input.businessKind) {
+      params.push(input.businessKind);
+      filters.push(`m.business_kind = $${params.length}`);
     }
     let rankExpression: string | null = null;
     let affinityExpression: string | null = null;
@@ -134,7 +147,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
-              m.is_featured, m.tags, m.business_kind, m.storefront_enabled, m.storefront_slug, m.compliance_flags,
+              m.is_featured, m.tags, m.business_kind, m.storefront_enabled, m.storefront_slug,
               m.supports_pickup, m.allows_scheduling, m.accepting_orders,
               ml.name AS location_name, ml.address_line, ml.opening_hours,
               ST_Y(ml.location) AS latitude, ST_X(ml.location) AS longitude,
@@ -152,8 +165,21 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     return { items, total: Number(count.rows[0]?.count ?? "0") };
   }
 
-  async getMerchantById(merchantId: string, citySlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null> {
-    const params: unknown[] = [merchantId, citySlug];
+  getMerchantById(merchantId: string, citySlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null> {
+    return this.loadMerchantDetail({ identity: merchantId, citySlug, latitude, longitude, bySlug: false });
+  }
+
+  getMerchantByStorefrontSlug(storefrontSlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null> {
+    return this.loadMerchantDetail({ identity: storefrontSlug, citySlug: null, latitude, longitude, bySlug: true });
+  }
+
+  getStorefrontById(merchantId: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null> {
+    return this.loadMerchantDetail({ identity: merchantId, citySlug: null, latitude, longitude, bySlug: false });
+  }
+
+  private async loadMerchantDetail(input: Readonly<{ identity: string; citySlug: string | null; latitude: number | null; longitude: number | null; bySlug: boolean }>): Promise<MerchantDetailRecord | null> {
+    const { identity, citySlug, latitude, longitude, bySlug } = input;
+    const params: unknown[] = [identity, citySlug];
     const distance = this.distanceExpression(params, latitude, longitude, "ml");
     const deliverable = latitude !== null && longitude !== null
       ? "discovery_location_available(ml.location, ml.service_zone_id, m.delivery_radius_km, $3, $4)"
@@ -162,8 +188,8 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const result = await this.getPool().query<MerchantRow>(
       `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url,
               m.legal_name, m.business_phone, m.business_email, m.website_url, m.established_at,
-              m.owner_display_name, m.status, m.verification_note, m.gallery_urls,
-              m.business_kind, m.storefront_enabled, m.storefront_slug, m.compliance_flags,
+              m.owner_display_name, m.status, m.gallery_urls,
+              m.business_kind, m.storefront_enabled, m.storefront_slug,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
               m.is_featured, m.tags, m.supports_pickup, m.allows_scheduling, m.accepting_orders,
@@ -180,10 +206,11 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
        JOIN LATERAL (
          SELECT ml.* FROM merchant_locations ml
          JOIN cities c ON c.id = ml.city_id
-         WHERE ml.merchant_id = m.id AND ml.is_active = true AND c.slug = $2 AND c.is_active = true
+         WHERE ml.merchant_id = m.id AND ml.is_active = true AND ($2::text IS NULL OR c.slug = $2) AND c.is_active = true
           ORDER BY ${this.branchOrder(latitude, longitude)} LIMIT 1
        ) ml ON true
-        WHERE m.id = $1 AND m.status = 'active'
+        WHERE ${bySlug ? "m.storefront_slug = $1" : "m.id = $1::uuid"}
+          AND ${publicMerchantEligibility("m")}
        LIMIT 1`,
       params
     );
@@ -196,7 +223,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
        FROM merchant_locations ml
        WHERE ml.merchant_id = $1 AND ml.is_active = true AND ml.location IS NOT NULL
        ORDER BY ml.created_at ASC`,
-      [merchantId]
+      [row.id]
     );
     return {
       ...summary,
@@ -231,14 +258,17 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),
       ownerDisplayName: row.owner_display_name ?? null,
       verificationStatus: row.status ?? "active",
-      verificationNote: row.verification_note ?? null,
       galleryUrls: Array.isArray(row.gallery_urls) ? row.gallery_urls.filter((value): value is string => typeof value === "string") : []
     };
   }
 
   async listProducts(input: Readonly<{ merchantId: string; query: string | null; categorySlug: string | null; limit: number; offset: number }>): Promise<MerchantCatalogRecord> {
     const params: unknown[] = [input.merchantId];
-    const filters = ["p.merchant_id = $1", "p.archived_at IS NULL"];
+    const filters = [
+      "p.merchant_id = $1",
+      "p.archived_at IS NULL",
+      `EXISTS (SELECT 1 FROM merchants public_merchant WHERE public_merchant.id = p.merchant_id AND ${publicMerchantEligibility("public_merchant")})`
+    ];
     if (input.query) {
       params.push(`%${escapeLike(input.query)}%`);
       filters.push(`(p.display_name ILIKE $${params.length} OR p.description ILIKE $${params.length} OR p.sku ILIKE $${params.length})`);
@@ -254,6 +284,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
          FROM product_categories c
          LEFT JOIN products p ON p.category_id = c.id AND p.archived_at IS NULL
         WHERE c.merchant_id = $1 AND c.archived_at IS NULL
+          AND EXISTS (SELECT 1 FROM merchants public_merchant WHERE public_merchant.id = c.merchant_id AND ${publicMerchantEligibility("public_merchant")})
         GROUP BY c.id, c.parent_id, c.slug, c.display_name, c.description, c.image_url, c.icon, c.sort_order, c.is_active
         ORDER BY c.sort_order, c.display_name`,
       [input.merchantId]
@@ -342,6 +373,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       ? await this.listMerchants({
           citySlug: input.citySlug,
           categorySlug: input.categorySlug,
+          businessKind: input.businessKind,
           query: input.query,
           limit: input.limit,
           offset: paged ? input.offset : 0,
@@ -404,7 +436,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
                  WHERE msc.merchant_id = m.id ORDER BY sc.sort_order LIMIT 1) AS category_slug,
                 m.id::text AS target_id, similarity(m.display_name, $2) AS score
          FROM merchants m
-         WHERE m.status = 'active' AND m.accepting_orders = true AND (m.display_name ILIKE $3 OR m.tags::text ILIKE $3)
+         WHERE ${publicMerchantEligibility("m")} AND (m.display_name ILIKE $3 OR m.tags::text ILIKE $3)
            AND EXISTS (SELECT 1 FROM merchant_locations ml JOIN cities c ON c.id = ml.city_id
                        WHERE ml.merchant_id = m.id AND ml.is_active = true AND c.slug = $1 AND c.is_active = true
                          AND discovery_location_available(ml.location, ml.service_zone_id, m.delivery_radius_km, $7, $6))
@@ -415,7 +447,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
                  WHERE msc.merchant_id = m.id ORDER BY sc.sort_order LIMIT 1),
                 p.id::text, similarity(p.display_name, $2)
          FROM products p
-         JOIN merchants m ON m.id = p.merchant_id AND m.status = 'active' AND m.accepting_orders = true
+         JOIN merchants m ON m.id = p.merchant_id AND ${publicMerchantEligibility("m")}
          WHERE p.is_available = true AND (p.display_name ILIKE $3 OR p.sku ILIKE $3)
            AND EXISTS (SELECT 1 FROM merchant_locations ml JOIN cities c ON c.id = ml.city_id
                        WHERE ml.merchant_id = m.id AND ml.is_active = true AND c.slug = $1 AND c.is_active = true
@@ -426,7 +458,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
          FROM service_categories sc
          WHERE sc.is_active = true AND (sc.display_name ILIKE $3 OR sc.slug ILIKE $3)
            AND EXISTS (SELECT 1 FROM merchant_service_categories msc
-                        JOIN merchants m ON m.id = msc.merchant_id AND m.status = 'active' AND m.accepting_orders = true
+                        JOIN merchants m ON m.id = msc.merchant_id AND ${publicMerchantEligibility("m")}
                         JOIN merchant_locations ml ON ml.merchant_id = m.id AND ml.is_active = true
                        JOIN cities c ON c.id = ml.city_id AND c.slug = $1 AND c.is_active = true
                        WHERE msc.service_category_id = sc.id
@@ -450,7 +482,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
 
   private async searchProducts(input: SearchInput): Promise<{ items: readonly SearchProductRecord[]; total: number }> {
     const params: unknown[] = [input.citySlug, `%${escapeLike(input.query)}%`];
-    const filters = ["m.status = 'active'", "m.accepting_orders = true", "p.is_available = true", "(p.display_name ILIKE $2 OR p.description ILIKE $2 OR p.sku ILIKE $2 OR m.display_name ILIKE $2 OR m.tags::text ILIKE $2)"];
+    const filters = [publicMerchantEligibility("m"), "p.is_available = true", "(p.display_name ILIKE $2 OR p.description ILIKE $2 OR p.sku ILIKE $2 OR m.display_name ILIKE $2 OR m.tags::text ILIKE $2)"];
     if (input.categorySlug) {
       params.push(input.categorySlug);
       filters.push(`EXISTS (
@@ -458,6 +490,10 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
         JOIN service_categories sc ON sc.id = msc.service_category_id
         WHERE msc.merchant_id = m.id AND sc.slug = $${params.length}
       )`);
+    }
+    if (input.businessKind) {
+      params.push(input.businessKind);
+      filters.push(`m.business_kind = $${params.length}`);
     }
     if (input.openNow) filters.push("discovery_is_open(ml.opening_hours) = true");
     filters.push(`NOT EXISTS (
@@ -514,6 +550,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const featuredResult = await this.listMerchants({
       citySlug: input.citySlug,
       categorySlug: null,
+      businessKind: null,
       query: null,
       limit: 6,
       offset: 0,
@@ -528,6 +565,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const recommendationResult = await this.listMerchants({
       citySlug: input.citySlug,
       categorySlug: null,
+      businessKind: null,
       query: null,
       limit: 12,
       offset: 0,
@@ -589,7 +627,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id AND o.user_id = $1 AND o.status NOT IN ('CANCELLED', 'REFUNDED')
        JOIN products p ON p.id = oi.product_id AND p.is_available = true
-       JOIN merchants m ON m.id = p.merchant_id AND m.status = 'active'
+       JOIN merchants m ON m.id = p.merchant_id AND ${publicMerchantEligibility("m")}
        JOIN LATERAL (
          SELECT ml.* FROM merchant_locations ml JOIN cities c ON c.id = ml.city_id
          WHERE ml.merchant_id = m.id AND ml.is_active = true AND c.slug = $2 AND c.is_active = true
@@ -617,7 +655,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
          AND (merchant_id IS NULL OR EXISTS (
            SELECT 1 FROM merchants m JOIN merchant_locations ml ON ml.merchant_id = m.id
            JOIN cities c ON c.id = ml.city_id
-           WHERE m.id = promotion.merchant_id AND m.status = 'active' AND ml.is_active = true
+           WHERE m.id = promotion.merchant_id AND ${publicMerchantEligibility("m")} AND ml.is_active = true
              AND c.slug = $1 AND c.is_active = true
              AND discovery_location_available(ml.location, ml.service_zone_id, m.delivery_radius_km, $3, $4)
          ))
@@ -651,7 +689,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
               m.slug AS merchant_slug, m.display_name AS merchant_name, m.logo_url AS merchant_logo_url,
               m.cover_image_url AS merchant_cover_image_url, m.rating AS merchant_rating
        FROM products p
-       JOIN merchants m ON m.id = p.merchant_id AND m.status = 'active' AND m.accepting_orders = true
+       JOIN merchants m ON m.id = p.merchant_id AND ${publicMerchantEligibility("m")}
        JOIN LATERAL (
          SELECT ml.* FROM merchant_locations ml JOIN cities c ON c.id = ml.city_id
          WHERE ml.merchant_id = m.id AND ml.is_active = true AND c.slug = $1 AND c.is_active = true
@@ -686,7 +724,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
               m.logo_url AS merchant_logo_url, m.cover_image_url AS merchant_cover_image_url,
               json_agg(json_build_object('displayName', oi.display_name, 'quantity', oi.quantity) ORDER BY oi.display_name) AS items
        FROM orders o
-       JOIN merchants m ON m.id = o.merchant_id AND m.status = 'active'
+       JOIN merchants m ON m.id = o.merchant_id AND ${publicMerchantEligibility("m")}
        JOIN LATERAL (
          SELECT ml.* FROM merchant_locations ml JOIN cities c ON c.id = ml.city_id
          WHERE ml.merchant_id = m.id AND ml.is_active = true AND c.slug = $2 AND c.is_active = true
@@ -729,7 +767,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
        FROM merchants m
        JOIN merchant_locations ml ON ml.merchant_id = m.id AND ml.is_active = true
        JOIN cities c ON c.id = ml.city_id AND c.slug = $1 AND c.is_active = true
-       WHERE m.status = 'active' AND m.accepting_orders = true ${availability}
+       WHERE ${publicMerchantEligibility("m")} AND m.accepting_orders = true ${availability}
          AND NOT EXISTS (
            SELECT 1 FROM merchant_closures mc
            WHERE mc.merchant_id = m.id AND now() >= mc.starts_at AND now() < mc.ends_at
@@ -747,6 +785,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const result = await this.listMerchants({
       citySlug,
       categorySlug: null,
+      businessKind: null,
       query: null,
       limit: 50,
       offset: 0,
@@ -764,7 +803,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
   async addFavorite(userId: string, merchantId: string): Promise<boolean> {
     const result = await this.getPool().query(
       `INSERT INTO favorites (user_id, merchant_id, product_id)
-       SELECT $1, m.id, NULL FROM merchants m WHERE m.id = $2 AND m.status = 'active'
+       SELECT $1, m.id, NULL FROM merchants m WHERE m.id = $2 AND ${publicMerchantEligibility("m")}
        ON CONFLICT DO NOTHING`,
       [userId, merchantId]
     );
@@ -785,7 +824,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
               catalog_stock_state(p.is_available, i.quantity_available) AS stock_state, m.display_name AS merchant_display_name
          FROM favorites f
          JOIN products p ON p.id = f.product_id AND p.merchant_id = f.merchant_id
-         JOIN merchants m ON m.id = p.merchant_id AND m.status = 'active'
+         JOIN merchants m ON m.id = p.merchant_id AND ${publicMerchantEligibility("m")}
          LEFT JOIN inventory i ON i.product_id = p.id
         WHERE f.user_id = $1 AND f.product_id IS NOT NULL
         ORDER BY m.display_name ASC, p.display_name ASC
@@ -811,7 +850,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const result = await this.getPool().query(
       `INSERT INTO favorites (user_id, merchant_id, product_id)
        SELECT $1, p.merchant_id, p.id FROM products p
-       JOIN merchants m ON m.id = p.merchant_id AND m.status = 'active'
+       JOIN merchants m ON m.id = p.merchant_id AND ${publicMerchantEligibility("m")}
        WHERE p.id = $2
        ON CONFLICT DO NOTHING`,
       [userId, productId]
@@ -866,7 +905,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const result = await this.getPool().query<CategoryRow>(
       `SELECT sc.id, sc.slug, sc.display_name, sc.description, sc.sort_order,
         (SELECT count(DISTINCT m.id)::int FROM merchant_service_categories msc
-         JOIN merchants m ON m.id = msc.merchant_id AND m.status = 'active'
+         JOIN merchants m ON m.id = msc.merchant_id AND ${publicMerchantEligibility("m")}
          JOIN merchant_locations ml ON ml.merchant_id = m.id AND ml.is_active = true
          JOIN cities c ON c.id = ml.city_id AND c.slug = $1 AND c.is_active = true
          WHERE msc.service_category_id = sc.id
@@ -998,12 +1037,10 @@ type MerchantRow = {
   established_at?: Date | string | null;
   owner_display_name?: string | null;
   status?: string;
-  verification_note?: string | null;
   gallery_urls?: unknown;
   business_kind?: string | null;
   storefront_enabled?: boolean;
   storefront_slug?: string | null;
-  compliance_flags?: unknown;
   rating: string;
   rating_count: number;
   price_level: number;
@@ -1142,7 +1179,6 @@ function mapMerchant(row: MerchantRow, serviceCategorySlugs: readonly string[]):
     businessKind: row.business_kind ?? null,
     storefrontEnabled: row.storefront_enabled ?? true,
     storefrontSlug: row.storefront_slug ?? null,
-    complianceFlags: (row.compliance_flags && typeof row.compliance_flags === "object" ? (row.compliance_flags as Record<string, unknown>) : null),
     isOpen: row.is_open && row.accepting_orders,
     isDeliverable: row.is_deliverable !== false,
     distanceKm: row.distance_km === null ? null : Math.round(Number(row.distance_km) * 10) / 10,

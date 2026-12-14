@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuard
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { IsIn, IsInt, IsOptional, IsUUID, Max, Min } from "class-validator";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -9,6 +10,8 @@ import { BusinessRelationshipsService } from "./business-relationships.service.j
 
 class RequestBusinessRelationshipDto {
   @IsUUID() responderAccountId!: string;
+  @IsOptional() @IsIn(["supplier", "buyer", "partner", "distributor", "producer", "service_provider"])
+  relationshipType?: "supplier" | "buyer" | "partner" | "distributor" | "producer" | "service_provider";
 }
 
 class BusinessRelationshipQuery {
@@ -19,22 +22,24 @@ class BusinessRelationshipQuery {
 
 @ApiTags("business relationships")
 @ApiBearerAuth()
-@UseGuards(SessionGuard, RolesGuard)
+@UseGuards(SessionGuard, RolesGuard, RateLimitGuard)
 @Controller("v1/business/accounts/:accountId/relationships")
 export class BusinessRelationshipsController {
   constructor(private readonly service: BusinessRelationshipsService) {}
 
   @Post()
+  @RateLimit({ points: 10, durationSeconds: 60, keyPrefix: "business-relationship-request" })
   request(
     @Req() request: AuthenticatedRequest,
     @Param("accountId", ParseUUIDPipe) accountId: string,
     @Body() body: RequestBusinessRelationshipDto
   ) {
     const user = requireUser(request);
-    return this.service.request(user.id, accountId, body.responderAccountId, requestId(request));
+    return this.service.request(user.id, accountId, body.responderAccountId, requestId(request), body.relationshipType ?? "partner");
   }
 
   @Get()
+  @RateLimit({ points: 120, durationSeconds: 60, keyPrefix: "business-relationship-list" })
   list(
     @Req() request: AuthenticatedRequest,
     @Param("accountId", ParseUUIDPipe) accountId: string,
@@ -50,6 +55,7 @@ export class BusinessRelationshipsController {
   }
 
   @Post(":relationshipId/accept")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "business-relationship-accept" })
   accept(
     @Req() request: AuthenticatedRequest,
     @Param("accountId", ParseUUIDPipe) accountId: string,
@@ -59,6 +65,7 @@ export class BusinessRelationshipsController {
   }
 
   @Post(":relationshipId/decline")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "business-relationship-decline" })
   decline(
     @Req() request: AuthenticatedRequest,
     @Param("accountId", ParseUUIDPipe) accountId: string,

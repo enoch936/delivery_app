@@ -1,9 +1,11 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, UnauthorizedException } from "@nestjs/common";
+import { isBusinessKind, type BusinessKind } from "@delivery-app/domain";
 import type { RuntimeConfig } from "../../config/runtime-config.js";
 import {
   DISCOVERY_REPOSITORY,
   RUNTIME_CONFIG,
   type DiscoveryRepository,
+  type MerchantDetailRecord,
   type MerchantSort,
   type SearchInput
 } from "./discovery.types.js";
@@ -14,6 +16,7 @@ const SEARCH_TYPES = ["all", "merchant", "product", "service"] as const;
 
 export type MerchantQueryInput = Readonly<{
   categorySlug?: string | undefined;
+  businessKind?: string | undefined;
   q?: string | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
@@ -29,6 +32,7 @@ export type SearchQueryInput = Readonly<{
   q: string;
   type?: string | undefined;
   categorySlug?: string | undefined;
+  businessKind?: string | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
   sort?: string | undefined;
@@ -56,6 +60,7 @@ export class DiscoveryService {
     return this.repository.listMerchants({
       citySlug: this.config.launchCitySlug,
       categorySlug: normalizeSlug(input.categorySlug),
+      businessKind: parseBusinessKind(input.businessKind),
       query: normalizeQuery(input.q),
       limit: clampLimit(input.limit),
       offset: clampOffset(input.offset),
@@ -79,6 +84,29 @@ export class DiscoveryService {
     );
     if (!merchant) throw new NotFoundException("Merchant is not available in the current service area.");
     return merchant;
+  }
+
+  async getStorefront(storefrontSlug: string, latitude?: number | undefined, longitude?: number | undefined) {
+    validateLocation(latitude, longitude);
+    const slug = normalizeStorefrontSlug(storefrontSlug);
+    const merchant = await this.repository.getMerchantByStorefrontSlug(
+      slug,
+      parseCoordinate(latitude, 90),
+      parseCoordinate(longitude, 180)
+    );
+    if (!merchant) throw new NotFoundException("Storefront is not available.");
+    return publicStorefrontDetail(merchant);
+  }
+
+  async getStorefrontById(merchantId: string, latitude?: number | undefined, longitude?: number | undefined) {
+    validateLocation(latitude, longitude);
+    const merchant = await this.repository.getStorefrontById(
+      merchantId,
+      parseCoordinate(latitude, 90),
+      parseCoordinate(longitude, 180)
+    );
+    if (!merchant) throw new NotFoundException("Storefront is not available.");
+    return publicStorefrontDetail(merchant);
   }
 
   listProducts(merchantId: string, input: Readonly<{ q?: string | undefined; category?: string | undefined; limit?: number | undefined; offset?: number | undefined }>) {
@@ -114,6 +142,7 @@ export class DiscoveryService {
       query,
       type,
       categorySlug: normalizeSlug(input.categorySlug),
+      businessKind: parseBusinessKind(input.businessKind),
       limit: clampLimit(input.limit),
       offset: clampOffset(input.offset),
       sort: parseSort(input.sort),
@@ -226,6 +255,27 @@ function normalizeQuery(value: string | undefined): string | null {
 function normalizeSlug(value: string | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(trimmed) ? trimmed : null;
+}
+
+function parseBusinessKind(value: string | undefined): BusinessKind | null {
+  if (value === undefined || value.trim() === "") return null;
+  const normalized = value.trim().toLowerCase();
+  if (!isBusinessKind(normalized)) throw new BadRequestException("Unsupported business type.");
+  return normalized;
+}
+
+function normalizeStorefrontSlug(value: string): string {
+  const normalized = value.trim().toLowerCase();
+  const isReservedId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(normalized);
+  if (normalized.length > 120 || isReservedId || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(normalized)) {
+    throw new BadRequestException("Invalid storefront URL.");
+  }
+  return normalized;
+}
+
+function publicStorefrontDetail<T extends MerchantDetailRecord>(merchant: T): Omit<T, "ownerDisplayName" | "verificationStatus"> {
+  const { ownerDisplayName: _ownerDisplayName, verificationStatus: _verificationStatus, ...publicDetails } = merchant;
+  return publicDetails;
 }
 
 function parseSort(value: string | undefined): MerchantSort {

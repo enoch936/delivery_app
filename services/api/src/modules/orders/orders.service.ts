@@ -26,6 +26,7 @@ import { AuditService } from "../../common/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import type {
+  OrderCourierProfileRecord,
   OrderDetailRecord,
   OrderEventRecord,
   OrderIssueRecord,
@@ -62,7 +63,7 @@ type OrderRow = {
   user_id: string;
   merchant_id: string;
   merchant_name: string;
-  delivery_address_id: string;
+  delivery_address_id: string | null;
   status: string;
   kind: string;
   payment_status: string;
@@ -123,6 +124,9 @@ type QuoteRow = {
   pricing_rule_id: string | null;
   checkout_channel: "app" | "web_storefront" | "qr_table" | "qr_pickup";
   menu_qr_code_id: string | null;
+  business_account_id: string | null;
+  business_location_id: string | null;
+  business_purchase_order_id: string | null;
 };
 
 type QuoteLineRow = {
@@ -158,7 +162,7 @@ export class OrdersService {
     this.config = readRuntimeConfig();
   }
 
-  async create(input: Readonly<{ userId: string; quoteId: string; idempotencyKey: string; requestId: string | null; ipHash: string | null }>): Promise<OrderDetailRecord> {
+  async create(input: Readonly<{ userId: string; quoteId: string; idempotencyKey: string; requestId: string | null; ipHash: string | null; businessPurchaseOrderId?: string | null }>): Promise<OrderDetailRecord> {
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(input.idempotencyKey)) throw new BadRequestException("A valid Idempotency-Key header is required.");
     return this.database.withTransaction(async (client): Promise<OrderDetailRecord> => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`order:${input.userId}:${input.idempotencyKey}`]);
@@ -174,6 +178,12 @@ export class OrdersService {
       const quoteResult = await client.query<QuoteRow>("SELECT * FROM checkout_quotes WHERE id = $1 AND user_id = $2 FOR UPDATE", [input.quoteId, input.userId]);
       const quote = quoteResult.rows[0];
       if (!quote) throw new NotFoundException("Checkout quote not found.");
+      if (quote.business_purchase_order_id && input.businessPurchaseOrderId !== quote.business_purchase_order_id) {
+        throw new ForbiddenException("Business purchase quotes must be accepted through the procurement workflow.");
+      }
+      if (!quote.business_purchase_order_id && input.businessPurchaseOrderId) {
+        throw new BadRequestException("The checkout quote is not linked to that business purchase order.");
+      }
       if (quote.consumed_at) throw new ConflictException("This checkout quote has already been used.");
       if (quote.expires_at <= new Date()) throw new GoneException("This checkout quote has expired. Please request a new quote.");
       const hasCheckoutProvenance = Object.prototype.hasOwnProperty.call(quote, "checkout_channel")
@@ -199,16 +209,59 @@ export class OrdersService {
       }
 
       const isPickup = quote.fulfillment_type === "pickup";
-      const addressResult = isPickup
-        ? { rows: [] as { label: string; recipient_name: string; phone_e164: string; address_line: string; delivery_instructions: string | null; latitude: number | null; longitude: number | null }[] }
-        : await client.query<{ label: string; recipient_name: string; phone_e164: string; address_line: string; delivery_instructions: string | null; latitude: number | null; longitude: number | null }>(
-            `SELECT label, recipient_name, phone_e164, address_line, delivery_instructions,
-                    ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude
-             FROM customer_addresses WHERE id = $1 AND user_id = $2`,
-            [quote.delivery_address_id, input.userId]
-          );
-      const address = addressResult.rows[0] ?? null;
-      if (!isPickup && !address) throw new ConflictException("The delivery address is no longer available.");
+      let businessSnapshot: AddressSnapshot | null = null;
+      let address: { label: string; recipient_name: string; phone_e164: string; address_line: string; delivery_instructions: string | null; latitude: number | null; longitude: number | null } | null = null;
+      if (quote.business_purchase_order_id) {
+        if (!quote.business_account_id || !quote.business_location_id || isPickup) {
+          throw new ConflictException("The business checkout quote is incomplete.");
+        }
+        const contextResult = await client.query<{
+          buyer_account_id: string; supplier_merchant_id: string; quoted_total_minor: string | null;
+          quoted_delivery_fee_minor: string; currency: string; label: string; address_line: string;
+          recipient_name: string; phone_e164: string | null; latitude: number | null; longitude: number | null;
+        }>(
+          `SELECT po.buyer_account_id, po.supplier_merchant_id, po.quoted_total_minor::text,
+                  po.quoted_delivery_fee_minor::text, po.currency, bl.label, bl.address_line,
+                  COALESCE(bl.contact_name, u.display_name, ba.display_name) AS recipient_name,
+                  COALESCE(bl.contact_phone_e164, u.phone_e164, ba.billing_phone_e164) AS phone_e164,
+                  ST_Y(bl.location::geometry) AS latitude, ST_X(bl.location::geometry) AS longitude
+           FROM business_purchase_orders po
+           JOIN business_accounts ba ON ba.id = po.buyer_account_id AND ba.status = 'active'
+           JOIN business_locations bl ON bl.id = $3 AND bl.business_account_id = ba.id
+           JOIN business_members bm ON bm.business_account_id = ba.id AND bm.user_id = $4 AND bm.member_role IN ('owner','admin')
+           JOIN users u ON u.id = $4
+           WHERE po.id = $1 AND po.buyer_account_id = $2 AND po.checkout_quote_id = $5
+             AND po.delivery_location_id = $3 AND po.supplier_merchant_id = $6 AND po.currency = $7
+             AND po.status IN ('quoted','accepted')
+           FOR SHARE OF po, ba, bl, bm`,
+          [quote.business_purchase_order_id, quote.business_account_id, quote.business_location_id, input.userId, quote.id, quote.merchant_id, quote.currency]
+        );
+        const context = contextResult.rows[0];
+        if (!context) throw new ForbiddenException("This business purchase is not available to your account.");
+        if (context.quoted_total_minor === null || BigInt(context.quoted_total_minor) !== BigInt(quote.total_minor)
+          || BigInt(context.quoted_delivery_fee_minor) !== BigInt(quote.delivery_fee_minor) || context.currency !== quote.currency) {
+          throw new ConflictException("The business checkout total no longer matches the supplier's quote.");
+        }
+        if (!context.phone_e164 || context.latitude === null || context.longitude === null) {
+          throw new ConflictException("Add a delivery contact phone and mapped business location before accepting this quote.");
+        }
+        businessSnapshot = {
+          label: context.label, recipientName: context.recipient_name, phoneE164: context.phone_e164,
+          addressLine: context.address_line, deliveryInstructions: null,
+          latitude: Number(context.latitude), longitude: Number(context.longitude)
+        };
+      } else if (quote.business_account_id || quote.business_location_id) {
+        throw new ConflictException("The business checkout quote is incomplete.");
+      } else if (!isPickup) {
+        const addressResult = await client.query<{ label: string; recipient_name: string; phone_e164: string; address_line: string; delivery_instructions: string | null; latitude: number | null; longitude: number | null }>(
+          `SELECT label, recipient_name, phone_e164, address_line, delivery_instructions,
+                  ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude
+           FROM customer_addresses WHERE id = $1 AND user_id = $2`,
+          [quote.delivery_address_id, input.userId]
+        );
+        address = addressResult.rows[0] ?? null;
+      }
+      if (!isPickup && !address && !businessSnapshot) throw new ConflictException("The delivery address is no longer available.");
       if (isPickup && !quote.pickup_location_id) throw new ConflictException("This collection quote is missing its store location.");
 
       const merchantResult = await client.query<{ id: string; display_name: string; location_id: string; commission_bps: number }>(
@@ -223,22 +276,62 @@ export class OrdersService {
 
       const lineItems = Array.isArray(quote.line_items) ? quote.line_items : [];
       if (lineItems.length === 0) throw new BadRequestException("The checkout quote has no items.");
+      let businessItemsTotal = 0n;
+      if (quote.business_purchase_order_id) {
+        const lineCount = await client.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM business_purchase_order_items WHERE purchase_order_id = $1",
+          [quote.business_purchase_order_id]
+        );
+        if (Number(lineCount.rows[0]?.count ?? 0) !== lineItems.length) {
+          throw new ConflictException("The business checkout does not contain every accepted purchase line.");
+        }
+      }
       for (const line of lineItems) {
-        const product = await client.query<{ base_price_minor: string; is_available: boolean; quantity_available: number | null }>(
-          `SELECT p.base_price_minor, p.is_available, i.quantity_available
+        if (quote.business_purchase_order_id && (!line.productId || !Number.isSafeInteger(line.quantity) || line.quantity < 1
+          || !Number.isSafeInteger(line.unitPriceMinor) || line.unitPriceMinor < 0)) {
+          throw new ConflictException("A business purchase line is invalid.");
+        }
+        const product = await client.query<{ base_price_minor: string; is_available: boolean; quantity_available: number | null; merchant_id: string }>(
+          `SELECT p.base_price_minor, p.is_available, i.quantity_available, p.merchant_id
            FROM products p LEFT JOIN inventory i ON i.product_id = p.id WHERE p.id = $1 FOR UPDATE OF p`,
           [line.productId]
         );
         const current = product.rows[0];
         if (!current || !current.is_available) throw new ConflictException(`${line.displayName} is no longer available.`);
-        const optionDelta = (line.options ?? []).reduce((sum, option) => sum + Number(option.priceDeltaMinor), 0);
-        if (Number(current.base_price_minor) + optionDelta !== line.unitPriceMinor) throw new ConflictException(`The price of ${line.displayName} has changed. Please request a new quote.`);
+        if (quote.business_purchase_order_id) {
+          if (line.options?.length || !Number.isSafeInteger(line.unitPriceMinor) || !Number.isSafeInteger(line.lineTotalMinor)
+            || BigInt(line.lineTotalMinor) !== BigInt(line.unitPriceMinor) * BigInt(line.quantity)) {
+            throw new ConflictException("A business purchase line has invalid quoted amounts.");
+          }
+          businessItemsTotal += BigInt(line.lineTotalMinor);
+          const quotedLine = await client.query<{ requested_quantity: number; quoted_unit_price_minor: string | null; currency: string }>(
+            `SELECT requested_quantity, quoted_unit_price_minor::text, currency
+             FROM business_purchase_order_items WHERE purchase_order_id = $1 AND product_id = $2 FOR SHARE`,
+            [quote.business_purchase_order_id, line.productId]
+          );
+          const agreed = quotedLine.rows[0];
+          if (!agreed || Number(agreed.requested_quantity) !== line.quantity
+            || agreed.quoted_unit_price_minor === null
+            || Number(agreed.quoted_unit_price_minor) !== line.unitPriceMinor
+            || agreed.currency !== line.currency || current.merchant_id !== quote.merchant_id) {
+            throw new ConflictException("A business purchase line no longer matches the supplier's quote.");
+          }
+        } else {
+          const optionDelta = (line.options ?? []).reduce((sum, option) => sum + Number(option.priceDeltaMinor), 0);
+          if (Number(current.base_price_minor) + optionDelta !== line.unitPriceMinor) throw new ConflictException(`The price of ${line.displayName} has changed. Please request a new quote.`);
+        }
         if (current.quantity_available !== null && current.quantity_available < line.quantity) throw new ConflictException(`There is not enough stock for ${line.displayName}.`);
+      }
+      if (quote.business_purchase_order_id) {
+        if (businessItemsTotal !== BigInt(quote.items_subtotal_minor)) throw new ConflictException("The business checkout subtotal does not match its accepted lines.");
+        const expectedTotal = businessItemsTotal + BigInt(quote.delivery_fee_minor) + BigInt(quote.service_fee_minor)
+          + BigInt(quote.tax_minor) + BigInt(quote.tip_minor) - BigInt(quote.discount_minor);
+        if (expectedTotal !== BigInt(quote.total_minor)) throw new ConflictException("The business checkout total is invalid.");
       }
 
       const paymentRequired = this.config.paymentsProvider !== "disabled";
       const initialStatus: OrderStatus = paymentRequired ? "AWAITING_PAYMENT" : "CONFIRMED";
-      const snapshot: AddressSnapshot | null = address
+      const snapshot: AddressSnapshot | null = businessSnapshot ?? (address
         ? {
             label: address.label,
             recipientName: address.recipient_name,
@@ -248,7 +341,7 @@ export class OrdersService {
             latitude: address.latitude === null ? null : Number(address.latitude),
             longitude: address.longitude === null ? null : Number(address.longitude)
           }
-        : null;
+        : null);
       const orderValues = [
         input.userId, quote.merchant_id, isPickup ? quote.pickup_location_id : merchant.location_id, quote.delivery_address_id, quote.id,
         "MERCHANT_DELIVERY", initialStatus, quote.currency,
@@ -305,6 +398,13 @@ export class OrdersService {
           [line.productId, line.quantity]
         );
         if (inventory.rowCount === 0) throw new ConflictException(`${line.displayName} just went out of stock.`);
+      }
+      if (quote.business_purchase_order_id && quote.business_account_id) {
+        await client.query(
+          `INSERT INTO business_orders (order_id, business_account_id, reference_code, created_by, purchase_order_id)
+           VALUES ($1,$2,$3,$4,$5) ON CONFLICT (order_id) DO NOTHING`,
+          [order.id, quote.business_account_id, `B2B:${quote.business_purchase_order_id}`, input.userId, quote.business_purchase_order_id]
+        );
       }
       await client.query("UPDATE checkout_quotes SET consumed_at = now() WHERE id = $1", [quote.id]);
       await this.insertEvent(client, order.id, null, "PENDING_CONFIRMATION", input.userId, "Order created");
@@ -429,6 +529,135 @@ export class OrdersService {
     return this.database.withTransaction(async (client) => this.loadDetail(client, orderId, viewer));
   }
 
+  /**
+   * Order-scoped courier profile for the customer (and other participants).
+   * Personal details are only returned to someone who can already see the
+   * order, and live location is only exposed while the assignment is active.
+   */
+  async courierProfile(orderId: string, viewer: OrderViewer): Promise<OrderCourierProfileRecord> {
+    const result = await this.database.query<{
+      order_id: string; order_status: string; customer_user_id: string;
+      assignment_id: string | null; assignment_status: string | null; accepted_at: Date | null; picked_up_at: Date | null; delivered_at: Date | null;
+      courier_user_id: string | null; display_name: string | null; phone_e164: string | null; user_avatar_url: string | null; user_created_at: Date | null;
+      profile_avatar_url: string | null; full_name: string | null; vehicle_type: string | null; vehicle_plate: string | null; vehicle_model: string | null;
+      verification_status: string | null; completed_deliveries: number | null; approved_at: Date | null;
+      latitude: number | null; longitude: number | null; last_seen_at: Date | null; is_merchant: boolean;
+    }>(
+      `SELECT o.id AS order_id, o.status AS order_status, o.user_id AS customer_user_id,
+              da.id AS assignment_id, da.status AS assignment_status, da.accepted_at, da.picked_up_at, da.delivered_at,
+              u.id AS courier_user_id, u.display_name, u.phone_e164, u.avatar_url AS user_avatar_url, u.created_at AS user_created_at,
+              cp.avatar_url AS profile_avatar_url, COALESCE(cp.full_name, u.display_name) AS full_name,
+              cp.vehicle_type, cp.vehicle_plate, cp.vehicle_model, cp.status AS verification_status,
+              cp.completed_deliveries, cp.approved_at,
+              ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude, ca.last_seen_at,
+              EXISTS (SELECT 1 FROM merchant_members mm
+                       WHERE mm.merchant_id = o.merchant_id AND mm.user_id = $2 AND mm.is_active = true) AS is_merchant
+         FROM orders o
+         LEFT JOIN delivery_assignments da ON da.order_id = o.id
+              AND da.status IN ('accepted','arrived_pickup','picked_up','delivered')
+         LEFT JOIN users u ON u.id = da.courier_user_id
+         LEFT JOIN courier_profiles cp ON cp.user_id = u.id
+         LEFT JOIN courier_availability ca ON ca.courier_user_id = u.id
+        WHERE o.id = $1
+        ORDER BY da.created_at DESC NULLS LAST
+        LIMIT 1`,
+      [orderId, viewer.userId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Order not found.");
+    const isOwner = row.customer_user_id === viewer.userId;
+    const isCourier = row.courier_user_id === viewer.userId;
+    const roles = Array.isArray(viewer.roles) ? viewer.roles : [];
+    const isStaff = roles.some((role) => ["admin", "support", "operations"].includes(role));
+    if (!isOwner && !row.is_merchant && !isCourier && !isStaff) throw new NotFoundException("Order not found.");
+    if (!row.courier_user_id || !row.assignment_id) {
+      return { orderId, orderStatus: row.order_status, assignment: null, courier: null };
+    }
+    const activeAssignment = ["accepted", "arrived_pickup", "picked_up"].includes(row.assignment_status ?? "");
+    const lastSeen = row.last_seen_at;
+    const online = lastSeen !== null && Date.now() - lastSeen.getTime() < 120_000;
+    // Reviews are read through the same order-scoped authorization boundary so
+    // the public review listing (which includes order numbers) is not needed.
+    const [reviewSummary, reviewItems] = await Promise.all([
+      this.database.query<{ average: string; count: number }>(
+        `SELECT COALESCE(round(avg(rating)::numeric, 2), 0)::text AS average, count(*)::int AS count
+           FROM party_reviews
+          WHERE subject_type = 'courier' AND subject_user_id = $1 AND is_hidden = false`,
+        [row.courier_user_id]
+      ),
+      this.database.query<{
+        id: string; rating: number; comment: string | null; created_at: Date;
+        author_name: string | null; author_avatar_url: string | null;
+      }>(
+        `SELECT pr.id, pr.rating, pr.comment, pr.created_at,
+                au.display_name AS author_name, au.avatar_url AS author_avatar_url
+           FROM party_reviews pr
+           JOIN users au ON au.id = pr.author_user_id
+          WHERE pr.subject_type = 'courier' AND pr.subject_user_id = $1 AND pr.is_hidden = false
+          ORDER BY pr.created_at DESC LIMIT 10`,
+        [row.courier_user_id]
+      )
+    ]);
+    const reviewAverage = Number(reviewSummary.rows[0]?.average ?? 0);
+    const reviewCount = reviewSummary.rows[0]?.count ?? 0;
+    return {
+      orderId,
+      orderStatus: row.order_status,
+      assignment: {
+        id: row.assignment_id,
+        status: row.assignment_status ?? "unknown",
+        acceptedAt: row.accepted_at?.toISOString() ?? null,
+        pickedUpAt: row.picked_up_at?.toISOString() ?? null,
+        deliveredAt: row.delivered_at?.toISOString() ?? null
+      },
+      courier: {
+        userId: row.courier_user_id,
+        displayName: row.full_name,
+        avatarUrl: row.profile_avatar_url ?? row.user_avatar_url,
+        ratingAverage: reviewAverage,
+        ratingCount: reviewCount,
+        verification: {
+          status: row.verification_status,
+          verified: row.verification_status === "approved",
+          approvedAt: row.approved_at?.toISOString() ?? null
+        },
+        completedDeliveries: row.completed_deliveries ?? 0,
+        memberSince: (row.user_created_at ?? new Date()).toISOString(),
+        vehicle: {
+          type: row.vehicle_type,
+          // The plate identifies the vehicle at the door; only order
+          // participants reach this payload.
+          plate: row.vehicle_plate,
+          model: row.vehicle_model
+        },
+        // Only order participants reach this branch, so the assigned courier's
+        // contact number is operationally appropriate here.
+        contact: { phoneE164: row.phone_e164, chatAvailable: true },
+        reviews: {
+          average: reviewAverage,
+          count: reviewCount,
+          items: reviewItems.rows.map((review) => ({
+            id: review.id,
+            rating: review.rating,
+            comment: review.comment,
+            authorName: review.author_name,
+            authorAvatarUrl: review.author_avatar_url,
+            createdAt: review.created_at.toISOString()
+          }))
+        },
+        live: {
+          active: activeAssignment,
+          status: row.assignment_status ?? "unknown",
+          online,
+          lastSeenAt: lastSeen?.toISOString() ?? null,
+          location: activeAssignment && row.latitude !== null && row.longitude !== null
+            ? { latitude: Number(row.latitude), longitude: Number(row.longitude) }
+            : null
+        }
+      }
+    };
+  }
+
   async cancel(input: Readonly<{ orderId: string; userId: string; reason: string; requestId: string | null; ipHash: string | null }>): Promise<OrderDetailRecord> {
     await this.database.withTransaction(async (client) => {
       const orderResult = await client.query<OrderRow & { accepted_at: Date | null; courier_picked_up_at: Date | null }>(
@@ -453,6 +682,7 @@ export class OrdersService {
       if (!decision.allowed) throw new ConflictException(decision.reason);
       if (!canTransition("MERCHANT_DELIVERY", order.status as OrderStatus, "CANCELLED")) throw new ConflictException("This order cannot be cancelled in its current state.");
       await client.query("UPDATE orders SET status = 'CANCELLED', cancellation_reason = $2, cancelled_at = now(), version = version + 1 WHERE id = $1", [order.id, input.reason]);
+      await client.query("UPDATE business_purchase_orders SET status = 'cancelled', delivery_assignment_id = NULL WHERE delivery_order_id = $1 AND status IN ('accepted','dispatching','shipping')", [order.id]);
       const items = await client.query<{ product_id: string | null; quantity: number }>("SELECT product_id, quantity FROM order_items WHERE order_id = $1", [order.id]);
       for (const item of items.rows) {
         if (item.product_id) await client.query("UPDATE inventory SET quantity_available = quantity_available + $2 WHERE product_id = $1", [item.product_id, item.quantity]);
@@ -765,6 +995,7 @@ export class OrdersService {
         [order.id, target, input.reason ?? null]
       );
       if (input.action === "reject") {
+        await client.query("UPDATE business_purchase_orders SET status = 'cancelled', delivery_assignment_id = NULL WHERE delivery_order_id = $1 AND status IN ('accepted','dispatching','shipping')", [order.id]);
         const items = await client.query<{ product_id: string | null; quantity: number }>("SELECT product_id, quantity FROM order_items WHERE order_id = $1", [order.id]);
         for (const item of items.rows) {
           if (item.product_id) await client.query("UPDATE inventory SET quantity_available = quantity_available + $2 WHERE product_id = $1", [item.product_id, item.quantity]);
@@ -943,6 +1174,7 @@ export class OrdersService {
         [order.id, target, input.courierUserId]
       );
       if (input.action === "delivered") {
+        await client.query("UPDATE business_purchase_orders SET status = 'fulfilled' WHERE delivery_order_id = $1 AND status = 'shipping'", [order.id]);
         await client.query(
           `INSERT INTO delivery_proofs (order_id, assignment_id, proof_type, storage_key, recipient_name, notes, captured_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7)`,
@@ -1034,6 +1266,7 @@ export class OrdersService {
         [row.id, active.courier_user_id]
       );
       await client.query(`UPDATE delivery_assignments SET status = 'delivered', delivered_at = now(), updated_at = now() WHERE id = $1`, [active.id]);
+      await client.query("UPDATE business_purchase_orders SET status = 'fulfilled' WHERE delivery_order_id = $1 AND status = 'shipping'", [row.id]);
       await client.query(
         `INSERT INTO delivery_proofs (order_id, assignment_id, proof_type, storage_key, recipient_name, notes, captured_by)
          VALUES ($1,$2,'customer_handoff',NULL,NULL,$3,$4)`,

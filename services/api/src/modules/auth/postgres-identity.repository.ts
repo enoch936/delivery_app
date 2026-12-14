@@ -1,7 +1,15 @@
 import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { Pool, type PoolClient } from "pg";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
-import type { AuthSession, AuthenticatedUser, AuthChallenge, IdentityRepository, UserRole, VerifyChallengeResult } from "./auth.types.js";
+import type {
+  AuthSession,
+  AuthenticatedUser,
+  AuthChallenge,
+  IdentityRepository,
+  UserRole,
+  VerifyChallengeResult,
+  VerifyPhoneChangeResult
+} from "./auth.types.js";
 
 type SessionRow = {
   session_id: string;
@@ -40,6 +48,89 @@ export class PostgresIdentityRepository implements IdentityRepository {
        VALUES ($1, 'phone_login', $2, $3, $4, $5, $6, $7)`,
       [challenge.id, challenge.phoneE164, challenge.codeHash, challenge.provider, challenge.expiresAt, challenge.requestId, challenge.ipHash]
     );
+  }
+
+  async isPhoneInUse(phoneE164: string, excludeUserId: string): Promise<boolean> {
+    const result = await this.getPool().query(
+      "SELECT 1 FROM users WHERE phone_e164 = $1 AND id <> $2 LIMIT 1",
+      [phoneE164, excludeUserId]
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async createPhoneChangeChallenge(input: Readonly<{
+    id: string;
+    userId: string;
+    phoneE164: string;
+    codeHash: string;
+    provider: string;
+    expiresAt: Date;
+    requestId: string | null;
+    ipHash: string | null;
+  }>): Promise<void> {
+    await this.getPool().query(
+      `INSERT INTO auth_challenges (id, purpose, user_id, phone_e164, code_hash, provider, expires_at, request_id, ip_hash)
+       VALUES ($1, 'phone_change', $2, $3, $4, $5, $6, $7, $8)`,
+      [input.id, input.userId, input.phoneE164, input.codeHash, input.provider, input.expiresAt, input.requestId, input.ipHash]
+    );
+  }
+
+  async verifyPhoneChange(input: Readonly<{
+    challengeId: string;
+    userId: string;
+    phoneE164: string;
+    codeHash: string;
+    currentSessionId: string | null;
+    requestId: string | null;
+    ipHash: string | null;
+  }>): Promise<VerifyPhoneChangeResult> {
+    const client = await this.getPool().connect();
+    try {
+      await client.query("BEGIN");
+      const challenge = await client.query<{ code_hash: string; expires_at: Date; attempts: number; consumed_at: Date | null }>(
+        `SELECT code_hash, expires_at, attempts, consumed_at FROM auth_challenges
+         WHERE id = $1 AND user_id = $2 AND phone_e164 = $3 AND purpose = 'phone_change' FOR UPDATE`,
+        [input.challengeId, input.userId, input.phoneE164]
+      );
+      const row = challenge.rows[0];
+      if (!row) return await this.rollback(client, { status: "invalid" });
+      if (row.consumed_at) return await this.rollback(client, { status: "consumed" });
+      if (row.expires_at <= new Date()) return await this.rollback(client, { status: "expired" });
+      if (row.attempts >= 5) return await this.rollback(client, { status: "locked" });
+      if (row.code_hash !== input.codeHash) {
+        await client.query("UPDATE auth_challenges SET attempts = attempts + 1 WHERE id = $1", [input.challengeId]);
+        return await this.rollback(client, { status: "invalid" });
+      }
+      const owner = await client.query("SELECT 1 FROM users WHERE phone_e164 = $1 AND id <> $2 LIMIT 1", [input.phoneE164, input.userId]);
+      if ((owner.rowCount ?? 0) > 0) return await this.rollback(client, { status: "conflict" });
+      const updated = await client.query<{ phone_e164: string }>(
+        "UPDATE users SET phone_e164 = $2, updated_at = now() WHERE id = $1 RETURNING phone_e164",
+        [input.userId, input.phoneE164]
+      );
+      if ((updated.rowCount ?? 0) === 0) return await this.rollback(client, { status: "invalid" });
+      await client.query("UPDATE auth_challenges SET consumed_at = now() WHERE id = $1", [input.challengeId]);
+      const revoked = await client.query<{ id: string }>(
+        `UPDATE user_sessions SET revoked_at = now()
+         WHERE user_id = $1 AND revoked_at IS NULL AND ($2::uuid IS NULL OR id <> $2::uuid)
+         RETURNING id`,
+        [input.userId, input.currentSessionId]
+      );
+      const revokedSessionIds = revoked.rows.map((session) => session.id);
+      if (revokedSessionIds.length > 0) {
+        await client.query(
+          "UPDATE refresh_tokens SET revoked_at = now() WHERE session_id = ANY($1::uuid[]) AND revoked_at IS NULL",
+          [revokedSessionIds]
+        );
+      }
+      await this.audit(client, input.userId, "identity.phone_changed", "user", input.userId, input.requestId, input.ipHash);
+      await client.query("COMMIT");
+      return { status: "verified", phoneE164: updated.rows[0]?.phone_e164 ?? input.phoneE164 };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async verifyChallengeAndCreateSession(input: Readonly<{

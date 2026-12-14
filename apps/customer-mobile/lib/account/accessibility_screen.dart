@@ -47,12 +47,14 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
   void _apply(AccessibilitySettings next) {
     setState(() => settings = next);
     accessibilityController.value = next;
-    unawaited(widget.storage.saveAccessibility(
-      textScale: next.textScale,
-      reduceMotion: next.reduceMotion,
-      highContrast: next.highContrast,
-      screenReaderHints: next.screenReaderHints,
-    ));
+    unawaited(
+      widget.storage.saveAccessibility(
+        textScale: next.textScale,
+        reduceMotion: next.reduceMotion,
+        highContrast: next.highContrast,
+        screenReaderHints: next.screenReaderHints,
+      ),
+    );
     _syncTimer?.cancel();
     _syncTimer = Timer(const Duration(milliseconds: 450), _sync);
   }
@@ -61,10 +63,17 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
     if (!mounted) return;
     setState(() => saving = true);
     try {
-      final updated = asMap(await widget.client.patch('/v1/users/me', settings.toApiJson()));
+      final updated = asMap(
+        await widget.client.patch('/v1/users/me', settings.toApiJson()),
+      );
       widget.onUpdated(updated);
     } catch (cause) {
-      if (mounted) showAccountMessage(context, 'Saved on this device. ${cause.toString()}');
+      if (mounted) {
+        showAccountMessage(
+          context,
+          'Saved on this device. ${cause.toString()}',
+        );
+      }
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -84,7 +93,13 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
           if (saving)
             const Padding(
               padding: EdgeInsets.only(right: 16),
-              child: Center(child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
             ),
           TextButton(onPressed: _reset, child: const Text('Reset')),
         ],
@@ -99,25 +114,28 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
           children: [
             Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [accountInk, accountInk.withValues(alpha: 0.85)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(18),
-              ),
+              padding: const EdgeInsets.symmetric(vertical: 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Preview', style: TextStyle(color: Colors.white70, fontSize: 11, letterSpacing: 1.1, fontWeight: FontWeight.w800)),
+                  Text(
+                    'Preview',
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                   const SizedBox(height: 10),
-                  const Text('Your delivery is on the way.', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
+                  Text(
+                    'Your delivery is on the way.',
+                    style: Theme.of(context).textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
                   const SizedBox(height: 6),
                   Text(
                     'This is how text and spacing will appear across the app at ${(settings.textScale * 100).round()}%.',
-                    style: const TextStyle(color: Colors.white70, height: 1.4),
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ],
               ),
@@ -133,7 +151,13 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
                     children: [
                       Row(
                         children: [
-                          const Text('A', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                          const Text(
+                            'A',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                           Expanded(
                             child: Slider(
                               value: settings.textScale,
@@ -142,15 +166,25 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
                               divisions: 10,
                               label: '${(settings.textScale * 100).round()}%',
                               activeColor: accountAccent,
-                              onChanged: (value) => _apply(settings.copyWith(textScale: value)),
+                              onChanged: (value) =>
+                                  _apply(settings.copyWith(textScale: value)),
                             ),
                           ),
-                          const Text('A', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                          const Text(
+                            'A',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ],
                       ),
                       Text(
                         'Current size: ${(settings.textScale * 100).round()}%',
-                        style: const TextStyle(color: accountMuted, fontSize: 12),
+                        style: const TextStyle(
+                          color: accountMuted,
+                          fontSize: 12,
+                        ),
                       ),
                     ],
                   ),
@@ -163,24 +197,40 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
               children: [
                 SwitchListTile(
                   value: settings.reduceMotion,
-                  onChanged: (value) => _apply(settings.copyWith(reduceMotion: value)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                  onChanged: (value) =>
+                      _apply(settings.copyWith(reduceMotion: value)),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 2,
+                  ),
                   title: const Text('Reduce motion'),
                   subtitle: const Text('Minimise animations and transitions.'),
                 ),
                 SwitchListTile(
                   value: settings.highContrast,
-                  onChanged: (value) => _apply(settings.copyWith(highContrast: value)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                  onChanged: (value) =>
+                      _apply(settings.copyWith(highContrast: value)),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 2,
+                  ),
                   title: const Text('High contrast'),
-                  subtitle: const Text('Increase contrast between text and backgrounds.'),
+                  subtitle: const Text(
+                    'Increase contrast between text and backgrounds.',
+                  ),
                 ),
                 SwitchListTile(
                   value: settings.screenReaderHints,
-                  onChanged: (value) => _apply(settings.copyWith(screenReaderHints: value)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                  onChanged: (value) =>
+                      _apply(settings.copyWith(screenReaderHints: value)),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 2,
+                  ),
                   title: const Text('Extra screen-reader hints'),
-                  subtitle: const Text('Add descriptive labels to buttons and controls.'),
+                  subtitle: const Text(
+                    'Add descriptive labels to buttons and controls.',
+                  ),
                 ),
               ],
             ),

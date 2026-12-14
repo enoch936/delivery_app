@@ -58,7 +58,6 @@ const merchant: MerchantSummaryRecord = {
   businessKind: "grocery",
   storefrontEnabled: true,
   storefrontSlug: null,
-  complianceFlags: null,
   isOpen: true,
   isDeliverable: true,
   distanceKm: 1.2,
@@ -84,7 +83,6 @@ const detail: MerchantDetailRecord = {
   establishedAt: "2024-01-01",
   ownerDisplayName: "Owner",
   verificationStatus: "active",
-  verificationNote: null,
   galleryUrls: []
 };
 
@@ -112,13 +110,18 @@ const searchProduct: SearchProductRecord = { ...product, merchant: { id: merchan
 class MemoryDiscoveryRepository implements DiscoveryRepository {
   recent: RecentSearchRecord[] = [];
   favorites = new Set<string>();
+  lastBusinessKind: string | null = null;
 
   async listActiveServiceCategories(): Promise<readonly ServiceCategoryRecord[]> { return [category]; }
   async listMerchants(input: MerchantListInput): Promise<{ items: readonly MerchantSummaryRecord[]; total: number }> {
+    this.lastBusinessKind = input.businessKind;
     if (input.favoritesUserId && this.favorites.size === 0) return { items: [], total: 0 };
+    if (input.businessKind && input.businessKind !== merchant.businessKind) return { items: [], total: 0 };
     return { items: [merchant], total: 1 };
   }
   async getMerchantById(merchantId: string): Promise<MerchantDetailRecord | null> { return merchantId === merchant.id ? detail : null; }
+  async getMerchantByStorefrontSlug(storefrontSlug: string): Promise<MerchantDetailRecord | null> { return storefrontSlug === "harvest-grocery" ? detail : null; }
+  async getStorefrontById(merchantId: string): Promise<MerchantDetailRecord | null> { return merchantId === merchant.id ? detail : null; }
   async listProducts(input: Readonly<{ merchantId: string }>): Promise<{ items: readonly (ProductRecord & { categoryId: string | null })[]; total: number; categories: readonly { id: string; parentId: string | null; slug: string; displayName: string; description: string | null; imageUrl: string | null; icon: string | null; sortOrder: number; isActive: boolean; productCount: number; children: readonly []; attributeDefinitions: readonly [] }[] }> {
     return input.merchantId === merchant.id
       ? { items: [{ ...product, categoryId: null }], total: 1, categories: [{ id: "pc-1", parentId: null, slug: "staples", displayName: "Staples", description: null, imageUrl: null, icon: null, sortOrder: 1, isActive: true, productCount: 1, children: [], attributeDefinitions: [] }] }
@@ -165,6 +168,33 @@ test("scopes merchant discovery to the configured launch city slug", async () =>
   const merchants = await service.listMerchants({});
   assert.equal(merchants.total, 1);
   assert.equal(merchants.items[0]?.slug, "harvest-grocery");
+});
+
+test("filters marketplace merchants by the validated business kind", async () => {
+  const repository = new MemoryDiscoveryRepository();
+  const service = new DiscoveryService(repository, config);
+  const result = await service.listMerchants({ businessKind: " grocery " });
+  assert.equal(result.items[0]?.businessKind, "grocery");
+  assert.equal(repository.lastBusinessKind, "grocery");
+  await assert.rejects(() => service.listMerchants({ businessKind: "unknown" }), /Unsupported business type/);
+});
+
+test("loads a published storefront by a validated public slug", async () => {
+  const service = new DiscoveryService(new MemoryDiscoveryRepository(), config);
+  const storefront = await service.getStorefront("harvest-grocery");
+  assert.equal(storefront.id, merchant.id);
+  assert.equal("ownerDisplayName" in storefront, false);
+  assert.equal("verificationStatus" in storefront, false);
+  await assert.rejects(() => service.getStorefront("not a slug"), /Invalid storefront URL/);
+  await assert.rejects(() => service.getStorefront(merchant.id), /Invalid storefront URL/);
+});
+
+test("loads a published storefront by stable ID without launch-city scoping", async () => {
+  const service = new DiscoveryService(new MemoryDiscoveryRepository(), config);
+  const storefront = await service.getStorefrontById(merchant.id);
+  assert.equal(storefront.slug, "harvest-grocery");
+  assert.equal("ownerDisplayName" in storefront, false);
+  assert.equal("verificationStatus" in storefront, false);
 });
 
 test("returns empty search results for blank queries", async () => {

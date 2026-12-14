@@ -188,3 +188,65 @@ test("accept and decline update only a pending incoming relationship and audit t
     assert.equal(sentNotifications.length, 1);
   }
 });
+
+test("business members can see active relationships but pending requests stay private to admins", async () => {
+  const itemQueries: Array<readonly unknown[] | undefined> = [];
+  const { service } = makeService(async (statement, values) => {
+    if (statement.includes("FROM business_members bm JOIN business_accounts")) {
+      return { rows: [{ member_role: "member", status: "active" }], rowCount: 1 };
+    }
+    if (statement.includes("FROM business_relationships r")) {
+      itemQueries.push(values);
+      return { rows: [], rowCount: 0 };
+    }
+    if (statement.includes("SELECT count(*)::text AS count FROM business_relationships")) {
+      itemQueries.push(values);
+      return { rows: [{ count: "0" }], rowCount: 1 };
+    }
+    throw new Error(`Unexpected SQL: ${statement}`);
+  });
+
+  await service.list("member-1", "business-1", undefined, 20, 0);
+
+  assert.equal(itemQueries.length, 2);
+  assert.ok(itemQueries.every((values) => values?.[1] === "active"));
+});
+
+test("business drivers cannot read relationship records", async () => {
+  let relationshipQueryReached = false;
+  const { service } = makeService(async (statement) => {
+    if (statement.includes("FROM business_members bm JOIN business_accounts")) {
+      return { rows: [{ member_role: "driver", status: "active" }], rowCount: 1 };
+    }
+    relationshipQueryReached = true;
+    return { rows: [], rowCount: 0 };
+  });
+
+  await assert.rejects(service.list("driver-1", "business-1", undefined, 20, 0), ForbiddenException);
+  assert.equal(relationshipQueryReached, false);
+});
+
+test("supplier relationships require an active public supplier listing", async () => {
+  const statements: Array<{ sql: string; values?: readonly unknown[] }> = [];
+  const database = {
+    withTransaction: async <T>(work: (client: PoolClient) => Promise<T>) => work({
+      query: async (sql: string, values?: readonly unknown[]) => {
+        statements.push(values === undefined ? { sql } : { sql, values });
+        if (sql.includes("FROM business_members bm JOIN business_accounts")) return { rows: [{ member_role: "owner", status: "active" }], rowCount: 1 };
+        if (sql.startsWith("SELECT id, status FROM business_accounts")) return { rows: [{ id: "buyer-1", status: "active" }, { id: "supplier-1", status: "active" }], rowCount: 2 };
+        if (sql.startsWith("SELECT ba.business_kind")) return { rows: [{ business_kind: "retail", can_supply: false, can_buy: true }], rowCount: 1 };
+        throw new Error(`Unexpected SQL: ${sql}`);
+      }
+    } as unknown as PoolClient)
+  } as unknown as DatabaseService;
+  const service = new BusinessRelationshipsService(
+    database,
+    { record: async () => undefined } as unknown as AuditService,
+    { create: async () => ({ id: "notification-1" }) } as unknown as NotificationsService
+  );
+
+  await assert.rejects(service.request("buyer-owner", "buyer-1", "supplier-1", null, "supplier"), ConflictException);
+  assert.equal(statements.length, 3);
+  assert.match(statements[2]?.sql ?? "", /bam\.is_public = true/);
+  assert.match(statements[2]?.sql ?? "", /m\.storefront_enabled = true/);
+});

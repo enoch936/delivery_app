@@ -68,7 +68,15 @@ export class PaymentsService {
     if (method === "telebirr" && this.config.paymentsProvider !== "telebirr") throw new ServiceUnavailableException("Telebirr payments are not enabled.");
     return this.database.withTransaction(async (client) => {
       const orderResult = await client.query<{ id: string; user_id: string; status: string; payment_status: string; total_minor: string; currency: string; order_number: string }>(
-        "SELECT id, user_id, status, payment_status, total_minor, currency, order_number FROM orders WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        `SELECT o.id, o.user_id, o.status, o.payment_status, o.total_minor, o.currency, o.order_number
+         FROM orders o WHERE o.id = $1 AND (
+           o.user_id = $2 OR EXISTS (
+             SELECT 1 FROM business_orders bo
+             JOIN business_members bm ON bm.business_account_id = bo.business_account_id AND bm.user_id = $2
+             JOIN business_accounts ba ON ba.id = bm.business_account_id AND ba.status = 'active'
+             WHERE bo.order_id = o.id AND bm.member_role IN ('owner','admin')
+           )
+         ) FOR UPDATE OF o`,
         [input.orderId, input.userId]
       );
       const order = orderResult.rows[0];
@@ -87,7 +95,7 @@ export class PaymentsService {
           );
           cashPaymentId = createdCash.rows[0]?.id ?? null;
         }
-        await client.query("UPDATE orders SET payment_method = 'cash' WHERE id = $1", [order.id]);
+        await client.query("UPDATE orders SET payment_method = 'cash', payment_status = 'UNPAID' WHERE id = $1", [order.id]);
         if (order.status === "AWAITING_PAYMENT") {
           await client.query("UPDATE orders SET status = 'CONFIRMED', version = version + 1 WHERE id = $1", [order.id]);
           await client.query("INSERT INTO order_status_events (order_id, from_status, to_status, actor_user_id, metadata) VALUES ($1,'AWAITING_PAYMENT','CONFIRMED',$2,$3)", [order.id, input.userId, JSON.stringify({ note: "Cash on delivery selected" })]);

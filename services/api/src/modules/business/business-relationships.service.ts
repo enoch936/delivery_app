@@ -9,12 +9,14 @@ type RelationshipRow = Readonly<{
   requester_account_id: string;
   responder_account_id: string;
   status: "pending" | "active" | "declined" | "blocked";
+  relationship_type: "supplier" | "buyer" | "partner" | "distributor" | "producer" | "service_provider";
   initiated_by_user_id: string | null;
   created_at: Date;
   updated_at: Date;
 }>;
 
 type RelationshipAction = "accept" | "decline";
+type RelationshipType = RelationshipRow["relationship_type"];
 
 @Injectable()
 export class BusinessRelationshipsService {
@@ -24,8 +26,11 @@ export class BusinessRelationshipsService {
     private readonly notifications: NotificationsService
   ) {}
 
-  async request(userId: string, requesterAccountId: string, responderAccountId: string, requestId: string | null) {
+  async request(userId: string, requesterAccountId: string, responderAccountId: string, requestId: string | null, relationshipType: RelationshipType = "partner") {
     if (requesterAccountId === responderAccountId) throw new BadRequestException("A business cannot request a relationship with itself.");
+    if (!["supplier", "buyer", "partner", "distributor", "producer", "service_provider"].includes(relationshipType)) {
+      throw new BadRequestException("Unsupported business relationship type.");
+    }
 
     return this.database.withTransaction(async (client) => {
       const requesterMembership = await client.query<{ member_role: string; status: string }>(
@@ -46,6 +51,42 @@ export class BusinessRelationshipsService {
       if (accounts.rows.length !== 2) throw new NotFoundException("The other business account was not found.");
       if (accounts.rows.some((account) => account.status !== "active")) {
         throw new ConflictException("Business relationships require both accounts to be active and verified.");
+      }
+      if (relationshipType !== "partner") {
+        const target = await client.query<{ business_kind: string; can_supply: boolean; can_buy: boolean }>(
+          `SELECT ba.business_kind,
+                  COALESCE(bool_or(bam.trade_role IN ('supplier','both') AND bam.is_public = true
+                    AND m.status = 'active' AND m.storefront_enabled = true
+                    AND (m.business_kind <> 'pharmacy' OR EXISTS (
+                      SELECT 1 FROM merchant_documents permit WHERE permit.merchant_id = m.id
+                        AND permit.document_type = 'operating_permit' AND permit.status = 'approved'
+                    ))), false) AS can_supply,
+                  COALESCE(bool_or(bam.trade_role IN ('buyer','both') AND bam.is_public = true
+                    AND m.status = 'active' AND m.storefront_enabled = true
+                    AND (m.business_kind <> 'pharmacy' OR EXISTS (
+                      SELECT 1 FROM merchant_documents permit WHERE permit.merchant_id = m.id
+                        AND permit.document_type = 'operating_permit' AND permit.status = 'approved'
+                    ))), false) AS can_buy
+           FROM business_accounts ba
+           LEFT JOIN business_account_merchants bam ON bam.business_account_id = ba.id
+           LEFT JOIN merchants m ON m.id = bam.merchant_id
+           WHERE ba.id = $1 AND ba.status = 'active'
+           GROUP BY ba.business_kind`, [responderAccountId]
+        );
+        const profile = target.rows[0];
+        const roleMatches = relationshipType === "supplier"
+          ? profile?.can_supply === true
+          : relationshipType === "buyer"
+            ? profile?.can_buy === true
+            : relationshipType === "producer"
+              ? profile?.business_kind === "agriculture"
+              : relationshipType === "service_provider"
+                ? profile?.business_kind === "services"
+                : relationshipType === "distributor"
+                  ? profile?.business_kind === "wholesale" || profile?.business_kind === "logistics"
+                    || profile?.can_supply === true
+                  : true;
+        if (!roleMatches) throw new ConflictException("The other business account has not published this type of trade profile.");
       }
 
       const existing = await client.query<RelationshipRow>(
@@ -69,16 +110,17 @@ export class BusinessRelationshipsService {
       const saved = prior
         ? await client.query<RelationshipRow>(
             `UPDATE business_relationships
-             SET requester_account_id = $2, responder_account_id = $3, status = 'pending', initiated_by_user_id = $4, updated_at = now()
+             SET requester_account_id = $2, responder_account_id = $3, status = 'pending', initiated_by_user_id = $4,
+                 relationship_type = $5, updated_at = now()
              WHERE id = $1
-             RETURNING id, requester_account_id, responder_account_id, status, initiated_by_user_id, created_at, updated_at`,
-            [prior.id, requesterAccountId, responderAccountId, userId]
+             RETURNING id, requester_account_id, responder_account_id, status, relationship_type, initiated_by_user_id, created_at, updated_at`,
+            [prior.id, requesterAccountId, responderAccountId, userId, relationshipType]
           )
         : await client.query<RelationshipRow>(
-            `INSERT INTO business_relationships (requester_account_id, responder_account_id, status, initiated_by_user_id)
-             VALUES ($1, $2, 'pending', $3)
-             RETURNING id, requester_account_id, responder_account_id, status, initiated_by_user_id, created_at, updated_at`,
-            [requesterAccountId, responderAccountId, userId]
+            `INSERT INTO business_relationships (requester_account_id, responder_account_id, status, initiated_by_user_id, relationship_type)
+             VALUES ($1, $2, 'pending', $3, $4)
+             RETURNING id, requester_account_id, responder_account_id, status, relationship_type, initiated_by_user_id, created_at, updated_at`,
+            [requesterAccountId, responderAccountId, userId, relationshipType]
           );
       const row = saved.rows[0];
       if (!row) throw new Error("Business relationship request could not be saved.");
@@ -102,10 +144,19 @@ export class BusinessRelationshipsService {
   }
 
   async list(userId: string, accountId: string, status: string | undefined, limit: number, offset: number) {
-    await this.requireAdministrator(userId, accountId);
+    const membership = await this.database.query<{ member_role: string }>(
+      `SELECT bm.member_role FROM business_members bm JOIN business_accounts ba ON ba.id = bm.business_account_id
+       WHERE bm.business_account_id = $1 AND bm.user_id = $2 AND ba.status = 'active'`,
+      [accountId, userId]
+    );
+    const role = membership.rows[0]?.member_role;
+    if (!role || role === "driver") throw new ForbiddenException("An active business member is required to view relationships.");
+    // Members can collaborate on active connections, while pending requests stay
+    // private to the business owners and admins who are allowed to respond.
+    const visibleStatus = role === "owner" || role === "admin" ? status ?? null : "active";
     const [items, total] = await Promise.all([
       this.database.query<RelationshipRow & { requester_name: string; responder_name: string }>(
-        `SELECT r.id, r.requester_account_id, r.responder_account_id, r.status, r.initiated_by_user_id, r.created_at, r.updated_at,
+        `SELECT r.id, r.requester_account_id, r.responder_account_id, r.status, r.relationship_type, r.initiated_by_user_id, r.created_at, r.updated_at,
                 requester.display_name AS requester_name, responder.display_name AS responder_name
          FROM business_relationships r
          JOIN business_accounts requester ON requester.id = r.requester_account_id
@@ -114,13 +165,13 @@ export class BusinessRelationshipsService {
            AND ($2::text IS NULL OR r.status = $2)
          ORDER BY r.updated_at DESC, r.id
          LIMIT $3 OFFSET $4`,
-        [accountId, status ?? null, limit, offset]
+        [accountId, visibleStatus, limit, offset]
       ),
       this.database.query<{ count: string }>(
         `SELECT count(*)::text AS count FROM business_relationships
          WHERE (requester_account_id = $1 OR responder_account_id = $1)
            AND ($2::text IS NULL OR status = $2)`,
-        [accountId, status ?? null]
+        [accountId, visibleStatus]
       )
     ]);
     return {
@@ -161,7 +212,7 @@ export class BusinessRelationshipsService {
       this.assertAdministrator(memberRole);
 
       const result = await client.query<RelationshipRow>(
-        `SELECT id, requester_account_id, responder_account_id, status, initiated_by_user_id, created_at, updated_at
+        `SELECT id, requester_account_id, responder_account_id, status, relationship_type, initiated_by_user_id, created_at, updated_at
          FROM business_relationships WHERE id = $1 AND responder_account_id = $2 FOR UPDATE`,
         [relationshipId, accountId]
       );
@@ -173,7 +224,7 @@ export class BusinessRelationshipsService {
       const updated = await client.query<RelationshipRow>(
         `UPDATE business_relationships SET status = $2, updated_at = now()
          WHERE id = $1 AND responder_account_id = $3 AND status = 'pending'
-         RETURNING id, requester_account_id, responder_account_id, status, initiated_by_user_id, created_at, updated_at`,
+         RETURNING id, requester_account_id, responder_account_id, status, relationship_type, initiated_by_user_id, created_at, updated_at`,
         [relationshipId, nextStatus, accountId]
       );
       const saved = updated.rows[0];
@@ -237,6 +288,7 @@ export class BusinessRelationshipsService {
       requesterAccountId: row.requester_account_id,
       responderAccountId: row.responder_account_id,
       status: row.status,
+      relationshipType: row.relationship_type ?? "partner",
       direction: row.requester_account_id === currentAccountId ? "outbound" : "inbound",
       initiatedByUserId: row.initiated_by_user_id,
       createdAt: row.created_at.toISOString(),

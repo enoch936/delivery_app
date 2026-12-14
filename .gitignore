@@ -43,3 +43,6 @@ build/
 Thumbs.db
 .idea/
 .vscode/
+
+# runtime uploads
+services/api/var/

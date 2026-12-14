@@ -1,4 +1,4 @@
-part of '../main.dart';
+﻿part of '../main.dart';
 
 const _oxActiveStatuses = {
   'PENDING_CONFIRMATION',
@@ -944,23 +944,25 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   }
 
   Future<void> _reportIssue() async {
-    final report = await showDialog<Map<String, String>>(
-      context: context,
-      builder: (_) => const _OxIssueDialog(),
+    final order = _order;
+    if (order == null) return;
+    final orderNumber = order['orderNumber']?.toString();
+    final created = await Navigator.of(context).push<dynamic>(
+      MaterialPageRoute<void>(
+        builder: (_) => SupportNewTicketScreen(
+          client: widget.client,
+          orderId: widget.orderId,
+          orderNumber: orderNumber,
+          initialCategory: 'ORDER_ISSUE',
+          initialSubject: orderNumber == null ? null : 'Help with order ',
+        ),
+      ),
     );
-    if (report == null) return;
-    setState(() => _busy = true);
-    try {
-      await widget.client.post('/v1/orders/${widget.orderId}/issues', report);
-      _showMessage('Issue reported. Our support team will review it.');
+    if (created is String && created.isNotEmpty && mounted) {
+      _showMessage('Support ticket created. We will keep you updated.');
       await _refreshOrder();
-    } catch (cause) {
-      _showMessage(cause.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
   }
-
   Future<void> _rateOrder() async {
     final order = _order;
     if (order == null) return;
@@ -1221,6 +1223,19 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                                 asMap(order['delivery'])['courier'],
                               )['phoneE164']?.toString(),
                             ),
+                            onViewProfile: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => CourierProfileScreen(
+                                  client: widget.client,
+                                  orderId: widget.orderId,
+                                  onChat: () => _openChat(
+                                    title: 'Message courier',
+                                    channel: 'courier',
+                                  ),
+                                  onCall: _callCourier,
+                                ),
+                              ),
+                            ),
                           ),
                           const SizedBox(height: 12),
                         ],
@@ -1356,13 +1371,6 @@ class _OxHero extends StatelessWidget {
         : null;
     return Card(
       child: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [color.withValues(alpha: 0.18), theme.colorScheme.surface],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
         padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2280,12 +2288,14 @@ class _OxCourierCard extends StatelessWidget {
     required this.tracking,
     required this.onChat,
     required this.onCall,
+    required this.onViewProfile,
   });
 
   final Map<String, dynamic> delivery;
   final Map<String, dynamic>? tracking;
   final VoidCallback onChat;
   final VoidCallback onCall;
+  final VoidCallback onViewProfile;
 
   @override
   Widget build(BuildContext context) {
@@ -2426,6 +2436,15 @@ class _OxCourierCard extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: onViewProfile,
+                icon: const Icon(Icons.badge_outlined, size: 17),
+                label: const Text('View courier profile'),
+              ),
             ),
           ],
         ),
@@ -4505,3 +4524,5 @@ class _OxChatBubble extends StatelessWidget {
     );
   }
 }
+
+

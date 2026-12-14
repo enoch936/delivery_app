@@ -1,255 +1,1038 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import type { PoolClient } from "pg";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
+import { NotificationsService } from "../notifications/notifications.service.js";
+import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
+
+type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
+type Actor = Readonly<{ userId?: string; merchantId?: string; businessAccountId?: string }>;
+type PublishInput = Readonly<{
+  body?: string | null; visibility?: "public" | "followers" | "private"; merchantId?: string | null;
+  businessAccountId?: string | null; productId?: string | null; promotionId?: string | null;
+  communityId?: string | null; mediaUploadIds?: readonly string[];
+}>;
+type ConversationTarget = Readonly<{ userId?: string | null; merchantId?: string | null; businessAccountId?: string | null }>;
+
+const asQuery = (executor: Pick<PoolClient, "query">): Query => executor.query.bind(executor) as Query;
+const clean = (value: string | null | undefined) => value?.trim() || null;
+const uniqueIds = (values: readonly string[] | undefined) => [...new Set(values ?? [])];
 
 @Injectable()
 export class SocialService {
-  constructor(private readonly database: DatabaseService, private readonly audit: AuditService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly audit: AuditService,
+    private readonly notifications: NotificationsService
+  ) {}
 
-  async upsertProfile(userId: string, input: { handle?: string | null; bio?: string | null; avatarUrl?: string | null; visibility?: "public" | "private" }) {
-    const handle = input.handle?.trim().toLowerCase() || null;
-    if (handle && !/^[a-z0-9_]{3,30}$/.test(handle)) {
-      throw new BadRequestException("Handle must be 3–30 chars: lowercase letters, numbers, underscore.");
-    }
+  async upsertProfile(userId: string, input: Readonly<{
+    handle?: string | null; bio?: string | null; avatarUrl?: string | null; visibility?: "public" | "private";
+  }>) {
+    const handle = input.handle === undefined ? undefined : clean(input.handle)?.toLowerCase() ?? null;
+    const bio = input.bio === undefined ? undefined : clean(input.bio);
+    const avatarUrl = input.avatarUrl === undefined ? undefined : clean(input.avatarUrl);
+    if (handle && !/^[a-z0-9_]{3,30}$/.test(handle)) throw new BadRequestException("Handle must be 3–30 chars: lowercase letters, numbers, underscore.");
+    if (bio && bio.length > 500) throw new BadRequestException("Profile bio must be at most 500 characters.");
+    if (avatarUrl && !this.isSafePublicUrl(avatarUrl)) throw new BadRequestException("Avatar must use a valid HTTPS URL.");
     await this.database.query(
       `INSERT INTO social_profiles (user_id, handle, bio, avatar_url, visibility)
-       VALUES ($1, $2, $3, $4, COALESCE($5, 'public'))
+       VALUES ($1,$2,$3,$4,COALESCE($5,'public'))
        ON CONFLICT (user_id) DO UPDATE SET
-         handle = COALESCE(EXCLUDED.handle, social_profiles.handle),
-         bio = COALESCE(EXCLUDED.bio, social_profiles.bio),
-         avatar_url = COALESCE(EXCLUDED.avatar_url, social_profiles.avatar_url),
-         visibility = COALESCE(EXCLUDED.visibility, social_profiles.visibility),
-         updated_at = now()`,
-      [userId, handle, input.bio?.trim() ?? null, input.avatarUrl?.trim() ?? null, input.visibility ?? null]
+         handle = CASE WHEN $6::boolean THEN EXCLUDED.handle ELSE social_profiles.handle END,
+         bio = CASE WHEN $7::boolean THEN EXCLUDED.bio ELSE social_profiles.bio END,
+         avatar_url = CASE WHEN $8::boolean THEN EXCLUDED.avatar_url ELSE social_profiles.avatar_url END,
+         visibility = COALESCE($5, social_profiles.visibility), updated_at = now()`,
+      [userId, handle ?? null, bio ?? null, avatarUrl ?? null, input.visibility ?? null,
+        input.handle !== undefined, input.bio !== undefined, input.avatarUrl !== undefined]
     );
-    return this.getProfile(userId);
+    return this.userProfile(userId, userId);
   }
 
-  async getProfile(userId: string) {
-    const result = await this.database.query(
-      `SELECT sp.user_id, sp.handle, sp.bio, sp.avatar_url, sp.visibility, u.display_name
-       FROM social_profiles sp
-       JOIN users u ON u.id = sp.user_id
-       WHERE sp.user_id = $1`,
-      [userId]
+  async getProfile(userId: string) { return this.userProfile(userId, userId); }
+
+  async userProfile(viewerId: string, userId: string) {
+    const result = await this.database.query<{
+      user_id: string; display_name: string | null; handle: string | null; bio: string | null; avatar_url: string | null;
+      visibility: string; follower_count: string; following_count: string; is_following: boolean; follow_status: string | null;
+      post_count: string; blocked: boolean;
+    }>(
+      `SELECT u.id AS user_id, u.display_name, sp.handle, sp.bio, sp.avatar_url, COALESCE(sp.visibility,'public') AS visibility,
+         (SELECT count(*)::text FROM social_follows sf WHERE sf.following_user_id = u.id AND sf.status = 'accepted') AS follower_count,
+         (SELECT count(*)::text FROM social_follows sf WHERE sf.follower_user_id = u.id AND sf.status = 'accepted') AS following_count,
+         EXISTS (SELECT 1 FROM social_follows sf WHERE sf.follower_user_id = $1 AND sf.following_user_id = u.id AND sf.status = 'accepted') AS is_following,
+         (SELECT sf.status FROM social_follows sf WHERE sf.follower_user_id = $1 AND sf.following_user_id = u.id) AS follow_status,
+         (SELECT count(*)::text FROM social_posts p WHERE p.author_user_id = u.id AND p.is_hidden = false AND p.visibility <> 'private') AS post_count,
+         EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id = $1 AND b.blocked_user_id = u.id) OR (b.blocker_user_id = u.id AND b.blocked_user_id = $1)) AS blocked
+       FROM users u LEFT JOIN social_profiles sp ON sp.user_id = u.id WHERE u.id = $2`, [viewerId, userId]
     );
-    const row = result.rows[0] as Record<string, unknown> | undefined;
-    if (!row) {
-      const u = await this.database.query("SELECT id, display_name FROM users WHERE id = $1", [userId]);
-      const ur = u.rows[0] as Record<string, unknown> | undefined;
-      if (!ur) throw new NotFoundException("User not found.");
-      return { userId, handle: null, bio: null, avatarUrl: null, visibility: "public", displayName: ur.display_name ?? null };
-    }
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Profile not found.");
+    const isSelf = viewerId === userId;
+    const canView = isSelf || (row.visibility === "public" && !row.blocked) || (row.is_following && !row.blocked);
     return {
-      userId: row.user_id,
-      handle: row.handle,
-      bio: row.bio,
-      avatarUrl: row.avatar_url,
-      visibility: row.visibility,
-      displayName: row.display_name ?? null
+      userId: row.user_id, displayName: row.display_name, handle: row.handle,
+      bio: canView ? row.bio : null, avatarUrl: row.avatar_url, visibility: row.visibility,
+      followerCount: Number(row.follower_count), followingCount: Number(row.following_count),
+      postCount: canView ? Number(row.post_count) : 0, isFollowing: row.is_following,
+      followStatus: row.follow_status, isSelf, isBlocked: row.blocked, canViewContent: canView
     };
+  }
+
+  async managedActors(userId: string) {
+    const [merchants, businesses] = await Promise.all([
+      this.database.query<{ id: string; display_name: string; role: string; permissions: string[] }>(
+        `SELECT m.id, m.display_name, mm.role, mm.permissions FROM merchant_members mm JOIN merchants m ON m.id = mm.merchant_id
+         WHERE mm.user_id = $1 AND mm.is_active = true AND m.status = 'active' ORDER BY m.display_name`, [userId]
+      ),
+      this.database.query<{ id: string; display_name: string; member_role: string }>(
+        `SELECT ba.id, ba.display_name, bm.member_role FROM business_members bm JOIN business_accounts ba ON ba.id = bm.business_account_id
+         WHERE bm.user_id = $1 AND bm.member_role IN ('owner','admin') AND ba.status = 'active' ORDER BY ba.display_name`, [userId]
+      )
+    ]);
+    return {
+      user: { id: userId, displayName: null },
+      merchants: merchants.rows.filter((row) => hasMerchantPermission(row.role, row.permissions, "social:manage")).map((row) => ({ id: row.id, name: row.display_name, role: row.role })),
+      businesses: businesses.rows.map((row) => ({ id: row.id, name: row.display_name, role: row.member_role }))
+    };
+  }
+
+  async discover(userId: string, q: string | undefined, limit: number, offset: number) {
+    const search = clean(q);
+    if (search && search.length > 120) throw new BadRequestException("Search must be at most 120 characters.");
+    const pattern = search ? `%${search.replace(/[\\%_]/g, "\\$&")}%` : "%";
+    const take = Math.min(Math.max(limit, 1), 30);
+    const skip = Math.max(offset, 0);
+    const [users, merchants, businesses] = await Promise.all([
+      this.database.query<{ id: string; display_name: string | null; handle: string | null; bio: string | null; follower_count: string; is_following: boolean; follow_status: string | null }>(
+        `SELECT u.id,u.display_name,sp.handle,sp.bio,
+           (SELECT count(*)::text FROM social_follows f WHERE f.following_user_id=u.id AND f.status='accepted') AS follower_count,
+           EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=u.id AND f.status='accepted') AS is_following,
+           (SELECT f.status FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=u.id) AS follow_status
+         FROM users u JOIN social_profiles sp ON sp.user_id=u.id
+         WHERE u.id<>$1 AND sp.visibility='public'
+           AND (u.display_name ILIKE $2 OR sp.handle ILIKE $2 OR sp.bio ILIKE $2)
+           AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR (b.blocker_user_id=u.id AND b.blocked_user_id=$1))
+         ORDER BY follower_count DESC,u.display_name NULLS LAST LIMIT $3 OFFSET $4`, [userId,pattern,take,skip]
+      ),
+      this.database.query<{ id: string; display_name: string; description: string | null; logo_url: string | null; handle: string | null; bio: string | null; follower_count: string; is_following: boolean; follow_status: string | null }>(
+        `SELECT m.id,m.display_name,m.description,m.logo_url,sp.handle,sp.bio,
+           (SELECT count(*)::text FROM social_entity_follows f WHERE f.merchant_id=m.id AND f.status='accepted') AS follower_count,
+           EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=m.id AND f.status='accepted') AS is_following,
+           (SELECT f.status FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=m.id) AS follow_status
+         FROM merchants m JOIN social_merchant_profiles sp ON sp.merchant_id=m.id
+         WHERE m.status='active' AND m.storefront_enabled=true AND sp.visibility='public'
+           AND (m.display_name ILIKE $2 OR m.description ILIKE $2 OR sp.handle ILIKE $2 OR sp.bio ILIKE $2)
+         ORDER BY follower_count DESC,m.display_name LIMIT $3 OFFSET $4`, [userId,pattern,take,skip]
+      ),
+      this.database.query<{ id: string; display_name: string; public_description: string | null; handle: string | null; bio: string | null; follower_count: string; is_following: boolean; follow_status: string | null }>(
+        `SELECT ba.id,ba.display_name,ba.public_description,sp.handle,sp.bio,
+           (SELECT count(*)::text FROM social_entity_follows f WHERE f.business_account_id=ba.id AND f.status='accepted') AS follower_count,
+           EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=ba.id AND f.status='accepted') AS is_following,
+           (SELECT f.status FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=ba.id) AS follow_status
+         FROM business_accounts ba JOIN social_business_profiles sp ON sp.business_account_id=ba.id
+         WHERE ba.status='active' AND ba.is_discoverable=true AND sp.visibility='public'
+           AND (ba.display_name ILIKE $2 OR ba.public_description ILIKE $2 OR sp.handle ILIKE $2 OR sp.bio ILIKE $2)
+         ORDER BY follower_count DESC,ba.display_name LIMIT $3 OFFSET $4`, [userId,pattern,take,skip]
+      )
+    ]);
+    return {
+      users: users.rows.map((row) => ({ id: row.id, type: "user", name: row.display_name, handle: row.handle, bio: row.bio, followerCount: Number(row.follower_count), isFollowing: row.is_following, followStatus: row.follow_status })),
+      merchants: merchants.rows.map((row) => ({ id: row.id, type: "merchant", name: row.display_name, handle: row.handle, bio: row.bio ?? row.description, avatarUrl: row.logo_url, followerCount: Number(row.follower_count), isFollowing: row.is_following, followStatus: row.follow_status })),
+      businesses: businesses.rows.map((row) => ({ id: row.id, type: "business", name: row.display_name, handle: row.handle, bio: row.bio ?? row.public_description, followerCount: Number(row.follower_count), isFollowing: row.is_following, followStatus: row.follow_status }))
+    };
+  }
+
+  async merchantProfile(viewerId: string, merchantId: string, manage = false) {
+    if (manage) await this.requireMerchantManager(viewerId, merchantId);
+    const result = await this.database.query<{
+      id: string; display_name: string; description: string | null; logo_url: string | null; status: string;
+      handle: string | null; bio: string | null; visibility: string; follower_count: string; post_count: string; is_following: boolean; follow_status: string | null;
+    }>(
+      `SELECT m.id, m.display_name, m.description, m.logo_url, m.status, sp.handle, sp.bio, COALESCE(sp.visibility,'public') AS visibility,
+         (SELECT count(*)::text FROM social_entity_follows f WHERE f.merchant_id = m.id AND f.status = 'accepted') AS follower_count,
+         (SELECT count(*)::text FROM social_posts p WHERE p.author_merchant_id = m.id AND p.is_hidden = false) AS post_count,
+         EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id = $1 AND f.merchant_id = m.id AND f.status = 'accepted') AS is_following,
+         (SELECT f.status FROM social_entity_follows f WHERE f.follower_user_id = $1 AND f.merchant_id = m.id) AS follow_status
+       FROM merchants m LEFT JOIN social_merchant_profiles sp ON sp.merchant_id = m.id WHERE m.id = $2 AND m.status = 'active'`,
+      [viewerId, merchantId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Merchant profile not found.");
+    return { entityType: "merchant", id: row.id, displayName: row.display_name, description: row.description,
+      avatarUrl: row.logo_url, handle: row.handle, bio: manage || row.visibility === "public" || row.is_following ? row.bio : null, visibility: row.visibility,
+      followerCount: Number(row.follower_count), postCount: Number(row.post_count), isFollowing: row.is_following, followStatus: row.follow_status };
+  }
+
+  async businessProfile(viewerId: string, businessAccountId: string, manage = false) {
+    if (manage) await this.requireBusinessAdministrator(viewerId, businessAccountId);
+    const result = await this.database.query<{
+      id: string; display_name: string; public_description: string | null; status: string; handle: string | null;
+      bio: string | null; visibility: string; follower_count: string; post_count: string; is_following: boolean; follow_status: string | null;
+    }>(
+      `SELECT ba.id, ba.display_name, ba.public_description, ba.status, sp.handle, sp.bio, COALESCE(sp.visibility,'public') AS visibility,
+         (SELECT count(*)::text FROM social_entity_follows f WHERE f.business_account_id = ba.id AND f.status = 'accepted') AS follower_count,
+         (SELECT count(*)::text FROM social_posts p WHERE p.author_business_account_id = ba.id AND p.is_hidden = false) AS post_count,
+         EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id = $1 AND f.business_account_id = ba.id AND f.status = 'accepted') AS is_following,
+         (SELECT f.status FROM social_entity_follows f WHERE f.follower_user_id = $1 AND f.business_account_id = ba.id) AS follow_status
+       FROM business_accounts ba LEFT JOIN social_business_profiles sp ON sp.business_account_id = ba.id WHERE ba.id = $2 AND ba.status = 'active'`,
+      [viewerId, businessAccountId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Business profile not found.");
+    return { entityType: "business", id: row.id, displayName: row.display_name, description: row.public_description,
+      handle: row.handle, bio: manage || row.visibility === "public" || row.is_following ? row.bio : null, visibility: row.visibility, followerCount: Number(row.follower_count),
+      postCount: Number(row.post_count), isFollowing: row.is_following, followStatus: row.follow_status };
+  }
+
+  async upsertEntityProfile(userId: string, input: Readonly<{
+    merchantId?: string | null; businessAccountId?: string | null; handle?: string | null; bio?: string | null;
+    visibility?: "public" | "private";
+  }>) {
+    if (Number(Boolean(input.merchantId)) + Number(Boolean(input.businessAccountId)) !== 1) throw new BadRequestException("Choose one business profile.");
+    const handle = clean(input.handle)?.toLowerCase() ?? null;
+    const bio = clean(input.bio);
+    if (handle && !/^[a-z0-9_]{3,30}$/.test(handle)) throw new BadRequestException("Handle must be 3–30 chars: lowercase letters, numbers, underscore.");
+    if (bio && bio.length > 500) throw new BadRequestException("Profile bio must be at most 500 characters.");
+    if (input.merchantId) {
+      await this.requireMerchantManager(userId, input.merchantId);
+      await this.database.query(
+        `INSERT INTO social_merchant_profiles (merchant_id,handle,bio,visibility) VALUES ($1,$2,$3,COALESCE($4,'public'))
+         ON CONFLICT (merchant_id) DO UPDATE SET handle=EXCLUDED.handle,bio=EXCLUDED.bio,visibility=COALESCE($4,social_merchant_profiles.visibility),updated_at=now()`,
+        [input.merchantId, handle, bio, input.visibility ?? null]
+      );
+      return this.merchantProfile(userId, input.merchantId, true);
+    }
+    const businessId = input.businessAccountId!;
+    await this.requireBusinessAdministrator(userId, businessId);
+    await this.database.query(
+      `INSERT INTO social_business_profiles (business_account_id,handle,bio,visibility) VALUES ($1,$2,$3,COALESCE($4,'public'))
+       ON CONFLICT (business_account_id) DO UPDATE SET handle=EXCLUDED.handle,bio=EXCLUDED.bio,visibility=COALESCE($4,social_business_profiles.visibility),updated_at=now()`,
+      [businessId, handle, bio, input.visibility ?? null]
+    );
+    return this.businessProfile(userId, businessId, true);
   }
 
   async follow(followerId: string, followingId: string) {
     if (followerId === followingId) throw new BadRequestException("You cannot follow yourself.");
-    await this.database.withTransaction(async (client) => {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
       await this.lockPair(client, followerId, followingId);
-      const exists = await client.query("SELECT 1 FROM users WHERE id = $1", [followingId]);
-      if ((exists.rowCount ?? 0) === 0) throw new NotFoundException("User not found.");
-      const blocked = await client.query(
-        `SELECT 1 FROM social_blocks
-         WHERE (blocker_user_id = $1 AND blocked_user_id = $2)
-            OR (blocker_user_id = $2 AND blocked_user_id = $1)
-         LIMIT 1`,
-        [followerId, followingId]
+      const target = await query<{ id: string; visibility: string }>(
+        "SELECT u.id, COALESCE(sp.visibility,'public') AS visibility FROM users u LEFT JOIN social_profiles sp ON sp.user_id=u.id WHERE u.id=$1",
+        [followingId]
       );
-      if ((blocked.rowCount ?? 0) > 0) throw new ConflictException("You cannot follow an account connected to a block.");
-      await client.query(
-        "INSERT INTO social_follows (follower_user_id, following_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        [followerId, followingId]
+      const row = target.rows[0];
+      if (!row) throw new NotFoundException("User not found.");
+      const blocked = await query("SELECT 1 FROM social_blocks WHERE (blocker_user_id=$1 AND blocked_user_id=$2) OR (blocker_user_id=$2 AND blocked_user_id=$1) LIMIT 1", [followerId, followingId]);
+      if (blocked.rows[0]) throw new ConflictException("You cannot follow an account connected to a block.");
+      const status = row.visibility === "private" ? "pending" : "accepted";
+      const inserted = await query<{ status: string }>(
+        `INSERT INTO social_follows (follower_user_id,following_user_id,status,responded_at)
+         VALUES ($1,$2,$3,CASE WHEN $3='accepted' THEN now() ELSE NULL END)
+         ON CONFLICT (follower_user_id,following_user_id) DO UPDATE SET status=EXCLUDED.status,created_at=now(),updated_at=now(),responded_at=EXCLUDED.responded_at
+         WHERE social_follows.status='declined' RETURNING status`, [followerId, followingId, status]
       );
+      if (inserted.rows[0]) return { status: inserted.rows[0].status, created: true };
+      const existing = await query<{ status: string }>("SELECT status FROM social_follows WHERE follower_user_id=$1 AND following_user_id=$2", [followerId, followingId]);
+      return { status: existing.rows[0]?.status ?? status, created: false };
     });
-    return { following: true };
+    if (result.created) await this.notifyUser(followingId, result.status === "pending" ? "social.follow_request" : "social.followed", result.status === "pending" ? "New follow request" : "New follower", result.status === "pending" ? "Someone requested to follow your private profile." : "Someone followed your profile.", { userId: followerId });
+    return { status: result.status, following: result.status === "accepted", requested: result.status === "pending" };
   }
 
-  async unfollow(followerId: string, followingId: string) {
-    await this.database.query("DELETE FROM social_follows WHERE follower_user_id = $1 AND following_user_id = $2", [followerId, followingId]);
+  async respondFollow(userId: string, followerId: string, decision: "accept" | "decline", requestId: string | null) {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      await this.lockPair(client, followerId, userId);
+      const updated = await query<{ status: string }>(
+        `UPDATE social_follows SET status=$3,responded_at=now(),updated_at=now()
+         WHERE follower_user_id=$1 AND following_user_id=$2 AND status='pending' RETURNING status`,
+        [followerId, userId, decision === "accept" ? "accepted" : "declined"]
+      );
+      if (!updated.rows[0]) throw new ConflictException("This follow request is no longer pending.");
+      await this.audit.record({ actorUserId: userId, action: `social.follow_request_${decision === "accept" ? "accepted" : "declined"}`, entityType: "social_follow", entityId: null, requestId, metadata: { followerId } }, client);
+      return updated.rows[0].status;
+    });
+    await this.notifyUser(followerId, `social.follow_request_${decision}ed`, `Follow request ${decision}d`, decision === "accept" ? "Your request was accepted." : "Your request was declined.", { userId });
+    return { status: result };
+  }
+
+  async followRequests(userId: string, limit: number, offset: number) {
+    const result = await this.database.query<{ follower_user_id: string; display_name: string | null; handle: string | null; created_at: Date }>(
+      `SELECT f.follower_user_id,u.display_name,sp.handle,f.created_at FROM social_follows f
+       JOIN users u ON u.id=f.follower_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+       WHERE f.following_user_id=$1 AND f.status='pending' ORDER BY f.created_at DESC LIMIT $2 OFFSET $3`, [userId, limit, offset]
+    );
+    return { items: result.rows.map((row) => ({ userId: row.follower_user_id, displayName: row.display_name, handle: row.handle, createdAt: row.created_at.toISOString() })) };
+  }
+
+  async followEntity(userId: string, target: Readonly<{ merchantId?: string; businessAccountId?: string }>) {
+    if (Number(Boolean(target.merchantId)) + Number(Boolean(target.businessAccountId)) !== 1) throw new BadRequestException("Choose one business profile to follow.");
+    const isMerchant = Boolean(target.merchantId);
+    const id = target.merchantId ?? target.businessAccountId!;
+    const kind = isMerchant ? "merchant" : "business";
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const targetResult = isMerchant
+        ? await query<{ visibility: string }>("SELECT COALESCE(sp.visibility,'public') AS visibility FROM merchants m LEFT JOIN social_merchant_profiles sp ON sp.merchant_id=m.id WHERE m.id=$1 AND m.status='active'", [id])
+        : await query<{ visibility: string }>("SELECT COALESCE(sp.visibility,'public') AS visibility FROM business_accounts b LEFT JOIN social_business_profiles sp ON sp.business_account_id=b.id WHERE b.id=$1 AND b.status='active'", [id]);
+      const row = targetResult.rows[0];
+      if (!row) throw new NotFoundException("Business profile not found.");
+      const status = row.visibility === "private" ? "pending" : "accepted";
+      const column = isMerchant ? "merchant_id" : "business_account_id";
+      await query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`social-entity-follow:${userId}:${kind}:${id}`]);
+      const existing = await query<{ id: string; status: string }>(`SELECT id,status FROM social_entity_follows WHERE follower_user_id=$1 AND ${column}=$2 FOR UPDATE`, [userId, id]);
+      if (existing.rows[0]) {
+        if (existing.rows[0].status === "declined") {
+          const updated = await query<{ status: string }>("UPDATE social_entity_follows SET status=$2,created_at=now(),responded_at=CASE WHEN $2='accepted' THEN now() ELSE NULL END WHERE id=$1 RETURNING status", [existing.rows[0].id,status]);
+          return { status: updated.rows[0]?.status ?? status, created: true };
+        }
+        return { status: existing.rows[0].status, created: false };
+      }
+      const inserted = await query<{ status: string }>(
+        `INSERT INTO social_entity_follows (follower_user_id,${column},status,responded_at)
+         VALUES ($1,$2,$3,CASE WHEN $3='accepted' THEN now() ELSE NULL END) RETURNING status`, [userId,id,status]
+      );
+      return { status: inserted.rows[0]?.status ?? status, created: true };
+    });
+    if (result.created) await this.notifyEntityManagers(isMerchant ? "merchant" : "business",id,result.status === "pending" ? "social.follow_request" : "social.followed",result.status === "pending" ? "New follow request" : "New follower",result.status === "pending" ? "A user requested to follow your private business profile." : "A user followed your business profile.");
+    return { status: result.status, following: result.status === "accepted", requested: result.status === "pending" };
+  }
+
+  async entityFollowRequests(userId: string, kind: "merchant" | "business", entityId: string, limit: number, offset: number) {
+    await this.requireEntityManager(userId, kind, entityId);
+    const column = kind === "merchant" ? "merchant_id" : "business_account_id";
+    const result = await this.database.query<{ follower_user_id: string; display_name: string | null; handle: string | null; created_at: Date }>(
+      `SELECT f.follower_user_id,u.display_name,sp.handle,f.created_at FROM social_entity_follows f
+       JOIN users u ON u.id=f.follower_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+       WHERE f.${column}=$1 AND f.status='pending' ORDER BY f.created_at DESC LIMIT $2 OFFSET $3`, [entityId, limit, offset]
+    );
+    return { items: result.rows.map((row) => ({ userId: row.follower_user_id, displayName: row.display_name, handle: row.handle, createdAt: row.created_at.toISOString() })) };
+  }
+
+  async respondEntityFollow(userId: string, kind: "merchant" | "business", entityId: string, followerId: string, decision: "accept" | "decline", requestId: string | null) {
+    await this.requireEntityManager(userId, kind, entityId);
+    const column = kind === "merchant" ? "merchant_id" : "business_account_id";
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const updated = await query(
+        `UPDATE social_entity_follows SET status=$3,responded_at=now()
+         WHERE ${column}=$1 AND follower_user_id=$2 AND status='pending' RETURNING id`,
+        [entityId,followerId,decision === "accept" ? "accepted" : "declined"]
+      );
+      if (!updated.rows[0]) throw new ConflictException("This follow request is no longer pending.");
+      await this.audit.record({ actorUserId: userId, action: `social.${kind}_follow_request_${decision}`, entityType: "social_entity_follow", entityId: updated.rows[0].id as string, requestId, metadata: { followerId, entityId } }, client);
+      return updated.rows[0].id as string;
+    });
+    await this.notifyUser(followerId, `social.${kind}_follow_${decision}`, `Business follow request ${decision}d`, decision === "accept" ? "Your request was accepted." : "Your request was declined.", { entityId });
+    return { id: result, status: decision === "accept" ? "accepted" : "declined" };
+  }
+
+  async unfollow(userId: string, target: Readonly<{ userId?: string; merchantId?: string; businessAccountId?: string }>) {
+    if (target.userId) await this.database.query("DELETE FROM social_follows WHERE follower_user_id=$1 AND following_user_id=$2", [userId, target.userId]);
+    else if (target.merchantId) await this.database.query("DELETE FROM social_entity_follows WHERE follower_user_id=$1 AND merchant_id=$2", [userId, target.merchantId]);
+    else if (target.businessAccountId) await this.database.query("DELETE FROM social_entity_follows WHERE follower_user_id=$1 AND business_account_id=$2", [userId, target.businessAccountId]);
+    else throw new BadRequestException("Choose an account to unfollow.");
     return { following: false };
   }
 
   async block(blockerId: string, blockedId: string) {
     if (blockerId === blockedId) throw new BadRequestException("You cannot block yourself.");
     await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
       await this.lockPair(client, blockerId, blockedId);
-      const exists = await client.query("SELECT 1 FROM users WHERE id = $1", [blockedId]);
-      if ((exists.rowCount ?? 0) === 0) throw new NotFoundException("User not found.");
-      await client.query(
-        "INSERT INTO social_blocks (blocker_user_id, blocked_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        [blockerId, blockedId]
+      const exists = await query("SELECT 1 FROM users WHERE id=$1", [blockedId]);
+      if (!exists.rows[0]) throw new NotFoundException("User not found.");
+      await query("INSERT INTO social_blocks (blocker_user_id,blocked_user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [blockerId, blockedId]);
+      await query(
+        `DELETE FROM social_follows WHERE (follower_user_id=$1 AND following_user_id=$2) OR (follower_user_id=$2 AND following_user_id=$1)`, [blockerId, blockedId]
       );
-      await client.query(
-        `DELETE FROM social_follows
-         WHERE (follower_user_id = $1 AND following_user_id = $2)
-            OR (follower_user_id = $2 AND following_user_id = $1)`,
-        [blockerId, blockedId]
+      await query(
+        `UPDATE social_conversations c SET status='blocked',updated_at=now() WHERE c.status IN ('pending','active') AND EXISTS (
+           SELECT 1 FROM social_conversation_participants a JOIN social_conversation_participants b ON b.conversation_id=a.conversation_id
+           WHERE a.conversation_id=c.id AND a.user_id=$1 AND b.user_id=$2)`, [blockerId, blockedId]
       );
     });
     return { blocked: true };
   }
 
+  async deletePost(userId: string, postId: string, requestId: string | null) {
+    await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const result = await query<{ author_user_id: string; author_merchant_id: string | null; author_business_account_id: string | null; is_hidden: boolean }>(
+        "SELECT author_user_id,author_merchant_id,author_business_account_id,is_hidden FROM social_posts WHERE id=$1 FOR UPDATE", [postId]
+      );
+      const post = result.rows[0];
+      if (!post) throw new NotFoundException("Post not found.");
+      if (post.author_user_id !== userId) throw new ForbiddenException("Only the person who published this post can delete it.");
+      if (post.is_hidden) return;
+      await query("UPDATE social_posts SET is_hidden=true,hidden_reason='Deleted by author',updated_at=now() WHERE id=$1", [postId]);
+      await this.audit.record({ actorUserId: userId, action: "social.post_deleted", entityType: "social_post", entityId: postId, requestId,
+        metadata: { merchantId: post.author_merchant_id, businessAccountId: post.author_business_account_id } }, client);
+    });
+    return { deleted: true };
+  }
+
   async unblock(blockerId: string, blockedId: string) {
-    await this.database.query(
-      "DELETE FROM social_blocks WHERE blocker_user_id = $1 AND blocked_user_id = $2",
-      [blockerId, blockedId]
-    );
+    await this.database.query("DELETE FROM social_blocks WHERE blocker_user_id=$1 AND blocked_user_id=$2", [blockerId, blockedId]);
     return { blocked: false };
   }
 
+  async createPost(userId: string, input: PublishInput, requestId: string | null = null) {
+    const body = clean(input.body);
+    const mediaIds = uniqueIds(input.mediaUploadIds);
+    if (body && body.length > 2000) throw new BadRequestException("Post text must be at most 2,000 characters.");
+    if (mediaIds.length > 5 || (input.mediaUploadIds?.length ?? 0) !== mediaIds.length) throw new BadRequestException("A post can include up to five unique media files.");
+    if (Number(Boolean(input.merchantId)) + Number(Boolean(input.businessAccountId)) > 1) throw new BadRequestException("Choose one publishing identity.");
+    if (!body && mediaIds.length === 0 && !input.productId && !input.promotionId) throw new BadRequestException("Add text, media, a product, or a promotion.");
+    const visibility = input.visibility ?? "public";
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      if (input.merchantId) await this.requireMerchantManager(userId, input.merchantId, query);
+      if (input.businessAccountId) await this.requireBusinessAdministrator(userId, input.businessAccountId, query);
+      if (input.communityId) await this.requireCommunityMember(userId, input.communityId, query);
+      let linkedMerchantId: string | null = input.merchantId ?? null;
+      if (input.productId) {
+        const product = await query<{ merchant_id: string }>("SELECT merchant_id FROM products WHERE id=$1 AND is_available=true AND archived_at IS NULL", [input.productId]);
+        const merchantId = product.rows[0]?.merchant_id;
+        if (!merchantId) throw new NotFoundException("The linked product is not currently available.");
+        if (linkedMerchantId && linkedMerchantId !== merchantId) throw new ForbiddenException("The product does not belong to this merchant.");
+        linkedMerchantId = merchantId;
+      }
+      if (input.promotionId) {
+        const promotion = await query<{ merchant_id: string }>("SELECT merchant_id FROM promotions WHERE id=$1 AND is_active=true AND starts_at<=now() AND (ends_at IS NULL OR ends_at>now())", [input.promotionId]);
+        const merchantId = promotion.rows[0]?.merchant_id;
+        if (!merchantId) throw new NotFoundException("The linked promotion is no longer active.");
+        if (linkedMerchantId && linkedMerchantId !== merchantId) throw new ForbiddenException("The promotion does not belong to this merchant.");
+        linkedMerchantId = merchantId;
+      }
+      if (input.communityId && !body && mediaIds.length === 0) throw new BadRequestException("Community posts need text or media.");
+      let media: Array<{ id: string; content_type: string }> = [];
+      if (mediaIds.length) {
+        const uploads = await query<{ id: string; content_type: string }>(
+          "SELECT id,content_type FROM social_media_uploads WHERE id=ANY($1::uuid[]) AND owner_user_id=$2 AND status='ready' AND expires_at>now() FOR UPDATE",
+          [mediaIds, userId]
+        );
+        if (uploads.rows.length !== mediaIds.length) throw new ForbiddenException("One or more media uploads are invalid or expired.");
+        const videos = uploads.rows.filter((row) => row.content_type.startsWith("video/")).length;
+        if (videos > 1) throw new BadRequestException("A post can include one video.");
+        media = uploads.rows;
+      }
+      const inserted = await query<{ id: string; created_at: Date }>(
+        `INSERT INTO social_posts (author_user_id,author_merchant_id,author_business_account_id,body,visibility,product_id,promotion_id,community_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,created_at`,
+        [userId, input.merchantId ?? null, input.businessAccountId ?? null, body, visibility, input.productId ?? null, input.promotionId ?? null, input.communityId ?? null]
+      );
+      const post = inserted.rows[0];
+      if (!post) throw new Error("Post could not be created.");
+      for (const [sortOrder, mediaRow] of media.entries()) {
+        await query("INSERT INTO social_post_media (post_id,upload_id,sort_order) VALUES ($1,$2,$3)", [post.id, mediaRow.id, sortOrder]);
+        await query("UPDATE social_media_uploads SET status='attached' WHERE id=$1 AND owner_user_id=$2 AND status='ready'", [mediaRow.id, userId]);
+      }
+      await this.audit.record({ actorUserId: userId, action: "social.post_created", entityType: "social_post", entityId: post.id, requestId,
+        metadata: { visibility, merchantId: input.merchantId ?? null, businessAccountId: input.businessAccountId ?? null, productId: input.productId ?? null, promotionId: input.promotionId ?? null, communityId: input.communityId ?? null, mediaCount: media.length } }, client);
+      return { id: post.id, createdAt: post.created_at.toISOString(), body, visibility, mediaCount: media.length };
+    });
+    return result;
+  }
+
+  async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false) {
+    const lim = Math.min(Math.max(limit, 1), 50); const off = Math.max(offset, 0);
+    if (communityId) await this.requireCommunityReadable(userId, communityId);
+    const result = await this.database.query<{
+      id: string; author_user_id: string; body: string | null; visibility: string; created_at: Date; author_name: string | null;
+      handle: string | null; author_type: string; author_entity_id: string; product_id: string | null; product_name: string | null;
+      product_price_minor: string | null; currency: string | null; merchant_id: string | null; merchant_name: string | null;
+      promotion_id: string | null; promotion_name: string | null; promotion_code: string | null; community_id: string | null;
+      community_name: string | null; like_count: string; comment_count: string; share_count: string; viewer_liked: boolean;
+      media: Array<{ id: string; contentType: string; url: string; sizeBytes: number }>;
+    }>(
+      `SELECT p.id,p.author_user_id,p.body,p.visibility,p.created_at,
+         COALESCE(m.display_name,ba.display_name,u.display_name) AS author_name,
+         COALESCE(mp.handle,bp.handle,sp.handle) AS handle,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN 'merchant' WHEN p.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
+         COALESCE(p.author_merchant_id,p.author_business_account_id,p.author_user_id) AS author_entity_id,
+         p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,
+         COALESCE(p.author_merchant_id,pr.merchant_id) AS merchant_id,COALESCE(m.display_name,pm.display_name) AS merchant_name,
+         p.promotion_id,promo.display_name AS promotion_name,promo.code AS promotion_code,
+         p.community_id,c.name AS community_name,
+         (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
+         (SELECT count(*)::text FROM social_post_comments co WHERE co.post_id=p.id AND co.deleted_at IS NULL AND co.is_hidden=false) AS comment_count,
+         (SELECT count(*)::text FROM social_post_shares sh WHERE sh.post_id=p.id) AS share_count,
+         EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS viewer_liked,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'contentType',u.content_type,'url','/v1/social/media/'||u.id,'sizeBytes',u.size_bytes) ORDER BY pm.sort_order)
+                   FROM social_post_media pm JOIN social_media_uploads u ON u.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media
+       FROM social_posts p JOIN users u ON u.id=p.author_user_id
+       LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
+       LEFT JOIN merchants m ON m.id=p.author_merchant_id
+       LEFT JOIN social_merchant_profiles mp ON mp.merchant_id=p.author_merchant_id
+       LEFT JOIN business_accounts ba ON ba.id=p.author_business_account_id
+       LEFT JOIN social_business_profiles bp ON bp.business_account_id=p.author_business_account_id
+       LEFT JOIN products pr ON pr.id=p.product_id
+       LEFT JOIN merchants pm ON pm.id=pr.merchant_id
+       LEFT JOIN promotions promo ON promo.id=p.promotion_id
+       LEFT JOIN social_communities c ON c.id=p.community_id
+       WHERE p.is_hidden=false AND ($2::uuid IS NULL OR p.community_id=$2)
+         AND ($5::uuid IS NULL OR p.author_merchant_id=$5) AND ($6::uuid IS NULL OR p.author_business_account_id=$6)
+         AND (p.author_user_id=$1 OR p.visibility<>'private' OR $7::boolean)
+         AND (p.author_user_id=$1 OR $7::boolean OR p.author_merchant_id IS NOT NULL OR p.author_business_account_id IS NOT NULL OR COALESCE(sp.visibility,'public')='public' OR EXISTS (
+           SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=p.author_user_id AND f.status='accepted'))
+         AND (p.author_user_id=$1 OR p.visibility='public' OR $7::boolean OR
+           (p.author_merchant_id IS NOT NULL AND EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=p.author_merchant_id AND f.status='accepted')) OR
+           (p.author_business_account_id IS NOT NULL AND EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=p.author_business_account_id AND f.status='accepted')) OR
+           (p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=p.author_user_id AND f.status='accepted')))
+         AND (p.author_merchant_id IS NULL OR $7::boolean OR COALESCE(mp.visibility,'public')='public' OR EXISTS (
+           SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=p.author_merchant_id AND f.status='accepted'))
+         AND (p.author_business_account_id IS NULL OR $7::boolean OR COALESCE(bp.visibility,'public')='public' OR EXISTS (
+           SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=p.author_business_account_id AND f.status='accepted'))
+         AND (p.community_id IS NULL OR c.visibility='public' OR EXISTS (
+           SELECT 1 FROM social_community_members cm WHERE cm.community_id=p.community_id AND cm.user_id=$1 AND cm.status='active'))
+         AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id))
+       ORDER BY p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, [userId, communityId ?? null, lim, off,entity?.merchantId ?? null,entity?.businessAccountId ?? null,manageEntity]
+    );
+    return { items: result.rows.map((row) => ({
+      id: row.id, authorUserId: row.author_user_id, authorType: row.author_type, authorEntityId: row.author_entity_id,
+      authorName: row.author_name, authorHandle: row.handle, body: row.body, visibility: row.visibility,
+      createdAt: row.created_at.toISOString(), likeCount: Number(row.like_count), commentCount: Number(row.comment_count),
+      shareCount: Number(row.share_count), viewerLiked: row.viewer_liked, media: row.media ?? [],
+      product: row.product_id ? { id: row.product_id, name: row.product_name, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
+      promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, merchantName: row.merchant_name } : null,
+      community: row.community_id ? { id: row.community_id, name: row.community_name } : null
+    })) };
+  }
+
+  async entityFeed(userId: string, entity: Readonly<{ merchantId?: string; businessAccountId?: string }>, limit: number, offset: number) {
+    if (Number(Boolean(entity.merchantId)) + Number(Boolean(entity.businessAccountId)) !== 1) throw new BadRequestException("Choose one business profile.");
+    if (entity.merchantId) await this.requireMerchantManager(userId,entity.merchantId);
+    if (entity.businessAccountId) await this.requireBusinessAdministrator(userId,entity.businessAccountId);
+    return this.feed(userId,limit,offset,undefined,entity,true);
+  }
+
+  async like(userId: string, postId: string, liked: boolean) {
+    await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      await this.requirePostVisible(userId, postId, query);
+      if (liked) await query("INSERT INTO social_post_likes (post_id,user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [postId, userId]);
+      else await query("DELETE FROM social_post_likes WHERE post_id=$1 AND user_id=$2", [postId, userId]);
+    });
+    return { liked };
+  }
+
+  async comments(userId: string, postId: string, limit: number, offset: number) {
+    await this.requirePostVisible(userId, postId);
+    const result = await this.database.query<{ id: string; author_user_id: string; display_name: string | null; handle: string | null; body: string; created_at: Date }>(
+      `SELECT c.id,c.author_user_id,u.display_name,sp.handle,c.body,c.created_at FROM social_post_comments c
+       JOIN users u ON u.id=c.author_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+       WHERE c.post_id=$1 AND c.deleted_at IS NULL AND c.is_hidden=false ORDER BY c.created_at ASC,c.id ASC LIMIT $2 OFFSET $3`, [postId, Math.min(Math.max(limit, 1), 100), Math.max(offset, 0)]
+    );
+    return { items: result.rows.map((row) => ({ id: row.id, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, body: row.body, createdAt: row.created_at.toISOString() })) };
+  }
+
+  async comment(userId: string, postId: string, body: string, requestId: string | null) {
+    const text = body.trim();
+    if (text.length < 1 || text.length > 2000) throw new BadRequestException("Comment must be 1–2,000 characters.");
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const post = await this.requirePostVisible(userId, postId, query);
+      const inserted = await query<{ id: string; created_at: Date }>("INSERT INTO social_post_comments (post_id,author_user_id,body) VALUES ($1,$2,$3) RETURNING id,created_at", [postId, userId, text]);
+      const row = inserted.rows[0];
+      if (!row) throw new Error("Comment could not be created.");
+      if (post.author_user_id !== userId) await this.notifyUser(post.author_user_id, "social.comment", "New comment", "Someone commented on your post.", { postId, commentId: row.id }, client);
+      await this.audit.record({ actorUserId: userId, action: "social.comment_created", entityType: "social_post_comment", entityId: row.id, requestId, metadata: { postId } }, client);
+      return { id: row.id, createdAt: row.created_at.toISOString() };
+    });
+    return result;
+  }
+
+  async deleteComment(userId: string, commentId: string) {
+    const result = await this.database.query("UPDATE social_post_comments SET deleted_at=now(),body='[deleted]',updated_at=now() WHERE id=$1 AND author_user_id=$2 AND deleted_at IS NULL RETURNING id", [commentId, userId]);
+    if (!result.rows[0]) throw new NotFoundException("Comment not found.");
+    return { deleted: true };
+  }
+
+  async share(userId: string, postId: string, caption: string | undefined, requestId: string | null) {
+    const text = clean(caption);
+    if (text && text.length > 500) throw new BadRequestException("Share message must be at most 500 characters.");
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const post = await this.requirePostVisible(userId, postId, query);
+      const inserted = await query<{ id: string; created_at: Date }>(
+        `INSERT INTO social_post_shares (post_id,user_id,caption) VALUES ($1,$2,$3)
+         ON CONFLICT (post_id,user_id) DO UPDATE SET caption=EXCLUDED.caption RETURNING id,created_at`, [postId, userId, text]
+      );
+      const row = inserted.rows[0];
+      if (!row) throw new Error("Share could not be saved.");
+      if (post.author_user_id !== userId) await this.notifyUser(post.author_user_id, "social.share", "Post shared", "Someone shared your post.", { postId }, client);
+      await this.audit.record({ actorUserId: userId, action: "social.post_shared", entityType: "social_post_share", entityId: row.id, requestId, metadata: { postId } }, client);
+      return { id: row.id, createdAt: row.created_at.toISOString() };
+    });
+    return result;
+  }
+
   async reportPost(reporterId: string, postId: string, reason: string, details?: string) {
-    const normalizedReason = reason.trim();
-    const normalizedDetails = details?.trim() || null;
-    if (!new Set(["spam", "harassment", "hate", "misinformation", "unsafe", "other"]).has(normalizedReason)) {
-      throw new BadRequestException("Choose a valid report reason.");
-    }
+    const normalizedReason = reason.trim(); const normalizedDetails = clean(details);
+    if (!new Set(["spam", "harassment", "hate", "misinformation", "unsafe", "other"]).has(normalizedReason)) throw new BadRequestException("Choose a valid report reason.");
     if (normalizedDetails && normalizedDetails.length > 500) throw new BadRequestException("Report details must be at most 500 characters.");
     return this.database.withTransaction(async (client) => {
-      const post = await client.query<{ author_user_id: string; is_hidden: boolean }>(
-        "SELECT author_user_id, is_hidden FROM social_posts WHERE id = $1 FOR SHARE",
-        [postId]
+      const query = asQuery(client);
+      const post = await this.requirePostVisible(reporterId,postId,query);
+      if (post.author_user_id === reporterId) throw new BadRequestException("You cannot report your own post.");
+      const inserted = await query<{ id: string }>(
+        `INSERT INTO social_reports (reporter_user_id,post_id,reported_user_id,reason,details) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (reporter_user_id,post_id) DO NOTHING RETURNING id`, [reporterId, postId, post.author_user_id, normalizedReason, normalizedDetails]
       );
-      const row = post.rows[0];
-      if (!row || row.is_hidden) throw new NotFoundException("Post not found.");
-      if (row.author_user_id === reporterId) throw new BadRequestException("You cannot report your own post.");
-      const inserted = await client.query<{ id: string }>(
-        `INSERT INTO social_reports (reporter_user_id, post_id, reported_user_id, reason, details)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (reporter_user_id, post_id) DO NOTHING
-         RETURNING id`,
-        [reporterId, postId, row.author_user_id, normalizedReason, normalizedDetails]
-      );
-      return { submitted: (inserted.rowCount ?? 0) > 0, alreadyReported: (inserted.rowCount ?? 0) === 0 };
+      return { submitted: Boolean(inserted.rows[0]), alreadyReported: !inserted.rows[0] };
     });
   }
 
   async listReports(limit: number, offset: number, status: "open" | "resolved" | "dismissed" = "open") {
-    const lim = Math.min(Math.max(limit, 1), 100);
-    const off = Math.max(offset, 0);
-    const result = await this.database.query<{
-      id: string; post_id: string; reported_user_id: string; reporter_user_id: string; reason: string;
-      details: string | null; status: string; created_at: Date; post_body: string | null;
-    }>(
-      `SELECT r.id, r.post_id, r.reported_user_id, r.reporter_user_id, r.reason, r.details, r.status, r.created_at, p.body AS post_body
-       FROM social_reports r
-       LEFT JOIN social_posts p ON p.id = r.post_id
-       WHERE r.status = $1
-       ORDER BY r.created_at ASC
-       LIMIT $2 OFFSET $3`,
-      [status, lim, off]
+    const lim = Math.min(Math.max(limit, 1), 100); const off = Math.max(offset, 0);
+    const result = await this.database.query<{ id: string; post_id: string; reported_user_id: string; reporter_user_id: string; reason: string; details: string | null; status: string; created_at: Date; post_body: string | null }>(
+      `SELECT r.id,r.post_id,r.reported_user_id,r.reporter_user_id,r.reason,r.details,r.status,r.created_at,p.body AS post_body
+       FROM social_reports r LEFT JOIN social_posts p ON p.id=r.post_id WHERE r.status=$1 ORDER BY r.created_at ASC LIMIT $2 OFFSET $3`, [status, lim, off]
     );
-    return { items: result.rows.map((row) => ({
-      id: row.id,
-      postId: row.post_id,
-      reportedUserId: row.reported_user_id,
-      reporterUserId: row.reporter_user_id,
-      reason: row.reason,
-      details: row.details,
-      status: row.status,
-      postBody: row.post_body,
-      createdAt: row.created_at.toISOString()
-    })) };
+    return { items: result.rows.map((row) => ({ id: row.id, postId: row.post_id, reportedUserId: row.reported_user_id, reporterUserId: row.reporter_user_id, reason: row.reason, details: row.details, status: row.status, postBody: row.post_body, createdAt: row.created_at.toISOString() })) };
   }
 
-  async moderateReport(
-    moderatorId: string,
-    reportId: string,
-    decision: "hide_post" | "dismiss",
-    note: string | undefined,
-    requestId: string | null
-  ) {
-    const normalizedNote = note?.trim() || null;
+  async moderateReport(moderatorId: string, reportId: string, decision: "hide_post" | "dismiss", note: string | undefined, requestId: string | null) {
+    const normalizedNote = clean(note);
     if (normalizedNote && normalizedNote.length > 500) throw new BadRequestException("Moderation notes must be at most 500 characters.");
     await this.database.withTransaction(async (client) => {
-      const reportResult = await client.query<{ id: string; post_id: string; status: string }>(
-        "SELECT id, post_id, status FROM social_reports WHERE id = $1 FOR UPDATE",
-        [reportId]
-      );
+      const query = asQuery(client);
+      const reportResult = await query<{ id: string; post_id: string; status: string }>("SELECT id,post_id,status FROM social_reports WHERE id=$1 FOR UPDATE", [reportId]);
       const report = reportResult.rows[0];
       if (!report) throw new NotFoundException("Report not found.");
       if (report.status !== "open") throw new ConflictException("This report has already been reviewed.");
       if (decision === "hide_post") {
-        const hidden = await client.query(
-          "UPDATE social_posts SET is_hidden = true, hidden_reason = $2, updated_at = now() WHERE id = $1",
-          [report.post_id, normalizedNote ?? "Removed by moderation"]
-        );
-        if ((hidden.rowCount ?? 0) === 0) throw new NotFoundException("Reported post not found.");
+        const hidden = await query("UPDATE social_posts SET is_hidden=true,hidden_reason=$2,updated_at=now() WHERE id=$1 RETURNING id", [report.post_id, normalizedNote ?? "Removed by moderation"]);
+        if (!hidden.rows[0]) throw new NotFoundException("Reported post not found.");
       }
-      await client.query(
-        `UPDATE social_reports
-         SET status = $2, reviewed_by = $3, review_note = $4, reviewed_at = now(), updated_at = now()
-         WHERE id = $1`,
-        [report.id, decision === "hide_post" ? "resolved" : "dismissed", moderatorId, normalizedNote]
-      );
-      await this.audit.record({
-        actorUserId: moderatorId,
-        action: decision === "hide_post" ? "social.report_post_hidden" : "social.report_dismissed",
-        entityType: "social_report",
-        entityId: report.id,
-        requestId,
-        metadata: { postId: report.post_id, decision, note: normalizedNote }
-      }, client);
+      await query("UPDATE social_post_comments SET is_hidden=true,updated_at=now() WHERE post_id=$1 AND $2::text='hide_post'", [report.post_id, decision]);
+      await query("UPDATE social_reports SET status=$2,reviewed_by=$3,review_note=$4,reviewed_at=now(),updated_at=now() WHERE id=$1", [report.id, decision === "hide_post" ? "resolved" : "dismissed", moderatorId, normalizedNote]);
+      await this.audit.record({ actorUserId: moderatorId, action: decision === "hide_post" ? "social.report_post_hidden" : "social.report_dismissed", entityType: "social_report", entityId: report.id, requestId, metadata: { postId: report.post_id, decision, note: normalizedNote } }, client);
     });
     return { id: reportId, status: decision === "hide_post" ? "resolved" : "dismissed" };
   }
 
-  async createPost(userId: string, body: string) {
+  async trending(userId: string, limit: number) {
+    const result = await this.database.query<{ id: string; display_name: string; merchant_id: string; merchant_name: string; base_price_minor: string; currency: string; category_slug: string | null; engagement: number }>(
+      `WITH public_posts AS (
+         SELECT sp.id,sp.product_id FROM social_posts sp
+         LEFT JOIN social_profiles usp ON usp.user_id=sp.author_user_id
+         LEFT JOIN social_merchant_profiles ump ON ump.merchant_id=sp.author_merchant_id
+         LEFT JOIN social_business_profiles ubp ON ubp.business_account_id=sp.author_business_account_id
+         WHERE sp.product_id IS NOT NULL AND sp.is_hidden=false AND sp.visibility='public' AND sp.created_at>=now()-interval '30 days'
+           AND COALESCE(usp.visibility,'public')='public' AND COALESCE(ump.visibility,'public')='public' AND COALESCE(ubp.visibility,'public')='public'
+           AND (sp.community_id IS NULL OR EXISTS (SELECT 1 FROM social_communities c WHERE c.id=sp.community_id AND c.visibility='public'))
+           AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=sp.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=sp.author_user_id))
+       ), engagement AS (
+         SELECT products.product_id,
+           COALESCE(likes.score,0)*3 + COALESCE(comments.score,0)*2 + COALESCE(shares.score,0) AS score
+         FROM (SELECT DISTINCT product_id FROM public_posts) products
+         LEFT JOIN (
+           SELECT pp.product_id,count(*)::int AS score FROM public_posts pp JOIN social_post_likes l ON l.post_id=pp.id
+           WHERE l.created_at>=now()-interval '7 days' GROUP BY pp.product_id
+         ) likes ON likes.product_id=products.product_id
+         LEFT JOIN (
+           SELECT pp.product_id,count(*)::int AS score FROM public_posts pp JOIN social_post_comments cm ON cm.post_id=pp.id
+           WHERE cm.created_at>=now()-interval '7 days' AND cm.is_hidden=false AND cm.deleted_at IS NULL GROUP BY pp.product_id
+         ) comments ON comments.product_id=products.product_id
+         LEFT JOIN (
+           SELECT pp.product_id,count(*)::int AS score FROM public_posts pp JOIN social_post_shares sh ON sh.post_id=pp.id
+           WHERE sh.created_at>=now()-interval '7 days' GROUP BY pp.product_id
+         ) shares ON shares.product_id=products.product_id
+       )
+       SELECT p.id,p.display_name,p.merchant_id,m.display_name AS merchant_name,p.base_price_minor::text,p.currency,c.slug AS category_slug,e.score AS engagement
+       FROM engagement e JOIN products p ON p.id=e.product_id JOIN merchants m ON m.id=p.merchant_id LEFT JOIN product_categories c ON c.id=p.category_id
+       WHERE p.is_available=true AND p.archived_at IS NULL AND m.status='active' AND m.storefront_enabled=true
+       ORDER BY e.score DESC,p.display_name LIMIT $2`, [userId, Math.min(Math.max(limit, 1), 50)]
+    );
+    return { items: result.rows.map((row) => ({ id: row.id, name: row.display_name, merchantId: row.merchant_id, merchantName: row.merchant_name, priceMinor: Number(row.base_price_minor), currency: row.currency, categorySlug: row.category_slug, engagement: row.engagement })) };
+  }
+
+  async createCommunity(userId: string, input: Readonly<{
+    name: string; slug: string; description: string; visibility: "public" | "private";
+    merchantId?: string | null; businessAccountId?: string | null;
+  }>, requestId: string | null) {
+    const name = input.name.trim(); const slug = input.slug.trim().toLowerCase(); const description = input.description.trim();
+    if (name.length < 2 || name.length > 80 || description.length < 1 || description.length > 1200) throw new BadRequestException("Community name or description is outside the allowed length.");
+    if (!/^[a-z0-9][a-z0-9-]{2,59}$/.test(slug)) throw new BadRequestException("Community URL must use 3–60 lowercase letters, numbers, and hyphens.");
+    if (Number(Boolean(input.merchantId)) + Number(Boolean(input.businessAccountId)) > 1) throw new BadRequestException("Choose one community owner.");
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      if (input.merchantId) await this.requireMerchantManager(userId, input.merchantId, query);
+      if (input.businessAccountId) await this.requireBusinessAdministrator(userId, input.businessAccountId, query);
+      const inserted = await query<{ id: string }>(
+        `INSERT INTO social_communities (slug,name,description,visibility,owner_user_id,owner_merchant_id,owner_business_account_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [slug,name,description,input.visibility,userId,input.merchantId ?? null,input.businessAccountId ?? null]
+      );
+      const id = inserted.rows[0]?.id;
+      if (!id) throw new Error("Community could not be created.");
+      await query("INSERT INTO social_community_members (community_id,user_id,member_role,status,responded_at) VALUES ($1,$2,'owner','active',now())", [id,userId]);
+      await this.audit.record({ actorUserId: userId, action: "social.community_created", entityType: "social_community", entityId: id, requestId, metadata: { slug, visibility: input.visibility, merchantId: input.merchantId ?? null, businessAccountId: input.businessAccountId ?? null } }, client);
+      return { id, slug, name, description, visibility: input.visibility };
+    });
+    return result;
+  }
+
+  async communities(userId: string, q: string | undefined, limit: number, offset: number, mine = false) {
+    const search = clean(q);
+    const result = await this.database.query<{ id: string; slug: string; name: string; description: string; visibility: string; owner_user_id: string; owner_merchant_id: string | null; owner_business_account_id: string | null; member_count: string; membership_status: string | null }>(
+      `SELECT c.id,c.slug,c.name,c.description,c.visibility,c.owner_user_id,c.owner_merchant_id,c.owner_business_account_id,
+         (SELECT count(*)::text FROM social_community_members cm WHERE cm.community_id=c.id AND cm.status='active') AS member_count,
+         mine.status AS membership_status FROM social_communities c
+       LEFT JOIN social_community_members mine ON mine.community_id=c.id AND mine.user_id=$1
+       WHERE ($2::boolean=false AND c.visibility='public' OR $2::boolean=true AND (mine.user_id IS NOT NULL OR c.owner_user_id=$1))
+         AND ($3::text IS NULL OR c.name ILIKE '%'||$3||'%' OR c.description ILIKE '%'||$3||'%')
+       ORDER BY CASE WHEN mine.status='active' THEN 0 ELSE 1 END,c.created_at DESC LIMIT $4 OFFSET $5`,
+      [userId,mine,search,Math.min(Math.max(limit,1),50),Math.max(offset,0)]
+    );
+    return { items: result.rows.map((row) => ({ id: row.id, slug: row.slug, name: row.name, description: row.description, visibility: row.visibility, ownerUserId: row.owner_user_id, ownerMerchantId: row.owner_merchant_id, ownerBusinessAccountId: row.owner_business_account_id, memberCount: Number(row.member_count), membershipStatus: row.membership_status })) };
+  }
+
+  async joinCommunity(userId: string, communityId: string) {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const community = await query<{ visibility: string }>("SELECT visibility FROM social_communities WHERE id=$1 FOR SHARE", [communityId]);
+      const row = community.rows[0];
+      if (!row) throw new NotFoundException("Community not found.");
+      const status = row.visibility === "public" ? "active" : "pending";
+      await query(
+        `INSERT INTO social_community_members (community_id,user_id,status,responded_at) VALUES ($1,$2,$3,CASE WHEN $3='active' THEN now() ELSE NULL END)
+         ON CONFLICT (community_id,user_id) DO UPDATE SET status=EXCLUDED.status,created_at=now(),responded_at=EXCLUDED.responded_at
+         WHERE social_community_members.status='declined'`, [communityId,userId,status]
+      );
+      const current = await query<{ status: string }>("SELECT status FROM social_community_members WHERE community_id=$1 AND user_id=$2", [communityId,userId]);
+      return current.rows[0]?.status ?? status;
+    });
+    return { status: result };
+  }
+
+  async leaveCommunity(userId: string, communityId: string) {
+    await this.database.query("DELETE FROM social_community_members WHERE community_id=$1 AND user_id=$2 AND member_role<>'owner'", [communityId,userId]);
+    return { left: true };
+  }
+
+  async communityRequests(userId: string, communityId: string, limit: number, offset: number) {
+    await this.requireCommunityManager(userId, communityId);
+    const result = await this.database.query<{ user_id: string; display_name: string | null; handle: string | null; created_at: Date }>(
+      `SELECT cm.user_id,u.display_name,sp.handle,cm.created_at FROM social_community_members cm JOIN users u ON u.id=cm.user_id
+       LEFT JOIN social_profiles sp ON sp.user_id=u.id WHERE cm.community_id=$1 AND cm.status='pending' ORDER BY cm.created_at LIMIT $2 OFFSET $3`,
+      [communityId,Math.min(Math.max(limit,1),100),Math.max(offset,0)]
+    );
+    return { items: result.rows.map((row) => ({ userId: row.user_id, displayName: row.display_name, handle: row.handle, createdAt: row.created_at.toISOString() })) };
+  }
+
+  async respondCommunityRequest(userId: string, communityId: string, memberUserId: string, decision: "accept" | "decline", requestId: string | null) {
+    await this.requireCommunityManager(userId, communityId);
+    const result = await this.database.query(
+      "UPDATE social_community_members SET status=$3,responded_at=now() WHERE community_id=$1 AND user_id=$2 AND status='pending' RETURNING user_id",
+      [communityId,memberUserId,decision === "accept" ? "active" : "declined"]
+    );
+    if (!result.rows[0]) throw new ConflictException("This community request is no longer pending.");
+    await this.audit.record({ actorUserId: userId, action: `social.community_member_${decision}`, entityType: "social_community", entityId: communityId, requestId, metadata: { memberUserId } });
+    await this.notifyUser(memberUserId, `social.community_${decision}`, `Community request ${decision}d`, decision === "accept" ? "Your request to join was accepted." : "Your request to join was declined.", { communityId });
+    return { status: decision === "accept" ? "active" : "declined" };
+  }
+
+  async createConversation(userId: string, target: ConversationTarget, body: string, requestId: string | null) {
     const text = body.trim();
-    if (text.length < 1 || text.length > 2000) throw new BadRequestException("Post must be 1–2000 characters.");
-    const result = await this.database.query<{ id: string; created_at: Date }>(
-      "INSERT INTO social_posts (author_user_id, body) VALUES ($1, $2) RETURNING id, created_at",
-      [userId, text]
+    if (text.length < 1 || text.length > 4000) throw new BadRequestException("Message must be 1–4,000 characters.");
+    const count = Number(Boolean(target.userId)) + Number(Boolean(target.merchantId)) + Number(Boolean(target.businessAccountId));
+    if (count !== 1) throw new BadRequestException("Choose one message recipient.");
+    if (target.userId === userId) throw new BadRequestException("You cannot message yourself.");
+    const from: Actor = { userId };
+    const to: Actor = target.userId ? { userId: target.userId } : target.merchantId ? { merchantId: target.merchantId } : { businessAccountId: target.businessAccountId! };
+    const directKey = this.conversationKey(from, to);
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      if (target.merchantId) await this.requireActiveMerchant(target.merchantId, query);
+      if (target.businessAccountId) await this.requireActiveBusiness(target.businessAccountId, query);
+      if (target.userId) {
+        const receiver = await query("SELECT id FROM users WHERE id=$1", [target.userId]);
+        if (!receiver.rows[0]) throw new NotFoundException("Message recipient not found.");
+        const blocked = await query("SELECT 1 FROM social_blocks WHERE (blocker_user_id=$1 AND blocked_user_id=$2) OR (blocker_user_id=$2 AND blocked_user_id=$1)", [userId,target.userId]);
+        if (blocked.rows[0]) throw new ForbiddenException("Messages are unavailable for this account.");
+      }
+      let conversation = await query<{ id: string; status: string; created_by_user_id: string }>(
+        "INSERT INTO social_conversations (direct_key,created_by_user_id) VALUES ($1,$2) ON CONFLICT (direct_key) DO NOTHING RETURNING id,status,created_by_user_id", [directKey,userId]
+      );
+      let row = conversation.rows[0];
+      const created = Boolean(row);
+      if (!row) {
+        conversation = await query("SELECT id,status,created_by_user_id FROM social_conversations WHERE direct_key=$1 FOR UPDATE", [directKey]);
+        row = conversation.rows[0];
+      }
+      if (!row) throw new Error("Conversation could not be created.");
+      if (row.status === "declined" || row.status === "blocked") throw new ConflictException("This conversation is closed.");
+      await this.ensureParticipant(query, row.id, from);
+      await this.ensureParticipant(query, row.id, to);
+      if (row.status === "pending" && row.created_by_user_id !== userId) throw new ConflictException("The recipient must accept this message request first.");
+      if (row.status === "pending") {
+        const sent = await query<{ count: string }>("SELECT count(*)::text AS count FROM social_messages WHERE conversation_id=$1 AND sender_user_id=$2", [row.id,userId]);
+        if (Number(sent.rows[0]?.count ?? 0) >= 3) throw new ConflictException("Wait for the recipient to accept before sending more messages.");
+      }
+      const message = await this.insertMessage(query,row.id,userId,null,null,text);
+      await query("UPDATE social_conversations SET last_message_at=now() WHERE id=$1", [row.id]);
+      const recipient = target.userId ? target.userId : null;
+      if (recipient) await this.notifyUser(recipient,"social.message_request","New message request","You have a new private message request.",{ conversationId: row.id },client);
+      await this.audit.record({ actorUserId: userId, action: "social.direct_message_sent", entityType: "social_conversation", entityId: row.id, requestId, metadata: { target: target.userId ? "user" : target.merchantId ? "merchant" : "business" } }, client);
+      return { id: row.id, status: row.status, messageId: message.id, created };
+    });
+    if (result.created && target.merchantId) await this.notifyEntityManagers("merchant",target.merchantId,"social.message_request","New direct message","A customer sent your business a direct message request.");
+    if (result.created && target.businessAccountId) await this.notifyEntityManagers("business",target.businessAccountId,"social.message_request","New direct message","A user sent your business a direct message request.");
+    return { id: result.id, status: result.status, messageId: result.messageId };
+  }
+
+  async conversations(userId: string, actor: Actor, limit: number, offset: number) {
+    await this.assertActor(actor, userId);
+    const where = actor.userId ? "cp.user_id=$1" : actor.merchantId ? "cp.merchant_id=$1" : "cp.business_account_id=$1";
+    const actorId = actor.userId ?? actor.merchantId ?? actor.businessAccountId!;
+    const result = await this.database.query<{ id: string; status: string; last_message_at: Date | null; created_at: Date; latest_body: string | null; counterpart_name: string | null; counterpart_type: string }>(
+      `SELECT c.id,c.status,c.last_message_at,c.created_at,
+         (SELECT body FROM social_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS latest_body,
+         COALESCE(other_m.display_name,other_b.display_name,other_u.display_name) AS counterpart_name,
+         CASE WHEN other_cp.merchant_id IS NOT NULL THEN 'merchant' WHEN other_cp.business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS counterpart_type
+       FROM social_conversation_participants cp JOIN social_conversations c ON c.id=cp.conversation_id
+       JOIN social_conversation_participants other_cp ON other_cp.conversation_id=c.id AND other_cp.id<>cp.id
+       LEFT JOIN merchants other_m ON other_m.id=other_cp.merchant_id
+       LEFT JOIN business_accounts other_b ON other_b.id=other_cp.business_account_id
+       LEFT JOIN users other_u ON other_u.id=other_cp.user_id
+       WHERE ${where} AND c.status<>'blocked' ORDER BY c.last_message_at DESC NULLS LAST,c.created_at DESC LIMIT $2 OFFSET $3`,
+      [actorId,Math.min(Math.max(limit,1),50),Math.max(offset,0)]
+    );
+    return { items: result.rows.map((row) => ({ id: row.id, status: row.status, lastMessageAt: row.last_message_at?.toISOString() ?? null, createdAt: row.created_at.toISOString(), latestMessage: row.latest_body, counterpartName: row.counterpart_name, counterpartType: row.counterpart_type })) };
+  }
+
+  async messages(userId: string, conversationId: string, actor: Actor, limit: number, offset: number) {
+    await this.assertConversationParticipant(userId, conversationId, actor);
+    const result = await this.database.query<{ id: string; sender_user_id: string; sender_merchant_id: string | null; sender_business_account_id: string | null; body: string; created_at: Date; sender_name: string | null }>(
+      `SELECT m.id,m.sender_user_id,m.sender_merchant_id,m.sender_business_account_id,m.body,m.created_at,
+         COALESCE(sm.display_name,sb.display_name,u.display_name) AS sender_name
+       FROM social_messages m LEFT JOIN merchants sm ON sm.id=m.sender_merchant_id LEFT JOIN business_accounts sb ON sb.id=m.sender_business_account_id
+       JOIN users u ON u.id=m.sender_user_id WHERE m.conversation_id=$1 ORDER BY m.created_at DESC,m.id DESC LIMIT $2 OFFSET $3`,
+      [conversationId,Math.min(Math.max(limit,1),100),Math.max(offset,0)]
+    );
+    await this.markConversationRead(userId,conversationId,actor);
+    return { items: result.rows.map((row) => ({ id: row.id, senderUserId: row.sender_user_id, senderMerchantId: row.sender_merchant_id, senderBusinessAccountId: row.sender_business_account_id, senderName: row.sender_name, body: row.body, createdAt: row.created_at.toISOString() })).reverse() };
+  }
+
+  async sendMessage(userId: string, conversationId: string, body: string, senderActor: Actor, requestId: string | null) {
+    const text = body.trim();
+    if (text.length < 1 || text.length > 4000) throw new BadRequestException("Message must be 1–4,000 characters.");
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const conversation = await query<{ status: string; created_by_user_id: string }>("SELECT status,created_by_user_id FROM social_conversations WHERE id=$1 FOR UPDATE", [conversationId]);
+      const row = conversation.rows[0];
+      if (!row || row.status === "declined" || row.status === "blocked") throw new NotFoundException("Conversation not found.");
+      await this.assertConversationParticipant(userId,conversationId,senderActor,query);
+      if (row.status === "pending") {
+        if (row.created_by_user_id !== userId) throw new ForbiddenException("Accept the message request before replying.");
+        const sent = await query<{ count: string }>("SELECT count(*)::text AS count FROM social_messages WHERE conversation_id=$1 AND sender_user_id=$2", [conversationId,userId]);
+        if (Number(sent.rows[0]?.count ?? 0) >= 3) throw new ConflictException("Wait for the recipient to accept before sending more messages.");
+      }
+      const message = await this.insertMessage(query,conversationId,userId,senderActor.merchantId ?? null,senderActor.businessAccountId ?? null,text);
+      await query("UPDATE social_conversations SET last_message_at=now() WHERE id=$1", [conversationId]);
+      await this.notifyConversationOthers(query,conversationId,userId,"social.message","New message","You have a new social message.",client);
+      await this.audit.record({ actorUserId: userId, action: "social.message_sent", entityType: "social_conversation", entityId: conversationId, requestId, metadata: { senderType: senderActor.merchantId ? "merchant" : senderActor.businessAccountId ? "business" : "user" } }, client);
+      return { id: message.id, createdAt: message.createdAt };
+    });
+    const entities = await this.database.query<{ merchant_id: string | null; business_account_id: string | null }>(
+      "SELECT merchant_id,business_account_id FROM social_conversation_participants WHERE conversation_id=$1 AND (merchant_id IS NOT NULL OR business_account_id IS NOT NULL)", [conversationId]
+    );
+    for (const participant of entities.rows) {
+      if (participant.merchant_id && participant.merchant_id !== senderActor.merchantId) {
+        await this.notifyEntityManagers("merchant",participant.merchant_id,"social.message","New business message","A participant sent a message to your business.");
+      }
+      if (participant.business_account_id && participant.business_account_id !== senderActor.businessAccountId) {
+        await this.notifyEntityManagers("business",participant.business_account_id,"social.message","New business message","A participant sent a message to your business.");
+      }
+    }
+    return result;
+  }
+
+  async respondConversation(userId: string, conversationId: string, actor: Actor, decision: "accept" | "decline", requestId: string | null) {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const conversation = await query<{ status: string }>("SELECT status FROM social_conversations WHERE id=$1 FOR UPDATE", [conversationId]);
+      if (!conversation.rows[0] || conversation.rows[0].status !== "pending") throw new ConflictException("This message request is no longer pending.");
+      await this.assertConversationParticipant(userId,conversationId,actor,query);
+      const participant = await query<{ user_id: string | null; merchant_id: string | null; business_account_id: string | null }>(
+        `SELECT user_id,merchant_id,business_account_id FROM social_conversation_participants
+         WHERE conversation_id=$1 AND NOT (${actor.userId ? "user_id=$2" : actor.merchantId ? "merchant_id=$2" : "business_account_id=$2"})`, [conversationId,actor.userId ?? actor.merchantId ?? actor.businessAccountId]
+      );
+      if (!participant.rows[0]) throw new ConflictException("This account is not the message request recipient.");
+      const status = decision === "accept" ? "active" : "declined";
+      await query("UPDATE social_conversations SET status=$2 WHERE id=$1", [conversationId,status]);
+      await this.audit.record({ actorUserId: userId, action: `social.message_request_${decision}ed`, entityType: "social_conversation", entityId: conversationId, requestId, metadata: { actor: actor.merchantId ? "merchant" : actor.businessAccountId ? "business" : "user" } }, client);
+      await this.notifyConversationOthers(query,conversationId,userId,`social.message_request_${decision}`,`Message request ${decision}d`,decision === "accept" ? "Your message request was accepted." : "Your message request was declined.",client);
+      return { id: conversationId, status };
+    });
+    return result;
+  }
+
+  async createMessageRequest(userId: string, target: ConversationTarget, requestId: string | null) {
+    return this.createConversation(userId,target,"Hello!",requestId);
+  }
+
+  async privateConversationRequest(userId: string, conversationId: string, decision: "accept" | "decline", requestId: string | null) {
+    return this.respondConversation(userId,conversationId,{ userId },decision,requestId);
+  }
+
+  async assertPostVisible(userId: string, postId: string) { await this.requirePostVisible(userId,postId); }
+
+  private async requirePostVisible(userId: string, postId: string, executor: Query = this.database.query.bind(this.database) as Query) {
+    const result = await executor<{ id: string; author_user_id: string; visible: boolean }>(
+      `SELECT p.id,p.author_user_id,
+         p.is_hidden=false AND (p.author_user_id=$1 OR (p.visibility<>'private'
+          AND (p.author_merchant_id IS NOT NULL OR p.author_business_account_id IS NOT NULL OR COALESCE(sp.visibility,'public')='public' OR EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=p.author_user_id AND f.status='accepted'))
+          AND (p.visibility='public' OR (p.author_merchant_id IS NOT NULL AND EXISTS (SELECT 1 FROM social_entity_follows ef WHERE ef.follower_user_id=$1 AND ef.merchant_id=p.author_merchant_id AND ef.status='accepted'))
+            OR (p.author_business_account_id IS NOT NULL AND EXISTS (SELECT 1 FROM social_entity_follows ef WHERE ef.follower_user_id=$1 AND ef.business_account_id=p.author_business_account_id AND ef.status='accepted'))
+            OR (p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=p.author_user_id AND f.status='accepted')))
+          AND (p.author_merchant_id IS NULL OR COALESCE(mp.visibility,'public')='public' OR EXISTS (SELECT 1 FROM social_entity_follows ef WHERE ef.follower_user_id=$1 AND ef.merchant_id=p.author_merchant_id AND ef.status='accepted'))
+          AND (p.author_business_account_id IS NULL OR COALESCE(bp.visibility,'public')='public' OR EXISTS (SELECT 1 FROM social_entity_follows ef WHERE ef.follower_user_id=$1 AND ef.business_account_id=p.author_business_account_id AND ef.status='accepted'))
+          AND (p.community_id IS NULL OR c.visibility='public' OR EXISTS (SELECT 1 FROM social_community_members cm WHERE cm.community_id=p.community_id AND cm.user_id=$1 AND cm.status='active'))
+          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id)))) AS visible
+       FROM social_posts p LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
+       LEFT JOIN social_merchant_profiles mp ON mp.merchant_id=p.author_merchant_id
+       LEFT JOIN social_business_profiles bp ON bp.business_account_id=p.author_business_account_id
+       LEFT JOIN social_communities c ON c.id=p.community_id WHERE p.id=$2`, [userId,postId]
     );
     const row = result.rows[0];
-    if (!row) throw new Error("Post create failed.");
+    if (!row || !row.visible) throw new NotFoundException("Post not found.");
+    return row;
+  }
+
+  private async requireCommunityReadable(userId: string, communityId: string) {
+    const result = await this.database.query("SELECT 1 FROM social_communities c WHERE c.id=$1 AND (c.visibility='public' OR EXISTS (SELECT 1 FROM social_community_members cm WHERE cm.community_id=c.id AND cm.user_id=$2 AND cm.status='active'))", [communityId,userId]);
+    if (!result.rows[0]) throw new NotFoundException("Community not found.");
+  }
+
+  private async requireCommunityMember(userId: string, communityId: string, executor: Query = this.database.query.bind(this.database) as Query) {
+    const result = await executor("SELECT 1 FROM social_community_members WHERE community_id=$1 AND user_id=$2 AND status='active'", [communityId,userId]);
+    if (!result.rows[0]) throw new ForbiddenException("Join this community before posting.");
+  }
+
+  private async requireCommunityManager(userId: string, communityId: string) {
+    const result = await this.database.query<{ owner_user_id: string; owner_merchant_id: string | null; owner_business_account_id: string | null; member_role: string | null }>(
+      `SELECT c.owner_user_id,c.owner_merchant_id,c.owner_business_account_id,cm.member_role FROM social_communities c
+       LEFT JOIN social_community_members cm ON cm.community_id=c.id AND cm.user_id=$2 AND cm.status='active' WHERE c.id=$1`, [communityId,userId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Community not found.");
+    if (row.owner_user_id === userId || row.member_role === "moderator" || row.member_role === "owner") return;
+    if (row.owner_merchant_id) { await this.requireMerchantManager(userId,row.owner_merchant_id); return; }
+    if (row.owner_business_account_id) { await this.requireBusinessAdministrator(userId,row.owner_business_account_id); return; }
+    throw new ForbiddenException("Only community owners and moderators can manage join requests.");
+  }
+
+  private async requireEntityManager(userId: string, kind: "merchant" | "business", id: string) {
+    if (kind === "merchant") await this.requireMerchantManager(userId,id);
+    else await this.requireBusinessAdministrator(userId,id);
+  }
+
+  private async requireMerchantManager(userId: string, merchantId: string, executor: Query = this.database.query.bind(this.database) as Query) {
+    const result = await executor<{ role: string; permissions: string[] }>(
+      `SELECT mm.role,mm.permissions FROM merchant_members mm JOIN merchants m ON m.id=mm.merchant_id
+       WHERE mm.user_id=$1 AND mm.merchant_id=$2 AND mm.is_active=true AND m.status='active'`, [userId,merchantId]
+    );
+    const row = result.rows[0];
+    if (!row || !hasMerchantPermission(row.role,row.permissions,"social:manage")) throw new ForbiddenException("Your merchant role does not include social publishing.");
+    return row;
+  }
+
+  private async requireBusinessAdministrator(userId: string, businessAccountId: string, executor: Query = this.database.query.bind(this.database) as Query) {
+    const result = await executor<{ member_role: string }>(
+      `SELECT bm.member_role FROM business_members bm JOIN business_accounts ba ON ba.id=bm.business_account_id
+       WHERE bm.user_id=$1 AND bm.business_account_id=$2 AND bm.member_role IN ('owner','admin') AND ba.status='active'`, [userId,businessAccountId]
+    );
+    if (!result.rows[0]) throw new ForbiddenException("An active business owner or admin role is required.");
+  }
+
+  private async requireActiveMerchant(merchantId: string, executor: Query) {
+    const result = await executor("SELECT id FROM merchants WHERE id=$1 AND status='active' AND storefront_enabled=true", [merchantId]);
+    if (!result.rows[0]) throw new NotFoundException("Merchant is not available.");
+  }
+
+  private async requireActiveBusiness(businessAccountId: string, executor: Query) {
+    const result = await executor("SELECT id FROM business_accounts WHERE id=$1 AND status='active'", [businessAccountId]);
+    if (!result.rows[0]) throw new NotFoundException("Business is not available.");
+  }
+
+  private async assertActor(actor: Actor, userId: string) {
+    if (actor.userId && actor.userId !== userId) throw new ForbiddenException("This account cannot access the conversation.");
+    if (actor.merchantId) await this.requireMerchantManager(userId,actor.merchantId);
+    if (actor.businessAccountId) await this.requireBusinessAdministrator(userId,actor.businessAccountId);
+    if (Number(Boolean(actor.userId)) + Number(Boolean(actor.merchantId)) + Number(Boolean(actor.businessAccountId)) !== 1) throw new BadRequestException("Choose one conversation identity.");
+  }
+
+  private async assertConversationParticipant(userId: string, conversationId: string, actor: Actor, executor: Query = this.database.query.bind(this.database) as Query) {
+    await this.assertActor(actor,userId);
+    const clause = actor.userId ? "user_id=$2" : actor.merchantId ? "merchant_id=$2" : "business_account_id=$2";
+    const result = await executor(`SELECT 1 FROM social_conversation_participants WHERE conversation_id=$1 AND ${clause}`, [conversationId,actor.userId ?? actor.merchantId ?? actor.businessAccountId]);
+    if (!result.rows[0]) throw new NotFoundException("Conversation not found.");
+  }
+
+  private async markConversationRead(userId: string, conversationId: string, actor: Actor) {
+    const clause = actor.userId ? "user_id=$3" : actor.merchantId ? "merchant_id=$3" : "business_account_id=$3";
+    await this.database.query(`UPDATE social_conversation_participants SET last_read_at=now() WHERE conversation_id=$1 AND ${clause}`, [conversationId,userId,actor.userId ?? actor.merchantId ?? actor.businessAccountId]);
+  }
+
+  private async ensureParticipant(executor: Query, conversationId: string, actor: Actor) {
+    const column = actor.userId ? "user_id" : actor.merchantId ? "merchant_id" : "business_account_id";
+    const id = actor.userId ?? actor.merchantId ?? actor.businessAccountId;
+    await executor(`INSERT INTO social_conversation_participants (conversation_id,${column}) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [conversationId,id]);
+  }
+
+  private conversationKey(first: Actor, second: Actor) {
+    const keyOf = (actor: Actor) => actor.userId ? `u:${actor.userId}` : actor.merchantId ? `m:${actor.merchantId}` : `b:${actor.businessAccountId}`;
+    return [keyOf(first),keyOf(second)].sort().join("|");
+  }
+
+  private async insertMessage(executor: Query, conversationId: string, senderUserId: string, merchantId: string | null, businessAccountId: string | null, body: string) {
+    const inserted = await executor<{ id: string; created_at: Date }>(
+      "INSERT INTO social_messages (conversation_id,sender_user_id,sender_merchant_id,sender_business_account_id,body) VALUES ($1,$2,$3,$4,$5) RETURNING id,created_at",
+      [conversationId,senderUserId,merchantId,businessAccountId,body]
+    );
+    const row = inserted.rows[0];
+    if (!row) throw new Error("Message could not be created.");
     return { id: row.id, createdAt: row.created_at.toISOString() };
   }
 
-  async feed(userId: string, limit: number, offset: number) {
-    const lim = Math.min(Math.max(limit, 1), 50);
-    const off = Math.max(offset, 0);
-    const result = await this.database.query<{
-      id: string; author_user_id: string; body: string; created_at: Date; display_name: string | null; handle: string | null;
-    }>(
-      `SELECT p.id, p.author_user_id, p.body, p.created_at, u.display_name, sp.handle
-       FROM social_posts p
-       JOIN users u ON u.id = p.author_user_id
-       LEFT JOIN social_profiles sp ON sp.user_id = p.author_user_id
-       WHERE p.is_hidden = false
-         AND p.visibility = 'public'
-         AND COALESCE(sp.visibility, 'public') = 'public'
-         AND NOT EXISTS (
-           SELECT 1 FROM social_blocks b
-           WHERE (b.blocker_user_id = p.author_user_id AND b.blocked_user_id = $3)
-              OR (b.blocker_user_id = $3 AND b.blocked_user_id = p.author_user_id)
-         )
-       ORDER BY p.created_at DESC
-       LIMIT $1 OFFSET $2`,
-      [lim, off, userId]
+  private async notifyConversationOthers(executor: Query, conversationId: string, senderUserId: string, type: string, title: string, body: string, client: PoolClient) {
+    const recipients = await executor<{ user_id: string }>(
+      `SELECT DISTINCT cp.user_id FROM social_conversation_participants cp
+       WHERE cp.conversation_id=$1 AND cp.user_id IS NOT NULL AND cp.user_id<>$2`, [conversationId,senderUserId]
     );
-    return {
-      items: result.rows.map((r) => ({
-        id: r.id,
-        authorUserId: r.author_user_id,
-        authorName: r.display_name,
-        authorHandle: r.handle,
-        body: r.body,
-        createdAt: r.created_at.toISOString()
-      }))
-    };
+    for (const recipient of recipients.rows) await this.notifyUser(recipient.user_id,type,title,body,{ conversationId },client);
   }
 
-  private async lockPair(client: PoolClient, firstUserId: string, secondUserId: string): Promise<void> {
-    const pair = [firstUserId, secondUserId].sort().join(":");
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`social-pair:${pair}`]);
+  private async notifyUser(userId: string, type: string, title: string, body: string, data: Record<string, unknown>, client?: PoolClient) {
+    await this.notifications.create({ userId,type,title,body,data },client);
+  }
+
+  private async notifyEntityManagers(kind: "merchant" | "business", entityId: string, type: string, title: string, body: string) {
+    const recipients = kind === "merchant"
+      ? await this.database.query<{ user_id: string }>(
+          `SELECT DISTINCT mm.user_id FROM merchant_members mm WHERE mm.merchant_id=$1 AND mm.is_active=true
+             AND (mm.role='owner' OR mm.permissions @> ARRAY['social:manage']::text[])`, [entityId]
+        )
+      : await this.database.query<{ user_id: string }>(
+          "SELECT user_id FROM business_members WHERE business_account_id=$1 AND member_role IN ('owner','admin')", [entityId]
+        );
+    for (const recipient of recipients.rows) await this.notifyUser(recipient.user_id,type,title,body,{ entityType: kind,entityId });
+  }
+
+  private isSafePublicUrl(value: string) {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password && url.hostname.length > 0;
+    } catch { return false; }
+  }
+
+  private async lockPair(client: PoolClient, firstUserId: string, secondUserId: string) {
+    const pair = [firstUserId,secondUserId].sort().join(":");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`social-pair:${pair}`]);
   }
 }

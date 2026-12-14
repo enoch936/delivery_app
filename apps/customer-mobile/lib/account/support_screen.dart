@@ -1,6 +1,8 @@
-import 'dart:async';
+﻿import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../design/floating_bars.dart';
 import '../main.dart';
@@ -23,9 +25,7 @@ class _SupportScreenState extends State<SupportScreen> {
 
   List<Map<String, dynamic>> get filteredTickets {
     if (statusFilter == 'all') return tickets;
-    return tickets
-        .where((ticket) => ticket['status']?.toString() == statusFilter)
-        .toList();
+    return tickets.where((ticket) => ticket['status']?.toString() == statusFilter).toList();
   }
 
   @override
@@ -35,14 +35,9 @@ class _SupportScreenState extends State<SupportScreen> {
   }
 
   Future<void> _load() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
+    setState(() { loading = true; error = null; });
     try {
-      final result = asMap(
-        await widget.client.get('/v1/support/tickets?limit=30'),
-      );
+      final result = asMap(await widget.client.get('/v1/support/tickets?limit=30'));
       if (mounted) setState(() => tickets = asList(result['items']));
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
@@ -52,69 +47,38 @@ class _SupportScreenState extends State<SupportScreen> {
   }
 
   Future<void> _openTicket(String ticketId) async {
-    final screen = SupportTicketScreen(
-      client: widget.client,
-      ticketId: ticketId,
-    );
-    await Navigator.of(context)
-        .push(MaterialPageRoute<void>(builder: (_) => screen));
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => SupportTicketScreen(client: widget.client, ticketId: ticketId),
+    ));
     if (mounted) _load();
   }
 
   Future<void> _newTicket() async {
-    final created = await Navigator.of(context).push<dynamic>(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            SupportNewTicketScreen(client: widget.client, orderId: null),
-      ),
-    );
-    if (created is String && created.isNotEmpty && mounted) {
-      await _openTicket(created);
-    }
+    final created = await Navigator.of(context).push<dynamic>(MaterialPageRoute<void>(
+      builder: (_) => SupportNewTicketScreen(client: widget.client, orderId: null),
+    ));
+    if (created is String && created.isNotEmpty && mounted) await _openTicket(created);
   }
 
-  int _statusCount(String status) =>
-      tickets.where((ticket) => ticket['status']?.toString() == status).length;
+  int _statusCount(String status) => tickets.where((ticket) => ticket['status']?.toString() == status).length;
 
   Widget _ticketFilterBar() {
-    const values = ['all', 'OPEN', 'IN_PROGRESS', 'RESOLVED'];
+    const values = ['all', 'OPEN', 'IN_PROGRESS', 'WAITING_FOR_CUSTOMER', 'RESOLVED'];
     final selected = values.indexOf(statusFilter);
     return FloatingCategoryBar(
       semanticsLabel: 'Support ticket filters',
       selectedIndex: selected < 0 ? 0 : selected,
       minItemWidth: 88,
       onSelected: (index) {
-        if (index == values.length) {
-          unawaited(_newTicket());
-          return;
-        }
+        if (index == values.length) { unawaited(_newTicket()); return; }
         setState(() => statusFilter = values[index]);
       },
       items: [
-        FloatingBarItem(
-          icon: Icons.inbox_outlined,
-          label: 'All',
-          badge: tickets.isEmpty ? null : '${tickets.length}',
-        ),
-        FloatingBarItem(
-          icon: Icons.mark_email_unread_outlined,
-          label: 'Open',
-          badge: _statusCount('OPEN') > 0 ? '${_statusCount('OPEN')}' : null,
-        ),
-        FloatingBarItem(
-          icon: Icons.pending_actions_outlined,
-          label: 'In progress',
-          badge: _statusCount('IN_PROGRESS') > 0
-              ? '${_statusCount('IN_PROGRESS')}'
-              : null,
-        ),
-        FloatingBarItem(
-          icon: Icons.task_alt_rounded,
-          label: 'Resolved',
-          badge: _statusCount('RESOLVED') > 0
-              ? '${_statusCount('RESOLVED')}'
-              : null,
-        ),
+        FloatingBarItem(icon: Icons.inbox_outlined, label: 'All', badge: tickets.isEmpty ? null : '${tickets.length}'),
+        FloatingBarItem(icon: Icons.mark_email_unread_outlined, label: 'Open', badge: _statusCount('OPEN') > 0 ? '${_statusCount('OPEN')}' : null),
+        FloatingBarItem(icon: Icons.pending_actions_outlined, label: 'Active', badge: _statusCount('IN_PROGRESS') > 0 ? '${_statusCount('IN_PROGRESS')}' : null),
+        FloatingBarItem(icon: Icons.reply_outlined, label: 'Waiting', badge: _statusCount('WAITING_FOR_CUSTOMER') > 0 ? '${_statusCount('WAITING_FOR_CUSTOMER')}' : null),
+        FloatingBarItem(icon: Icons.task_alt_rounded, label: 'Resolved', badge: _statusCount('RESOLVED') + _statusCount('CLOSED') > 0 ? '${_statusCount('RESOLVED') + _statusCount('CLOSED')}' : null),
         const FloatingBarItem(icon: Icons.add_rounded, label: 'New ticket'),
       ],
     );
@@ -122,149 +86,63 @@ class _SupportScreenState extends State<SupportScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final visible = filteredTickets;
+    final visible = statusFilter == 'RESOLVED'
+        ? tickets.where((t) => t['status'] == 'RESOLVED' || t['status'] == 'CLOSED').toList()
+        : filteredTickets;
     return Scaffold(
       appBar: AppBar(title: const Text('Support')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: _ticketFilterBar(),
-          ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: _load,
-              child: loading
-                  ? const AccountLoading()
-                  : error != null
-                  ? ListView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      children: [
-                        AccountEmpty(
-                          icon: Icons.support_agent_outlined,
-                          title: 'Could not load tickets',
-                          message: error!,
-                        ),
-                        const SizedBox(height: 20),
-                      ],
-                    )
-                  : tickets.isEmpty
-                  ? ListView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      children: [
-                        AccountEmpty(
-                          icon: Icons.support_agent_outlined,
-                          title: 'No support tickets yet',
-                          message: 'Open a ticket when an order needs help, or start one from the Help section.',
-                        ),
-                        const SizedBox(height: 20),
-                      ],
-                    )
-                  : visible.isEmpty
-                  ? ListView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      children: [
-                        AccountEmpty(
-                          icon: Icons.filter_alt_off_outlined,
-                          title:
-                              'No ${statusFilter.toLowerCase().replaceAll('_', ' ')} tickets',
-                          message:
-                              'Choose another filter or open a new ticket.',
-                        ),
-                        const SizedBox(height: 20),
-                      ],
-                    )
-                  : ListView.separated(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-                      itemCount: visible.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        final ticket = visible[index];
-                        return _SupportTicketCard(
-                          ticket: ticket,
-                          onOpen: () =>
-                              _openTicket(ticket['id']?.toString() ?? ''),
-                        );
-                      },
-                    ),
-            ),
-          ),
-        ],
-      ),
+      body: Column(children: [
+        Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: _ticketFilterBar()),
+        Expanded(child: RefreshIndicator(onRefresh: _load, child: loading
+          ? const AccountLoading()
+          : error != null
+            ? ListView(physics: const AlwaysScrollableScrollPhysics(), children: [AccountEmpty(icon: Icons.support_agent_outlined, title: 'Could not load tickets', message: error!)])
+            : visible.isEmpty
+              ? ListView(physics: const AlwaysScrollableScrollPhysics(), children: [AccountEmpty(icon: Icons.support_agent_outlined, title: tickets.isEmpty ? 'No support tickets yet' : 'No tickets in this filter', message: tickets.isEmpty ? 'Open a ticket when an order needs help.' : 'Choose another filter or open a new ticket.')])
+              : ListView.separated(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                  itemCount: visible.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  itemBuilder: (context, index) {
+                    final ticket = visible[index];
+                    return _SupportTicketCard(ticket: ticket, onOpen: () => _openTicket(ticket['id']?.toString() ?? ''));
+                  },
+                ))),
+      ]),
     );
   }
 }
 
 class _SupportTicketCard extends StatelessWidget {
   const _SupportTicketCard({required this.ticket, required this.onOpen});
-
   final Map<String, dynamic> ticket;
   final VoidCallback onOpen;
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        onTap: onOpen,
-        leading: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: const Color(0xFFE8613D).withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Icon(
-            Icons.support_agent_outlined,
-            color: Color(0xFFE8613D),
-          ),
-        ),
-        title: Text(
-          ticket['subject']?.toString() ?? 'Support request',
-          style: theme.textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 2),
-            Text(
-              ticket['orderNumber']?.toString() ?? 'General inquiry',
-              style: TextStyle(
-                fontSize: 12,
-                color: const Color(0xFF6B7468),
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              'Updated ${shortDate(ticket['updatedAt']?.toString())}',
-              style: const TextStyle(fontSize: 11, color: Color(0xFF6B7468)),
-            ),
-          ],
-        ),
-        trailing: StatusPill(
-          label: ticket['status']?.toString() ?? 'OPEN',
-          color: _supportStatusColor(ticket['status']?.toString()),
-        ),
-      ),
-    );
+    final number = ticket['ticketNumber']?.toString();
+    final subject = ticket['subject']?.toString() ?? 'Support request';
+    return Card(child: ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      onTap: onOpen,
+      leading: Container(width: 40, height: 40, decoration: BoxDecoration(color: const Color(0xFFE8613D).withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.support_agent_outlined, color: Color(0xFFE8613D))),
+      title: Text(number == null ? subject : '$number · $subject', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+      subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const SizedBox(height: 2),
+        Text(ticket['orderNumber']?.toString() ?? ticket['category']?.toString() ?? 'General inquiry', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468), fontWeight: FontWeight.w600)),
+        const SizedBox(height: 2),
+        Text(ticket['lastMessagePreview']?.toString() ?? 'Updated ${shortDate(ticket['updatedAt']?.toString())}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Color(0xFF6B7468))),
+      ]),
+      trailing: StatusPill(label: _statusLabel(ticket['status']?.toString()), color: _supportStatusColor(ticket['status']?.toString())),
+    ));
   }
 }
 
 class SupportTicketScreen extends StatefulWidget {
-  const SupportTicketScreen({
-    super.key,
-    required this.client,
-    required this.ticketId,
-  });
-
+  const SupportTicketScreen({super.key, required this.client, required this.ticketId});
   final ApiClient client;
   final String ticketId;
-
   @override
   State<SupportTicketScreen> createState() => _SupportTicketScreenState();
 }
@@ -272,61 +150,72 @@ class SupportTicketScreen extends StatefulWidget {
 class _SupportTicketScreenState extends State<SupportTicketScreen> {
   Map<String, dynamic>? _ticket;
   List<Map<String, dynamic>> messages = [];
+  List<Map<String, dynamic>> attachments = [];
+  List<Map<String, dynamic>> events = [];
   bool loading = true;
   bool sending = false;
   String? error;
   final TextEditingController _draft = TextEditingController();
+  final List<Map<String, dynamic>> _pendingAttachments = [];
+  Timer? _poll;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _poll = Timer.periodic(const Duration(seconds: 8), (_) => _load(silent: true));
   }
 
   @override
   void dispose() {
+    _poll?.cancel();
     _draft.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) setState(() { loading = true; error = null; });
     try {
-      final result = asMap(
-        await widget.client.get('/v1/support/tickets/${widget.ticketId}'),
-      );
+      final result = asMap(await widget.client.get('/v1/support/tickets/${widget.ticketId}'));
       if (!mounted) return;
-      setState(() {
-        _ticket = result;
-        messages = asList(result['messages']);
-      });
+      setState(() { _ticket = result; messages = asList(result['messages']); attachments = asList(result['attachments']); events = asList(result['events']); error = null; });
     } catch (cause) {
-      if (mounted) setState(() => error = cause.toString());
+      if (mounted && !silent) setState(() => error = cause.toString());
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted && !silent) setState(() => loading = false);
     }
   }
 
-  Future<void> _send() async {
-    final body = _draft.text.trim();
-    if (body.isEmpty || sending) return;
+  Future<void> _pickAttachment() async {
+    try {
+      final picker = ImagePicker();
+      final file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 85);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      await _uploadAttachment(bytes: bytes, fileName: file.name.isEmpty ? 'image.jpg' : file.name, contentType: _guessContentType(file.name, bytes));
+    } catch (cause) {
+      if (mounted) showAccountMessage(context, cause.toString());
+    }
+  }
+
+  String _guessContentType(String name, Uint8List bytes) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.txt')) return 'text/plain';
+    if (bytes.length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8) return 'image/jpeg';
+    if (bytes.length > 4 && bytes[0] == 0x89 && bytes[1] == 0x50) return 'image/png';
+    return 'image/jpeg';
+  }
+
+  Future<void> _uploadAttachment({required Uint8List bytes, required String fileName, required String contentType}) async {
     setState(() => sending = true);
     try {
-      final result = asMap(
-        await widget.client.post(
-          '/v1/support/tickets/${widget.ticketId}/messages',
-          {'body': body},
-        ),
-      );
+      final result = await widget.client.uploadBytes('/v1/support/attachments', fieldName: 'file', fileName: fileName, bytes: bytes, contentType: contentType);
       if (!mounted) return;
-      _draft.clear();
-      await _load();
-      if (mounted && result['sent'] != true) {
-        showAccountMessage(context, 'Your message was sent.');
-      }
+      setState(() => _pendingAttachments.add(result));
+      showAccountMessage(context, 'Attachment added. Send your message to attach it.');
     } catch (cause) {
       if (mounted) showAccountMessage(context, cause.toString());
     } finally {
@@ -334,193 +223,164 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
     }
   }
 
+  Future<void> _send() async {
+    final body = _draft.text.trim();
+    if ((body.isEmpty && _pendingAttachments.isEmpty) || sending) return;
+    if (body.isEmpty && _pendingAttachments.isNotEmpty) {
+      showAccountMessage(context, 'Add a short message with your attachment.');
+      return;
+    }
+    setState(() => sending = true);
+    try {
+      await widget.client.post('/v1/support/tickets/${widget.ticketId}/messages', {
+        'body': body,
+        'attachmentIds': _pendingAttachments.map((a) => a['id']).whereType<String>().toList(),
+      });
+      if (!mounted) return;
+      _draft.clear();
+      _pendingAttachments.clear();
+      await _load(silent: true);
+    } catch (cause) {
+      if (mounted) showAccountMessage(context, cause.toString());
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> _reopen() async {
+    final controller = TextEditingController();
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Reopen ticket'),
+      content: TextField(controller: controller, maxLines: 3, decoration: const InputDecoration(labelText: 'Reason (optional)')),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reopen'))],
+    ));
+    if (ok != true) return;
+    try {
+      await widget.client.post('/v1/support/tickets/${widget.ticketId}/reopen', {'reason': controller.text.trim().isEmpty ? null : controller.text.trim()});
+      await _load(silent: true);
+    } catch (cause) {
+      if (mounted) showAccountMessage(context, cause.toString());
+    } finally {
+      controller.dispose();
+    }
+  }
+
+
+  Future<void> _openAttachment(Map<String, dynamic> attachment) async {
+    final id = attachment['id']?.toString();
+    if (id == null) return;
+    showDialog<void>(context: context, barrierDismissible: false, builder: (_) => const Center(child: CircularProgressIndicator()));
+    try {
+      final bytes = await widget.client.getBytes('/v1/support/attachments/$id');
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      final contentType = attachment['contentType']?.toString() ?? '';
+      final name = attachment['fileName']?.toString() ?? 'Attachment';
+      if (contentType.startsWith('image/')) {
+        await showDialog<void>(context: context, builder: (_) => Dialog(child: Column(mainAxisSize: MainAxisSize.min, children: [AppBar(title: Text(name), automaticallyImplyLeading: false, actions: [IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close))]), Flexible(child: InteractiveViewer(child: Image.memory(bytes, fit: BoxFit.contain)))])));
+      } else {
+        showAccountMessage(context, 'Downloaded $name (${bytes.length} bytes).');
+      }
+    } catch (cause) {
+      if (mounted) { Navigator.of(context).pop(); showAccountMessage(context, cause.toString()); }
+    }
+  }
+  Future<void> _rate() async {
+    int rating = 5;
+    final controller = TextEditingController();
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
+      title: const Text('Rate support'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: List.generate(5, (i) => IconButton(onPressed: () => setLocal(() => rating = i + 1), icon: Icon(i < rating ? Icons.star_rounded : Icons.star_border_rounded, color: const Color(0xFFE8613D))))),
+        TextField(controller: controller, maxLines: 3, decoration: const InputDecoration(labelText: 'Comment (optional)')),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Submit'))],
+    )));
+    if (ok != true) return;
+    try {
+      await widget.client.post('/v1/support/tickets/${widget.ticketId}/rating', {'rating': rating, 'comment': controller.text.trim().isEmpty ? null : controller.text.trim()});
+      if (mounted) showAccountMessage(context, 'Thanks for your feedback.');
+      await _load(silent: true);
+    } catch (cause) {
+      if (mounted) showAccountMessage(context, cause.toString());
+    } finally {
+      controller.dispose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ticket = _ticket;
+    final canReopen = ticket?['canReopen'] == true;
+    final canRate = ticket?['canRate'] == true;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(ticket?['subject']?.toString() ?? 'Support ticket'),
-      ),
-      body: loading
-          ? const AccountLoading()
-          : error != null
-          ? ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: [
-                AccountEmpty(
-                  icon: Icons.support_agent_outlined,
-                  title: 'Could not load ticket',
-                  message: error!,
-                ),
-                const SizedBox(height: 20),
-              ],
-            )
-          : Column(
-              children: [
-                if (ticket != null)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          ticket['subject']?.toString() ?? 'Support request',
-                          style: Theme.of(context).textTheme.titleLarge
-                              ?.copyWith(fontWeight: FontWeight.w800),
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            StatusPill(
-                              label: ticket['status']?.toString() ?? 'OPEN',
-                              color: _supportStatusColor(
-                                ticket['status']?.toString(),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            StatusPill(
-                              label: ticket['priority']?.toString() ?? 'NORMAL',
-                              color: _supportPriorityColor(
-                                ticket['priority']?.toString(),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (ticket['orderNumber'] != null) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            'Order ${ticket['orderNumber']}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: const Color(0xFF6B7468),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                Expanded(
-                  child: RefreshIndicator(
-                    onRefresh: _load,
-                    child: ListView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                      children: [
-                        if (messages.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 24),
-                            child: Center(
-                              child: Text(
-                                'No replies yet. Send a message and we will respond shortly.',
-                              ),
-                            ),
-                          )
-                        else
-                          ...messages.map(
-                            (message) => _SupportMessageBubble(
-                              message: message,
-                              mine:
-                                  message['senderUserId']?.toString() ==
-                                  widget.client.session?.user['id']?.toString(),
-                            ),
-                          ),
-                        const SizedBox(height: 12),
-                      ],
-                    ),
-                  ),
-                ),
-                SafeArea(
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _draft,
-                            textInputAction: TextInputAction.send,
-                            onSubmitted: (_) => _send(),
-                            decoration: InputDecoration(
-                              hintText: 'Write a message...',
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 12,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        FilledButton(
-                          onPressed: sending ? null : _send,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFFE8613D),
-                          ),
-                          child: sending
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.send_rounded),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
+      appBar: AppBar(title: Text(ticket?['ticketNumber']?.toString() ?? ticket?['subject']?.toString() ?? 'Support ticket')),
+      body: loading ? const AccountLoading() : error != null ? ListView(children: [AccountEmpty(icon: Icons.support_agent_outlined, title: 'Could not load ticket', message: error!)]) : Column(children: [
+        if (ticket != null) Container(width: double.infinity, padding: const EdgeInsets.fromLTRB(20, 14, 20, 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(ticket['subject']?.toString() ?? 'Support request', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            StatusPill(label: _statusLabel(ticket['status']?.toString()), color: _supportStatusColor(ticket['status']?.toString())),
+            StatusPill(label: ticket['priority']?.toString() ?? 'NORMAL', color: _supportPriorityColor(ticket['priority']?.toString())),
+            if (ticket['category'] != null) StatusPill(label: _categoryLabel(ticket['category']?.toString()), color: const Color(0xFF4A5D52)),
+          ]),
+          if (ticket['orderNumber'] != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text('Order ${ticket['orderNumber']}', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468), fontWeight: FontWeight.w600))),
+          if ((ticket['resolutionNote']?.toString() ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Resolution: ${ticket['resolutionNote']}', style: const TextStyle(fontSize: 12, color: Color(0xFF2E7D5B)))),
+          if (canReopen || canRate) Padding(padding: const EdgeInsets.only(top: 8), child: Wrap(spacing: 8, children: [if (canRate) OutlinedButton.icon(onPressed: _rate, icon: const Icon(Icons.star_outline_rounded), label: const Text('Rate support')), if (canReopen) OutlinedButton.icon(onPressed: _reopen, icon: const Icon(Icons.refresh_rounded), label: const Text('Reopen'))])),
+        ])),
+        Expanded(child: RefreshIndicator(onRefresh: _load, child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.fromLTRB(16, 8, 16, 16), children: [
+          if (events.isNotEmpty) ...[
+            const Text('Timeline', style: TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            ...events.take(6).map((e) => Padding(padding: const EdgeInsets.only(bottom: 6), child: Text('• ${_eventLabel(e)}', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468))))),
+            const Divider(height: 20),
+          ],
+          if (messages.isEmpty) const Padding(padding: EdgeInsets.only(top: 24), child: Center(child: Text('No replies yet. Send a message and we will respond shortly.')))
+          else ...messages.map((message) => _SupportMessageBubble(message: message, mine: message['senderRole']?.toString() == 'CUSTOMER', attachments: attachments.where((a) => a['messageId']?.toString() == message['id']?.toString()).toList(), onOpenAttachment: _openAttachment)),
+          const SizedBox(height: 12),
+        ]))),
+        if (_pendingAttachments.isNotEmpty) Container(width: double.infinity, padding: const EdgeInsets.fromLTRB(12, 0, 12, 6), child: Wrap(spacing: 6, runSpacing: 6, children: _pendingAttachments.map((a) => InputChip(label: Text(a['fileName']?.toString() ?? 'Attachment', overflow: TextOverflow.ellipsis), onDeleted: () => setState(() => _pendingAttachments.removeWhere((x) => x['id'] == a['id'])))).toList())),
+        SafeArea(child: Container(padding: const EdgeInsets.fromLTRB(12, 8, 12, 8), child: Row(children: [
+          IconButton(onPressed: sending ? null : _pickAttachment, icon: const Icon(Icons.attach_file_rounded)),
+          Expanded(child: TextField(controller: _draft, textInputAction: TextInputAction.send, onSubmitted: (_) => _send(), decoration: InputDecoration(hintText: 'Write a message...', border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)), contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)))),
+          const SizedBox(width: 10),
+          FilledButton(onPressed: sending ? null : _send, style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE8613D)), child: sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.send_rounded)),
+        ]))),
+      ]),
     );
   }
 }
 
 class _SupportMessageBubble extends StatelessWidget {
-  const _SupportMessageBubble({required this.message, required this.mine});
-
+  const _SupportMessageBubble({required this.message, required this.mine, required this.attachments, this.onOpenAttachment});
   final Map<String, dynamic> message;
   final bool mine;
-
+  final List<Map<String, dynamic>> attachments;
+  final void Function(Map<String, dynamic> attachment)? onOpenAttachment;
   @override
   Widget build(BuildContext context) {
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        constraints: const BoxConstraints(maxWidth: 300),
-        decoration: BoxDecoration(
-          color: mine ? const Color(0xFFE8613D) : const Color(0xFFF0EAD9),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Text(
-          message['body']?.toString() ?? '',
-          style: TextStyle(
-            color: mine ? Colors.white : const Color(0xFF20261F),
-            fontSize: 13,
-            height: 1.35,
-          ),
-        ),
-      ),
-    );
+    return Align(alignment: mine ? Alignment.centerRight : Alignment.centerLeft, child: Container(
+      margin: const EdgeInsets.symmetric(vertical: 4), padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), constraints: const BoxConstraints(maxWidth: 320),
+      decoration: BoxDecoration(color: mine ? const Color(0xFFE8613D) : const Color(0xFFF0EAD9), borderRadius: BorderRadius.circular(16)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(message['body']?.toString() ?? '', style: TextStyle(color: mine ? Colors.white : const Color(0xFF20261F), fontSize: 13, height: 1.35)),
+        if (attachments.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          ...attachments.map((a) => InkWell(onTap: () => onOpenAttachment?.call(a), child: Padding(padding: const EdgeInsets.only(top: 2), child: Row(mainAxisSize: MainAxisSize.min, children: [Icon((a['contentType']?.toString() ?? '').startsWith('image/') ? Icons.image_outlined : Icons.attach_file_rounded, size: 14, color: mine ? Colors.white70 : const Color(0xFF6B7468)), const SizedBox(width: 4), Flexible(child: Text(a['fileName']?.toString() ?? 'Attachment', style: TextStyle(fontSize: 11, color: mine ? Colors.white70 : const Color(0xFF6B7468), decoration: TextDecoration.underline)))])))),
+        ],
+        const SizedBox(height: 4),
+        Text(shortDate(message['createdAt']?.toString()), style: TextStyle(fontSize: 10, color: mine ? Colors.white70 : const Color(0xFF6B7468))),
+      ]),
+    ));
   }
 }
-
 class SupportNewTicketScreen extends StatefulWidget {
-  const SupportNewTicketScreen({
-    super.key,
-    required this.client,
-    required this.orderId,
-  });
-
+  const SupportNewTicketScreen({super.key, required this.client, required this.orderId, this.orderNumber, this.initialCategory, this.initialSubject});
   final ApiClient client;
   final String? orderId;
-
+  final String? orderNumber;
+  final String? initialCategory;
+  final String? initialSubject;
   @override
   State<SupportNewTicketScreen> createState() => _SupportNewTicketScreenState();
 }
@@ -528,49 +388,90 @@ class SupportNewTicketScreen extends StatefulWidget {
 class _SupportNewTicketScreenState extends State<SupportNewTicketScreen> {
   final _subjectController = TextEditingController();
   final _messageController = TextEditingController();
-  String _category = 'general';
+  final ImagePicker _picker = ImagePicker();
+  List<Map<String, dynamic>> _categories = [];
+  List<Map<String, dynamic>> _faqs = [];
+  String _category = 'ORDER_ISSUE';
+  String? _subcategory;
   String _priority = 'NORMAL';
   bool _saving = false;
+  bool _loadingMeta = true;
   String? _error;
+  final List<Map<String, dynamic>> _attachments = [];
 
   @override
-  void dispose() {
-    _subjectController.dispose();
-    _messageController.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    _category = widget.initialCategory ?? (widget.orderId != null ? 'ORDER_ISSUE' : 'ORDER_ISSUE');
+    _subjectController.text = widget.initialSubject ?? (widget.orderNumber != null ? 'Help with order ${widget.orderNumber}' : '');
+    _loadMeta();
+  }
+
+  @override
+  void dispose() { _subjectController.dispose(); _messageController.dispose(); super.dispose(); }
+
+  Future<void> _loadMeta() async {
+    try {
+      final result = asMap(await widget.client.get('/v1/support/categories'));
+      if (!mounted) return;
+      final cats = asList(result['categories']);
+      setState(() {
+        _categories = cats;
+        _faqs = asList(result['faqs']);
+        if (_categories.isNotEmpty && !_categories.any((c) => c['code'] == _category)) _category = _categories.first['code']?.toString() ?? _category;
+        _subcategory = null;
+        _loadingMeta = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() { _loadingMeta = false; _categories = _fallbackCategories(); _faqs = []; });
+    }
+  }
+
+  List<Map<String, dynamic>> _categorySubs() {
+    final match = _categories.where((c) => c['code'] == _category).cast<Map<String, dynamic>?>().firstWhere((c) => c != null, orElse: () => null);
+    return asList(match?['subcategories']).map((e) => asMap(e)).toList();
+  }
+
+  List<Map<String, dynamic>> _visibleFaqs() {
+    final list = _faqs.where((f) => f['category'] == _category).toList();
+    return (list.isEmpty ? _faqs : list).take(4).toList();
+  }
+
+  Future<void> _pickAttachment() async {
+    try {
+      final file = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 85);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      final name = file.name.isEmpty ? 'image.jpg' : file.name;
+      final lower = name.toLowerCase();
+      final type = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+      setState(() => _saving = true);
+      final uploaded = await widget.client.uploadBytes('/v1/support/attachments', fieldName: 'file', fileName: name, bytes: bytes, contentType: type);
+      if (mounted) setState(() { _attachments.add(uploaded); _saving = false; });
+    } catch (cause) {
+      if (mounted) setState(() { _saving = false; _error = cause.toString(); });
+    }
   }
 
   Future<void> _create() async {
     final subject = _subjectController.text.trim();
     final message = _messageController.text.trim();
-    if (subject.length < 3 || subject.length > 160) {
-      setState(() => _error = 'Subject must be 3–160 characters.');
-      return;
-    }
-    if (message.isEmpty || message.length > 4000) {
-      setState(() => _error = 'Message must be 1–4000 characters.');
-      return;
-    }
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
+    if (subject.length < 3 || subject.length > 160) { setState(() => _error = 'Subject must be 3–160 characters.'); return; }
+    if (message.isEmpty || message.length > 4000) { setState(() => _error = 'Message must be 1–4000 characters.'); return; }
+    setState(() { _saving = true; _error = null; });
     try {
-      final result = asMap(
-        await widget.client.post('/v1/support/tickets', {
-          'subject': subject,
-          'category': _category,
-          'orderId': widget.orderId,
-          'priority': _priority,
-          'message': message,
-        }),
-      );
+      final result = asMap(await widget.client.post('/v1/support/tickets', {
+        'subject': subject,
+        'category': _category,
+        'subcategory': _subcategory,
+        'orderId': widget.orderId,
+        'priority': _priority,
+        'message': message,
+        'attachmentIds': _attachments.map((a) => a['id']).whereType<String>().toList(),
+      }));
       if (!mounted) return;
       final ticketId = result['id']?.toString();
-      if (ticketId == null || ticketId.isEmpty) {
-        setState(() => _error = 'Ticket was not created.');
-        return;
-      }
+      if (ticketId == null || ticketId.isEmpty) { setState(() => _error = 'Ticket was not created.'); return; }
       Navigator.of(context).pop<String>(ticketId);
     } catch (cause) {
       if (mounted) setState(() => _error = cause.toString());
@@ -581,112 +482,118 @@ class _SupportNewTicketScreenState extends State<SupportNewTicketScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final subs = _categorySubs();
+    final faqs = _visibleFaqs();
     return Scaffold(
       appBar: AppBar(title: const Text('New support ticket')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-        children: [
-          TextField(
-            controller: _subjectController,
-            decoration: const InputDecoration(
-              labelText: 'Subject',
-              hintText: 'What is this about? (3–160 characters)',
-            ),
-          ),
+      body: ListView(padding: const EdgeInsets.fromLTRB(20, 16, 20, 32), children: [
+        if (widget.orderNumber != null) Padding(padding: const EdgeInsets.only(bottom: 12), child: StatusPill(label: 'Order ${widget.orderNumber}', color: const Color(0xFF0B6E99))),
+        TextField(controller: _subjectController, decoration: const InputDecoration(labelText: 'Subject', hintText: 'What is this about? (3–160 characters)')),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          initialValue: _category,
+          decoration: const InputDecoration(labelText: 'Category'),
+          items: (_categories.isEmpty ? _fallbackCategories() : _categories).map((c) => DropdownMenuItem<String>(value: c['code']?.toString(), child: Text(c['label']?.toString() ?? c['code']?.toString() ?? 'Category'))).toList(),
+          onChanged: _loadingMeta ? null : (value) => setState(() { _category = value ?? _category; _subcategory = null; }),
+        ),
+        if (subs.isNotEmpty) ...[
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
-            initialValue: _category,
-            decoration: const InputDecoration(labelText: 'Category'),
-            items: const [
-              DropdownMenuItem(
-                value: 'general',
-                child: Text('General inquiry'),
-              ),
-              DropdownMenuItem(value: 'order', child: Text('Order problem')),
-              DropdownMenuItem(
-                value: 'delivery',
-                child: Text('Delivery issue'),
-              ),
-              DropdownMenuItem(value: 'payment', child: Text('Payment issue')),
-              DropdownMenuItem(value: 'refund', child: Text('Refund request')),
-              DropdownMenuItem(value: 'other', child: Text('Something else')),
-            ],
-            onChanged: (value) =>
-                setState(() => _category = value ?? _category),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            initialValue: _priority,
-            decoration: const InputDecoration(labelText: 'Priority'),
-            items: const [
-              DropdownMenuItem(value: 'LOW', child: Text('Low')),
-              DropdownMenuItem(value: 'NORMAL', child: Text('Normal')),
-              DropdownMenuItem(value: 'HIGH', child: Text('High')),
-              DropdownMenuItem(value: 'URGENT', child: Text('Urgent')),
-            ],
-            onChanged: (value) =>
-                setState(() => _priority = value ?? _priority),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _messageController,
-            maxLines: 6,
-            maxLength: 4000,
-            decoration: const InputDecoration(
-              labelText: 'Message',
-              hintText: 'Describe the issue or question (1–4000 characters)',
-            ),
-          ),
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              _error!,
-              style: const TextStyle(color: Color(0xFFA63A32), fontSize: 13),
-            ),
-          ],
-          const SizedBox(height: 20),
-          FilledButton(
-            onPressed: _saving ? null : _create,
-            child: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('Submit ticket'),
+            initialValue: _subcategory,
+            decoration: const InputDecoration(labelText: 'Subcategory (optional)'),
+            items: [const DropdownMenuItem<String>(value: null, child: Text('Select subcategory')), ...subs.map((s) => DropdownMenuItem<String>(value: s['code']?.toString(), child: Text(s['label']?.toString() ?? s['code']?.toString() ?? '')))],
+            onChanged: (value) => setState(() => _subcategory = value),
           ),
         ],
-      ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(initialValue: _priority, decoration: const InputDecoration(labelText: 'Priority'), items: const [DropdownMenuItem(value: 'LOW', child: Text('Low')), DropdownMenuItem(value: 'NORMAL', child: Text('Normal')), DropdownMenuItem(value: 'HIGH', child: Text('High')), DropdownMenuItem(value: 'URGENT', child: Text('Urgent'))], onChanged: (value) => setState(() => _priority = value ?? _priority)),
+        const SizedBox(height: 12),
+        TextField(controller: _messageController, maxLines: 6, maxLength: 4000, decoration: const InputDecoration(labelText: 'Message', hintText: 'Describe the issue or question (1–4000 characters)')),
+        const SizedBox(height: 8),
+        Row(children: [OutlinedButton.icon(onPressed: _saving ? null : _pickAttachment, icon: const Icon(Icons.attach_file_rounded), label: const Text('Add photo')), const SizedBox(width: 10), Expanded(child: Text(_attachments.isEmpty ? 'Optional image (JPG/PNG/WebP), up to 5MB.' : '${_attachments.length} attachment(s) ready', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468))))]),
+        if (_attachments.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Wrap(spacing: 6, runSpacing: 6, children: _attachments.map((a) => InputChip(label: Text(a['fileName']?.toString() ?? 'Attachment'), onDeleted: _saving ? null : () => setState(() => _attachments.removeWhere((x) => x['id'] == a['id'])))).toList())),
+        if (faqs.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          Text('Helpful answers', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          ...faqs.map((faq) => Card(margin: const EdgeInsets.only(bottom: 8), child: ExpansionTile(tilePadding: const EdgeInsets.symmetric(horizontal: 12), childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12), title: Text(faq['question']?.toString() ?? '', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)), children: [Align(alignment: Alignment.centerLeft, child: Text(faq['answer']?.toString() ?? '', style: const TextStyle(fontSize: 12, color: Color(0xFF5F6A60))))] ))),
+        ],
+        if (_error != null) ...[const SizedBox(height: 12), Text(_error!, style: const TextStyle(color: Color(0xFFA63A32), fontSize: 13))],
+        const SizedBox(height: 20),
+        FilledButton(onPressed: _saving ? null : _create, child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Submit ticket')),
+      ]),
     );
   }
 }
 
+List<Map<String, dynamic>> _fallbackCategories() => const [
+  {'code': 'ORDER_ISSUE', 'label': 'Order issue', 'subcategories': []},
+  {'code': 'PAYMENT_ISSUE', 'label': 'Payment issue', 'subcategories': []},
+  {'code': 'DELIVERY_ISSUE', 'label': 'Delivery issue', 'subcategories': []},
+  {'code': 'REFUND_REQUEST', 'label': 'Refund request', 'subcategories': []},
+  {'code': 'ACCOUNT_ISSUE', 'label': 'Account issue', 'subcategories': []},
+  {'code': 'MERCHANT_ISSUE', 'label': 'Merchant issue', 'subcategories': []},
+  {'code': 'OTHER', 'label': 'Other', 'subcategories': []},
+];
+
+String _statusLabel(String? status) => switch (status) {
+  'OPEN' => 'Open',
+  'IN_PROGRESS' => 'In progress',
+  'WAITING_FOR_CUSTOMER' => 'Waiting for you',
+  'WAITING_FOR_SUPPORT' => 'Waiting for support',
+  'RESOLVED' => 'Resolved',
+  'CLOSED' => 'Closed',
+  'ESCALATED' => 'Escalated',
+  _ => status ?? 'Open',
+};
+
+String _categoryLabel(String? code) => switch (code) {
+  'ORDER_ISSUE' => 'Order',
+  'PAYMENT_ISSUE' => 'Payment',
+  'DELIVERY_ISSUE' => 'Delivery',
+  'REFUND_REQUEST' => 'Refund',
+  'ACCOUNT_ISSUE' => 'Account',
+  'MERCHANT_ISSUE' => 'Merchant',
+  'OTHER' => 'Other',
+  _ => code ?? 'Support',
+};
+
+String _eventLabel(Map<String, dynamic> event) {
+  final type = event['eventType']?.toString() ?? 'update';
+  final at = shortDate(event['createdAt']?.toString());
+  return switch (type) {
+    'CREATED' => 'Ticket created · $at',
+    'MESSAGE_ADDED' => 'Message added · $at',
+    'STATUS_CHANGED' => 'Status changed · $at',
+    'ASSIGNED' => 'Assigned to support · $at',
+    'ESCALATED' => 'Escalated · $at',
+    'REOPENED' => 'Reopened · $at',
+    'RATED' => 'Rated by customer · $at',
+    _ => '${label(type)} · $at',
+  };
+}
+
 Color _supportStatusColor(String? status) {
   switch (status) {
-    case 'OPEN':
-      return const Color(0xFFE8613D);
+    case 'OPEN': return const Color(0xFFE8613D);
     case 'IN_PROGRESS':
-      return const Color(0xFF0B6E99);
-    case 'RESOLVED':
-      return const Color(0xFF2E7D5B);
-    case 'CLOSED':
-      return const Color(0xFF6B7468);
-    default:
-      return const Color(0xFF6B7468);
+    case 'WAITING_FOR_SUPPORT': return const Color(0xFF0B6E99);
+    case 'WAITING_FOR_CUSTOMER': return const Color(0xFFB26A00);
+    case 'RESOLVED': return const Color(0xFF2E7D5B);
+    case 'ESCALATED': return const Color(0xFFA63A32);
+    case 'CLOSED': return const Color(0xFF6B7468);
+    default: return const Color(0xFF6B7468);
   }
 }
 
 Color _supportPriorityColor(String? priority) {
   switch (priority) {
-    case 'URGENT':
-      return const Color(0xFFA63A32);
-    case 'HIGH':
-      return const Color(0xFFB26A00);
-    case 'NORMAL':
-      return const Color(0xFF4A5D52);
-    case 'LOW':
-      return const Color(0xFF6B7468);
-    default:
-      return const Color(0xFF6B7468);
+    case 'URGENT': return const Color(0xFFA63A32);
+    case 'HIGH': return const Color(0xFFB26A00);
+    case 'NORMAL': return const Color(0xFF4A5D52);
+    case 'LOW': return const Color(0xFF6B7468);
+    default: return const Color(0xFF6B7468);
   }
 }
+
+

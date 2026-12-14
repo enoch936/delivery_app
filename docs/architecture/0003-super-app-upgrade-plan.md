@@ -1,14 +1,14 @@
 # Super App Upgrade Plan (Incremental, Non-Breaking)
 
-Date: 2026-12-13
-Status: audit complete; additive QR, parcel, social-safety, and B2B relationship slices implemented; database-backed release verification remains open
+Date: 2026-12-15
+Status: audit complete; additive QR, parcel, social-safety, and B2B procurement slices implemented; database-backed release verification remains open
 Scope: upgrade the existing delivery platform into a universal marketplace, logistics, and social ecosystem without rebuilding.
 
 ## Audit snapshot
 
 The existing system is a substantial delivery and commerce platform, not a blank application. Keep its modular monolith, API versioning, authentication, merchant and courier boundaries, order state machine, payment ledger, and deployed client contracts. Extend those domains in place and expose each new capability only after its full workflow and authorization tests pass.
 
-The shared worktree contains additive work for parcel requests, QR menus, social profiles/posts and safety, business relationships, checkout metadata, and customer/courier parcel screens. Treat this as implemented slices; database and production release verification remains open.
+The shared worktree contains additive work for parcel requests, QR menus, social profiles/posts and safety, business relationships and purchasing, checkout metadata, and customer/courier parcel screens. Treat these as implemented slices; database and production release verification remains open.
 
 ### Existing foundations
 
@@ -32,7 +32,7 @@ The shared worktree contains additive work for parcel requests, QR menus, social
 | QR menu and pickup ordering | Merchant QR management, active-location validation, native QR scanning, cart context, checkout quote/order provenance, existing payment flow, pickup location display, merchant pickup confirmation, and a customer handoff code are connected through the existing cart and order domains. Migration 0041 adds quote/order provenance without changing existing defaults. | Apply and verify migration 0041 on a restored database clone before release. Test the full payment and collection path against PostgreSQL. The browser QR fallback remains browse-only; table ordering is not enabled. |
 | P2P parcel | Migrations 0036/0038/0042 and authenticated request, quote, courier accept, pickup/transit/delivery, recipient-code, tracking, cancellation, audit, notification, and customer/courier app flows. Delivery assignment is mutually exclusive with active parcels. | Payment/settlement, package image/proof flow, automated matching/offers, recipient SMS, and database-backed integration tests remain. |
 | Social | Migration 0039 and profile, follow, post, and public feed endpoints; migration 0043 adds block/report/moderation, audit, rate limits, and block-aware feed/follow rules. | Add accepted follow requests before exposing private content, plus comments, reactions, safe media storage, connected customer/merchant UI, and integration tests. |
-| B2B relationships | Migration 0040 table plus tenant-scoped request/list/accept/decline APIs, owner/admin enforcement, duplicate prevention, audit, notifications, and focused unit tests. | Add supplier discovery, RFQs/quotes, purchasing, payment terms, and database-backed tenant-isolation tests. |
+| B2B purchasing and fulfillment | Migrations 0040, 0044, and 0047; supplier discovery, approved relationships, purchase requests and quotes, business delivery locations, and an owner/admin-protected purchase order UI. Accepting a quote creates a normal order tied back to the purchase order. The normal order transaction validates the quote and reserves inventory; existing payment confirmation and ledger postings, merchant settlement eligibility, courier assignment, tracking, and delivery completion then update that linked flow. Cancellation/rejection returns reserved stock through the existing order lifecycle. | Validate migrations 0044 and 0047 on a restored database clone and run PostgreSQL-backed quote, inventory, payment, dispatch, and tenant-isolation tests. Cash-on-delivery stays unpaid until the platform's cash collection/reconciliation workflow is available; cash orders are therefore not eligible for paid-order settlement. B2B credit terms and supplier-specific settlement rules are not implemented. |
 | AI | No AI product module or automation flow found. | Add only after product data and permissions are reliable; use validation, audit/redaction, opt-in, and human approval for consequential decisions. |
 
 Migration 0035 gives existing merchant rows the additive default `business_kind='restaurant'`. Before using the taxonomy for customer discovery, compare that value with each existing merchant's service categories on a restored clone and add a separate corrective migration if needed. Do not edit migration 0035 or blindly relabel production merchants.
@@ -43,7 +43,7 @@ Migration 0035 gives existing merchant rows the additive default `business_kind=
 2. QR pickup code is implemented across the existing app checkout and merchant order queue, but migrations 0041–0043 and PostgreSQL-backed lifecycle tests remain pending. Do not enable QR checkout on a deployment until migrations are verified on a restored clone and applied through the tracked runner.
 3. Social does not yet support approved follow requests or follower-only content. Keep private content unavailable until that workflow and moderation controls are implemented.
 4. Parcel request, courier lifecycle, recipient-code handoff, and tracking are implemented, but parcel payment/settlement, package image/proof, automated dispatch, and database-backed lifecycle tests remain.
-5. QR, parcel, social safety, B2B relationships, dispatch policy, merchant permission, and pickup handoff have focused unit tests. Database-backed route, migration, and tenant-isolation tests require an isolated DATABASE_URL and were skipped in local verification.
+5. QR, parcel, social safety, B2B procurement, dispatch policy, merchant permission, and pickup handoff have focused unit tests. Database-backed route, migration, and tenant-isolation tests require an isolated DATABASE_URL and were skipped in local verification.
 6. Web portals store bearer and refresh tokens in localStorage. Preserve the current session contract while planning a reviewed web session/BFF hardening change; client-side route hiding is not an authorization boundary.
 7. Rate limiting currently uses process memory. It is applied on selected routes, but it will not provide a shared limit across API instances. Move abuse-sensitive limits to Redis before horizontally scaling those routes.
 8. Customer/courier mobile code has light themes but no configured dark theme. The merchant/admin portals duplicate CSS tokens and the shared design-token package is not consumed by these surfaces. New parcel copy and courier actions still need localization.
@@ -53,8 +53,13 @@ Migration 0035 gives existing merchant rows the additive default `business_kind=
 - Workspace TypeScript typecheck: passed; API production compilation: passed.
 - Workspace npm test: passed (5 migration-runner, 15 domain, 72 API unit, and 2 payment-return integration tests). The other 16 PostgreSQL-backed integration tests were skipped because no isolated test database was configured.
 - Customer Flutter analyze/tests: passed (7 tests); courier Flutter analyze/tests: passed (1 test). Merchant and admin web TypeScript checks passed.
-- Workspace production build: API and both web applications compile; Next.js 16.4.2 stops both web builds with a security vulnerability fatal error. Upgrade Next.js before treating the production build as passing.
+- Workspace production build: API and both web applications compile; the 2026-12-13 web build was blocked by the then-installed Next.js 16.4.2 security advisory.
 - No database migration was applied. Docker PostgreSQL is unavailable in this environment, and no restored clone was provided for validating the legacy baseline or migrations 0041–0043.
+
+### B2B fulfillment verification on 2026-12-15
+
+- 103 API unit tests, 3 merchant-web tests, and 5 migration-runner tests passed. API and merchant-web typechecks and production builds passed.
+- PostgreSQL-backed integration tests were not run because an isolated test database/restored clone was unavailable. Migrations 0044 and 0047 remain unapplied; the hosted database was not modified.
 
 ## Principles (must hold)
 - Upgrade in place: keep Nest modular monolith, Postgres+PostGIS+Redis, existing auth sessions/RBAC, money model (integer minor units), and order state machines.
@@ -105,11 +110,13 @@ The detailed verified baseline and shared in-progress features are recorded in t
 - Implemented quote/request, manual courier availability and acceptance, pickup/transit/delivery states, customer/courier screens, tracking, audit and notifications. Delivery assignment paths now exclude couriers with active parcels and parcel acceptance excludes active order work.
 - Next add package image/proof, automatic dispatch offers, settlement attribution, and payment rules using explicit adapters; keep parcel state separate from merchant orders.
 
-### Phase 4: B2B workflows (relationship requests implemented; commerce pending)
+### Phase 4: B2B workflows (purchase and delivery flow implemented; database verification pending)
 
 - Build on the existing business accounts, orders, fleet, scheduling, and invoice model.
-- Implemented tenant-scoped relationship requests, list, accept, decline, owner/admin checks, audit, notifications, and focused tests.
-- Next add supplier discovery, negotiation/RFQ and quote lifecycles, purchasing approvals, separate B2B payment terms, and PostgreSQL-backed cross-account authorization tests.
+- Implemented tenant-scoped business discovery and relationship approval, supplier RFQs and quotes, purchase orders, budget checks, business delivery locations, and merchant-facing purchasing UI.
+- Quote acceptance creates a standard delivery order with a stable idempotency key. Order creation validates every quoted line and reserves stock transactionally; order cancellation/rejection restores stock. Existing payment provider confirmation, ledger postings, merchant settlement eligibility, courier dispatch offers, and delivery completion are linked to the purchase order through the standard order and assignment IDs.
+- Cash-on-delivery orders remain unpaid and outside paid settlement batches until cash collection/reconciliation is implemented. Separate B2B credit terms and supplier-specific settlement rules remain future work.
+- Run PostgreSQL-backed cross-account, quote, inventory, payment, dispatch, and migration tests on a restored clone before rollout; migrations 0044 and 0047 have not been applied to the hosted database.
 
 ### Phase 5: Social v1 (safety foundation implemented; engagement and private follows pending)
 
@@ -139,4 +146,4 @@ The detailed verified baseline and shared in-progress features are recorded in t
 
 ## Next implementation boundary
 
-Next, run migrations 0035–0043 and QR, parcel, social-safety, and B2B lifecycle tests against isolated fresh and restored upgrade databases. Then complete parcel payments/proof, social private-follow and engagement workflows, and B2B supplier purchasing. Do not add top-level apps or duplicate auth, catalog, courier, payment, or messaging modules.
+Next, validate migrations 0035–0047 and QR, parcel, social-safety, and B2B lifecycle tests against isolated fresh and restored upgrade databases. Then complete parcel payments/proof and social private-follow and engagement workflows; B2B credit terms and supplier-specific settlement rules remain future scope. Do not add top-level apps or duplicate auth, catalog, courier, payment, or messaging modules.

@@ -1,0 +1,200 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import type { PoolClient, QueryResult, QueryResultRow } from "pg";
+import { AuditService } from "../../common/audit.service.js";
+import { DatabaseService } from "../../database/database.service.js";
+import { SocialService } from "./social.service.js";
+
+const CHUNK_BYTES = 512 * 1024;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+const MAX_ACTIVE_UPLOADS = 5;
+const TYPES = new Map<string, { extension: string; maxBytes: number }>([
+  ["image/jpeg", { extension: "jpg", maxBytes: MAX_IMAGE_BYTES }],
+  ["image/png", { extension: "png", maxBytes: MAX_IMAGE_BYTES }],
+  ["image/webp", { extension: "webp", maxBytes: MAX_IMAGE_BYTES }],
+  ["video/mp4", { extension: "mp4", maxBytes: MAX_VIDEO_BYTES }],
+  ["video/webm", { extension: "webm", maxBytes: MAX_VIDEO_BYTES }]
+]);
+
+type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
+const asQuery = (executor: Pick<PoolClient, "query">): Query => executor.query.bind(executor) as Query;
+
+@Injectable()
+export class SocialMediaService {
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly audit: AuditService,
+    private readonly social: SocialService
+  ) {}
+
+  async startUpload(userId: string, input: Readonly<{ fileName: string; contentType: string; sizeBytes: number; checksumSha256: string }>, requestId: string | null) {
+    const contentType = input.contentType.trim().toLowerCase();
+    const type = TYPES.get(contentType);
+    if (!type) throw new BadRequestException("Use a JPEG, PNG, WebP image, or MP4/WebM video.");
+    if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 1 || input.sizeBytes > type.maxBytes) {
+      throw new BadRequestException(`File must be between 1 byte and ${Math.floor(type.maxBytes / 1024 / 1024)} MB.`);
+    }
+    if (!/^[a-f0-9]{64}$/i.test(input.checksumSha256)) throw new BadRequestException("A valid SHA-256 checksum is required.");
+    const fileName = this.sanitizeFileName(input.fileName, type.extension);
+    const totalChunks = Math.ceil(input.sizeBytes / CHUNK_BYTES);
+    const active = await this.database.query<{ count: string; bytes: string }>(
+      `SELECT count(*)::text AS count,COALESCE(sum(size_bytes),0)::text AS bytes FROM social_media_uploads
+       WHERE owner_user_id=$1 AND status IN ('uploading','ready') AND expires_at>now()`, [userId]
+    );
+    if (Number(active.rows[0]?.count ?? 0) >= MAX_ACTIVE_UPLOADS || Number(active.rows[0]?.bytes ?? 0) + input.sizeBytes > MAX_VIDEO_BYTES * 2) {
+      throw new ConflictException("Finish or discard your existing uploads before adding more media.");
+    }
+    const expired = await this.database.query<{ id: string }>(
+      `UPDATE social_media_uploads SET status='expired',storage_key=NULL
+       WHERE owner_user_id=$1 AND status IN ('uploading','ready') AND expires_at<=now() RETURNING id`, [userId]
+    );
+    for (const row of expired.rows) await rm(this.uploadDirectory(row.id), { recursive: true, force: true });
+    const result = await this.database.query<{ id: string; expires_at: Date }>(
+      `INSERT INTO social_media_uploads (owner_user_id,file_name,content_type,size_bytes,checksum_sha256,total_chunks)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,expires_at`,
+      [userId,fileName,contentType,input.sizeBytes,input.checksumSha256.toLowerCase(),totalChunks]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Media upload could not be started.");
+    await this.audit.record({ actorUserId: userId, action: "social.media_upload_started", entityType: "social_media_upload", entityId: row.id, requestId, metadata: { contentType, sizeBytes: input.sizeBytes, chunkCount: totalChunks } });
+    return { uploadId: row.id, chunkSizeBytes: CHUNK_BYTES, totalChunks, expiresAt: row.expires_at.toISOString() };
+  }
+
+  async uploadChunk(userId: string, uploadId: string, chunkIndex: number, dataBase64: string, checksumSha256: string) {
+    if (!Number.isSafeInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= 64) throw new BadRequestException("Chunk number is invalid.");
+    if (!/^[a-f0-9]{64}$/i.test(checksumSha256)) throw new BadRequestException("A valid chunk SHA-256 checksum is required.");
+    if (dataBase64.length > Math.ceil(CHUNK_BYTES / 3) * 4 + 8 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(dataBase64)) {
+      throw new BadRequestException("Chunk data is not valid base64 or exceeds the chunk limit.");
+    }
+    const bytes = Buffer.from(dataBase64, "base64");
+    if (bytes.toString("base64") !== dataBase64 || bytes.length < 1 || bytes.length > CHUNK_BYTES) throw new BadRequestException("Chunk data is invalid.");
+    const checksum = createHash("sha256").update(bytes).digest("hex");
+    if (checksum !== checksumSha256.toLowerCase()) throw new BadRequestException("Chunk checksum does not match its contents.");
+    return this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const uploadResult = await query<{ id: string; size_bytes: number; total_chunks: number; status: string; expires_at: Date }>(
+        "SELECT id,size_bytes,total_chunks,status,expires_at FROM social_media_uploads WHERE id=$1 AND owner_user_id=$2 FOR UPDATE", [uploadId,userId]
+      );
+      const upload = uploadResult.rows[0];
+      if (!upload || upload.expires_at <= new Date()) throw new NotFoundException("Upload not found or expired.");
+      if (upload.status !== "uploading") throw new ConflictException("This upload no longer accepts chunks.");
+      if (chunkIndex >= upload.total_chunks) throw new BadRequestException("Chunk number is outside this upload.");
+      const expectedBytes = chunkIndex === upload.total_chunks - 1 ? upload.size_bytes - CHUNK_BYTES * (upload.total_chunks - 1) : CHUNK_BYTES;
+      if (bytes.length !== expectedBytes) throw new BadRequestException("Chunk size does not match the upload manifest.");
+      const existing = await query<{ checksum_sha256: string; size_bytes: number }>("SELECT checksum_sha256,size_bytes FROM social_media_upload_chunks WHERE upload_id=$1 AND chunk_index=$2", [uploadId,chunkIndex]);
+      if (existing.rows[0]) {
+        if (existing.rows[0].checksum_sha256.trim() === checksum && Number(existing.rows[0].size_bytes) === bytes.length) return { uploadId, chunkIndex, accepted: true, replayed: true };
+        throw new ConflictException("A different chunk already occupies this position.");
+      }
+      const storageKey = `${uploadId}/chunks/${chunkIndex}.part`;
+      await mkdir(join(this.uploadDirectory(uploadId),"chunks"), { recursive: true, mode: 0o700 });
+      await writeFile(this.safePath(storageKey), bytes, { flag: "wx", mode: 0o600 });
+      await query("INSERT INTO social_media_upload_chunks (upload_id,chunk_index,size_bytes,checksum_sha256,storage_key) VALUES ($1,$2,$3,$4,$5)", [uploadId,chunkIndex,bytes.length,checksum,storageKey]);
+      return { uploadId, chunkIndex, accepted: true, replayed: false };
+    });
+  }
+
+  async completeUpload(userId: string, uploadId: string, requestId: string | null) {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const uploadResult = await query<{ id: string; content_type: string; size_bytes: number; checksum_sha256: string; total_chunks: number; status: string; expires_at: Date }>(
+        "SELECT id,content_type,size_bytes,checksum_sha256,total_chunks,status,expires_at FROM social_media_uploads WHERE id=$1 AND owner_user_id=$2 FOR UPDATE", [uploadId,userId]
+      );
+      const upload = uploadResult.rows[0];
+      if (!upload || upload.expires_at <= new Date()) throw new NotFoundException("Upload not found or expired.");
+      if (upload.status === "ready") return { uploadId, contentType: upload.content_type, sizeBytes: Number(upload.size_bytes), status: "ready" };
+      if (upload.status !== "uploading") throw new ConflictException("This upload cannot be completed.");
+      const chunks = await query<{ chunk_index: number; size_bytes: number; storage_key: string }>(
+        "SELECT chunk_index,size_bytes,storage_key FROM social_media_upload_chunks WHERE upload_id=$1 ORDER BY chunk_index", [uploadId]
+      );
+      if (chunks.rows.length !== upload.total_chunks || chunks.rows.some((row, index) => Number(row.chunk_index) !== index)) throw new ConflictException("Upload is missing one or more chunks.");
+      const parts: Buffer[] = [];
+      for (const chunk of chunks.rows) {
+        const bytes = await readFile(this.safePath(chunk.storage_key));
+        if (bytes.length !== Number(chunk.size_bytes)) throw new ConflictException("A stored chunk failed its size check.");
+        parts.push(bytes);
+      }
+      const file = Buffer.concat(parts);
+      if (file.length !== Number(upload.size_bytes)) throw new ConflictException("The assembled file size does not match its upload manifest.");
+      const checksum = createHash("sha256").update(file).digest("hex");
+      if (checksum !== upload.checksum_sha256.trim()) throw new BadRequestException("The uploaded file checksum does not match its manifest.");
+      if (!this.detectContentType(file, upload.content_type)) throw new BadRequestException("The media file signature does not match the selected file type.");
+      const extension = TYPES.get(upload.content_type)?.extension;
+      if (!extension) throw new BadRequestException("Unsupported media type.");
+      const storageKey = `${uploadId}/media.${extension}`;
+      const temporaryKey = `${uploadId}/media.tmp`;
+      await writeFile(this.safePath(temporaryKey), file, { flag: "wx", mode: 0o600 });
+      await rename(this.safePath(temporaryKey), this.safePath(storageKey));
+      const updated = await query("UPDATE social_media_uploads SET storage_key=$2,status='ready' WHERE id=$1 AND status='uploading' RETURNING id", [uploadId,storageKey]);
+      if (!updated.rows[0]) throw new ConflictException("Upload state changed before finalization.");
+      await query("DELETE FROM social_media_upload_chunks WHERE upload_id=$1", [uploadId]);
+      await this.audit.record({ actorUserId: userId, action: "social.media_upload_completed", entityType: "social_media_upload", entityId: uploadId, requestId, metadata: { contentType: upload.content_type, sizeBytes: Number(upload.size_bytes) } }, client);
+      return { uploadId, contentType: upload.content_type, sizeBytes: Number(upload.size_bytes), status: "ready" };
+    });
+    return result;
+  }
+
+  async abortUpload(userId: string, uploadId: string, requestId: string | null) {
+    await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const found = await query<{ status: string }>(
+        "SELECT status FROM social_media_uploads WHERE id=$1 AND owner_user_id=$2 FOR UPDATE", [uploadId,userId]
+      );
+      const upload = found.rows[0];
+      if (!upload) throw new NotFoundException("Upload not found.");
+      if (upload.status === "attached") throw new ConflictException("Media attached to a published post cannot be removed here.");
+      if (upload.status === "expired") return;
+      await query("UPDATE social_media_uploads SET status='expired',storage_key=NULL WHERE id=$1", [uploadId]);
+      await query("DELETE FROM social_media_upload_chunks WHERE upload_id=$1", [uploadId]);
+      await this.audit.record({ actorUserId: userId, action: "social.media_upload_aborted", entityType: "social_media_upload", entityId: uploadId, requestId, metadata: {} }, client);
+    });
+    await rm(this.uploadDirectory(uploadId), { recursive: true, force: true });
+    return { aborted: true };
+  }
+
+  async download(userId: string, uploadId: string) {
+    const result = await this.database.query<{ post_id: string; storage_key: string; content_type: string; file_name: string; size_bytes: number }>(
+      `SELECT pm.post_id,u.storage_key,u.content_type,u.file_name,u.size_bytes FROM social_post_media pm
+       JOIN social_media_uploads u ON u.id=pm.upload_id WHERE u.id=$1 AND u.status='attached'`, [uploadId]
+    );
+    const media = result.rows[0];
+    if (!media) throw new NotFoundException("Media not found.");
+    await this.social.assertPostVisible(userId,media.post_id);
+    const body = await readFile(this.safePath(media.storage_key));
+    return { body, fileName: media.file_name, contentType: media.content_type, sizeBytes: Number(media.size_bytes) };
+  }
+
+  private detectContentType(buffer: Buffer, contentType: string) {
+    if (contentType === "image/jpeg") return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    if (contentType === "image/png") return buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+    if (contentType === "image/webp") return buffer.length >= 12 && buffer.toString("ascii",0,4) === "RIFF" && buffer.toString("ascii",8,12) === "WEBP";
+    if (contentType === "video/mp4") return buffer.length >= 12 && buffer.toString("ascii",4,8) === "ftyp";
+    if (contentType === "video/webm") return buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+    return false;
+  }
+
+  private sanitizeFileName(value: string, extension: string) {
+    const cleaned = value.replace(/[^A-Za-z0-9._ -]/g,"_").trim().slice(0,140);
+    return cleaned.toLowerCase().endsWith(`.${extension}`) ? cleaned : `${cleaned || "upload"}.${extension}`;
+  }
+
+  private uploadDirectory(uploadId: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(uploadId)) throw new ForbiddenException("Invalid media path.");
+    return join(this.storageRoot(),uploadId);
+  }
+
+  private safePath(storageKey: string) {
+    const normalized = storageKey.replace(/\\/g,"/");
+    if (normalized.includes("..") || normalized.startsWith("/") || normalized.includes(":")) throw new ForbiddenException("Invalid media path.");
+    const root = resolve(this.storageRoot()); const path = resolve(root,normalized);
+    if (!path.startsWith(`${root}/`) && !path.startsWith(`${root}\\`)) throw new ForbiddenException("Invalid media path.");
+    return path;
+  }
+
+  private storageRoot() {
+    return process.env.SOCIAL_MEDIA_STORAGE_DIR || join(process.cwd(),"var","social-media");
+  }
+}

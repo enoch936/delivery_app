@@ -2,7 +2,8 @@ import { BadRequestException, Body, Controller, Delete, Get, Header, Param, Pars
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import type { FastifyReply } from "fastify";
 import { Type } from "class-transformer";
-import { IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateNested } from "class-validator";
+import { IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Length, Matches, Max, Min, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateNested } from "class-validator";
+import { BUSINESS_KINDS } from "@delivery-app/domain";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -13,23 +14,22 @@ import { MerchantService } from "./merchant.service.js";
 class UpdateMerchantDto {
   @IsOptional() @IsString() @Length(2, 120) displayName?: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsString() @Length(1, 500) logoUrl?: string;
-  @IsOptional() @IsString() @Length(1, 500) coverImageUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 500) logoUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 500) coverImageUrl?: string;
   @IsOptional() @IsString() @Length(0, 160) legalName?: string;
   @IsOptional() @IsString() @Length(0, 40) businessPhone?: string;
   @IsOptional() @IsEmail() businessEmail?: string;
-  @IsOptional() @IsString() @Length(0, 300) websiteUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 300) websiteUrl?: string;
   @IsOptional() @IsString() @Length(0, 120) taxId?: string;
   @IsOptional() @IsString() @Length(0, 120) registrationNumber?: string;
   @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/) establishedAt?: string;
   @IsOptional() @IsString() @Length(0, 120) ownerDisplayName?: string;
   @IsOptional() @IsString() @Length(0, 1000) verificationNote?: string;
-  @IsOptional() @IsArray() @ArrayMaxSize(12) @IsString({ each: true }) @Length(1, 500, { each: true }) galleryUrls?: string[];
-  @IsOptional() @IsString() @IsIn(['restaurant','grocery','retail','pharmacy','electronics','fashion','industrial','agriculture','wholesale','services','logistics','individual_seller','other']) businessKind?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(12) @IsUrl({ protocols: ["http", "https"], require_protocol: true }, { each: true }) @Length(1, 500, { each: true }) galleryUrls?: string[];
+  @IsOptional() @IsString() @IsIn([...BUSINESS_KINDS]) businessKind?: string;
   @IsOptional() @IsBoolean() storefrontEnabled?: boolean;
-  @IsOptional() @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) storefrontSlug?: string | null;
+  @IsOptional() @IsString() @Matches(/^(?![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)[a-z0-9]+(?:-[a-z0-9]+)*$/) storefrontSlug?: string | null;
   @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) @Length(1, 48, { each: true }) tags?: string[];
-  @IsOptional() @IsObject() complianceFlags?: Record<string, unknown>;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10000) commissionBps?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50000) deliveryRadiusKm?: number;
   @IsOptional() @IsString() @Length(0, 2000) cancellationPolicy?: string;
@@ -61,7 +61,7 @@ class CategoryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsUUID() parentId?: string;
   @IsOptional() @IsString() @Length(0, 500) description?: string;
-  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string;
   @IsOptional() @IsString() @Length(0, 60) icon?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -71,7 +71,7 @@ class CategoryUpdateDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsUUID() parentId?: string | null;
   @IsOptional() @IsString() @Length(0, 500) description?: string | null;
-  @IsOptional() @IsString() @Length(0, 500) imageUrl?: string | null;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string | null;
   @IsOptional() @IsString() @Length(0, 60) icon?: string | null;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -94,14 +94,14 @@ class CategoryAttributeUpdateDto {
 }
 
 class ProductImageDto {
-  @IsString() @Length(1, 2000000) imageUrl!: string;
+  @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl!: string;
   @IsOptional() @IsString() @Length(0, 200) altText?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsBoolean() isPrimary?: boolean;
 }
 
 class ProductImageUpdateDto {
-  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string;
   @IsOptional() @IsString() @Length(0, 200) altText?: string | null;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsBoolean() isPrimary?: boolean;
@@ -112,7 +112,7 @@ class CreateProductDto {
   @IsOptional() @IsString() @Length(0, 80) sku?: string;
   @IsString() @Length(1, 160) displayName!: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string;
   @Type(() => Number) @IsInt() @Min(0) basePriceMinor!: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) compareAtPriceMinor?: number;
   @IsString() @Matches(/^[A-Z]{3}$/) currency!: string;
@@ -125,7 +125,7 @@ class CreateProductDto {
 class UpdateProductDto {
   @IsOptional() @IsString() @Length(1, 160) displayName?: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) basePriceMinor?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) compareAtPriceMinor?: number | null;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
@@ -141,7 +141,7 @@ class BulkImportItemDto {
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @Length(0, 60) sku?: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsString() @Length(1, 2000000) imageUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string;
   @IsInt() @Min(0) basePriceMinor!: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) initialStock?: number;
   @IsString() @Length(3, 3) currency!: string;
@@ -228,6 +228,28 @@ class SupportTicketDto {
 
 class SupportReplyDto {
   @IsString() @Length(1, 4000) body!: string;
+}
+
+class CreateMerchantPromotionDto {
+  @IsString() @Matches(/^[A-Za-z0-9-]{3,40}$/) code!: string;
+  @IsString() @Length(1, 120) displayName!: string;
+  @IsIn(["PERCENT", "FIXED"]) kind!: "PERCENT" | "FIXED";
+  @Type(() => Number) @IsInt() @Min(1) @Max(1000000000) value!: number;
+  @IsString() @Matches(/^[A-Z]{3}$/) currency!: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000000000) minimumOrderMinor?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000000000) maximumDiscountMinor?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000000) usageLimit?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) perUserLimit?: number;
+  @IsOptional() @IsDateString() startsAt?: string;
+  @IsOptional() @IsDateString() endsAt?: string;
+}
+
+class UpdateMerchantPromotionDto {
+  @IsOptional() @IsString() @Length(1, 120) displayName?: string;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+  @IsOptional() @IsDateString() endsAt?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000000) usageLimit?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000000000) maximumDiscountMinor?: number;
 }
 
 class SupportStatusDto {
@@ -598,6 +620,32 @@ export class MerchantController {
   @Roles("merchant_staff", "admin")
   reviews(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
     return this.service.merchantReviews(requireUser(request).id, query.limit ?? 50, query.offset ?? 0);
+  }
+
+  @Get("promotions")
+  @Roles("merchant_staff", "admin")
+  promotions(@Req() request: AuthenticatedRequest) {
+    return this.service.merchantPromotions(requireUser(request).id);
+  }
+
+  @Post("promotions")
+  @Roles("merchant_staff")
+  createPromotion(@Req() request: AuthenticatedRequest, @Body() body: CreateMerchantPromotionDto) {
+    return this.service.createMerchantPromotion(requireUser(request).id, {
+      code: body.code, displayName: body.displayName, kind: body.kind, value: body.value, currency: body.currency,
+      minimumOrderMinor: body.minimumOrderMinor ?? 0, maximumDiscountMinor: body.maximumDiscountMinor ?? null,
+      usageLimit: body.usageLimit ?? null, perUserLimit: body.perUserLimit ?? 1,
+      startsAt: body.startsAt ? new Date(body.startsAt) : null, endsAt: body.endsAt ? new Date(body.endsAt) : null
+    }, requestId(request));
+  }
+
+  @Patch("promotions/:promotionId")
+  @Roles("merchant_staff")
+  updatePromotion(@Req() request: AuthenticatedRequest, @Param("promotionId", ParseUUIDPipe) promotionId: string, @Body() body: UpdateMerchantPromotionDto) {
+    return this.service.updateMerchantPromotion(requireUser(request).id, promotionId, {
+      displayName: body.displayName, isActive: body.isActive, endsAt: body.endsAt,
+      usageLimit: body.usageLimit, maximumDiscountMinor: body.maximumDiscountMinor
+    }, requestId(request));
   }
 
   @Get("reports/sales.csv")

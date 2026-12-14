@@ -1,6 +1,7 @@
-﻿import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
+﻿import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
-import { IsBoolean, IsEmail, IsIn, IsNumber, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
+import { Transform, Type } from "class-transformer";
+import { IsBoolean, IsEmail, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -10,13 +11,9 @@ import { UsersService } from "./users.service.js";
 class UpdateProfileDto {
   @IsOptional()
   @IsString()
+  @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
   @Length(2, 80)
   displayName?: string;
-
-  @IsOptional()
-  @IsString()
-  @Length(0, 500)
-  avatarUrl?: string;
 
   @IsOptional()
   @IsEmail()
@@ -54,6 +51,11 @@ class EmailVerificationDto extends EmailVerificationRequestDto {
 
 class EmailRecoveryRequestDto {
   @IsEmail() email!: string;
+}
+
+class ActivityQueryDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) limit?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(500) offset?: number;
 }
 
 @ApiTags("users")
@@ -97,6 +99,12 @@ export class UsersController {
   @RateLimit({ points: 30, durationSeconds: 60 })
   preferences(@Req() request: AuthenticatedRequest, @Body() body: UpdateProfileDto, @Headers("x-request-id") requestId: string | undefined) {
     return this.service.update(requireUser(request).id, body, requestId ?? null);
+  }
+
+  @Get("me/activity")
+  @RateLimit({ points: 60, durationSeconds: 60 })
+  activity(@Req() request: AuthenticatedRequest, @Query() query: ActivityQueryDto) {
+    return this.service.activity(requireUser(request).id, query.limit ?? 20, query.offset ?? 0);
   }
 
   @Get("me/sessions")
@@ -166,10 +174,12 @@ export class UsersAvatarController {
   constructor(private readonly service: UsersService) {}
 
   @Get(":userId/avatar")
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 240, durationSeconds: 60 })
   async avatar(@Param("userId", ParseUUIDPipe) userId: string, @Res({ passthrough: true }) response: { setHeader: (name: string, value: string) => void }) {
     const file = await this.service.avatarFile(userId);
     response.setHeader("Content-Type", file.contentType);
-    response.setHeader("Cache-Control", "private, max-age=300");
+    response.setHeader("Cache-Control", "public, max-age=300");
     return new StreamableFile(file.buffer);
   }
 }

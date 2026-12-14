@@ -1,5 +1,5 @@
-import { HttpException, HttpStatus, Inject, Injectable, ServiceUnavailableException, UnauthorizedException } from "@nestjs/common";
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { ConflictException, HttpException, HttpStatus, Inject, Injectable, ServiceUnavailableException, UnauthorizedException } from "@nestjs/common";
+import { createHash, createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { RuntimeConfig } from "../../config/runtime-config.js";
 import { IDENTITY_REPOSITORY, OTP_PROVIDER, RUNTIME_CONFIG, type AuthSession, type IdentityRepository, type OtpProvider } from "./auth.types.js";
 
@@ -54,6 +54,55 @@ export class AuthService {
       refreshExpiresAt: new Date(now + this.config.refreshTokenLifetimeSeconds * 1000).toISOString(),
       user: result.session.user
     };
+  }
+
+  async requestPhoneChange(
+    userId: string,
+    phoneE164: string,
+    input: Readonly<{ requestId: string | null; ipAddress: string | null }>
+  ): Promise<{ challengeId: string; expiresAt: string; developmentCode?: string }> {
+    const secret = this.requiredSecret();
+    if (await this.repository.isPhoneInUse(phoneE164, userId)) {
+      throw new ConflictException("That phone number is already linked to another account.");
+    }
+    const recentRequests = await this.repository.countOtpRequestsSince(phoneE164, new Date(Date.now() - OTP_WINDOW_MS));
+    if (recentRequests >= this.config.otpRequestLimit) {
+      throw new HttpException("Too many verification requests. Please try again later.", HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const id = randomUUID();
+    const expiresAt = new Date(Date.now() + OTP_LIFETIME_MS);
+    const code = this.config.otpProvider === "development" ? this.config.otpDevelopmentCode : randomCode();
+    if (!code) throw new ServiceUnavailableException("Phone verification is not configured yet.");
+    await this.repository.createPhoneChangeChallenge({
+      id,
+      userId,
+      phoneE164,
+      codeHash: this.hashOtp(secret, id, phoneE164, code),
+      provider: this.otpProvider.name,
+      expiresAt,
+      requestId: input.requestId,
+      ipHash: hashIp(input.ipAddress)
+    });
+    await this.otpProvider.deliver({ phoneE164, code, expiresAt });
+    return { challengeId: id, expiresAt: expiresAt.toISOString(), ...(this.config.otpProvider === "development" ? { developmentCode: code } : {}) };
+  }
+
+  async verifyPhoneChange(
+    userId: string,
+    input: Readonly<{ challengeId: string; phoneE164: string; code: string; currentSessionId: string | null; requestId: string | null; ipAddress: string | null }>
+  ): Promise<{ phoneE164: string; changed: true }> {
+    const result = await this.repository.verifyPhoneChange({
+      challengeId: input.challengeId,
+      userId,
+      phoneE164: input.phoneE164,
+      codeHash: this.hashOtp(this.requiredSecret(), input.challengeId, input.phoneE164, input.code),
+      currentSessionId: input.currentSessionId,
+      requestId: input.requestId,
+      ipHash: hashIp(input.ipAddress)
+    });
+    if (result.status === "conflict") throw new ConflictException("That phone number is already linked to another account.");
+    if (result.status !== "verified") throw new UnauthorizedException("The verification code is invalid, expired, or no longer usable.");
+    return { phoneE164: result.phoneE164, changed: true };
   }
 
   async refresh(refreshToken: string, input: Readonly<{ requestId: string | null; ipAddress: string | null; userAgent: string | null }>): Promise<{ accessToken: string; refreshToken: string; expiresAt: string; refreshExpiresAt: string; user: AuthSession["user"] }> {
@@ -111,7 +160,7 @@ export class AuthService {
 }
 
 function randomCode(): string {
-  return String(Math.floor(100_000 + Math.random() * 900_000));
+  return String(randomInt(100_000, 1_000_000));
 }
 
 function hashIp(ipAddress: string | null): string | null {

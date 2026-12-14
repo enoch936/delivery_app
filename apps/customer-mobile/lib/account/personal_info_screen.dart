@@ -34,8 +34,12 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   void initState() {
     super.initState();
     profile = Map<String, dynamic>.from(widget.profile);
-    nameController = TextEditingController(text: profile['displayName']?.toString() ?? '');
-    emailController = TextEditingController(text: profile['email']?.toString() ?? '');
+    nameController = TextEditingController(
+      text: profile['displayName']?.toString() ?? '',
+    );
+    emailController = TextEditingController(
+      text: profile['email']?.toString() ?? '',
+    );
   }
 
   @override
@@ -49,25 +53,44 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   String? get avatarUrl => profile['avatarUrl']?.toString();
 
   String _resolveUrl(String value) {
-    if (value.startsWith('http://') || value.startsWith('https://')) return value;
+    if (value.startsWith('http://') || value.startsWith('https://')) {
+      return value;
+    }
     final base = Uri.parse(apiBaseUrl);
-    final origin = '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
+    final origin =
+        '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
     return '$origin$value';
   }
 
   Future<void> changePhoto() async {
     final picker = ImagePicker();
-    final picked = await picker.pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024, imageQuality: 85);
+    final picked = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1024,
+      maxHeight: 1024,
+      imageQuality: 85,
+    );
     if (picked == null || !mounted) return;
     setState(() => photoBusy = true);
     try {
       final bytes = await picked.readAsBytes();
+      if (bytes.length > 2 * 1024 * 1024) {
+        if (mounted) {
+          showAccountMessage(
+            context,
+            'Choose a photo smaller than 2 MB.',
+          );
+        }
+        return;
+      }
       final mime = _mimeForName(picked.name);
-      final updated = asMap(await widget.client.post('/v1/users/me/avatar', {
-        'fileName': picked.name,
-        'contentType': mime,
-        'dataBase64': base64Encode(bytes),
-      }));
+      final updated = asMap(
+        await widget.client.post('/v1/users/me/avatar', {
+          'fileName': picked.name,
+          'contentType': mime,
+          'dataBase64': base64Encode(bytes),
+        }),
+      );
       if (!mounted) return;
       setState(() => profile = updated);
       widget.onUpdated(updated);
@@ -104,16 +127,26 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   Future<void> save() async {
     final name = nameController.text.trim();
     final email = emailController.text.trim();
-    if (name.isNotEmpty && name.length < 2) {
-      showAccountMessage(context, 'Enter at least two characters for your name.');
+    if (name.isNotEmpty && (name.length < 2 || name.length > 80)) {
+      showAccountMessage(
+        context,
+        'Your name must be between 2 and 80 characters.',
+      );
+      return;
+    }
+    if (email.isNotEmpty &&
+        !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      showAccountMessage(context, 'Enter a valid email address.');
       return;
     }
     setState(() => busy = true);
     try {
-      final updated = asMap(await widget.client.patch('/v1/users/me', {
-        if (name.isNotEmpty) 'displayName': name,
-        'email': email,
-      }));
+      final updated = asMap(
+        await widget.client.patch('/v1/users/me', {
+          if (name.isNotEmpty) 'displayName': name,
+          'email': email,
+        }),
+      );
       if (!mounted) return;
       setState(() => profile = updated);
       widget.onUpdated(updated);
@@ -125,6 +158,21 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
     }
   }
 
+  Future<void> changePhone() async {
+    final updated = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => _PhoneChangeDialog(
+        client: widget.client,
+        currentPhone: profile['phoneE164']?.toString() ?? '',
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() => profile = updated);
+      widget.onUpdated(updated);
+      showAccountMessage(context, 'Phone number updated.');
+    }
+  }
+
   Future<void> verifyEmail() async {
     final email = emailController.text.trim();
     if (email.isEmpty) {
@@ -133,7 +181,8 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
     }
     final updated = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (_) => _EmailVerificationDialog(client: widget.client, email: email),
+      builder: (_) =>
+          _EmailVerificationDialog(client: widget.client, email: email),
     );
     if (updated != null && mounted) {
       setState(() => profile = updated);
@@ -151,13 +200,8 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: accountSurface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: accountBorder),
-            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
             child: Row(
               children: [
                 Stack(
@@ -165,11 +209,20 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                     CircleAvatar(
                       radius: 30,
                       backgroundColor: accountInk,
-                      backgroundImage: avatarUrl != null && avatarUrl!.isNotEmpty ? NetworkImage(_resolveUrl(avatarUrl!)) : null,
+                      backgroundImage:
+                          avatarUrl != null && avatarUrl!.isNotEmpty
+                          ? NetworkImage(_resolveUrl(avatarUrl!))
+                          : null,
                       child: avatarUrl == null || avatarUrl!.isEmpty
                           ? Text(
-                              _initial(profile['displayName']?.toString() ?? phone),
-                              style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800),
+                              _initial(
+                                profile['displayName']?.toString() ?? phone,
+                              ),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                              ),
                             )
                           : null,
                     ),
@@ -179,9 +232,18 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                       child: IconButton.filledTonal(
                         onPressed: (busy || photoBusy) ? null : changePhoto,
                         icon: photoBusy
-                            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
                             : const Icon(Icons.photo_camera_outlined, size: 16),
-                        style: IconButton.styleFrom(minimumSize: const Size(28, 28), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                        style: IconButton.styleFrom(
+                          minimumSize: const Size(28, 28),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
                       ),
                     ),
                   ],
@@ -191,21 +253,51 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(profile['displayName']?.toString().isNotEmpty == true ? profile['displayName'].toString() : 'Delivery customer',
-                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+                      Text(
+                        profile['displayName']?.toString().isNotEmpty == true
+                            ? profile['displayName'].toString()
+                            : 'Delivery customer',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
                       const SizedBox(height: 2),
-                      Text(phone, style: theme.textTheme.bodySmall?.copyWith(color: accountMuted)),
+                      Text(
+                        phone,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: accountMuted,
+                        ),
+                      ),
                       Row(
                         children: [
-                          TextButton(onPressed: (busy || photoBusy) ? null : changePhoto, style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)), child: const Text('Change photo')),
+                          TextButton(
+                            onPressed: (busy || photoBusy) ? null : changePhoto,
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(0, 32),
+                            ),
+                            child: const Text('Change photo'),
+                          ),
                           if (avatarUrl != null && avatarUrl!.isNotEmpty)
-                            TextButton(onPressed: (busy || photoBusy) ? null : removePhoto, style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)), child: const Text('Remove')),
+                            TextButton(
+                              onPressed: (busy || photoBusy)
+                                  ? null
+                                  : removePhoto,
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                minimumSize: const Size(0, 32),
+                              ),
+                              child: const Text('Remove'),
+                            ),
                         ],
                       ),
                     ],
                   ),
                 ),
-                const StatusPill(label: 'Phone verified', color: accountSuccess),
+                const StatusPill(
+                  label: 'Phone verified',
+                  color: accountSuccess,
+                ),
               ],
             ),
           ),
@@ -213,7 +305,52 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
           TextField(
             controller: nameController,
             textInputAction: TextInputAction.next,
-            decoration: const InputDecoration(labelText: 'Full name', hintText: 'e.g. Selam Bekele'),
+            decoration: const InputDecoration(
+              labelText: 'Full name',
+              hintText: 'e.g. Selam Bekele',
+            ),
+          ),
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: accountSurface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: accountBorder),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.phone_iphone_rounded, size: 20, color: accountAccent),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Phone number',
+                        style: TextStyle(
+                          color: accountMuted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        phone.isEmpty ? 'Not set' : phone,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: busy ? null : changePhone,
+                  child: const Text('Change'),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           TextField(
@@ -231,14 +368,17 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                         widthFactor: 1,
                         child: StatusPill(
                           label: emailVerified ? 'Verified' : 'Unverified',
-                          color: emailVerified ? accountSuccess : const Color(0xFF9A6B00),
+                          color: emailVerified
+                              ? accountSuccess
+                              : const Color(0xFF9A6B00),
                         ),
                       ),
                     )
                   : null,
             ),
           ),
-          if (profile['email']?.toString().isNotEmpty == true && !emailVerified) ...[
+          if (profile['email']?.toString().isNotEmpty == true &&
+              !emailVerified) ...[
             const SizedBox(height: 10),
             Row(
               children: [
@@ -250,15 +390,21 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                     style: TextStyle(color: accountMuted, fontSize: 12),
                   ),
                 ),
-                TextButton(onPressed: busy ? null : verifyEmail, child: const Text('Verify')),
+                TextButton(
+                  onPressed: busy ? null : verifyEmail,
+                  child: const Text('Verify'),
+                ),
               ],
             ),
           ],
           const SizedBox(height: 24),
-          FilledButton(onPressed: busy ? null : save, child: Text(busy ? 'Saving…' : 'Save changes')),
+          FilledButton(
+            onPressed: busy ? null : save,
+            child: Text(busy ? 'Saving…' : 'Save changes'),
+          ),
           const SizedBox(height: 12),
           const Text(
-            'Your phone number is your sign-in identity and cannot be changed here. Contact support if you no longer use this number.',
+            'Changing your phone number requires a code sent to the new number. Other devices are signed out once it changes.',
             textAlign: TextAlign.center,
             style: TextStyle(color: accountMuted, fontSize: 12, height: 1.4),
           ),
@@ -281,7 +427,8 @@ class _EmailVerificationDialog extends StatefulWidget {
   final String email;
 
   @override
-  State<_EmailVerificationDialog> createState() => _EmailVerificationDialogState();
+  State<_EmailVerificationDialog> createState() =>
+      _EmailVerificationDialogState();
 }
 
 class _EmailVerificationDialogState extends State<_EmailVerificationDialog> {
@@ -326,7 +473,11 @@ class _EmailVerificationDialogState extends State<_EmailVerificationDialog> {
       error = null;
     });
     try {
-      final result = asMap(await widget.client.post('/v1/users/me/email/verification/request', {'email': widget.email}));
+      final result = asMap(
+        await widget.client.post('/v1/users/me/email/verification/request', {
+          'email': widget.email,
+        }),
+      );
       setState(() {
         challengeId = result['challengeId']?.toString();
         developmentCode = result['developmentCode']?.toString();
@@ -346,11 +497,13 @@ class _EmailVerificationDialogState extends State<_EmailVerificationDialog> {
       error = null;
     });
     try {
-      final profile = asMap(await widget.client.post('/v1/users/me/email/verification/verify', {
-        'email': widget.email,
-        'challengeId': challengeId,
-        'code': codeController.text.trim(),
-      }));
+      final profile = asMap(
+        await widget.client.post('/v1/users/me/email/verification/verify', {
+          'email': widget.email,
+          'challengeId': challengeId,
+          'code': codeController.text.trim(),
+        }),
+      );
       if (mounted) Navigator.pop(context, profile);
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
@@ -367,10 +520,20 @@ class _EmailVerificationDialogState extends State<_EmailVerificationDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Enter the six-digit code sent to ${widget.email}.', style: const TextStyle(color: accountMuted, fontSize: 13)),
+          Text(
+            'Enter the six-digit code sent to ${widget.email}.',
+            style: const TextStyle(color: accountMuted, fontSize: 13),
+          ),
           if (developmentCode != null) ...[
             const SizedBox(height: 8),
-            Text('Development code: $developmentCode', style: const TextStyle(color: accountAccent, fontSize: 12, fontWeight: FontWeight.w700)),
+            Text(
+              'Development code: $developmentCode',
+              style: const TextStyle(
+                color: accountAccent,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ],
           const SizedBox(height: 16),
           TextField(
@@ -378,18 +541,203 @@ class _EmailVerificationDialogState extends State<_EmailVerificationDialog> {
             keyboardType: TextInputType.number,
             maxLength: 6,
             autofocus: true,
-            decoration: const InputDecoration(labelText: 'Verification code', counterText: ''),
+            decoration: const InputDecoration(
+              labelText: 'Verification code',
+              counterText: '',
+            ),
             onSubmitted: (_) => verify(),
           ),
           if (error != null) ...[
             const SizedBox(height: 10),
-            Text(error!, style: const TextStyle(color: accountDanger, fontSize: 12)),
+            Text(
+              error!,
+              style: const TextStyle(color: accountDanger, fontSize: 12),
+            ),
           ],
         ],
       ),
       actions: [
-        TextButton(onPressed: busy || seconds > 0 ? null : send, child: Text(seconds > 0 ? 'Resend ${seconds}s' : 'Resend')),
-        FilledButton(onPressed: busy ? null : verify, child: Text(busy ? 'Working…' : 'Verify')),
+        TextButton(
+          onPressed: busy || seconds > 0 ? null : send,
+          child: Text(seconds > 0 ? 'Resend ${seconds}s' : 'Resend'),
+        ),
+        FilledButton(
+          onPressed: busy ? null : verify,
+          child: Text(busy ? 'Working…' : 'Verify'),
+        ),
+      ],
+    );
+  }
+}
+
+class _PhoneChangeDialog extends StatefulWidget {
+  const _PhoneChangeDialog({required this.client, required this.currentPhone});
+
+  final ApiClient client;
+  final String currentPhone;
+
+  @override
+  State<_PhoneChangeDialog> createState() => _PhoneChangeDialogState();
+}
+
+class _PhoneChangeDialogState extends State<_PhoneChangeDialog> {
+  final phoneController = TextEditingController();
+  final codeController = TextEditingController();
+  String? challengeId;
+  String? developmentCode;
+  String? error;
+  bool busy = false;
+  int seconds = 0;
+  Timer? timer;
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    phoneController.dispose();
+    codeController.dispose();
+    super.dispose();
+  }
+
+  void startCooldown() {
+    timer?.cancel();
+    setState(() => seconds = 30);
+    timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
+      if (seconds <= 1) {
+        t.cancel();
+        setState(() => seconds = 0);
+      } else {
+        setState(() => seconds -= 1);
+      }
+    });
+  }
+
+  Future<void> send() async {
+    final phone = phoneController.text.trim();
+    if (!RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(phone)) {
+      setState(() => error = 'Use international format, e.g. +251911234567.');
+      return;
+    }
+    if (phone == widget.currentPhone) {
+      setState(() => error = 'That is already your phone number.');
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final result = asMap(
+        await widget.client.post('/v1/auth/phone/change/request', {
+          'phoneE164': phone,
+        }),
+      );
+      setState(() {
+        challengeId = result['challengeId']?.toString();
+        developmentCode = result['developmentCode']?.toString();
+      });
+      startCooldown();
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> verify() async {
+    if (challengeId == null) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.client.post('/v1/auth/phone/change/verify', {
+        'phoneE164': phoneController.text.trim(),
+        'challengeId': challengeId,
+        'code': codeController.text.trim(),
+      });
+      final profile = asMap(await widget.client.get('/v1/users/me'));
+      if (mounted) Navigator.pop(context, profile);
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Change phone number'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'We will send a six-digit code to the new number. Other devices are signed out after the change.',
+              style: TextStyle(color: accountMuted, fontSize: 12, height: 1.4),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: phoneController,
+              keyboardType: TextInputType.phone,
+              enabled: challengeId == null && !busy,
+              decoration: const InputDecoration(
+                labelText: 'New phone number',
+                hintText: '+251911234567',
+              ),
+            ),
+            if (challengeId != null) ...[
+              const SizedBox(height: 14),
+              TextField(
+                controller: codeController,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Verification code',
+                  counterText: '',
+                ),
+                onSubmitted: (_) => verify(),
+              ),
+              if (developmentCode != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Development code: $developmentCode',
+                  style: const TextStyle(
+                    color: accountAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ],
+            if (error != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                error!,
+                style: const TextStyle(color: accountDanger, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        if (challengeId == null)
+          FilledButton(
+            onPressed: busy ? null : send,
+            child: Text(busy ? 'Sending…' : 'Send code'),
+          )
+        else
+          FilledButton(
+            onPressed: busy ? null : verify,
+            child: Text(busy ? 'Working…' : 'Verify & change'),
+          ),
       ],
     );
   }

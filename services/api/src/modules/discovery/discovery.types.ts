@@ -1,3 +1,5 @@
+import type { BusinessKind } from "@delivery-app/domain";
+
 export const DISCOVERY_REPOSITORY = Symbol("DISCOVERY_REPOSITORY");
 export const RUNTIME_CONFIG = Symbol("RUNTIME_CONFIG");
 
@@ -44,7 +46,6 @@ export type MerchantSummaryRecord = Readonly<{
   businessKind: string | null;
   storefrontEnabled: boolean;
   storefrontSlug: string | null;
-  complianceFlags: Readonly<Record<string, unknown>> | null;
   isOpen: boolean;
   isDeliverable: boolean;
   distanceKm: number | null;
@@ -91,7 +92,6 @@ export type MerchantDetailRecord = MerchantSummaryRecord &
     establishedAt: string | null;
     ownerDisplayName: string | null;
     verificationStatus: string;
-    verificationNote: string | null;
     galleryUrls: readonly string[];
   }>;
 
@@ -252,6 +252,7 @@ export type DiscoveryHomeRecord = Readonly<{
 export type MerchantListInput = Readonly<{
   citySlug: string;
   categorySlug: string | null;
+  businessKind: BusinessKind | null;
   query: string | null;
   limit: number;
   offset: number;
@@ -269,6 +270,7 @@ export type SearchInput = Readonly<{
   query: string;
   type: "all" | "merchant" | "product" | "service";
   categorySlug: string | null;
+  businessKind: BusinessKind | null;
   limit: number;
   offset: number;
   sort: MerchantSort;
@@ -308,6 +310,8 @@ export interface DiscoveryRepository {
   listActiveServiceCategories(): Promise<readonly ServiceCategoryRecord[]>;
   listMerchants(input: MerchantListInput): Promise<{ items: readonly MerchantSummaryRecord[]; total: number }>;
   getMerchantById(merchantId: string, citySlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null>;
+  getMerchantByStorefrontSlug(storefrontSlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null>;
+  getStorefrontById(merchantId: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null>;
   listProducts(input: Readonly<{ merchantId: string; query: string | null; categorySlug: string | null; limit: number; offset: number }>): Promise<MerchantCatalogRecord>;
   search(input: SearchInput): Promise<SearchResultRecord>;
   searchSuggestions(input: Readonly<{ citySlug: string; query: string; limit: number; latitude: number | null; longitude: number | null }>): Promise<readonly SearchSuggestionRecord[]>;
