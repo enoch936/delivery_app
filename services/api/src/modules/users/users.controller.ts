@@ -1,5 +1,6 @@
 ﻿import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
+import type { FastifyReply } from "fastify";
 import { Transform, Type } from "class-transformer";
 import { IsBoolean, IsEmail, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
@@ -176,10 +177,11 @@ export class UsersAvatarController {
   @Get(":userId/avatar")
   @UseGuards(RateLimitGuard)
   @RateLimit({ points: 240, durationSeconds: 60 })
-  async avatar(@Param("userId", ParseUUIDPipe) userId: string, @Res({ passthrough: true }) response: { setHeader: (name: string, value: string) => void }) {
+  async avatar(@Param("userId", ParseUUIDPipe) userId: string, @Res({ passthrough: true }) response: FastifyReply) {
     const file = await this.service.avatarFile(userId);
-    response.setHeader("Content-Type", file.contentType);
-    response.setHeader("Cache-Control", "public, max-age=300");
+    // The API runs on Fastify, whose reply exposes header(); it has no setHeader().
+    response.header("Content-Type", file.contentType);
+    response.header("Cache-Control", "public, max-age=300");
     return new StreamableFile(file.buffer);
   }
 }

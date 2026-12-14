@@ -1,4 +1,4 @@
-﻿import { BadRequestException, Body, Controller, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
+﻿import { BadRequestException, Body, Controller, Get, Header, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
@@ -36,10 +36,26 @@ class StatusDto { @IsIn(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"]) status!: 
 class EscalateDto { @IsOptional() @IsString() @Length(0, 500) note?: string; }
 class ReopenDto { @IsOptional() @IsString() @Length(0, 1000) note?: string; }
 class RateDto { @Type(() => Number) @IsInt() @Min(1) @Max(5) rating!: number; @IsOptional() @IsString() @Length(0, 1000) comment?: string; }
+class PriorityDto { @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority!: string; @IsOptional() @IsString() @Length(0, 500) note?: string; }
+class CategoryDto { @IsString() @Length(1, 40) category!: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsString() @Length(0, 500) note?: string; }
+class EvidenceRequestDto { @IsString() @Length(1, 2000) message!: string; }
+class SlaSettingsDto {
+  @IsBoolean() enabled!: boolean;
+  @Type(() => Number) @IsInt() @Min(1) @Max(10080) lowResponseMinutes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(10080) normalResponseMinutes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(10080) highResponseMinutes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(10080) urgentResponseMinutes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(43200) lowResolutionMinutes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(43200) normalResolutionMinutes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(43200) highResolutionMinutes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(43200) urgentResolutionMinutes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(30) reopenWindowDays!: number;
+  @Type(() => Number) @IsInt() @Min(0) @Max(10) maxReopens!: number;
+}
 
 class PageQuery { @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number; @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number; }
 class MyTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"]) status?: string; }
-class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"]) status?: string; @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority?: string; @IsOptional() @IsUUID() assignedTo?: string; @IsOptional() @IsString() @Length(1, 120) q?: string; }
+class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"]) status?: string; @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority?: string; @IsOptional() @IsUUID() assignedTo?: string; @IsOptional() @IsString() @Length(1, 120) q?: string; @IsOptional() @IsString() @Length(1, 40) category?: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsIn(["true","false","1","0"]) unassigned?: string; }
 
 @ApiTags("support")
 @ApiBearerAuth()
@@ -108,30 +124,70 @@ export class SupportController {
 
   @Get("admin/support/tickets")
   @Roles("admin", "support", "operations")
-  adminList(@Query() query: AdminTicketQuery) { return this.service.adminList(query.status, query.priority, query.assignedTo, query.q, query.limit ?? 50, query.offset ?? 0); }
+  adminList(@Query() query: AdminTicketQuery) { return this.service.adminList(query.status, query.priority, query.assignedTo, query.q, query.limit ?? 50, query.offset ?? 0, query.category, query.subcategory, query.unassigned === 'true' || query.unassigned === '1'); }
 
   @Get("admin/support/tickets/:ticketId")
   @Roles("admin", "support", "operations")
   adminDetail(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string) { return this.service.detail(requireUser(request).id, ticketId, true); }
 
   @Post("admin/support/tickets/:ticketId/messages")
-  @Roles("admin", "support", "operations")
+  @Roles("admin", "support")
   adminReply(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: ReplyDto) { return this.service.reply(requireUser(request).id, ticketId, body.body, true, body.internal ?? false, body.attachmentIds ?? []); }
 
   @Patch("admin/support/tickets/:ticketId/assignment")
-  @Roles("admin", "support", "operations")
+  @Roles("admin", "support")
   assign(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: AssignDto) { return this.service.assign(ticketId, requireUser(request).id, body.assignedTo ?? null); }
 
+  @Patch("admin/support/tickets/:ticketId/priority")
+  @Roles("admin", "support")
+  priority(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: PriorityDto) { return this.service.setPriority(ticketId, requireUser(request).id, body.priority, body.note ?? null); }
+
+  @Patch("admin/support/tickets/:ticketId/category")
+  @Roles("admin", "support")
+  category(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: CategoryDto) { return this.service.setCategory(ticketId, requireUser(request).id, body.category, body.subcategory ?? null, body.note ?? null); }
+
+  @Post("admin/support/tickets/:ticketId/request-evidence")
+  @Roles("admin", "support")
+  requestEvidence(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: EvidenceRequestDto) { return this.service.requestEvidence(ticketId, requireUser(request).id, body.message); }
+
   @Patch("admin/support/tickets/:ticketId/status")
-  @Roles("admin", "support", "operations")
+  @Roles("admin", "support")
   status(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: StatusDto) { return this.service.setStatus(ticketId, requireUser(request).id, body.status, body.resolutionNote ?? null); }
 
+  @Post("admin/support/tickets/:ticketId/reopen")
+  @Roles("admin", "support")
+  adminReopen(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: ReopenDto) { return this.service.adminReopen(ticketId, requireUser(request).id, body.note ?? null); }
+
   @Post("admin/support/tickets/:ticketId/escalate")
-  @Roles("admin", "support", "operations")
+  @Roles("admin", "support")
   escalate(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: EscalateDto) { return this.service.escalate(ticketId, requireUser(request).id, body.note ?? null); }
 
   @Get("admin/support/stats")
   @Roles("admin", "support", "operations")
   stats() { return this.service.adminStats(); }
+
+  @Get("admin/support/report")
+  @Roles("admin", "support", "operations")
+  report() { return this.service.adminReport(); }
+
+  @Get("admin/support/tickets/:ticketId/context")
+  @Roles("admin", "support", "operations")
+  context(@Param("ticketId", ParseUUIDPipe) ticketId: string) { return this.service.adminContext(ticketId); }
+
+  @Get("admin/support/sla")
+  @Roles("admin", "support", "operations")
+  getSla() { return this.service.getSlaSettings(); }
+
+  @Put("admin/support/sla")
+  @Roles("admin")
+  saveSla(@Req() request: AuthenticatedRequest, @Body() body: SlaSettingsDto) { return this.service.saveSlaSettings(requireUser(request).id, body); }
+
+  @Get("admin/support/categories/config")
+  @Roles("admin", "support", "operations")
+  getCategoryConfig() { return this.service.getCategorySettings(); }
+
+  @Put("admin/support/categories/config")
+  @Roles("admin")
+  saveCategoryConfig(@Req() request: AuthenticatedRequest, @Body() body: any) { return this.service.saveCategorySettings(requireUser(request).id, body ?? { items: [] }); }
 }
 

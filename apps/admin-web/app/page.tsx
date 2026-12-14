@@ -1505,20 +1505,61 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
         </div>
       </section>}
 
-      {tab === "support" && <section className="two-column">
-        <div className="panel table-wrap"><div className="panel-head"><div><p className="eyebrow">CASE QUEUE</p><h2>Support & disputes</h2></div>{supportStats ? <span className="status-pill active">{supportStats.open + supportStats.inProgress + (supportStats.waitingForCustomer ?? 0)} active</span> : null}</div><table><thead><tr><th>Subject</th><th>Priority</th><th>Status</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.ticketNumber ? `${ticket.ticketNumber} · ` : ""}{ticket.subject}</strong><small className="block">{ticket.requesterName ?? ticket.requesterPhone ?? "Unknown requester"} · {ticket.orderNumber ?? "No order"} · {ticket.category}</small></td><td>{ticket.priority}</td><td><span className="status-text">{ticket.status}</span></td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases.</p>}</div>
-        <div className="panel stack">{ticketDetail ? <><div className="panel-head"><div><p className="eyebrow">CASE {ticketDetail.ticketNumber ?? ticketDetail.id.slice(0, 8)}</p><h2>{ticketDetail.subject}</h2><p className="muted">{ticketDetail.requesterName ?? ticketDetail.requesterPhone ?? "Unknown requester"} · {ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""} · {ticketDetail.status}</p>{ticketDetail.orderNumber ? <p className="muted">Order {ticketDetail.orderNumber}</p> : null}</div></div>
-          <div className="inline-form" style={{marginBottom:12}}>
-            <select value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)}>
-              {['OPEN','IN_PROGRESS','WAITING_FOR_CUSTOMER','WAITING_FOR_SUPPORT','RESOLVED','CLOSED','ESCALATED'].map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-            <input value={ticketResolution} onChange={(e) => setTicketResolution(e.target.value)} placeholder="Resolution note (optional)" maxLength={2000} />
-            <button type="button" onClick={() => void updateTicketStatus()}>Update</button>
+      {tab === "support" && <section className="stack">
+        <div className="panel"><div className="panel-head"><div><p className="eyebrow">SUPPORT OPERATIONS</p><h2>Case management</h2><p className="muted">Search, assign, investigate, escalate, and resolve tickets with RBAC and audit logging.</p></div>{supportStats ? <span className="status-pill active">{supportStats.open + supportStats.inProgress} active · {supportStats.urgent} urgent</span> : null}</div>
+          <div className="metric-grid">
+            <Metric label="Open" value={String(supportStats?.open ?? 0)} note="Needs action" />
+            <Metric label="In progress" value={String(supportStats?.inProgress ?? 0)} note="Being handled" />
+            <Metric label="Unassigned" value={String((supportStats as any)?.unassigned ?? 0)} note="Queue risk" />
+            <Metric label="Avg resolution" value={`${(supportStats as any)?.avgResolutionHours ?? 0}h`} note="Resolved/closed" />
           </div>
+        </div>
+        <div className="two-column">
+        <div className="panel table-wrap"><div className="panel-head"><div><p className="eyebrow">CASE QUEUE</p><h2>Support & disputes</h2></div></div>
+          <div className="inline-form" style={{marginBottom:12}}>
+            <input value={supportQuery} onChange={(e) => setSupportQuery(e.target.value)} placeholder="Search subject/order/phone/category" />
+            <select value={supportStatus} onChange={(e) => setSupportStatus(e.target.value)}><option value="">All statuses</option>{['OPEN','IN_PROGRESS','RESOLVED','CLOSED'].map((s) => <option key={s} value={s}>{s}</option>)}</select>
+            <select value={supportPriority} onChange={(e) => setSupportPriority(e.target.value)}><option value="">All priorities</option>{['LOW','NORMAL','HIGH','URGENT'].map((s) => <option key={s} value={s}>{s}</option>)}</select>
+            <select value={supportCategory} onChange={(e) => setSupportCategory(e.target.value)}><option value="">All categories</option>{supportCategories.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}</select>
+            <button type="button" onClick={() => void loadSupportTickets()}>Filter</button>
+          </div>
+          <table><thead><tr><th>Subject</th><th>Priority</th><th>Status</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.ticketNumber ? `${ticket.ticketNumber} · ` : ""}{ticket.subject}</strong><small className="block">{ticket.requesterName ?? ticket.requesterPhone ?? "Unknown requester"} · {ticket.orderNumber ?? "No order"} · {ticket.category}{ticket.subcategory ? `/${ticket.subcategory}` : ""}</small></td><td>{ticket.priority}</td><td><span className="status-text">{ticket.status}</span></td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases.</p>}</div>
+        <div className="panel stack">{ticketDetail ? <><div className="panel-head"><div><p className="eyebrow">CASE {ticketDetail.ticketNumber ?? ticketDetail.id.slice(0, 8)}</p><h2>{ticketDetail.subject}</h2><p className="muted">{ticketDetail.requesterName ?? ticketDetail.requesterPhone ?? "Unknown requester"} · {ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""} · {ticketDetail.status}</p>{ticketDetail.orderNumber ? <p className="muted">Order {ticketDetail.orderNumber}</p> : null}{ticketContext?.order ? <p className="muted">Order status: {(ticketContext.order as any).status} · Payment: {(ticketContext.order as any).payment_status ?? "—"}</p> : null}</div></div>
+          <div className="form-grid">
+            <label>Status<select value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)}>{['OPEN','IN_PROGRESS','RESOLVED','CLOSED'].map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
+            <label>Priority<select value={ticketPriority} onChange={(e) => setTicketPriority(e.target.value)}>{['LOW','NORMAL','HIGH','URGENT'].map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
+            <label>Category<select value={ticketCategory} onChange={(e) => { setTicketCategory(e.target.value); setTicketSubcategory(''); }}>{supportCategories.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}</select></label>
+            <label>Subcategory<select value={ticketSubcategory} onChange={(e) => setTicketSubcategory(e.target.value)}><option value="">(none)</option>{(supportCategories.find((c)=>c.code===ticketCategory)?.subcategories ?? []).map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
+            <label>Assign to user ID<input value={ticketAssignee} onChange={(e) => setTicketAssignee(e.target.value)} placeholder="UUID (blank to unassign)" /></label>
+            <label>Resolution / action note<input value={ticketResolution} onChange={(e) => setTicketResolution(e.target.value)} placeholder="Resolution note / reason" maxLength={2000} /></label>
+          </div>
+          <div className="toolbar-inline">
+            <button type="button" onClick={() => void updateTicketStatus()}>Update status</button>
+            <button type="button" className="ghost" onClick={() => void updateTicketPriority()}>Update priority</button>
+            <button type="button" className="ghost" onClick={() => void updateTicketCategory()}>Update category</button>
+            <button type="button" className="ghost" onClick={() => void assignTicket()}>Assign</button>
+            <button type="button" className="ghost" onClick={() => void escalateTicket()}>Escalate</button>
+            <button type="button" className="ghost" onClick={() => void adminReopenTicket()}>Reopen</button>
+          </div>
+          <div className="inline-form"><input value={ticketEvidenceRequest} onChange={(e)=>setTicketEvidenceRequest(e.target.value)} placeholder="Request more evidence / info from requester" maxLength={2000} /><button type="button" className="ghost" onClick={() => void requestEvidence()}>Request evidence</button></div>
           <div className="message-list">{ticketDetail.messages.map((message) => <article className="message" key={message.id}><strong>{message.isInternal ? "Internal note" : (message.senderName ?? (message.senderRole === 'CUSTOMER' ? 'Customer' : 'Support'))}</strong><p>{message.body}</p>{(ticketDetail.attachments ?? []).filter((a) => a.messageId === message.id).map((a) => <small key={a.id} className="block">Attachment: <button type="button" className="link-button" onClick={() => void openAttachment(a.id, a.fileName)}>{a.fileName}</button></small>)}<small>{shortDate(message.createdAt)}</small></article>)}</div>
-          {(ticketDetail.events?.length ?? 0) > 0 && <div className="stack" style={{marginTop:12}}><p className="eyebrow">TIMELINE</p>{(ticketDetail.events ?? []).slice(0,8).map((ev) => <small key={ev.id} className="block">{ev.eventType}{ev.toStatus ? ` → ${ev.toStatus}` : ""} · {shortDate(ev.createdAt)}</small>)}</div>}
-          <form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester" maxLength={4000} required /><button>Send reply</button></form>
+          {(ticketDetail.events?.length ?? 0) > 0 && <div className="stack" style={{marginTop:12}}><p className="eyebrow">TIMELINE</p>{(ticketDetail.events ?? []).slice(0,12).map((ev) => <small key={ev.id} className="block">{ev.eventType}{ev.toStatus ? ` → ${ev.toStatus}` : ""}{ev.note ? ` · ${ev.note}` : ""} · {shortDate(ev.createdAt)}</small>)}</div>}
+          {ticketContext ? <div className="stack" style={{marginTop:12}}><p className="eyebrow">INVESTIGATION CONTEXT</p>{ticketContext.order ? <small className="block">Order: {(ticketContext.order as any).order_number} · {(ticketContext.order as any).merchant_name ?? "Merchant"} · {(ticketContext.order as any).status}</small> : <small className="block">No linked order.</small>}<small className="block">Payments: {((ticketContext.payments as any[]) ?? []).length} · Refunds: {((ticketContext.refunds as any[]) ?? []).length} · Deliveries: {((ticketContext.deliveries as any[]) ?? []).length}</small><small className="block">Related tickets: {((ticketContext.relatedTickets as any[]) ?? []).length}</small>{((ticketContext.payments as any[]) ?? []).slice(0,3).map((p:any)=><small key={p.id} className="block">Payment {p.status} · {p.amountMinor} {p.currency} {p.failureReason ? `· ${p.failureReason}` : ""}</small>)}</div> : null}
+          <form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester" maxLength={4000} required /><label className="check-row"><input type="checkbox" checked={ticketInternal} onChange={(e)=>setTicketInternal(e.target.checked)} /> Internal note</label><button>Send</button></form>
         </> : <div className="empty"><h3>Select a case</h3><p>Open a support ticket to review its history and reply.</p></div>}</div>
+        </div>
+        <div className="two-column">
+          <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">SLA POLICY</p><h2>Response & resolution targets</h2></div>{!isAdmin ? <span className="status-pill">Admin only</span> : null}</div>
+            {slaDraft ? <><div className="form-grid">
+              <label className="check-row"><input type="checkbox" checked={!!slaDraft.enabled} onChange={(e)=>setSlaDraft({...slaDraft, enabled:e.target.checked})} /> SLA enabled</label>
+              <label>Reopen window (days)<input type="number" value={slaDraft.reopenWindowDays ?? 14} onChange={(e)=>setSlaDraft({...slaDraft, reopenWindowDays:Number(e.target.value)})} /></label>
+              <label>Max reopens<input type="number" value={slaDraft.maxReopens ?? 3} onChange={(e)=>setSlaDraft({...slaDraft, maxReopens:Number(e.target.value)})} /></label>
+            </div><button type="button" disabled={!isAdmin} onClick={()=>void saveSlaPolicy()}>Save SLA policy</button><small className="muted">Stored in `support_settings` (additive). Applied operationally by support policy.</small></> : <p className="muted">Loading SLA…</p>}
+          </div>
+          <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">REPORT</p><h2>Operational report</h2></div></div>
+            {supportReport ? <div className="stack"><small className="block">By status: {(supportReport.byStatus ?? []).map((r:any)=>`${r.status}:${r.count}`).join(" · ") || "—"}</small><small className="block">By priority: {(supportReport.byPriority ?? []).map((r:any)=>`${r.priority}:${r.count}`).join(" · ") || "—"}</small><small className="block">Top categories: {(supportReport.byCategory ?? []).slice(0,5).map((r:any)=>`${r.category}:${r.count}`).join(" · ") || "—"}</small></div> : <p className="muted">No report yet.</p>}
+          </div>
+        </div>
       </section>}
 
       {tab === "social" && <SocialModeration notify={notify} />}
