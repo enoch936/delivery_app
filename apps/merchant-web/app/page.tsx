@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ApiError,
-  api,
+  api, apiBlob,
+  apiBaseUrl,
   apiRaw,
   loadSession,
   logout,
@@ -16,9 +17,10 @@ import {
 } from "../lib/api";
 import { FloatingCategoryBar, FloatingDock, FloatingNav, type FloatingItem } from "./floating-bar";
 import { BusinessNetwork } from "./business-network";
+import { SocialStudio } from "./social-studio";
 import { LiveMap } from "./live-map";
 
-type Tab = "overview" | "live" | "orders" | "menu" | "promotions" | "sales" | "settlements" | "finance" | "business" | "network" | "control";
+type Tab = "overview" | "live" | "orders" | "menu" | "promotions" | "sales" | "settlements" | "finance" | "business" | "network" | "social" | "control";
 
 const NAV_ITEMS: FloatingItem[] = [
   { value: "overview", label: "Overview", icon: "overview" },
@@ -31,6 +33,7 @@ const NAV_ITEMS: FloatingItem[] = [
   { value: "finance", label: "Finance", icon: "finance" },
   { value: "business", label: "Business", icon: "business" },
   { value: "network", label: "Network", icon: "business" },
+  { value: "social", label: "Social", icon: "business" },
   { value: "control", label: "Control", icon: "control" }
 ];
 
@@ -75,10 +78,13 @@ type FulfillmentSettings = {
 };
 type MerchantClosure = { id: string; locationId: string | null; locationName: string | null; startsAt: string; endsAt: string; reason: string | null; createdAt: string };
 type NotificationPreferences = { pushEnabled: boolean; smsEnabled: boolean; emailEnabled: boolean; orderUpdates: boolean; promotions: boolean; securityAlerts: boolean };
-type SupportTicket = { id: string; subject: string; category: string; status: string; priority: string; orderNumber: string | null; messageCount: number; createdAt: string; updatedAt: string };
+type SupportTicket = { id: string; ticketNumber?: string; subject: string; description?: string | null; category: string; subcategory?: string | null; status: string; priority: string; orderNumber: string | null; orderId?: string | null; messageCount: number; createdAt: string; updatedAt: string; lastMessageAt?: string | null; rating?: number | null; resolutionNote?: string | null; canReopen?: boolean; canRate?: boolean };
+type SupportAttachment = { id: string; messageId: string; fileName: string; contentType: string; sizeBytes: number; url: string; createdAt: string };
+type SupportEvent = { id: string; type: string; fromStatus?: string | null; toStatus?: string | null; note?: string | null; createdAt: string };
 type SupportTicketDetail = SupportTicket & {
-  orderId: string | null; requesterName: string | null; requesterPhone: string | null;
-  messages: Array<{ id: string; senderUserId: string; body: string; createdAt: string }>;
+  requesterName: string | null; requesterPhone: string | null; assigneeName?: string | null;
+  messages: Array<{ id: string; senderUserId: string; body: string; isInternal?: boolean; attachments?: SupportAttachment[]; createdAt: string }>;
+  events?: SupportEvent[];
 };
 type MerchantPromotion = {
   id: string; code: string; displayName: string; kind: "PERCENT" | "FIXED"; value: number; currency: string;
@@ -87,12 +93,12 @@ type MerchantPromotion = {
 };
 const MERCHANT_PERMISSIONS = [
   "orders:manage", "catalog:manage", "settings:manage", "staff:manage",
-  "finance:view", "communication:manage", "support:manage", "audit:view"
+  "finance:view", "communication:manage", "social:manage", "support:manage", "audit:view"
 ] as const;
 
 function defaultPermissions(role: "manager" | "staff"): string[] {
   return role === "manager"
-    ? ["orders:manage", "catalog:manage", "settings:manage", "finance:view", "communication:manage", "support:manage", "audit:view"]
+    ? ["orders:manage", "catalog:manage", "settings:manage", "finance:view", "communication:manage", "social:manage", "support:manage", "audit:view"]
     : ["orders:manage", "communication:manage"];
 }
 type UserSession = { id: string; userAgent: string | null; isCurrent: boolean; createdAt: string; expiresAt: string };
@@ -102,6 +108,7 @@ type MerchantOrder = {
   id: string; orderNumber: string; status: string; paymentStatus: string; totalMinor: number; currency: string;
   deliveryAddress: string | null; itemCount: number; deliveryEstimateMinutes: number | null; createdAt: string;
   fulfillmentType: "delivery" | "pickup"; pickupLocationId: string | null; pickupLocationName: string | null; checkoutChannel?: string;
+  customerName?: string | null; customerAvatarUrl?: string | null;
 };
 
 type OrderEventRecord = { id: string; fromStatus: string | null; toStatus: string; actorUserId: string | null; metadata: Record<string, unknown>; createdAt: string };
@@ -127,6 +134,12 @@ type MerchantOrderDetail = {
   items: Array<{ displayName: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number }>;
   timeline: OrderEventRecord[];
   delivery: { status: string | null; courier: { displayName: string | null; phoneE164: string | null; vehicleType: string | null; rating: number | null } | null; acceptedAt: string | null; pickedUpAt: string | null; deliveredAt: string | null } | null;
+  customer?: {
+    id: string; displayName: string | null; avatarUrl: string | null; phoneE164: string | null;
+    ratingAverage: number; ratingCount: number;
+    orderHistory: { totalOrders: number; completedOrders: number; cancelledOrders: number; firstOrderAt: string | null; lastOrderAt: string | null };
+    recentOrders: Array<{ id: string; orderNumber: string; status: string; totalMinor: number; currency: string; createdAt: string }>;
+  } | null;
   refunds: Array<{ id: string; status: string; amountMinor: number; reason: string; createdAt: string }>;
 };
 
@@ -377,7 +390,8 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
 
   const name = me?.merchant.displayName ?? session.user.displayName ?? "Merchant";
   const initials = name.split(/\s+/).map((word) => word[0]).join("").slice(0, 2).toUpperCase();
-  const navItems = NAV_ITEMS.filter((item) => item.value !== "promotions" || me?.membership.permissions.includes("catalog:manage") === true).map((item) => item.value === "orders" && me?.stats.pendingOrders
+  const navItems = NAV_ITEMS.filter((item) => item.value !== "promotions" || me?.membership.permissions.includes("catalog:manage") === true)
+    .filter((item) => item.value !== "social" || me?.membership.permissions.includes("social:manage") === true).map((item) => item.value === "orders" && me?.stats.pendingOrders
     ? { ...item, badge: me.stats.pendingOrders }
     : item
   );
@@ -433,6 +447,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
       {me && tab === "finance" ? <Finance /> : null}
       {me && tab === "business" ? <Business me={me} reload={refresh} notify={setToast} /> : null}
       {me && tab === "network" ? <BusinessNetwork merchantId={me.merchant.id} merchantName={me.merchant.displayName} merchantOwner={me.membership.role === "owner"} notify={setToast} /> : null}
+      {me && tab === "social" ? <SocialStudio merchantId={me.merchant.id} merchantName={me.merchant.displayName} notify={setToast} /> : null}
       {me && tab === "control" ? <ControlCenter me={me} notify={setToast} /> : null}
     </main>
     <FloatingDock>
@@ -462,6 +477,7 @@ function tabTitle(tab: Tab, name: string): string {
     case "finance": return "Finance";
     case "business": return "Store & business";
     case "network": return "Business network";
+    case "social": return "Social studio";
     case "control": return "People, security & support";
   }
 }
@@ -705,7 +721,10 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
     {loading ? <p className="muted">Loading orders…</p> : error ? <p className="form-error">{error}</p> : visibleOrders.length === 0 ? <div className="empty"><h3>No orders here</h3><p>The queue is clear for this filter.</p></div> : <div className="order-list">
       {visibleOrders.map((order) => <article key={order.id} className="order-card">
         <div className="order-head">
-          <div><strong>{order.orderNumber}</strong><p>{new Date(order.createdAt).toLocaleString()}</p></div>
+          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <ProfileAvatar name={order.customerName ?? null} url={order.customerAvatarUrl ?? null} size={34} />
+            <div><strong>{order.orderNumber}</strong><p>{order.customerName?.trim() || "Customer"} · {new Date(order.createdAt).toLocaleString()}</p></div>
+          </div>
           <div className="order-total"><strong>{money(order.totalMinor, order.currency)}</strong><span className={`status-text ${order.status.toLowerCase()}`}>{order.status.replaceAll("_", " ")}</span></div>
         </div>
         <div className="order-meta">
@@ -917,6 +936,60 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
       <span>Scheduled</span><span>{detail.scheduledFor ? new Date(detail.scheduledFor).toLocaleString() : "—"}</span>
     </div>
 
+    {detail.customer ? <section className="panel">
+      <div className="panel-head"><div><p className="eyebrow">CUSTOMER</p><h2>Customer & delivery</h2></div></div>
+      <div className="flag-row">
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <ProfileAvatar name={detail.customer.displayName} url={detail.customer.avatarUrl} size={44} />
+          <div>
+            <strong>{detail.customer.displayName?.trim() || "Customer"}</strong>
+            <small className="block">
+              {detail.customer.phoneE164 ? <a href={`tel:${detail.customer.phoneE164}`}>{detail.customer.phoneE164}</a> : "No phone on file"}
+            </small>
+            <small className="block">
+              {detail.customer.ratingCount > 0 ? `★ ${detail.customer.ratingAverage.toFixed(1)} (${detail.customer.ratingCount} reviews)` : "No customer rating yet"}
+            </small>
+          </div>
+        </div>
+        <div style={{ textAlign: "right" }}>
+          <strong>{detail.customer.orderHistory.totalOrders} orders here</strong>
+          <small className="block">{detail.customer.orderHistory.completedOrders} delivered · {detail.customer.orderHistory.cancelledOrders} cancelled</small>
+          <small className="block">{detail.customer.orderHistory.lastOrderAt ? `Last order ${new Date(detail.customer.orderHistory.lastOrderAt).toLocaleDateString()}` : "First order with you"}</small>
+        </div>
+      </div>
+      <div className="order-meta">
+        <span>Delivery address</span>
+        <span>
+          {[snapshotText(detail.deliveryAddress, "addressLine"), snapshotText(detail.deliveryAddress, "recipientName")].filter(Boolean).join(" · ") || "—"}
+        </span>
+        <span>Delivery pin</span>
+        <span>
+          {snapshotText(detail.deliveryAddress, "latitude") && snapshotText(detail.deliveryAddress, "longitude") ? (
+            <a
+              href={`https://www.google.com/maps?q=${snapshotText(detail.deliveryAddress, "latitude")},${snapshotText(detail.deliveryAddress, "longitude")}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {`${snapshotText(detail.deliveryAddress, "latitude")}, ${snapshotText(detail.deliveryAddress, "longitude")} · Open in maps`}
+            </a>
+          ) : "—"}
+        </span>
+        <span>Delivery instructions</span>
+        <span>{detail.deliveryInstructions || snapshotText(detail.deliveryAddress, "deliveryInstructions") || "—"}</span>
+        <span>First order</span>
+        <span>{detail.customer.orderHistory.firstOrderAt ? new Date(detail.customer.orderHistory.firstOrderAt).toLocaleDateString() : "—"}</span>
+      </div>
+      {detail.customer.recentOrders.length > 0 ? <div className="stack" style={{ marginTop: 12 }}>
+        <p className="eyebrow">RECENT ORDERS AT THIS STORE</p>
+        {detail.customer.recentOrders.map((recent) => (
+          <div className="flag-row" key={recent.id}>
+            <div><strong>{recent.orderNumber}</strong><small className="block">{new Date(recent.createdAt).toLocaleString()} · {recent.status.replaceAll("_", " ")}</small></div>
+            <span>{money(recent.totalMinor, recent.currency)}</span>
+          </div>
+        ))}
+      </div> : null}
+    </section> : null}
+
     <div className="metric-grid">
       <article className="metric"><span>Items subtotal</span><strong>{money(detail.totals.itemsSubtotalMinor, detail.totals.currency)}</strong></article>
       <article className="metric"><span>Delivery fee</span><strong>{money(detail.totals.deliveryFeeMinor, detail.totals.currency)}</strong></article>
@@ -943,7 +1016,12 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
       <div className="panel-head"><div><p className="eyebrow">{detail.fulfillmentType === "pickup" ? "PICKUP" : "DELIVERY"}</p><h2>{detail.fulfillmentType === "pickup" ? "Store collection" : "Courier & handoff"}</h2></div></div>
       <div className="order-meta">
         <span>Assignment</span><span>{detail.delivery?.status ? detail.delivery.status.replaceAll("_", " ") : "—"}</span>
-        <span>Courier</span><span>{detail.delivery?.courier ? `${detail.delivery.courier.displayName ?? "Unknown"}${detail.delivery.courier.phoneE164 ? ` · ${detail.delivery.courier.phoneE164}` : ""}` : "—"}</span>
+        <span>Courier</span><span>{detail.delivery?.courier ? [
+          detail.delivery.courier.displayName ?? "Unknown",
+          detail.delivery.courier.phoneE164,
+          detail.delivery.courier.vehicleType?.replaceAll("_", " "),
+          detail.delivery.courier.rating ? `★ ${detail.delivery.courier.rating.toFixed(1)}` : null
+        ].filter(Boolean).join(" · ") : "—"}</span>
         <span>Picked up</span><span>{detail.delivery?.pickedUpAt ? new Date(detail.delivery.pickedUpAt).toLocaleString() : "—"}</span>
         <span>Delivered</span><span>{detail.delivery?.deliveredAt ? new Date(detail.delivery.deliveredAt).toLocaleString() : "—"}</span>
       </div>
@@ -998,9 +1076,20 @@ function roleLabel(role: string | null | undefined): string {
   }
 }
 
+function snapshotText(snapshot: Record<string, unknown>, key: string): string | null {
+  const value = snapshot[key];
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  return text.length > 0 ? text : null;
+}
+
 function ProfileAvatar({ name, url, size = 40 }: { name: string | null; url: string | null; size?: number }) {
   const initial = (name ?? "").trim().charAt(0).toUpperCase() || "?";
-  const trimmed = url?.trim();
+  const raw = url?.trim();
+  // Profile photos are stored as server-relative paths; the portal talks to a different origin.
+  const trimmed = raw && raw.startsWith("/")
+    ? new URL(raw, apiBaseUrl().replace(/\/api$/, "")).toString()
+    : raw;
   const style: React.CSSProperties = {
     width: size,
     height: size,
@@ -2573,9 +2662,18 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
   const [role, setRole] = useState<"manager" | "staff">("staff");
   const [invitePermissions, setInvitePermissions] = useState<string[]>([]);
   const [ticketSubject, setTicketSubject] = useState("");
+  const [ticketCategory, setTicketCategory] = useState("merchant_store");
+  const [ticketSubcategory, setTicketSubcategory] = useState("");
+  const [ticketPriority, setTicketPriority] = useState<"LOW"|"NORMAL"|"HIGH"|"URGENT">("NORMAL");
+  const [ticketOrderId, setTicketOrderId] = useState("");
   const [ticketMessage, setTicketMessage] = useState("");
+  const [ticketFiles, setTicketFiles] = useState<File[]>([]);
   const [reply, setReply] = useState("");
+  const [replyFiles, setReplyFiles] = useState<File[]>([]);
+  const [rating, setRating] = useState(5);
+  const [ratingComment, setRatingComment] = useState("");
   const [loading, setLoading] = useState(true);
+  const [busyTicket, setBusyTicket] = useState(false);
 
   const openTicket = useCallback(async (ticketId: string) => {
     try {
@@ -2670,30 +2768,80 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not save notification preferences."); }
   }
 
+  async function uploadSupportFiles(files: File[]) {
+    const ids: string[] = [];
+    for (const file of files.slice(0, 5)) {
+      if (file.size > 5 * 1024 * 1024) throw new Error(`${file.name} is larger than 5 MB.`);
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+        reader.onload = () => {
+          const result = String(reader.result ?? "");
+          resolve(result.includes(",") ? result.split(",").pop() ?? "" : result);
+        };
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await api<{ id: string }>("/v1/support/attachments", {
+        method: "POST",
+        body: JSON.stringify({ fileName: file.name, contentType: file.type || "application/octet-stream", dataBase64 })
+      });
+      ids.push(uploaded.id);
+    }
+    return ids;
+  }
+
+  async function downloadAttachment(attachment: SupportAttachment) {
+    try {
+      const blob = await apiBlob(`/v1/support/attachments/${attachment.id}`);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = attachment.fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not download attachment.");
+    }
+  }
+
   async function createTicket(event: React.FormEvent) {
     event.preventDefault();
+    setBusyTicket(true);
     try {
+      const attachmentIds = await uploadSupportFiles(ticketFiles);
       const created = await api<{ id: string }>("/v1/merchant/support/tickets", {
         method: "POST",
-        body: JSON.stringify({ subject: ticketSubject, message: ticketMessage, category: "merchant_operations", priority: "NORMAL" })
+        body: JSON.stringify({
+          subject: ticketSubject.trim(),
+          category: ticketCategory,
+          subcategory: ticketSubcategory || undefined,
+          orderId: ticketOrderId.trim() || undefined,
+          priority: ticketPriority,
+          message: ticketMessage.trim(),
+          attachmentIds
+        })
       });
       notify("Support ticket opened.");
-      setTicketSubject(""); setTicketMessage("");
+      setTicketSubject(""); setTicketMessage(""); setTicketSubcategory(""); setTicketOrderId(""); setTicketFiles([]); setTicketPriority("NORMAL");
       await load();
       await openTicket(created.id);
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not open support ticket."); }
+    finally { setBusyTicket(false); }
   }
 
   async function sendReply(event: React.FormEvent) {
     event.preventDefault();
     if (!ticketDetail || !reply.trim()) return;
+    setBusyTicket(true);
     try {
-      await api(`/v1/merchant/support/tickets/${ticketDetail.id}/messages`, { method: "POST", body: JSON.stringify({ body: reply.trim() }) });
+      const attachmentIds = await uploadSupportFiles(replyFiles);
+      await api(`/v1/merchant/support/tickets/${ticketDetail.id}/messages`, { method: "POST", body: JSON.stringify({ body: reply.trim(), attachmentIds }) });
       notify("Reply sent.");
-      setReply("");
+      setReply(""); setReplyFiles([]);
       await openTicket(ticketDetail.id);
       await load();
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not send reply."); }
+    finally { setBusyTicket(false); }
   }
 
   async function setTicketStatus(status: "OPEN" | "IN_PROGRESS" | "RESOLVED" | "CLOSED") {
@@ -2706,6 +2854,32 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update the ticket."); }
   }
 
+  async function reopenTicket() {
+    if (!ticketDetail) return;
+    const reason = window.prompt("Reason for reopening this ticket (optional):") ?? "";
+    setBusyTicket(true);
+    try {
+      await api(`/v1/merchant/support/tickets/${ticketDetail.id}/reopen`, { method: "POST", body: JSON.stringify({ reason: reason.trim() || undefined }) });
+      notify("Ticket reopened.");
+      await openTicket(ticketDetail.id);
+      await load();
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not reopen the ticket."); }
+    finally { setBusyTicket(false); }
+  }
+
+  async function submitRating() {
+    if (!ticketDetail) return;
+    setBusyTicket(true);
+    try {
+      await api(`/v1/merchant/support/tickets/${ticketDetail.id}/rating`, { method: "POST", body: JSON.stringify({ rating, comment: ratingComment.trim() || undefined }) });
+      notify("Thanks for rating support.");
+      setRatingComment("");
+      await openTicket(ticketDetail.id);
+      await load();
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not submit rating."); }
+    finally { setBusyTicket(false); }
+  }
+
   async function revokeSession(sessionId: string) {
     try { await api(`/v1/users/me/sessions/${sessionId}/revoke`, { method: "POST" }); notify("Session revoked."); await load(); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not revoke session."); }
@@ -2716,6 +2890,17 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not revoke other sessions."); }
   }
 
+  const merchantCategories = [
+    { code: "order", label: "Order / cancellation / incorrect order", subs: ["cancelation","wrong_order","missing_items","damaged_order","other"] },
+    { code: "delivery", label: "Courier collection / delivery problem", subs: ["pickup_issue","courier_delay","courier_behavior","delivery_address","other"] },
+    { code: "payment", label: "Payment settlement / commission", subs: ["wallet_issue","invoice","double_charge","refund_request","other"] },
+    { code: "merchant", label: "Merchant account / store issue", subs: ["store_unavailable","merchant_behavior","product_quality","other"] },
+    { code: "account", label: "Account access / security", subs: ["login","profile","phone_number","security","other"] },
+    { code: "technical", label: "Technical issue", subs: ["app_bug","notification_issue","performance","other"] },
+    { code: "general", label: "General", subs: ["question","feedback","other"] }
+  ] as const;
+  const selectedCategory = merchantCategories.find((item) => item.code === ticketCategory) ?? merchantCategories[0];
+
   return <div className="stack">
     {loading ? <div className="panel empty">Loading control center…</div> : null}
     <div className="two-column">
@@ -2723,7 +2908,7 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
         <div className="panel-head"><div><p className="eyebrow">ACCESS</p><h2>Staff accounts</h2></div><span className="status-pill active">{members.length} members</span></div>
         {canManageStaff ? <form className="stack" onSubmit={inviteMember}>
           <div className="inline-form">
-            <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+251911000001" pattern="\+[1-9]\d{7,14}" required />
+            <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+251911000001" pattern="\\+[1-9]\\d{7,14}" required />
             <select value={role} onChange={(event) => setRole(event.target.value as "manager" | "staff")}><option value="staff">Limited staff</option><option value="manager">Manager</option></select>
             <button>Invite</button>
           </div>
@@ -2776,12 +2961,34 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
 
     <div className="two-column">
       <section className="panel stack"><div className="panel-head"><div><p className="eyebrow">NOTIFICATIONS</p><h2>Operational alerts</h2></div></div>{preferences ? <form className="stack" onSubmit={savePreferences}>{(["pushEnabled", "smsEnabled", "emailEnabled", "orderUpdates", "promotions", "securityAlerts"] as const).map((key) => <label className="check-row" key={key}><input type="checkbox" checked={preferences[key]} onChange={(event) => setPreferences({ ...preferences, [key]: event.target.checked })} /> {key.replace(/([A-Z])/g, " $1")}</label>)}<button>Save notification preferences</button></form> : <p className="muted">Loading notification preferences…</p>}</section>
-      <section className="panel stack"><div className="panel-head"><div><p className="eyebrow">SUPPORT</p><h2>Platform support</h2></div></div><form className="stack" onSubmit={createTicket}><label>Subject<input value={ticketSubject} onChange={(event) => setTicketSubject(event.target.value)} minLength={3} maxLength={160} required /></label><label>Message<textarea value={ticketMessage} onChange={(event) => setTicketMessage(event.target.value)} rows={3} maxLength={4000} required /></label><button>Open ticket</button></form><div className="stack">{tickets.map((ticket) => <button className="ticket-row" key={ticket.id} onClick={() => void openTicket(ticket.id)}><span><strong>{ticket.subject}</strong><small>{ticket.category} · {ticket.messageCount} messages</small></span><span className="status-text">{ticket.status}</span></button>)}</div>
+      <section className="panel stack"><div className="panel-head"><div><p className="eyebrow">SUPPORT</p><h2>Platform support</h2></div></div>
+        <form className="stack" onSubmit={createTicket}>
+          <div className="form-grid">
+            <label>Category<select value={ticketCategory} onChange={(event) => { setTicketCategory(event.target.value); setTicketSubcategory(""); }}>{merchantCategories.map((item) => <option key={item.code} value={item.code}>{item.label}</option>)}</select></label>
+            <label>Subcategory<select value={ticketSubcategory} onChange={(event) => setTicketSubcategory(event.target.value)}><option value="">Select subcategory</option>{selectedCategory.subs.map((sub) => <option key={sub} value={sub}>{sub.replaceAll("_", " ")}</option>)}</select></label>
+            <label>Priority<select value={ticketPriority} onChange={(event) => setTicketPriority(event.target.value as "LOW"|"NORMAL"|"HIGH"|"URGENT")}><option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option><option value="URGENT">Urgent</option></select></label>
+            <label>Related order ID (optional)<input value={ticketOrderId} onChange={(event) => setTicketOrderId(event.target.value)} placeholder="Order UUID for disputes/collection issues" /></label>
+          </div>
+          <label>Subject<input value={ticketSubject} onChange={(event) => setTicketSubject(event.target.value)} minLength={3} maxLength={160} required /></label>
+          <label>Message<textarea value={ticketMessage} onChange={(event) => setTicketMessage(event.target.value)} rows={4} maxLength={4000} required placeholder="Describe the issue clearly. For settlement/commission issues include dates and amounts." /></label>
+          <label>Evidence attachments (images/PDF/text, max 5)<input type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf,text/plain" onChange={(event) => setTicketFiles(Array.from(event.target.files ?? []).slice(0,5))} /></label>
+          {ticketFiles.length > 0 ? <p className="fine-print">{ticketFiles.map((file) => file.name).join(", ")}</p> : null}
+          <button disabled={busyTicket}>{busyTicket ? "Submitting…" : "Open ticket"}</button>
+        </form>
+        <div className="stack">{tickets.map((ticket) => <button className="ticket-row" key={ticket.id} onClick={() => void openTicket(ticket.id)}><span><strong>{ticket.ticketNumber ?? ticket.id.slice(0,8)} · {ticket.subject}</strong><small>{ticket.category}{ticket.subcategory ? ` / ${ticket.subcategory}` : ""} · {ticket.messageCount} messages{ticket.orderNumber ? ` · ${ticket.orderNumber}` : ""}</small></span><span className="status-text">{ticket.status}</span></button>)}</div>
       {ticketDetail ? <div className="stack">
-        <div className="panel-head"><div><h3>{ticketDetail.subject}</h3><p>{ticketDetail.requesterName ?? "Merchant"} · {ticketDetail.priority}</p></div><span className="status-pill">{ticketDetail.status}</span></div>
-        <div className="stack">{ticketDetail.messages.map((message) => <div className="flag-row" key={message.id}><div><p>{message.body}</p><small>{new Date(message.createdAt).toLocaleString()}</small></div></div>)}</div>
-        <div className="toolbar-inline">{(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"] as const).map((status) => <button key={status} className="ghost" disabled={ticketDetail.status === status} onClick={() => void setTicketStatus(status)}>{status.replace("_", " ")}</button>)}</div>
-        <form className="inline-form" onSubmit={sendReply}><input value={reply} onChange={(event) => setReply(event.target.value)} placeholder="Reply to support" maxLength={4000} required /><button>Send</button></form>
+        <div className="panel-head"><div><h3>{ticketDetail.ticketNumber ?? ticketDetail.id.slice(0,8)} · {ticketDetail.subject}</h3><p>{ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""} · {ticketDetail.priority}{ticketDetail.orderNumber ? ` · ${ticketDetail.orderNumber}` : ""}</p></div><span className="status-pill">{ticketDetail.status}</span></div>
+        {ticketDetail.resolutionNote ? <p className="fine-print"><strong>Resolution:</strong> {ticketDetail.resolutionNote}</p> : null}
+        <div className="stack">{ticketDetail.messages.map((message) => <div className="flag-row" key={message.id}><div><p>{message.body}</p>{(message.attachments ?? []).length > 0 ? <div className="toolbar-inline" style={{flexWrap:"wrap"}}>{(message.attachments ?? []).map((attachment) => <button key={attachment.id} type="button" className="ghost" onClick={() => void downloadAttachment(attachment)}>{attachment.fileName}</button>)}</div> : null}<small>{new Date(message.createdAt).toLocaleString()}</small></div></div>)}</div>
+        {(ticketDetail.events ?? []).length > 0 ? <details><summary>Progress timeline</summary><div className="stack">{(ticketDetail.events ?? []).map((event) => <div key={event.id} className="flag-row"><div><strong>{event.type.replaceAll("_"," ")}</strong><p>{event.note ?? [event.fromStatus, event.toStatus].filter(Boolean).join(" → ")}</p><small>{new Date(event.createdAt).toLocaleString()}</small></div></div>)}</div></details> : null}
+        <div className="toolbar-inline">{(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"] as const).map((status) => <button key={status} className="ghost" disabled={ticketDetail.status === status || busyTicket} onClick={() => void setTicketStatus(status)}>{status.replace("_", " ")}</button>)}{ticketDetail.canReopen ? <button className="ghost" disabled={busyTicket} onClick={() => void reopenTicket()}>Reopen</button> : null}</div>
+        <form className="stack" onSubmit={sendReply}>
+          <label>Reply<textarea value={reply} onChange={(event) => setReply(event.target.value)} placeholder="Reply to support" maxLength={4000} rows={3} required /></label>
+          <label>Reply attachments<input type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf,text/plain" onChange={(event) => setReplyFiles(Array.from(event.target.files ?? []).slice(0,5))} /></label>
+          {replyFiles.length > 0 ? <p className="fine-print">{replyFiles.map((file) => file.name).join(", ")}</p> : null}
+          <button disabled={busyTicket}>{busyTicket ? "Sending…" : "Send reply"}</button>
+        </form>
+        {ticketDetail.canRate ? <div className="stack"><h4>Rate support</h4><div className="inline-form"><select value={rating} onChange={(event) => setRating(Number(event.target.value))}>{[5,4,3,2,1].map((value) => <option key={value} value={value}>{value} star{value===1?"":"s"}</option>)}</select><input value={ratingComment} onChange={(event) => setRatingComment(event.target.value)} maxLength={1000} placeholder="Optional feedback" /><button type="button" className="ghost" disabled={busyTicket} onClick={() => void submitRating()}>Submit rating</button></div></div> : ticketDetail.rating ? <p className="fine-print">Rated: {ticketDetail.rating}/5</p> : null}
       </div> : null}
       </section>
     </div>

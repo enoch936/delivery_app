@@ -1,7 +1,8 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:io';
+import 'dart:math' show min;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
@@ -374,11 +375,15 @@ class ApiClient {
     required String contentType,
     Map<String, String>? fields,
   }) async {
-    final result = await _send('POST', path, body: {
-      'fileName': fileName,
-      'contentType': contentType,
-      'dataBase64': base64Encode(bytes),
-    });
+    final result = await _send(
+      'POST',
+      path,
+      body: {
+        'fileName': fileName,
+        'contentType': contentType,
+        'dataBase64': base64Encode(bytes),
+      },
+    );
     return asMap(result);
   }
 
@@ -390,11 +395,18 @@ class ApiClient {
     }
     final response = await request.close();
     final builder = BytesBuilder();
-    await for (final chunk in response) { builder.add(chunk); }
+    await for (final chunk in response) {
+      builder.add(chunk);
+    }
     final bytes = builder.takeBytes();
-    if (response.statusCode >= 200 && response.statusCode < 300) return Uint8List.fromList(bytes);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return Uint8List.fromList(bytes);
+    }
     String message = 'Request failed.';
-    try { final decoded = jsonDecode(utf8.decode(bytes)); message = _message(decoded, response.statusCode); } catch (_) {}
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes));
+      message = _message(decoded, response.statusCode);
+    } catch (_) {}
     throw ApiException(message, response.statusCode);
   }
 
@@ -1377,7 +1389,13 @@ class _CustomerHomeState extends State<CustomerHome> {
   Widget build(BuildContext context) {
     final user = widget.client.session?.user ?? <String, dynamic>{};
     final l10n = AppLocalizations.of(context);
-    final titles = [l10n.discover, l10n.orders, 'Parcel', 'Social', l10n.profile];
+    final titles = [
+      l10n.discover,
+      l10n.orders,
+      'Parcel',
+      'Social',
+      l10n.profile,
+    ];
     return Scaffold(
       appBar: AppBar(
         title: Text(titles[index]),
@@ -2239,13 +2257,21 @@ class MerchantCard extends StatelessWidget {
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: AppNetworkImage(
-                      url: (merchant['logoUrl'] ?? merchant['coverImageUrl'])?.toString(),
+                      url: (merchant['logoUrl'] ?? merchant['coverImageUrl'])
+                          ?.toString(),
                       fit: BoxFit.cover,
                       cacheWidth: 200,
                       fallback: Center(
                         child: Text(
-                          (merchant['displayName']?.toString() ?? 'S').characters.first.toUpperCase(),
-                          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: Color(0xFFE8613D)),
+                          (merchant['displayName']?.toString() ?? 'S')
+                              .characters
+                              .first
+                              .toUpperCase(),
+                          style: const TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFFE8613D),
+                          ),
                         ),
                       ),
                     ),
@@ -6427,7 +6453,3 @@ class AppNetworkImage extends StatelessWidget {
     );
   }
 }
-
-
-
-

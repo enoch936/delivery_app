@@ -4,6 +4,7 @@ import { AuditService } from "../../common/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { OrdersService } from "../orders/orders.service.js";
 import { PromotionsService } from "../promotions/promotions.service.js";
+import { SupportService } from "../support/support.service.js";
 import { validateProductAttributes } from "./product-attributes.js";
 import {
   hasMerchantPermission,
@@ -47,7 +48,8 @@ export class MerchantService {
     private readonly orders: OrdersService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
-    private readonly promotions: PromotionsService
+    private readonly promotions: PromotionsService,
+    private readonly support: SupportService
   ) {}
 
   async membership(userId: string): Promise<Membership> {
@@ -461,106 +463,90 @@ export class MerchantService {
   async supportTickets(userId: string, limit: number, offset: number) {
     const membership = await this.requirePermission(userId, "support:manage");
     const result = await this.database.query(
-      `SELECT t.id, t.subject, t.category, t.status, t.priority, t.created_at, t.updated_at, o.order_number,
+      `SELECT t.id, t.ticket_number, t.subject, t.description, t.category, t.subcategory, t.status, t.priority, t.created_at, t.updated_at, t.last_message_at, t.rating,
+              t.resolution_note, t.reopen_count, o.order_number,
               (SELECT count(*)::int FROM support_messages sm WHERE sm.ticket_id = t.id AND sm.is_internal = false) AS message_count
        FROM support_tickets t
        LEFT JOIN orders o ON o.id = t.order_id
        WHERE t.merchant_id = $1 OR (t.merchant_id IS NULL AND o.merchant_id = $1)
        ORDER BY CASE t.priority WHEN 'URGENT' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
-                t.created_at DESC LIMIT $2 OFFSET $3`,
+                COALESCE(t.last_message_at, t.updated_at) DESC LIMIT $2 OFFSET $3`,
       [membership.merchantId, limit, offset]
     );
     return { items: result.rows.map((row) => ({
-      id: row.id as string, subject: row.subject as string, category: row.category as string,
-      status: row.status as string, priority: row.priority as string, orderNumber: row.order_number as string | null,
-      messageCount: row.message_count as number, createdAt: (row.created_at as Date).toISOString(),
+      id: row.id as string,
+      ticketNumber: row.ticket_number ? `T-${String(row.ticket_number).padStart(6, "0")}` : `T-${String(row.id).slice(0, 8).toUpperCase()}`,
+      subject: row.subject as string,
+      description: row.description as string | null,
+      category: row.category as string,
+      subcategory: row.subcategory as string | null,
+      status: row.status as string,
+      priority: row.priority as string,
+      orderNumber: row.order_number as string | null,
+      messageCount: row.message_count as number,
+      rating: row.rating as number | null,
+      resolutionNote: row.resolution_note as string | null,
+      reopenCount: row.reopen_count as number,
+      lastMessageAt: (row.last_message_at as Date | null)?.toISOString() ?? null,
+      createdAt: (row.created_at as Date).toISOString(),
       updatedAt: (row.updated_at as Date).toISOString()
     })) };
   }
 
   async supportTicketDetail(userId: string, ticketId: string) {
     const membership = await this.requirePermission(userId, "support:manage");
-    const ticket = await this.database.query<{
-      id: string; subject: string; category: string; status: string; priority: string; order_id: string | null;
-      order_number: string | null; requester_name: string | null; requester_phone: string | null;
-      created_at: Date; updated_at: Date;
-    }>(
-      `SELECT t.id, t.subject, t.category, t.status, t.priority, t.order_id, o.order_number,
-              u.display_name AS requester_name, u.phone_e164 AS requester_phone, t.created_at, t.updated_at
-       FROM support_tickets t
-       LEFT JOIN orders o ON o.id = t.order_id
-       LEFT JOIN users u ON u.id = t.user_id
-       WHERE t.id = $1 AND (t.merchant_id = $2 OR (t.merchant_id IS NULL AND o.merchant_id = $2))`,
-      [ticketId, membership.merchantId]
-    );
-    const row = ticket.rows[0];
-    if (!row) throw new NotFoundException("Support ticket not found.");
-    const messages = await this.database.query(
-      "SELECT id, sender_user_id, body, created_at FROM support_messages WHERE ticket_id = $1 AND is_internal = false ORDER BY created_at ASC",
-      [ticketId]
-    );
-    return {
-      id: row.id, subject: row.subject, category: row.category, status: row.status, priority: row.priority,
-      orderId: row.order_id, orderNumber: row.order_number, requesterName: row.requester_name,
-      requesterPhone: row.requester_phone, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
-      messages: messages.rows.map((message) => ({
-        id: message.id as string, senderUserId: message.sender_user_id as string, body: message.body as string,
-        createdAt: (message.created_at as Date).toISOString()
-      }))
-    };
+    const ticket = await this.database.query(`SELECT t.id FROM support_tickets t LEFT JOIN orders o ON o.id = t.order_id WHERE t.id = $1 AND (t.merchant_id = $2 OR (t.merchant_id IS NULL AND o.merchant_id = $2))`, [ticketId, membership.merchantId]);
+    if ((ticket.rowCount ?? 0) === 0) throw new NotFoundException("Support ticket not found.");
+    return this.support.detail(userId, ticketId, true);
   }
 
-  async createSupportTicket(userId: string, input: Readonly<{ subject: string; category: string; orderId: string | null; priority: string; message: string }>, requestIdValue: string | null) {
+  async createSupportTicket(userId: string, input: Readonly<{ subject: string; category: string; subcategory?: string | null; orderId: string | null; priority: string; message: string; attachmentIds?: readonly string[] }>, requestIdValue: string | null) {
     const membership = await this.requirePermission(userId, "support:manage");
     if (input.orderId) {
       const order = await this.database.query("SELECT 1 FROM orders WHERE id = $1 AND merchant_id = $2", [input.orderId, membership.merchantId]);
       if ((order.rowCount ?? 0) === 0) throw new NotFoundException("Order not found.");
     }
-    const result = await this.database.withTransaction(async (client) => {
-      const ticket = await client.query<{ id: string; created_at: Date }>(
-        `INSERT INTO support_tickets (user_id, merchant_id, order_id, subject, category, priority)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at`,
-        [userId, membership.merchantId, input.orderId, input.subject, input.category, input.priority]
-      );
-      const id = ticket.rows[0]?.id;
-      if (!id) throw new Error("Support ticket creation failed.");
-      await client.query("INSERT INTO support_messages (ticket_id, sender_user_id, body) VALUES ($1,$2,$3)", [id, userId, input.message]);
-      await this.audit.record({
-        actorUserId: userId, action: "merchant.support_ticket_created", entityType: "support_ticket",
-        entityId: id, requestId: requestIdValue, metadata: { category: input.category, priority: input.priority, orderId: input.orderId }
-      }, client);
-      return { id, status: "OPEN", createdAt: ticket.rows[0]?.created_at.toISOString() };
+    const result = await this.support.create(userId, {
+      subject: input.subject,
+      category: input.category,
+      subcategory: input.subcategory ?? null,
+      orderId: input.orderId,
+      priority: input.priority,
+      message: input.message,
+      source: "web",
+      requesterRole: "merchant",
+      attachmentIds: input.attachmentIds ?? [],
+      merchantId: membership.merchantId
     });
+    await this.recordAudit(userId, "merchant.support_ticket_created", "support_ticket", result.id, requestIdValue, { category: input.category, subcategory: input.subcategory ?? null, orderId: input.orderId, attachmentCount: (input.attachmentIds ?? []).length });
     return result;
   }
 
-  async replySupportTicket(userId: string, ticketId: string, body: string, requestIdValue: string | null) {
+  async replySupportTicket(userId: string, ticketId: string, body: string, requestIdValue: string | null, attachmentIds: readonly string[] = []) {
     const membership = await this.requirePermission(userId, "support:manage");
-    const ticket = await this.database.query<{ id: string; user_id: string; status: string }>(
-      `SELECT t.id, t.user_id, t.status FROM support_tickets t
-       LEFT JOIN orders o ON o.id = t.order_id
-       WHERE t.id = $1 AND (t.merchant_id = $2 OR (t.merchant_id IS NULL AND o.merchant_id = $2))`,
-      [ticketId, membership.merchantId]
-    );
-    const row = ticket.rows[0];
-    if (!row) throw new NotFoundException("Support ticket not found.");
-    if (row.status === "CLOSED") throw new ConflictException("This support ticket is closed.");
-    await this.database.withTransaction(async (client) => {
-      await client.query("INSERT INTO support_messages (ticket_id, sender_user_id, body) VALUES ($1,$2,$3)", [ticketId, userId, body]);
-      await client.query(
-        "UPDATE support_tickets SET status = CASE WHEN status = 'OPEN' THEN 'IN_PROGRESS' ELSE status END, updated_at = now() WHERE id = $1",
-        [ticketId]
-      );
-      await this.notifications.create({
-        userId: row.user_id, type: "support.reply", title: `Reply from ${membership.merchantName}`,
-        body: body.slice(0, 160), data: { ticketId }
-      }, client);
-      await this.audit.record({
-        actorUserId: userId, action: "merchant.support_ticket_replied", entityType: "support_ticket",
-        entityId: ticketId, requestId: requestIdValue
-      }, client);
-    });
-    return { sent: true };
+    const ticket = await this.database.query(`SELECT t.id FROM support_tickets t LEFT JOIN orders o ON o.id = t.order_id WHERE t.id = $1 AND (t.merchant_id = $2 OR (t.merchant_id IS NULL AND o.merchant_id = $2))`, [ticketId, membership.merchantId]);
+    if ((ticket.rowCount ?? 0) === 0) throw new NotFoundException("Support ticket not found.");
+    const result = await this.support.reply(userId, ticketId, body, false, false, attachmentIds);
+    await this.recordAudit(userId, "merchant.support_ticket_replied", "support_ticket", ticketId, requestIdValue, { attachmentCount: attachmentIds.length });
+    return result;
+  }
+
+  async reopenSupportTicket(userId: string, ticketId: string, reason: string | null, requestIdValue: string | null) {
+    const membership = await this.requirePermission(userId, "support:manage");
+    const ticket = await this.database.query(`SELECT t.id FROM support_tickets t LEFT JOIN orders o ON o.id = t.order_id WHERE t.id = $1 AND (t.merchant_id = $2 OR (t.merchant_id IS NULL AND o.merchant_id = $2))`, [ticketId, membership.merchantId]);
+    if ((ticket.rowCount ?? 0) === 0) throw new NotFoundException("Support ticket not found.");
+    const result = await this.support.reopen(userId, ticketId, reason);
+    await this.recordAudit(userId, "merchant.support_ticket_reopened", "support_ticket", ticketId, requestIdValue);
+    return result;
+  }
+
+  async rateSupportTicket(userId: string, ticketId: string, rating: number, comment: string | null, requestIdValue: string | null) {
+    const membership = await this.requirePermission(userId, "support:manage");
+    const ticket = await this.database.query(`SELECT t.id FROM support_tickets t LEFT JOIN orders o ON o.id = t.order_id WHERE t.id = $1 AND (t.merchant_id = $2 OR (t.merchant_id IS NULL AND o.merchant_id = $2))`, [ticketId, membership.merchantId]);
+    if ((ticket.rowCount ?? 0) === 0) throw new NotFoundException("Support ticket not found.");
+    const result = await this.support.rate(userId, ticketId, rating, comment);
+    await this.recordAudit(userId, "merchant.support_ticket_rated", "support_ticket", ticketId, requestIdValue, { rating });
+    return result;
   }
 
   async setSupportTicketStatus(userId: string, ticketId: string, status: "OPEN" | "IN_PROGRESS" | "RESOLVED" | "CLOSED", requestIdValue: string | null) {
@@ -696,15 +682,17 @@ export class MerchantService {
   }
 
   async listOrders(userId: string, status: string | undefined, limit: number, offset: number) {
-    const membership = await this.membership(userId);
+    const membership = await this.requirePermission(userId, "orders:manage");
     const result = await this.database.query(
       `SELECT o.id, o.order_number, o.status, o.payment_status, o.total_minor, o.currency, o.created_at, o.delivery_estimate_minutes,
               o.fulfillment_type, o.pickup_location_id, COALESCE(to_jsonb(o)->>'checkout_channel', 'app') AS checkout_channel,
               (SELECT ml.name FROM merchant_locations ml WHERE ml.id = o.pickup_location_id) AS pickup_location_name,
               COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name,
               COALESCE(o.delivery_address_snapshot->>'addressLine', ca.address_line) AS delivery_address,
+              u.display_name AS customer_name, u.avatar_url AS customer_avatar_url,
               (SELECT count(*)::int FROM order_items oi WHERE oi.order_id = o.id) AS item_count
        FROM orders o JOIN merchants m ON m.id = o.merchant_id
+       JOIN users u ON u.id = o.user_id
        LEFT JOIN customer_addresses ca ON ca.id = o.delivery_address_id
        WHERE o.merchant_id = $1 AND ($2::text IS NULL OR o.status = $2)
        ORDER BY o.created_at DESC LIMIT $3 OFFSET $4`,
@@ -721,6 +709,8 @@ export class MerchantService {
         pickupLocationId: row.pickup_location_id as string | null,
         pickupLocationName: row.pickup_location_name as string | null,
         checkoutChannel: row.checkout_channel as string,
+        customerName: row.customer_name as string | null,
+        customerAvatarUrl: row.customer_avatar_url as string | null,
         createdAt: (row.created_at as Date).toISOString()
       })),
       total: total.rows[0]?.count ?? 0
@@ -728,7 +718,9 @@ export class MerchantService {
   }
 
   async orderDetail(userId: string, orderId: string) {
-    await this.membership(userId);
+    // Viewing an order exposes customer personal data, so it requires the
+    // order permission rather than bare merchant membership.
+    await this.requirePermission(userId, "orders:manage");
     return this.orders.detail(orderId, { userId, roles: ["merchant_staff"] });
   }
 

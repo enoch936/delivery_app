@@ -1,7 +1,7 @@
 # Super App Upgrade Plan (Incremental, Non-Breaking)
 
 Date: 2026-12-15
-Status: audit complete; additive QR, parcel, social-safety, and B2B procurement slices implemented; database-backed release verification remains open
+Status: audit complete; additive QR, parcel, social, and B2B procurement slices implemented; database-backed release verification remains open
 Scope: upgrade the existing delivery platform into a universal marketplace, logistics, and social ecosystem without rebuilding.
 
 ## Audit snapshot
@@ -31,7 +31,7 @@ The shared worktree contains additive work for parcel requests, QR menus, social
 | Universal merchant taxonomy | Migration 0035 adds business kind, storefront flags, tags, and compliance metadata. | Expose it consistently in discovery and merchant management; define regulated category checks before enabling pharmacies or healthcare. |
 | QR menu and pickup ordering | Merchant QR management, active-location validation, native QR scanning, cart context, checkout quote/order provenance, existing payment flow, pickup location display, merchant pickup confirmation, and a customer handoff code are connected through the existing cart and order domains. Migration 0041 adds quote/order provenance without changing existing defaults. | Apply and verify migration 0041 on a restored database clone before release. Test the full payment and collection path against PostgreSQL. The browser QR fallback remains browse-only; table ordering is not enabled. |
 | P2P parcel | Migrations 0036/0038/0042 and authenticated request, quote, courier accept, pickup/transit/delivery, recipient-code, tracking, cancellation, audit, notification, and customer/courier app flows. Delivery assignment is mutually exclusive with active parcels. | Payment/settlement, package image/proof flow, automated matching/offers, recipient SMS, and database-backed integration tests remain. |
-| Social | Migration 0039 and profile, follow, post, and public feed endpoints; migration 0043 adds block/report/moderation, audit, rate limits, and block-aware feed/follow rules. | Add accepted follow requests before exposing private content, plus comments, reactions, safe media storage, connected customer/merchant UI, and integration tests. |
+| Social | Migrations 0039, 0043, and 0048; private follow approvals, user/merchant/business profiles, visibility-aware feeds, posts linked to products/promotions/communities, chunked image/video uploads, comments, likes, shares, discovery/trending, communities, DMs, blocking, reports, moderation, audit, and connected customer, merchant, and admin screens. | Validate migration 0048 and PostgreSQL-backed visibility, tenancy, media, community, and messaging workflows on a restored clone before release. Production media storage needs a persistent shared volume or object-store adapter; current implementation stores protected files on local disk. |
 | B2B purchasing and fulfillment | Migrations 0040, 0044, and 0047; supplier discovery, approved relationships, purchase requests and quotes, business delivery locations, and an owner/admin-protected purchase order UI. Accepting a quote creates a normal order tied back to the purchase order. The normal order transaction validates the quote and reserves inventory; existing payment confirmation and ledger postings, merchant settlement eligibility, courier assignment, tracking, and delivery completion then update that linked flow. Cancellation/rejection returns reserved stock through the existing order lifecycle. | Validate migrations 0044 and 0047 on a restored database clone and run PostgreSQL-backed quote, inventory, payment, dispatch, and tenant-isolation tests. Cash-on-delivery stays unpaid until the platform's cash collection/reconciliation workflow is available; cash orders are therefore not eligible for paid-order settlement. B2B credit terms and supplier-specific settlement rules are not implemented. |
 | AI | No AI product module or automation flow found. | Add only after product data and permissions are reliable; use validation, audit/redaction, opt-in, and human approval for consequential decisions. |
 
@@ -41,7 +41,7 @@ Migration 0035 gives existing merchant rows the additive default `business_kind=
 
 1. The old local db:migrate script stopped at migration 0021 and the old remote runner replayed every SQL file without a ledger. A tracked runner now applies the full filename-ordered chain, records checksums and in-progress/failed states, serializes deploys, and blocks unverified legacy databases. A legacy baseline still requires a verified clone and deliberate operator selection. There are two files numbered 0029; full filenames preserve their order.
 2. QR pickup code is implemented across the existing app checkout and merchant order queue, but migrations 0041–0043 and PostgreSQL-backed lifecycle tests remain pending. Do not enable QR checkout on a deployment until migrations are verified on a restored clone and applied through the tracked runner.
-3. Social does not yet support approved follow requests or follower-only content. Keep private content unavailable until that workflow and moderation controls are implemented.
+3. Social feature code now enforces approved follow requests and follower-only content, but migration 0048 has not been validated against a restored database clone. Do not enable these routes on a deployment until its migration baseline and PostgreSQL-backed access-control tests pass.
 4. Parcel request, courier lifecycle, recipient-code handoff, and tracking are implemented, but parcel payment/settlement, package image/proof, automated dispatch, and database-backed lifecycle tests remain.
 5. QR, parcel, social safety, B2B procurement, dispatch policy, merchant permission, and pickup handoff have focused unit tests. Database-backed route, migration, and tenant-isolation tests require an isolated DATABASE_URL and were skipped in local verification.
 6. Web portals store bearer and refresh tokens in localStorage. Preserve the current session contract while planning a reviewed web session/BFF hardening change; client-side route hiding is not an authorization boundary.
@@ -60,6 +60,17 @@ Migration 0035 gives existing merchant rows the additive default `business_kind=
 
 - 103 API unit tests, 3 merchant-web tests, and 5 migration-runner tests passed. API and merchant-web typechecks and production builds passed.
 - PostgreSQL-backed integration tests were not run because an isolated test database/restored clone was unavailable. Migrations 0044 and 0047 remain unapplied; the hosted database was not modified.
+
+### Social workflow verification on 2026-12-15
+
+- Social backend unit tests, including private follow requests, visibility filtering, author/tenant deletion permissions, moderation, and authenticated chunked media, passed as part of 115 API unit tests. API typecheck and production compilation passed; customer Flutter analysis and merchant/admin TypeScript checks passed.
+- Migration filename checks passed. Migration 0048 has not been applied or validated against PostgreSQL; social database integration, full client runtime, and deployment checks remain open.
+- Uploads currently use a local directory (`SOCIAL_MEDIA_STORAGE_DIR`, defaulting to `services/api/var/social-media`). Production must mount durable shared storage for API instances or replace the storage adapter before horizontal scaling. Rate limiting currently inherits the existing process-local limiter.
+
+### Web release verification on 2026-12-15
+
+- Both web apps use Next.js 16.5.1. Merchant and admin production builds compile and prerender successfully; `npm audit` reports zero known vulnerabilities in each app's dependency tree.
+- This clears the earlier local build failure seen with Next.js 16.4.2. Recheck security advisories and rerun builds whenever Next.js publishes a new security release.
 
 ## Principles (must hold)
 - Upgrade in place: keep Nest modular monolith, Postgres+PostGIS+Redis, existing auth sessions/RBAC, money model (integer minor units), and order state machines.
@@ -118,10 +129,10 @@ The detailed verified baseline and shared in-progress features are recorded in t
 - Cash-on-delivery orders remain unpaid and outside paid settlement batches until cash collection/reconciliation is implemented. Separate B2B credit terms and supplier-specific settlement rules remain future work.
 - Run PostgreSQL-backed cross-account, quote, inventory, payment, dispatch, and migration tests on a restored clone before rollout; migrations 0044 and 0047 have not been applied to the hosted database.
 
-### Phase 5: Social v1 (safety foundation implemented; engagement and private follows pending)
+### Phase 5: Social v1 (application workflows implemented; database and deployment verification pending)
 
-- Implemented public feed visibility filtering, account blocks, post reports, admin moderation, audit records, and abuse rate limits.
-- Keep private-profile content unavailable until follow requests are approved; next add safe media storage, likes/comments/shares, and customer/merchant app integration.
+- Implemented user, merchant, and business social profiles; public/private follow approval; visibility-aware feeds; community membership requests; product/promotion-linked posts; authenticated chunked media uploads; likes, comments, shares, trending products; direct messaging; block/report/moderation; audit events; and customer, merchant, and admin interfaces.
+- Validate migration 0048 and database-backed tenant/privacy/lifecycle tests on a restored clone. Configure durable shared media storage and shared rate limiting before multi-instance production deployment.
 
 ### Phase 6: AI and intelligent automation
 
@@ -146,4 +157,4 @@ The detailed verified baseline and shared in-progress features are recorded in t
 
 ## Next implementation boundary
 
-Next, validate migrations 0035–0047 and QR, parcel, social-safety, and B2B lifecycle tests against isolated fresh and restored upgrade databases. Then complete parcel payments/proof and social private-follow and engagement workflows; B2B credit terms and supplier-specific settlement rules remain future scope. Do not add top-level apps or duplicate auth, catalog, courier, payment, or messaging modules.
+Next, validate migrations 0035–0049 and QR, parcel, social, and B2B lifecycle tests against isolated fresh and restored upgrade databases. Then complete parcel payments/proof; B2B credit terms and supplier-specific settlement rules remain future scope. Configure durable shared media storage and shared rate limiting before horizontally scaling social endpoints. Do not add top-level apps or duplicate auth, catalog, courier, payment, or messaging modules.

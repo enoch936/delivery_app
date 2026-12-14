@@ -91,6 +91,11 @@ export class SocialController {
     return this.social.userProfile(requireUser(request).id,userId);
   }
 
+  @Get("profiles/:userId/posts")
+  profilePosts(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string, @Query() query: PageQuery) {
+    return this.social.userProfileFeed(requireUser(request).id,userId,query.limit ?? 20,query.offset ?? 0);
+  }
+
   @Post("profile")
   profileUpdate(@Req() request: AuthenticatedRequest, @Body() body: UpsertProfileDto) {
     return this.social.upsertProfile(requireUser(request).id,body);
@@ -130,6 +135,11 @@ export class SocialController {
     return this.social.merchantProfile(requireUser(request).id,id);
   }
 
+  @Get("merchants/:merchantId/studio/profile")
+  merchantStudioProfile(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string) {
+    return this.social.merchantProfile(requireUser(request).id,id,true);
+  }
+
   @Post("merchants/:merchantId/profile")
   updateMerchantProfile(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Body() body: UpsertProfileDto) {
     return this.social.upsertEntityProfile(requireUser(request).id,{ ...body,merchantId:id });
@@ -158,6 +168,11 @@ export class SocialController {
   @Get("businesses/:businessAccountId/profile")
   businessProfile(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
     return this.social.businessProfile(requireUser(request).id,id);
+  }
+
+  @Get("businesses/:businessAccountId/studio/profile")
+  businessStudioProfile(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
+    return this.social.businessProfile(requireUser(request).id,id,true);
   }
 
   @Post("businesses/:businessAccountId/profile")
@@ -199,7 +214,17 @@ export class SocialController {
 
   @Get("merchants/:merchantId/posts")
   merchantPosts(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.publicEntityFeed(requireUser(request).id,{ merchantId:id },query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Get("merchants/:merchantId/studio/posts")
+  merchantStudioPosts(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
     return this.social.entityFeed(requireUser(request).id,{ merchantId:id },query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Delete("merchants/:merchantId/posts/:postId")
+  deleteMerchantPost(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) merchantId: string, @Param("postId", ParseUUIDPipe) postId: string) {
+    return this.social.deleteEntityPost(requireUser(request).id,"merchant",merchantId,postId,requestId(request));
   }
 
   @Post("businesses/:businessAccountId/posts")
@@ -210,7 +235,17 @@ export class SocialController {
 
   @Get("businesses/:businessAccountId/posts")
   businessPosts(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.publicEntityFeed(requireUser(request).id,{ businessAccountId:id },query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Get("businesses/:businessAccountId/studio/posts")
+  businessStudioPosts(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
     return this.social.entityFeed(requireUser(request).id,{ businessAccountId:id },query.limit ?? 20,query.offset ?? 0);
+  }
+
+  @Delete("businesses/:businessAccountId/posts/:postId")
+  deleteBusinessPost(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) businessAccountId: string, @Param("postId", ParseUUIDPipe) postId: string) {
+    return this.social.deleteEntityPost(requireUser(request).id,"business",businessAccountId,postId,requestId(request));
   }
 
   @Get("feed")
@@ -261,6 +296,9 @@ export class SocialController {
   @Post("blocks/:userId")
   @RateLimit({ points: 20, durationSeconds: 60, keyPrefix: "social-block" })
   block(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) id: string) { return this.social.block(requireUser(request).id,id); }
+
+  @Get("blocks")
+  blockedUsers(@Req() request: AuthenticatedRequest) { return this.social.blockedUsers(requireUser(request).id); }
 
   @Delete("blocks/:userId")
   unblock(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) id: string) { return this.social.unblock(requireUser(request).id,id); }
@@ -402,7 +440,20 @@ export class SocialController {
   @Get("media/:uploadId")
   @Header("Cache-Control", "private, no-store")
   async mediaFile(@Req() request: AuthenticatedRequest, @Param("uploadId", ParseUUIDPipe) id: string, @Res({ passthrough: true }) reply: FastifyReply) {
-    const file = await this.media.download(requireUser(request).id,id);
+    const rawRange = request.headers.range;
+    const range = Array.isArray(rawRange) ? "invalid-range" : rawRange;
+    const file = await this.media.download(requireUser(request).id,id,range);
+    if (file.rangeNotSatisfiable) {
+      reply.code(416);
+      reply.header("Content-Range",`bytes */${file.sizeBytes}`);
+      reply.header("Accept-Ranges","bytes");
+      return new StreamableFile(Buffer.alloc(0));
+    }
+    if (file.partial) {
+      reply.code(206);
+      reply.header("Content-Range",file.contentRange ?? "");
+    }
+    reply.header("Accept-Ranges","bytes");
     reply.header("Content-Type",file.contentType);
     reply.header("Content-Length",file.sizeBytes);
     reply.header("Content-Disposition",`inline; filename="${file.fileName.replace(/"/g,"")}"`);

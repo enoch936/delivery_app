@@ -136,6 +136,34 @@ export type OrderDetailRecord = Readonly<{
   issues: readonly OrderIssueRecord[];
   refunds: readonly { id: string; status: string; amountMinor: number; reason: string; createdAt: string }[];
   cancellationReason: string | null;
+  /**
+   * Operationally relevant customer details for the merchant fulfilling the
+   * order, including this merchant's own order history with that customer.
+   * Null for customers and couriers viewing the order.
+   */
+  customer: Readonly<{
+    id: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+    phoneE164: string | null;
+    ratingAverage: number;
+    ratingCount: number;
+    orderHistory: Readonly<{
+      totalOrders: number;
+      completedOrders: number;
+      cancelledOrders: number;
+      firstOrderAt: string | null;
+      lastOrderAt: string | null;
+    }>;
+    recentOrders: readonly Readonly<{
+      id: string;
+      orderNumber: string;
+      status: string;
+      totalMinor: number;
+      currency: string;
+      createdAt: string;
+    }>[];
+  }> | null;
   capabilities: Readonly<{
     canCancel: boolean;
     canReview: boolean;

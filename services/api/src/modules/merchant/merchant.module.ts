@@ -3,11 +3,12 @@ import { AuthModule } from "../auth/auth.module.js";
 import { NotificationsModule } from "../notifications/notifications.module.js";
 import { OrdersModule } from "../orders/orders.module.js";
 import { PromotionsModule } from "../promotions/promotions.module.js";
+import { SupportModule } from "../support/support.module.js";
 import { MerchantController } from "./merchant.controller.js";
 import { MerchantService } from "./merchant.service.js";
 
 @Module({
-  imports: [AuthModule, NotificationsModule, OrdersModule, PromotionsModule],
+  imports: [AuthModule, NotificationsModule, OrdersModule, PromotionsModule, SupportModule],
   controllers: [MerchantController],
   providers: [MerchantService],
   exports: [MerchantService]

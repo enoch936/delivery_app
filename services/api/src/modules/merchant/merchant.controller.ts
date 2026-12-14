@@ -221,13 +221,25 @@ class ClosureDto {
 class SupportTicketDto {
   @IsString() @Length(3, 160) subject!: string;
   @IsOptional() @IsString() @Length(1, 40) category?: string;
+  @IsOptional() @IsString() @Length(1, 60) subcategory?: string;
   @IsOptional() @IsUUID() orderId?: string;
   @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority?: string;
   @IsString() @Length(1, 4000) message!: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(5) @IsUUID("4", { each: true }) attachmentIds?: string[];
 }
 
 class SupportReplyDto {
   @IsString() @Length(1, 4000) body!: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(5) @IsUUID("4", { each: true }) attachmentIds?: string[];
+}
+
+class SupportReopenDto {
+  @IsOptional() @IsString() @Length(0, 1000) reason?: string;
+}
+
+class SupportRateDto {
+  @Type(() => Number) @IsInt() @Min(1) @Max(5) rating!: number;
+  @IsOptional() @IsString() @Length(0, 1000) comment?: string;
 }
 
 class CreateMerchantPromotionDto {
@@ -385,10 +397,12 @@ export class MerchantController {
   createSupportTicket(@Req() request: AuthenticatedRequest, @Body() body: SupportTicketDto) {
     return this.service.createSupportTicket(requireUser(request).id, {
       subject: body.subject,
-      category: body.category ?? "general",
+      category: body.category ?? "merchant_store",
+      subcategory: body.subcategory ?? null,
       orderId: body.orderId ?? null,
       priority: body.priority ?? "NORMAL",
-      message: body.message
+      message: body.message,
+      attachmentIds: body.attachmentIds ?? []
     }, requestId(request));
   }
 
@@ -401,7 +415,19 @@ export class MerchantController {
   @Post("support/tickets/:ticketId/messages")
   @Roles("merchant_staff")
   replySupportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: SupportReplyDto) {
-    return this.service.replySupportTicket(requireUser(request).id, ticketId, body.body, requestId(request));
+    return this.service.replySupportTicket(requireUser(request).id, ticketId, body.body, requestId(request), body.attachmentIds ?? []);
+  }
+
+  @Post("support/tickets/:ticketId/reopen")
+  @Roles("merchant_staff")
+  reopenSupportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: SupportReopenDto) {
+    return this.service.reopenSupportTicket(requireUser(request).id, ticketId, body.reason ?? null, requestId(request));
+  }
+
+  @Post("support/tickets/:ticketId/rating")
+  @Roles("merchant_staff")
+  rateSupportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: SupportRateDto) {
+    return this.service.rateSupportTicket(requireUser(request).id, ticketId, body.rating, body.comment ?? null, requestId(request));
   }
 
   @Patch("support/tickets/:ticketId/status")

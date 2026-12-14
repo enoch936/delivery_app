@@ -1390,6 +1390,36 @@ export class OrdersService {
     const isCourier = assignment?.courier_user_id === viewer.userId;
     if (!isOwner && !isMerchant && !isCourier && !isAdmin) throw new NotFoundException("Order not found.");
 
+    // Merchant staff need the customer's name, photo and contact details to
+    // prepare and hand off the order, plus their history with this merchant.
+    // Customers and couriers viewing their own order get no customer record.
+    const [customerResult, recentOrdersResult] = isMerchant || isAdmin
+      ? await Promise.all([
+          executor.query<{
+            id: string; display_name: string | null; avatar_url: string | null; phone_e164: string | null;
+            rating_average: string; rating_count: number;
+            total_orders: number; completed_orders: number; cancelled_orders: number;
+            first_order_at: Date | null; last_order_at: Date | null;
+          }>(
+            `SELECT u.id, u.display_name, u.avatar_url, u.phone_e164, u.rating_average, u.rating_count,
+                    (SELECT count(*)::int FROM orders o2 WHERE o2.user_id = u.id AND o2.merchant_id = $2) AS total_orders,
+                    (SELECT count(*)::int FROM orders o2 WHERE o2.user_id = u.id AND o2.merchant_id = $2 AND o2.status = 'DELIVERED') AS completed_orders,
+                    (SELECT count(*)::int FROM orders o2 WHERE o2.user_id = u.id AND o2.merchant_id = $2 AND o2.status IN ('CANCELLED','FAILED')) AS cancelled_orders,
+                    (SELECT min(o2.created_at) FROM orders o2 WHERE o2.user_id = u.id AND o2.merchant_id = $2) AS first_order_at,
+                    (SELECT max(o2.created_at) FROM orders o2 WHERE o2.user_id = u.id AND o2.merchant_id = $2) AS last_order_at
+               FROM users u WHERE u.id = $1`,
+            [order.user_id, order.merchant_id]
+          ),
+          executor.query<{ id: string; order_number: string; status: string; total_minor: string; currency: string; created_at: Date }>(
+            `SELECT id, order_number, status, total_minor::text AS total_minor, currency, created_at
+               FROM orders WHERE user_id = $1 AND merchant_id = $2
+               ORDER BY created_at DESC LIMIT 5`,
+            [order.user_id, order.merchant_id]
+          )
+        ])
+      : [null, null];
+    const customer = customerResult?.rows[0] ?? null;
+
     const items = await executor.query<{ id: string; product_id: string | null; display_name: string; quantity: number; unit_price_minor: string; line_total_minor: string; options: unknown }>(
       "SELECT id, product_id, display_name, quantity, unit_price_minor, line_total_minor, options FROM order_items WHERE order_id = $1 ORDER BY display_name",
       [orderId]
@@ -1498,6 +1528,31 @@ export class OrdersService {
       fulfillmentType: order.fulfillment_type ?? "delivery",
       pickupLocation: pickup ? { id: pickup.id, name: pickup.name, addressLine: pickup.address_line } : null,
       deliveryInstructions: order.delivery_instructions,
+      customer: customer
+        ? {
+            id: customer.id,
+            displayName: customer.display_name,
+            avatarUrl: customer.avatar_url,
+            phoneE164: customer.phone_e164,
+            ratingAverage: Number(customer.rating_average ?? 0),
+            ratingCount: customer.rating_count ?? 0,
+            orderHistory: {
+              totalOrders: customer.total_orders ?? 0,
+              completedOrders: customer.completed_orders ?? 0,
+              cancelledOrders: customer.cancelled_orders ?? 0,
+              firstOrderAt: customer.first_order_at?.toISOString() ?? null,
+              lastOrderAt: customer.last_order_at?.toISOString() ?? null
+            },
+            recentOrders: (recentOrdersResult?.rows ?? []).map((recent) => ({
+              id: recent.id,
+              orderNumber: recent.order_number,
+              status: recent.status,
+              totalMinor: Number(recent.total_minor),
+              currency: recent.currency,
+              createdAt: recent.created_at.toISOString()
+            }))
+          }
+        : null,
       scheduledFor: order.scheduled_for?.toISOString() ?? null,
       deliveryEstimateMinutes: order.delivery_estimate_minutes,
       distanceMeters: order.distance_meters,
@@ -1510,7 +1565,7 @@ export class OrdersService {
         status: assignment?.status ?? null,
         courier: assignment ? {
           id: assignment.courier_user_id, displayName: isOwner || isMerchant || isCourier || isAdmin ? assignment.display_name : null,
-          phoneE164: isOwner || isCourier || isAdmin ? assignment.phone_e164 : null,
+          phoneE164: isOwner || isMerchant || isCourier || isAdmin ? assignment.phone_e164 : null,
           avatarUrl: assignment.avatar_url,
           vehicleType: assignment.vehicle_type, rating: assignment.rating_average === null ? null : Number(assignment.rating_average)
         } : null,

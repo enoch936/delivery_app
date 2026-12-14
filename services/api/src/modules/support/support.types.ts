@@ -1,8 +1,8 @@
 ﻿export const SUPPORT_CATEGORIES = [
   { code: "order", label: "Order issue", subcategories: ["missing_items", "wrong_order", "late_delivery", "damaged_order", "cancelation", "other"] },
-  { code: "delivery", label: "Delivery issue", subcategories: ["courier_delay", "courier_behavior", "pickup_issue", "delivery_address", "other"] },
-  { code: "payment", label: "Payment & refund", subcategories: ["payment_failed", "double_charge", "refund_request", "wallet_issue", "invoice", "other"] },
-  { code: "merchant", label: "Merchant issue", subcategories: ["merchant_behavior", "product_quality", "store_unavailable", "other"] },
+  { code: "delivery", label: "Delivery issue", subcategories: ["courier_delay", "courier_behavior", "pickup_issue", "delivery_address", "customer_unavailable", "damaged_in_transit", "other"] },
+  { code: "payment", label: "Payment & refund", subcategories: ["payment_failed", "double_charge", "refund_request", "wallet_issue", "invoice", "settlement", "commission_discrepancy", "payout_delay", "other"] },
+  { code: "merchant", label: "Merchant issue", subcategories: ["merchant_behavior", "product_quality", "store_unavailable", "account_access", "verification", "catalog_issue", "other"] },
   { code: "courier", label: "Courier issue", subcategories: ["misconduct", "unsafe_driving", "unprofessional_behavior", "other"] },
   { code: "account", label: "Account & access", subcategories: ["login", "profile", "phone_number", "security", "other"] },
   { code: "technical", label: "Technical problem", subcategories: ["app_bug", "notification_issue", "performance", "other"] },

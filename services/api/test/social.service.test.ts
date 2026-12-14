@@ -48,9 +48,9 @@ test("public feed excludes posts from private profiles and either side of a bloc
 
   const result = await service.feed("viewer-1", 20, 0);
 
-  assert.match(queryText, /COALESCE\(sp\.visibility, 'public'\) = 'public'/);
+  assert.match(queryText, /COALESCE\(sp\.visibility,'public'\)='public'/);
   assert.match(queryText, /NOT EXISTS \([\s\S]*FROM social_blocks/);
-  assert.deepEqual(queryValues, [20, 0, "viewer-1"]);
+  assert.deepEqual(queryValues, ["viewer-1", null, 20, 0, null, null, false, null]);
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0]?.body, "Public update");
 });
@@ -80,9 +80,72 @@ test("follow is rejected while either account has blocked the other", async () =
   await assert.rejects(service.follow("viewer-1", "target-1"), ConflictException);
 });
 
+test("private profile follows create a pending approval and notify only the profile owner", async () => {
+  const statements: string[] = [];
+  let insertValues: readonly unknown[] = [];
+  const noticeTargets: string[] = [];
+  const service = new SocialService(database(async (sql, values = []) => {
+    statements.push(sql);
+    if (sql.includes("SELECT u.id, COALESCE(sp.visibility")) return { rows: [{ id: "target-1", visibility: "private" }], rowCount: 1 };
+    if (sql.includes("INSERT INTO social_follows")) { insertValues = values; return { rows: [{ status: "pending" }], rowCount: 1 }; }
+    if (sql.includes("FROM social_follows WHERE follower_user_id")) return { rows: [], rowCount: 0 };
+    if (sql.startsWith("SELECT 1 FROM social_blocks")) return { rows: [], rowCount: 0 };
+    return { rows: [], rowCount: 1 };
+  }), audit([]), { create: async (input: { userId: string }) => { noticeTargets.push(input.userId); return { id: "n" }; } } as unknown as NotificationsService);
+
+  assert.deepEqual(await service.follow("viewer-1", "target-1"), { status: "pending", following: false, requested: true });
+  assert.ok(statements.some((sql) => sql.includes("INSERT INTO social_follows")));
+  assert.equal(insertValues[2], "pending");
+  assert.deepEqual(noticeTargets, ["target-1"]);
+});
+
+test("discovery exposes only public user and entity profiles and excludes blocked users", async () => {
+  const statements: string[] = [];
+  const service = new SocialService(database(async (sql) => { statements.push(sql); return { rows: [], rowCount: 0 }; }), audit([]), notifications());
+
+  assert.deepEqual(await service.discover("viewer-1", "local_", 15, 0), { users: [], merchants: [], businesses: [] });
+  assert.equal(statements.length, 3);
+  assert.match(statements[0] ?? "", /sp\.visibility='public'/);
+  assert.match(statements[0] ?? "", /FROM social_blocks/);
+  assert.match(statements[1] ?? "", /COALESCE\(sp\.visibility,'public'\)='public'/);
+  assert.match(statements[2] ?? "", /ba\.is_discoverable=true/);
+  assert.ok(statements.every((sql) => sql.includes("ILIKE $2")));
+});
+
+test("only the authenticated post author can delete their post", async () => {
+  const service = new SocialService(database(async (sql) => sql.includes("FROM social_posts WHERE id=$1 FOR UPDATE")
+    ? { rows: [{ author_user_id: "other-user", author_merchant_id: null, author_business_account_id: null, is_hidden: false }], rowCount: 1 }
+    : { rows: [], rowCount: 1 }), audit([]), notifications());
+
+  await assert.rejects(service.deletePost("viewer-1", "post-1", "request-1"), /Only the person who published/);
+});
+
+test("business profile readers cannot see a publisher's separate personal identity data", async () => {
+  const statements: string[] = [];
+  const service = new SocialService(database(async (sql) => {
+    statements.push(sql);
+    if (sql.includes("FROM users u LEFT JOIN social_profiles")) return { rows: [{ user_id: "publisher-1", display_name: "Publisher", handle: null, bio: null, avatar_url: null, visibility: "public", follower_count: "0", following_count: "0", is_following: false, follow_status: null, post_count: "0", blocked: false }], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  }), audit([]), notifications());
+  await service.userProfileFeed("viewer-1", "publisher-1", 20, 0).catch(() => undefined);
+  const feedQuery = statements.find((sql) => sql.startsWith("SELECT p.id,p.author_user_id")) ?? "";
+  assert.match(feedQuery, /\$8::uuid IS NULL OR \(p\.author_user_id=\$8 AND p\.author_merchant_id IS NULL AND p\.author_business_account_id IS NULL\)/);
+  assert.match(feedQuery, /p\.author_user_id=\$1 AND p\.author_merchant_id IS NULL AND p\.author_business_account_id IS NULL/);
+});
+
+test("a former publisher cannot delete an organization post after their publishing role is removed", async () => {
+  const service = new SocialService(database(async (sql) => {
+    if (sql.includes("FROM social_posts WHERE id=$1 FOR UPDATE")) return { rows: [{ author_user_id: "former-manager", author_merchant_id: "merchant-1", author_business_account_id: null, is_hidden: false }], rowCount: 1 };
+    if (sql.includes("FROM merchant_members mm")) return { rows: [], rowCount: 0 };
+    return { rows: [], rowCount: 1 };
+  }), audit([]), notifications());
+
+  await assert.rejects(service.deletePost("former-manager", "post-1", "request-1"), /merchant role does not include social publishing/);
+});
+
 test("reporting rejects own posts and invalid reasons", async () => {
-  const service = new SocialService(database(async () => ({
-    rows: [{ author_user_id: "viewer-1", is_hidden: false }],
+  const service = new SocialService(database(async (sql) => ({
+    rows: sql.includes("FROM social_posts p LEFT JOIN") ? [{ id: "post-1", author_user_id: "viewer-1", visible: true }] : [],
     rowCount: 1
   })), audit([]), notifications());
 
@@ -98,13 +161,14 @@ test("moderating a report hides the post and writes an audit event", async () =>
     if (sql.includes("FROM social_reports") && sql.startsWith("SELECT")) {
       return { rows: [{ id: "report-1", post_id: "post-1", status: "open" }], rowCount: 1 };
     }
+    if (sql.includes("UPDATE social_posts SET is_hidden")) return { rows: [{ id: "post-1" }], rowCount: 1 };
     return { rows: [], rowCount: 1 };
   }), audit(events), notifications());
 
   const result = await service.moderateReport("admin-1", "report-1", "hide_post", "Unsafe content", "request-1");
 
   assert.deepEqual(result, { id: "report-1", status: "resolved" });
-  assert.ok(statements.some((sql) => sql.startsWith("UPDATE social_posts SET is_hidden = true")));
+  assert.ok(statements.some((sql) => sql.startsWith("UPDATE social_posts SET is_hidden=true")));
   assert.ok(statements.some((sql) => sql.startsWith("UPDATE social_reports")));
   assert.equal(events.length, 1);
   assert.equal(events[0]?.action, "social.report_post_hidden");

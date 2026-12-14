@@ -116,6 +116,32 @@ export async function apiRaw(path: string, init: RequestInit = {}, retry = true)
   return text;
 }
 
+export async function apiBlob(path: string, init: RequestInit = {}, retry = true): Promise<Blob> {
+  const session = loadSession();
+  if (!session) throw new Error("Please sign in again.");
+  const headers = new Headers(init.headers);
+  headers.set("authorization", `Bearer ${session.accessToken}`);
+  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  if (response.status === 401 && retry) {
+    const next = await refresh(session);
+    if (next) return apiBlob(path, init, false);
+    saveSession(null);
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let message = `Request failed (${response.status})`;
+    try {
+      const body = text ? JSON.parse(text) : null;
+      if (body && typeof body === "object" && "message" in body) {
+        message = Array.isArray((body as any).message) ? (body as any).message.join(", ") : String((body as any).message);
+      }
+    } catch {}
+    throw new ApiError(response.status, message);
+  }
+  return response.blob();
+}
+
+
 export async function requestOtp(phoneE164: string): Promise<{ challengeId: string; expiresAt: string }> {
   const response = await fetch(`${API_BASE}/v1/auth/otp/request`, {
     method: "POST",

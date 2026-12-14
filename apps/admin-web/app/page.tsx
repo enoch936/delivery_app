@@ -7,6 +7,7 @@ import {
 } from "../lib/api";
 import { FloatingCategoryBar, FloatingDock, FloatingNav, type FloatingItem } from "./floating-bar";
 import { LiveMap } from "./live-map";
+import { SocialModeration } from "./social-moderation";
 
 type Dashboard = {
   ordersToday: number; gmvTodayMinor: number; activeOrders: number; onlineCouriers: number;
@@ -184,7 +185,7 @@ type WebhookEventRow = {
 const TABS = [
   ["overview", "Overview"], ["live", "Live operations"], ["orders", "Orders & reports"], ["merchants", "Merchants"],
   ["couriers", "Couriers"], ["users", "Users"], ["settlements", "Settlements"],
-  ["payout-batches", "Payout Batches"], ["cod", "COD"], ["subscriptions", "Subscriptions"],
+  ["payout-batches", "Payout Batches"], ["cod", "COD"], ["subscriptions", "Subscriptions"], ["social", "Social reports"],
   ["ledger", "Ledger"], ["reconciliation", "Reconciliation"], ["support", "Support"], ["config", "Configuration"], ["audit", "Audit trail"]
 ] as const;
 type Tab = (typeof TABS)[number][0];
@@ -203,6 +204,7 @@ const ADMIN_NAV: FloatingItem[] = [
   { value: "payout-batches", label: "Batches", icon: "batches" },
   { value: "cod", label: "COD", icon: "cod" },
   { value: "subscriptions", label: "Subscriptions", icon: "subscriptions" },
+  { value: "social", label: "Social review", icon: "support" },
   { value: "ledger", label: "Ledger", icon: "ledger" },
   { value: "reconciliation", label: "Reconciliation", icon: "reconciliation" },
   { value: "support", label: "Support", icon: "support" },
@@ -826,13 +828,15 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
           api<SupportStats>("/v1/admin/support/stats")
         ]);
         setSupportTickets(ticketsResult.items); setSupportStats(statsResult);
+      } else if (tab === "social") {
+        // The moderation panel owns its filtered report loading and review state.
       } else if (tab === "config") {
         const [flagResult, zoneResult] = await Promise.all([
           api<{ items: FlagRow[] }>("/v1/admin/feature-flags"),
           api<{ items: ZoneRow[] }>("/v1/admin/zones")
         ]);
         setFlags(flagResult.items); setZones(zoneResult.items);
-      } else {
+      } else if (tab === "audit") {
         setAudit((await api<{ items: AuditRow[] }>("/v1/admin/audit-log")).items);
       }
     } catch (cause) {
@@ -1393,6 +1397,8 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
           <form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester" maxLength={4000} required /><button>Send reply</button></form>
         </> : <div className="empty"><h3>Select a case</h3><p>Open a support ticket to review its history and reply.</p></div>}</div>
       </section>}
+
+      {tab === "social" && <SocialModeration notify={notify} />}
 
       {tab === "config" && <section className="stack">
         <div className="two-column">

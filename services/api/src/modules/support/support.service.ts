@@ -31,24 +31,31 @@ export class SupportService {
     @Inject(RUNTIME_CONFIG) private readonly config: RuntimeConfig
   ) {}
 
-  async create(userId: string, input: Readonly<{ subject: string; category: string; subcategory?: string | null; orderId: string | null; priority: string; message: string; source?: string; requesterRole?: string; attachmentIds?: readonly string[] }>) {
+  async create(userId: string, input: Readonly<{ subject: string; category: string; subcategory?: string | null; orderId: string | null; priority: string; message: string; source?: string; requesterRole?: string; attachmentIds?: readonly string[]; merchantId?: string | null }>) {
     const category = this.normalizeCategory(input.category, input.subcategory ?? null);
     const attachmentIds = this.normalizeAttachmentIds(input.attachmentIds);
-    let merchantId: string | null = null;
+    let merchantId: string | null = input.merchantId ?? null;
     let orderNumber: string | null = null;
     if (input.orderId) {
-      const order = await this.database.query<{ merchant_id: string; order_number: string }>("SELECT merchant_id, order_number FROM orders WHERE id = $1 AND user_id = $2", [input.orderId, userId]);
-      const row = order.rows[0];
-      if (!row) throw new NotFoundException("Order not found.");
-      merchantId = row.merchant_id;
-      orderNumber = row.order_number;
+      if (merchantId) {
+        const order = await this.database.query<{ merchant_id: string; order_number: string }>("SELECT merchant_id, order_number FROM orders WHERE id = $1 AND merchant_id = $2", [input.orderId, merchantId]);
+        const row = order.rows[0];
+        if (!row) throw new NotFoundException("Order not found.");
+        orderNumber = row.order_number;
+      } else {
+        const order = await this.database.query<{ merchant_id: string; order_number: string }>("SELECT merchant_id, order_number FROM orders WHERE id = $1 AND user_id = $2", [input.orderId, userId]);
+        const row = order.rows[0];
+        if (!row) throw new NotFoundException("Order not found.");
+        merchantId = row.merchant_id;
+        orderNumber = row.order_number;
+      }
     }
     const ticket = await this.database.withTransaction(async (client) => {
       const created = await client.query<{ id: string; ticket_number: string | number | null; created_at: Date }>(
         `INSERT INTO support_tickets (user_id, order_id, merchant_id, subject, description, category, subcategory, priority, requester_role, source, last_message_at, last_message_by, metadata)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now(), $1, $11::jsonb)
          RETURNING id, ticket_number, created_at`,
-        [userId, input.orderId, merchantId, input.subject.trim(), input.message.trim(), category.code, category.subcategory, input.priority, input.requesterRole ?? "customer", input.source ?? "app", JSON.stringify({ orderNumber })]
+        [userId, input.orderId, merchantId, input.subject.trim(), input.message.trim(), category.code, category.subcategory, input.priority, input.requesterRole ?? "customer", input.source ?? "app", JSON.stringify({ orderNumber, merchantId })]
       );
       const row = created.rows[0];
       if (!row) throw new Error("Ticket creation failed.");
@@ -56,8 +63,8 @@ export class SupportService {
       const messageId = message.rows[0]?.id;
       if (!messageId) throw new Error("Ticket message creation failed.");
       await this.attachToMessage(client, row.id, messageId, userId, attachmentIds, false);
-      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, to_status, note, metadata) VALUES ($1,$2,'created','OPEN',$3,$4)", [row.id, userId, "Ticket created", JSON.stringify({ category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length })]);
-      await this.audit.record({ actorUserId: userId, action: "support.ticket_created", entityType: "support_ticket", entityId: row.id, requestId: null, metadata: { category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length } }, client);
+      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, to_status, note, metadata) VALUES ($1,$2,'created','OPEN',$3,$4)", [row.id, userId, "Ticket created", JSON.stringify({ category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length, merchantId })]);
+      await this.audit.record({ actorUserId: userId, action: "support.ticket_created", entityType: "support_ticket", entityId: row.id, requestId: null, metadata: { category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length, merchantId, source: input.source ?? "app" } }, client);
       return row;
     });
     return { id: ticket.id, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id), status: "OPEN", createdAt: ticket.created_at.toISOString() };
@@ -92,14 +99,14 @@ export class SupportService {
   }
 
   async downloadAttachment(userId: string, attachmentId: string, staff: boolean) {
-    const result = await this.database.query<{ id: string; ticket_id: string | null; uploaded_by: string; storage_key: string; file_name: string; content_type: string; ticket_user_id: string | null }>(
-      `SELECT a.id, a.ticket_id, a.uploaded_by, a.storage_key, a.file_name, a.content_type, t.user_id AS ticket_user_id
+    const result = await this.database.query<{ id: string; ticket_id: string | null; uploaded_by: string; storage_key: string; file_name: string; content_type: string; ticket_user_id: string | null; merchant_id: string | null }>(
+      `SELECT a.id, a.ticket_id, a.uploaded_by, a.storage_key, a.file_name, a.content_type, t.user_id AS ticket_user_id, t.merchant_id
        FROM support_message_attachments a LEFT JOIN support_tickets t ON t.id = a.ticket_id WHERE a.id = $1`,
       [attachmentId]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Attachment not found.");
-    const canRead = staff || row.uploaded_by === userId || row.ticket_user_id === userId;
+    const canRead = staff || row.uploaded_by === userId || row.ticket_user_id === userId || await this.isMerchantMember(userId, row.merchant_id);
     if (!canRead) throw new ForbiddenException("Attachment not found.");
     const normalized = row.storage_key.replace(/\\/g, "/");
     if (normalized.includes("..") || normalized.startsWith("/") || normalized.includes(":")) throw new ForbiddenException("Attachment not found.");
@@ -128,7 +135,9 @@ export class SupportService {
 
   async detail(userId: string, ticketId: string, staff: boolean) {
     const ticket = await this.lookup(ticketId);
-    if (!staff && ticket.user_id !== userId) throw new ForbiddenException("Ticket not found.");
+    const merchantMember = !staff && ticket.user_id !== userId ? await this.isMerchantMember(userId, ticket.merchant_id) : false;
+    if (!staff && ticket.user_id !== userId && !merchantMember) throw new ForbiddenException("Ticket not found.");
+    const participant = staff || ticket.user_id === userId || merchantMember;
     const [messages, attachments, events] = await Promise.all([
       this.database.query(`SELECT id, sender_user_id, body, is_internal, created_at FROM support_messages WHERE ticket_id = $1 AND ($2::boolean OR is_internal = false) ORDER BY created_at ASC`, [ticketId, staff]),
       this.database.query(`SELECT id, message_id, uploaded_by, storage_key, file_name, content_type, size_bytes, created_at FROM support_message_attachments WHERE ticket_id = $1 ORDER BY created_at ASC`, [ticketId]),
@@ -148,8 +157,8 @@ export class SupportService {
       orderId: ticket.order_id, orderNumber: ticket.order_number, requesterName: ticket.requester_name, requesterPhone: ticket.requester_phone,
       assignedTo: ticket.assigned_to, assigneeName: ticket.assigned_name, resolutionNote: ticket.resolution_note,
       rating: ticket.rating, ratingComment: ticket.rating_comment, ratedAt: ticket.rated_at?.toISOString() ?? null,
-      canReopen: !staff && ticket.user_id === userId && ["RESOLVED", "CLOSED"].includes(ticket.status) && ticket.reopen_count < 3 && (Date.now() - ticket.updated_at.getTime()) <= 14 * 24 * 60 * 60 * 1000,
-      canRate: !staff && ticket.user_id === userId && ["RESOLVED", "CLOSED"].includes(ticket.status) && !ticket.rating,
+      canReopen: ticket.user_id === userId && ["RESOLVED", "CLOSED"].includes(ticket.status) && ticket.reopen_count < 3 && (Date.now() - ticket.updated_at.getTime()) <= 14 * 24 * 60 * 60 * 1000,
+      canRate: ticket.user_id === userId && ["RESOLVED", "CLOSED"].includes(ticket.status) && !ticket.rating,
       reopenCount: ticket.reopen_count, createdAt: ticket.created_at.toISOString(), updatedAt: ticket.updated_at.toISOString(),
       lastMessageAt: ticket.last_message_at?.toISOString() ?? ticket.updated_at.toISOString(),
       messages: messages.rows.map((message) => ({ id: message.id as string, senderUserId: message.sender_user_id as string, body: message.body as string, isInternal: message.is_internal as boolean, attachments: byMessage.get(message.id as string) ?? [], createdAt: (message.created_at as Date).toISOString() })),
@@ -160,7 +169,8 @@ export class SupportService {
 
   async reply(userId: string, ticketId: string, body: string, staff: boolean, internal: boolean, attachmentIds: readonly string[] = []) {
     const ticket = await this.lookup(ticketId);
-    if (!staff && ticket.user_id !== userId) throw new ForbiddenException("Ticket not found.");
+    const merchantMember = !staff && ticket.user_id !== userId ? await this.isMerchantMember(userId, ticket.merchant_id) : false;
+    if (!staff && ticket.user_id !== userId && !merchantMember) throw new ForbiddenException("Ticket not found.");
     if (ticket.status === "CLOSED") throw new ForbiddenException("This ticket is closed.");
     const trimmed = body.trim();
     if (!trimmed) throw new BadRequestException("Message body cannot be empty.");
@@ -171,7 +181,7 @@ export class SupportService {
       if (!messageId) throw new Error("Message creation failed.");
       await this.attachToMessage(client, ticketId, messageId, userId, ids, staff);
       await client.query(`UPDATE support_tickets SET status = CASE WHEN status = 'OPEN' AND $2::boolean THEN 'IN_PROGRESS' WHEN status = 'RESOLVED' AND NOT $2::boolean THEN 'OPEN' ELSE status END, updated_at = now(), last_message_at = now(), last_message_by = $3 WHERE id = $1`, [ticketId, staff, userId]);
-      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,$3,$4,$5)", [ticketId, userId, staff && internal ? "internal_note" : "message", staff && internal ? "Internal note added" : "Message added", JSON.stringify({ internal: staff && internal, attachmentCount: ids.length })]);
+      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,$3,$4,$5)", [ticketId, userId, staff && internal ? "internal_note" : "message", staff && internal ? "Internal note added" : "Message added", JSON.stringify({ internal: staff && internal, attachmentCount: ids.length, actorMerchantMember: merchantMember })]);
       if (staff && !internal) {
         await this.notifications.create({ userId: ticket.user_id, type: "support.reply", title: "Support replied", body: trimmed.slice(0, 160), data: { ticketId, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id) } }, client);
       } else if (!staff && ticket.assigned_to) {
@@ -333,6 +343,15 @@ export class SupportService {
     for (const byte of sample) if (byte === 0) return null;
     try { const text = sample.toString("utf8"); if (text.length > 0) return "text/plain"; } catch { return null; }
     return null;
+  }
+
+  private async isMerchantMember(userId: string, merchantId: string | null) {
+    if (!merchantId) return false;
+    const result = await this.database.query(
+      `SELECT 1 FROM merchant_members WHERE user_id = $1 AND merchant_id = $2 AND is_active = true AND ('support:manage' = ANY(permissions) OR role IN ('owner','manager')) LIMIT 1`,
+      [userId, merchantId]
+    );
+    return (result.rowCount ?? 0) > 0;
   }
 
   private storageRoot() {

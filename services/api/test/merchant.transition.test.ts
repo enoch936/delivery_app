@@ -31,7 +31,8 @@ test("merchant order transitions enforce orders:manage on the server", async () 
     {} as OrdersService,
     {} as AuditService,
     {} as NotificationsService,
-    {} as import("../src/modules/promotions/promotions.service.js").PromotionsService
+    {} as import("../src/modules/promotions/promotions.service.js").PromotionsService,
+    {} as import("../src/modules/support/support.service.js").SupportService
   );
 
   await assert.rejects(
@@ -58,7 +59,7 @@ test("merchant category creation checks parent ownership with bound IDs", async 
     }
   } as unknown as DatabaseService;
   const audit = { record: async () => undefined } as unknown as AuditService;
-  const service = new MerchantService(database, {} as OrdersService, audit, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService);
+  const service = new MerchantService(database, {} as OrdersService, audit, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService, {} as import("../src/modules/support/support.service.js").SupportService);
 
   const result = await service.createCategory("owner-1", {
     slug: "drinks",
@@ -90,7 +91,7 @@ test("merchant category updates reject descendant parent cycles before writing",
       throw new Error(`Unexpected query: ${sql}`);
     }
   } as unknown as DatabaseService;
-  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService);
+  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService, {} as import("../src/modules/support/support.service.js").SupportService);
 
   await assert.rejects(
     service.updateCategory("owner-1", "category-1", { parentId: "descendant-1" }, null),
@@ -125,7 +126,7 @@ test("merchant product creation rejects missing required category attributes bef
       }
     } as never)
   } as unknown as DatabaseService;
-  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService);
+  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, {} as import("../src/modules/promotions/promotions.service.js").PromotionsService, {} as import("../src/modules/support/support.service.js").SupportService);
 
   await assert.rejects(service.createProduct("owner-1", {
     categoryId: "phone-category",
@@ -145,7 +146,7 @@ test("campaign management is blocked for staff without catalog permission", asyn
     }], rowCount: 1 })
   } as unknown as DatabaseService;
   const promotions = { listMerchant: async () => { campaignReads += 1; return { items: [] }; } };
-  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, promotions as never);
+  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, promotions as never, {} as import("../src/modules/support/support.service.js").SupportService);
   await assert.rejects(service.merchantPromotions("staff-1"), ForbiddenException);
   assert.equal(campaignReads, 0);
 });
@@ -159,7 +160,7 @@ test("campaign percentage validation runs before promotion creation", async () =
     }], rowCount: 1 })
   } as unknown as DatabaseService;
   const promotions = { create: async () => { creates += 1; return { id: "promotion-1" }; } };
-  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, promotions as never);
+  const service = new MerchantService(database, {} as OrdersService, {} as AuditService, {} as NotificationsService, promotions as never, {} as import("../src/modules/support/support.service.js").SupportService);
   await assert.rejects(service.createMerchantPromotion("owner-1", {
     code: "SAVE101", displayName: "Invalid discount", kind: "PERCENT", value: 101, currency: "ETB",
     minimumOrderMinor: 0, maximumDiscountMinor: null, usageLimit: null, perUserLimit: 1, startsAt: null, endsAt: null

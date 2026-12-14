@@ -62,7 +62,7 @@ export class SocialService {
          (SELECT count(*)::text FROM social_follows sf WHERE sf.follower_user_id = u.id AND sf.status = 'accepted') AS following_count,
          EXISTS (SELECT 1 FROM social_follows sf WHERE sf.follower_user_id = $1 AND sf.following_user_id = u.id AND sf.status = 'accepted') AS is_following,
          (SELECT sf.status FROM social_follows sf WHERE sf.follower_user_id = $1 AND sf.following_user_id = u.id) AS follow_status,
-         (SELECT count(*)::text FROM social_posts p WHERE p.author_user_id = u.id AND p.is_hidden = false AND p.visibility <> 'private') AS post_count,
+         (SELECT count(*)::text FROM social_posts p WHERE p.author_user_id = u.id AND p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND p.is_hidden = false AND p.visibility <> 'private') AS post_count,
          EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id = $1 AND b.blocked_user_id = u.id) OR (b.blocker_user_id = u.id AND b.blocked_user_id = $1)) AS blocked
        FROM users u LEFT JOIN social_profiles sp ON sp.user_id = u.id WHERE u.id = $2`, [viewerId, userId]
     );
@@ -120,8 +120,8 @@ export class SocialService {
            (SELECT count(*)::text FROM social_entity_follows f WHERE f.merchant_id=m.id AND f.status='accepted') AS follower_count,
            EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=m.id AND f.status='accepted') AS is_following,
            (SELECT f.status FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=m.id) AS follow_status
-         FROM merchants m JOIN social_merchant_profiles sp ON sp.merchant_id=m.id
-         WHERE m.status='active' AND m.storefront_enabled=true AND sp.visibility='public'
+         FROM merchants m LEFT JOIN social_merchant_profiles sp ON sp.merchant_id=m.id
+         WHERE m.status='active' AND m.storefront_enabled=true AND COALESCE(sp.visibility,'public')='public'
            AND (m.display_name ILIKE $2 OR m.description ILIKE $2 OR sp.handle ILIKE $2 OR sp.bio ILIKE $2)
          ORDER BY follower_count DESC,m.display_name LIMIT $3 OFFSET $4`, [userId,pattern,take,skip]
       ),
@@ -130,8 +130,8 @@ export class SocialService {
            (SELECT count(*)::text FROM social_entity_follows f WHERE f.business_account_id=ba.id AND f.status='accepted') AS follower_count,
            EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=ba.id AND f.status='accepted') AS is_following,
            (SELECT f.status FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=ba.id) AS follow_status
-         FROM business_accounts ba JOIN social_business_profiles sp ON sp.business_account_id=ba.id
-         WHERE ba.status='active' AND ba.is_discoverable=true AND sp.visibility='public'
+         FROM business_accounts ba LEFT JOIN social_business_profiles sp ON sp.business_account_id=ba.id
+         WHERE ba.status='active' AND ba.is_discoverable=true AND COALESCE(sp.visibility,'public')='public'
            AND (ba.display_name ILIKE $2 OR ba.public_description ILIKE $2 OR sp.handle ILIKE $2 OR sp.bio ILIKE $2)
          ORDER BY follower_count DESC,ba.display_name LIMIT $3 OFFSET $4`, [userId,pattern,take,skip]
       )
@@ -254,7 +254,8 @@ export class SocialService {
       await this.audit.record({ actorUserId: userId, action: `social.follow_request_${decision === "accept" ? "accepted" : "declined"}`, entityType: "social_follow", entityId: null, requestId, metadata: { followerId } }, client);
       return updated.rows[0].status;
     });
-    await this.notifyUser(followerId, `social.follow_request_${decision}ed`, `Follow request ${decision}d`, decision === "accept" ? "Your request was accepted." : "Your request was declined.", { userId });
+    const accepted = decision === "accept";
+    await this.notifyUser(followerId, `social.follow_request_${accepted ? "accepted" : "declined"}`, accepted ? "Follow request accepted" : "Follow request declined", accepted ? "Your request was accepted." : "Your request was declined.", { userId });
     return { status: result };
   }
 
@@ -325,7 +326,8 @@ export class SocialService {
       await this.audit.record({ actorUserId: userId, action: `social.${kind}_follow_request_${decision}`, entityType: "social_entity_follow", entityId: updated.rows[0].id as string, requestId, metadata: { followerId, entityId } }, client);
       return updated.rows[0].id as string;
     });
-    await this.notifyUser(followerId, `social.${kind}_follow_${decision}`, `Business follow request ${decision}d`, decision === "accept" ? "Your request was accepted." : "Your request was declined.", { entityId });
+    const accepted = decision === "accept";
+    await this.notifyUser(followerId, `social.${kind}_follow_${decision}`, accepted ? "Business follow request accepted" : "Business follow request declined", accepted ? "Your request was accepted." : "Your request was declined.", { entityId });
     return { id: result, status: decision === "accept" ? "accepted" : "declined" };
   }
 
@@ -365,7 +367,9 @@ export class SocialService {
       );
       const post = result.rows[0];
       if (!post) throw new NotFoundException("Post not found.");
-      if (post.author_user_id !== userId) throw new ForbiddenException("Only the person who published this post can delete it.");
+      if (post.author_merchant_id) await this.requireMerchantManager(userId,post.author_merchant_id,query);
+      else if (post.author_business_account_id) await this.requireBusinessAdministrator(userId,post.author_business_account_id,query);
+      else if (post.author_user_id !== userId) throw new ForbiddenException("Only the person who published this post can delete it.");
       if (post.is_hidden) return;
       await query("UPDATE social_posts SET is_hidden=true,hidden_reason='Deleted by author',updated_at=now() WHERE id=$1", [postId]);
       await this.audit.record({ actorUserId: userId, action: "social.post_deleted", entityType: "social_post", entityId: postId, requestId,
@@ -374,9 +378,33 @@ export class SocialService {
     return { deleted: true };
   }
 
+  async deleteEntityPost(userId: string, kind: "merchant" | "business", entityId: string, postId: string, requestId: string | null) {
+    await this.requireEntityManager(userId,kind,entityId);
+    await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const column = kind === "merchant" ? "author_merchant_id" : "author_business_account_id";
+      const found = await query<{ id: string; is_hidden: boolean }>(`SELECT id,is_hidden FROM social_posts WHERE id=$1 AND ${column}=$2 FOR UPDATE`, [postId,entityId]);
+      const post = found.rows[0];
+      if (!post) throw new NotFoundException("Business post not found.");
+      if (post.is_hidden) return;
+      await query("UPDATE social_posts SET is_hidden=true,hidden_reason='Removed by business manager',updated_at=now() WHERE id=$1", [postId]);
+      await this.audit.record({ actorUserId: userId, action: "social.business_post_deleted", entityType: "social_post", entityId: postId, requestId, metadata: { kind, businessId: entityId } }, client);
+    });
+    return { deleted: true };
+  }
+
   async unblock(blockerId: string, blockedId: string) {
     await this.database.query("DELETE FROM social_blocks WHERE blocker_user_id=$1 AND blocked_user_id=$2", [blockerId, blockedId]);
     return { blocked: false };
+  }
+
+  async blockedUsers(userId: string) {
+    const result = await this.database.query<{ user_id: string; display_name: string | null; handle: string | null; created_at: Date }>(
+      `SELECT b.blocked_user_id AS user_id,u.display_name,sp.handle,b.created_at
+       FROM social_blocks b JOIN users u ON u.id=b.blocked_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+       WHERE b.blocker_user_id=$1 ORDER BY b.created_at DESC LIMIT 200`, [userId]
+    );
+    return { items: result.rows.map((row) => ({ userId: row.user_id, displayName: row.display_name, handle: row.handle, createdAt: row.created_at.toISOString() })) };
   }
 
   async createPost(userId: string, input: PublishInput, requestId: string | null = null) {
@@ -437,18 +465,22 @@ export class SocialService {
     return result;
   }
 
-  async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false) {
+  async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false, authorUserId?: string) {
     const lim = Math.min(Math.max(limit, 1), 50); const off = Math.max(offset, 0);
     if (communityId) await this.requireCommunityReadable(userId, communityId);
     const result = await this.database.query<{
-      id: string; author_user_id: string; body: string | null; visibility: string; created_at: Date; author_name: string | null;
+      id: string; author_user_id: string; can_delete: boolean; body: string | null; visibility: string; created_at: Date; author_name: string | null;
       handle: string | null; author_type: string; author_entity_id: string; product_id: string | null; product_name: string | null;
       product_price_minor: string | null; currency: string | null; merchant_id: string | null; merchant_name: string | null;
       promotion_id: string | null; promotion_name: string | null; promotion_code: string | null; community_id: string | null;
       community_name: string | null; like_count: string; comment_count: string; share_count: string; viewer_liked: boolean;
       media: Array<{ id: string; contentType: string; url: string; sizeBytes: number }>;
     }>(
-      `SELECT p.id,p.author_user_id,p.body,p.visibility,p.created_at,
+      `SELECT p.id,p.author_user_id,
+         ((p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND p.author_user_id=$1)
+          OR (p.author_merchant_id IS NOT NULL AND EXISTS (SELECT 1 FROM merchant_members mm WHERE mm.user_id=$1 AND mm.merchant_id=p.author_merchant_id AND mm.is_active=true AND (mm.role='owner' OR mm.permissions @> ARRAY['social:manage']::text[])))
+          OR (p.author_business_account_id IS NOT NULL AND EXISTS (SELECT 1 FROM business_members bm WHERE bm.user_id=$1 AND bm.business_account_id=p.author_business_account_id AND bm.member_role IN ('owner','admin')))) AS can_delete,
+         p.body,p.visibility,p.created_at,
          COALESCE(m.display_name,ba.display_name,u.display_name) AS author_name,
          COALESCE(mp.handle,bp.handle,sp.handle) AS handle,
          CASE WHEN p.author_merchant_id IS NOT NULL THEN 'merchant' WHEN p.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
@@ -475,7 +507,8 @@ export class SocialService {
        LEFT JOIN social_communities c ON c.id=p.community_id
        WHERE p.is_hidden=false AND ($2::uuid IS NULL OR p.community_id=$2)
          AND ($5::uuid IS NULL OR p.author_merchant_id=$5) AND ($6::uuid IS NULL OR p.author_business_account_id=$6)
-         AND (p.author_user_id=$1 OR p.visibility<>'private' OR $7::boolean)
+         AND ($8::uuid IS NULL OR (p.author_user_id=$8 AND p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL))
+         AND ((p.author_user_id=$1 AND p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL) OR p.visibility<>'private' OR $7::boolean)
          AND (p.author_user_id=$1 OR $7::boolean OR p.author_merchant_id IS NOT NULL OR p.author_business_account_id IS NOT NULL OR COALESCE(sp.visibility,'public')='public' OR EXISTS (
            SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=p.author_user_id AND f.status='accepted'))
          AND (p.author_user_id=$1 OR p.visibility='public' OR $7::boolean OR
@@ -489,10 +522,10 @@ export class SocialService {
          AND (p.community_id IS NULL OR c.visibility='public' OR EXISTS (
            SELECT 1 FROM social_community_members cm WHERE cm.community_id=p.community_id AND cm.user_id=$1 AND cm.status='active'))
          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id))
-       ORDER BY p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, [userId, communityId ?? null, lim, off,entity?.merchantId ?? null,entity?.businessAccountId ?? null,manageEntity]
+       ORDER BY p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, [userId, communityId ?? null, lim, off,entity?.merchantId ?? null,entity?.businessAccountId ?? null,manageEntity,authorUserId ?? null]
     );
     return { items: result.rows.map((row) => ({
-      id: row.id, authorUserId: row.author_user_id, authorType: row.author_type, authorEntityId: row.author_entity_id,
+      id: row.id, authorUserId: row.author_user_id, canDelete: row.can_delete, authorType: row.author_type, authorEntityId: row.author_entity_id,
       authorName: row.author_name, authorHandle: row.handle, body: row.body, visibility: row.visibility,
       createdAt: row.created_at.toISOString(), likeCount: Number(row.like_count), commentCount: Number(row.comment_count),
       shareCount: Number(row.share_count), viewerLiked: row.viewer_liked, media: row.media ?? [],
@@ -507,6 +540,16 @@ export class SocialService {
     if (entity.merchantId) await this.requireMerchantManager(userId,entity.merchantId);
     if (entity.businessAccountId) await this.requireBusinessAdministrator(userId,entity.businessAccountId);
     return this.feed(userId,limit,offset,undefined,entity,true);
+  }
+
+  async publicEntityFeed(userId: string, entity: Readonly<{ merchantId?: string; businessAccountId?: string }>, limit: number, offset: number) {
+    if (Number(Boolean(entity.merchantId)) + Number(Boolean(entity.businessAccountId)) !== 1) throw new BadRequestException("Choose one business profile.");
+    return this.feed(userId,limit,offset,undefined,entity,false);
+  }
+
+  async userProfileFeed(viewerId: string, authorUserId: string, limit: number, offset: number) {
+    await this.userProfile(viewerId,authorUserId);
+    return this.feed(viewerId,limit,offset,undefined,undefined,false,authorUserId);
   }
 
   async like(userId: string, postId: string, liked: boolean) {
@@ -524,7 +567,9 @@ export class SocialService {
     const result = await this.database.query<{ id: string; author_user_id: string; display_name: string | null; handle: string | null; body: string; created_at: Date }>(
       `SELECT c.id,c.author_user_id,u.display_name,sp.handle,c.body,c.created_at FROM social_post_comments c
        JOIN users u ON u.id=c.author_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
-       WHERE c.post_id=$1 AND c.deleted_at IS NULL AND c.is_hidden=false ORDER BY c.created_at ASC,c.id ASC LIMIT $2 OFFSET $3`, [postId, Math.min(Math.max(limit, 1), 100), Math.max(offset, 0)]
+       WHERE c.post_id=$1 AND c.deleted_at IS NULL AND c.is_hidden=false
+         AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$2 AND b.blocked_user_id=c.author_user_id) OR (b.blocker_user_id=c.author_user_id AND b.blocked_user_id=$2))
+       ORDER BY c.created_at ASC,c.id ASC LIMIT $3 OFFSET $4`, [postId,userId,Math.min(Math.max(limit, 1), 100),Math.max(offset, 0)]
     );
     return { items: result.rows.map((row) => ({ id: row.id, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, body: row.body, createdAt: row.created_at.toISOString() })) };
   }
@@ -732,7 +777,7 @@ export class SocialService {
     );
     if (!result.rows[0]) throw new ConflictException("This community request is no longer pending.");
     await this.audit.record({ actorUserId: userId, action: `social.community_member_${decision}`, entityType: "social_community", entityId: communityId, requestId, metadata: { memberUserId } });
-    await this.notifyUser(memberUserId, `social.community_${decision}`, `Community request ${decision}d`, decision === "accept" ? "Your request to join was accepted." : "Your request to join was declined.", { communityId });
+    await this.notifyUser(memberUserId, `social.community_${decision}`, decision === "accept" ? "Community request accepted" : "Community request declined", decision === "accept" ? "Your request to join was accepted." : "Your request to join was declined.", { communityId });
     return { status: decision === "accept" ? "active" : "declined" };
   }
 
@@ -789,8 +834,8 @@ export class SocialService {
     await this.assertActor(actor, userId);
     const where = actor.userId ? "cp.user_id=$1" : actor.merchantId ? "cp.merchant_id=$1" : "cp.business_account_id=$1";
     const actorId = actor.userId ?? actor.merchantId ?? actor.businessAccountId!;
-    const result = await this.database.query<{ id: string; status: string; last_message_at: Date | null; created_at: Date; latest_body: string | null; counterpart_name: string | null; counterpart_type: string }>(
-      `SELECT c.id,c.status,c.last_message_at,c.created_at,
+    const result = await this.database.query<{ id: string; status: string; last_message_at: Date | null; created_at: Date; created_by_user_id: string; latest_body: string | null; counterpart_name: string | null; counterpart_type: string }>(
+      `SELECT c.id,c.status,c.last_message_at,c.created_at,c.created_by_user_id,
          (SELECT body FROM social_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS latest_body,
          COALESCE(other_m.display_name,other_b.display_name,other_u.display_name) AS counterpart_name,
          CASE WHEN other_cp.merchant_id IS NOT NULL THEN 'merchant' WHEN other_cp.business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS counterpart_type
@@ -802,7 +847,7 @@ export class SocialService {
        WHERE ${where} AND c.status<>'blocked' ORDER BY c.last_message_at DESC NULLS LAST,c.created_at DESC LIMIT $2 OFFSET $3`,
       [actorId,Math.min(Math.max(limit,1),50),Math.max(offset,0)]
     );
-    return { items: result.rows.map((row) => ({ id: row.id, status: row.status, lastMessageAt: row.last_message_at?.toISOString() ?? null, createdAt: row.created_at.toISOString(), latestMessage: row.latest_body, counterpartName: row.counterpart_name, counterpartType: row.counterpart_type })) };
+    return { items: result.rows.map((row) => ({ id: row.id, status: row.status, createdByMe: actor.userId === userId && row.created_by_user_id === userId, lastMessageAt: row.last_message_at?.toISOString() ?? null, createdAt: row.created_at.toISOString(), latestMessage: row.latest_body, counterpartName: row.counterpart_name, counterpartType: row.counterpart_type })) };
   }
 
   async messages(userId: string, conversationId: string, actor: Actor, limit: number, offset: number) {
