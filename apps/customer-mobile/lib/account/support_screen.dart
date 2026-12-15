@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -179,6 +179,7 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
       final result = asMap(await widget.client.get('/v1/support/tickets/${widget.ticketId}'));
       if (!mounted) return;
       setState(() { _ticket = result; messages = asList(result['messages']); attachments = asList(result['attachments']); events = asList(result['events']); error = null; });
+      unawaited(widget.client.post('/v1/support/tickets/${widget.ticketId}/read', const {}).catchError((_) => <String, dynamic>{}));
     } catch (cause) {
       if (mounted && !silent) setState(() => error = cause.toString());
     } finally {
