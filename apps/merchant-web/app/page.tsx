@@ -2855,6 +2855,8 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
   const [ratingComment, setRatingComment] = useState("");
   const [loading, setLoading] = useState(true);
   const [busyTicket, setBusyTicket] = useState(false);
+  const [ticketQuery, setTicketQuery] = useState("");
+  const [ticketFilter, setTicketFilter] = useState<"all" | "active" | "waiting" | "resolved">("all");
 
   const openTicket = useCallback(async (ticketId: string) => {
     try {
@@ -3157,7 +3159,25 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
           {ticketFiles.length > 0 ? <p className="fine-print">{ticketFiles.map((file) => file.name).join(", ")}</p> : null}
           <button disabled={busyTicket}>{busyTicket ? "Submitting…" : "Open ticket"}</button>
         </form>
-        <div className="stack">{tickets.map((ticket) => <button className="ticket-row" key={ticket.id} onClick={() => void openTicket(ticket.id)}><span><strong>{ticket.ticketNumber ?? ticket.id.slice(0,8)} · {ticket.subject}</strong><small>{ticket.category}{ticket.subcategory ? ` / ${ticket.subcategory}` : ""} · {ticket.messageCount} messages{ticket.orderNumber ? ` · ${ticket.orderNumber}` : ""}</small></span><span className="status-text">{ticket.status}</span></button>)}</div>
+        <div className="inline-form">
+          <input value={ticketQuery} onChange={(event) => setTicketQuery(event.target.value)} placeholder="Search tickets or order #" />
+          <select value={ticketFilter} onChange={(event) => setTicketFilter(event.target.value as "all" | "active" | "waiting" | "resolved")}>
+            <option value="all">All tickets</option>
+            <option value="active">Active</option>
+            <option value="waiting">Waiting for you</option>
+            <option value="resolved">Resolved/Closed</option>
+          </select>
+        </div>
+        <div className="stack">{tickets.filter((ticket) => {
+          const q = ticketQuery.trim().toLowerCase();
+          const status = ticket.status;
+          const matchesFilter = ticketFilter === "all" ? true
+            : ticketFilter === "waiting" ? ["WAITING_MERCHANT", "WAITING_CUSTOMER"].includes(status)
+            : ticketFilter === "resolved" ? ["RESOLVED", "CLOSED", "CANCELLED"].includes(status)
+            : !["RESOLVED", "CLOSED", "CANCELLED"].includes(status);
+          const hay = `${ticket.ticketNumber ?? ""} ${ticket.subject ?? ""} ${ticket.orderNumber ?? ""} ${ticket.category ?? ""} ${status}`.toLowerCase();
+          return matchesFilter && (q === "" || hay.includes(q));
+        }).map((ticket) => <button className="ticket-row" key={ticket.id} onClick={() => void openTicket(ticket.id)}><span><strong>{ticket.ticketNumber ?? ticket.id.slice(0,8)} · {ticket.subject}</strong><small>{ticket.category}{ticket.subcategory ? ` / ${ticket.subcategory}` : ""} · {ticket.messageCount} messages{ticket.orderNumber ? ` · ${ticket.orderNumber}` : ""} · updated {new Date(ticket.updatedAt ?? ticket.createdAt).toLocaleString()}</small></span><span className="status-text">{ticket.status.replaceAll("_", " ")}</span></button>)}</div>
       {ticketDetail ? <div className="stack">
         <div className="panel-head"><div><h3>{ticketDetail.ticketNumber ?? ticketDetail.id.slice(0,8)} · {ticketDetail.subject}</h3><p>{ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""} · {ticketDetail.priority}{ticketDetail.orderNumber ? ` · ${ticketDetail.orderNumber}` : ""}</p></div><span className="status-pill">{ticketDetail.status}</span></div>
         {ticketDetail.resolutionNote ? <p className="fine-print"><strong>Resolution:</strong> {ticketDetail.resolutionNote}</p> : null}
