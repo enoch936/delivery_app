@@ -870,6 +870,8 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   const [ticketDetail, setTicketDetail] = useState<TicketDetail | null>(null);
   const [ticketContext, setTicketContext] = useState<any | null>(null);
   const [ticketReply, setTicketReply] = useState("");
+  useEffect(() => { try { const raw = window.localStorage.getItem("admin-support-reply-draft-v1"); if (raw) setTicketReply((current) => current || raw); } catch {} }, []);
+  useEffect(() => { try { if (ticketReply.trim()) window.localStorage.setItem("admin-support-reply-draft-v1", ticketReply); else window.localStorage.removeItem("admin-support-reply-draft-v1"); } catch {} }, [ticketReply]);
   const [ticketInternal, setTicketInternal] = useState(false);
   const TICKET_STATUSES = ["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"];
   const [ticketStatus, setTicketStatus] = useState("OPEN");
@@ -1175,9 +1177,14 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not cancel order."); }
   }
 
-  async function loadSupportTickets() {
+  const [supportOffset, setSupportOffset] = useState(0);
+  const [supportHasMore, setSupportHasMore] = useState(false);
+  const [supportLoadingMore, setSupportLoadingMore] = useState(false);
+  async function loadSupportTickets(reset = true) {
     try {
-      const qs = new URLSearchParams({ limit: "100" });
+      const nextOffset = reset ? 0 : supportOffset;
+      if (!reset) setSupportLoadingMore(true);
+      const qs = new URLSearchParams({ limit: "50", offset: String(nextOffset) });
       if (supportStatus) qs.set("status", supportStatus);
       if (supportPriority) qs.set("priority", supportPriority);
       if (supportCategory) qs.set("category", supportCategory);
@@ -1189,34 +1196,39 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       if (supportTo) qs.set("to", new Date(`${supportTo}T23:59:59`).toISOString());
       if (supportQuery.trim()) qs.set("q", supportQuery.trim());
       const ticketsResult = await api<{ items: TicketRow[] }>(`/v1/admin/support/tickets?${qs.toString()}`);
-      setSupportTickets(ticketsResult.items);
-      const [statsResult, reportResult] = await Promise.all([api<SupportStats>("/v1/admin/support/stats").catch(()=>null), api<any>("/v1/admin/support/report").catch(()=>null)]);
-      if (statsResult) setSupportStats(statsResult); if (reportResult) setSupportReport(reportResult);
+      setSupportTickets((prev) => reset ? ticketsResult.items : [...prev, ...ticketsResult.items.filter((t) => !prev.some((p) => p.id === t.id))]);
+      setSupportOffset(nextOffset + ticketsResult.items.length);
+      setSupportHasMore(ticketsResult.items.length >= 50);
+      if (reset) {
+        const [statsResult, reportResult] = await Promise.all([api<SupportStats>("/v1/admin/support/stats").catch(()=>null), api<any>("/v1/admin/support/report").catch(()=>null)]);
+        if (statsResult) setSupportStats(statsResult); if (reportResult) setSupportReport(reportResult);
+      }
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not load support tickets."); }
+    finally { setSupportLoadingMore(false); }
   }
   async function updateTicketPriority() {
     if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/priority`, { method: "PATCH", body: JSON.stringify({ priority: ticketPriority, note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Priority updated."); }
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/priority`, { method: "PATCH", body: JSON.stringify({ priority: ticketPriority, note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Priority updated."); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update priority."); }
   }
   async function updateTicketCategory() {
     if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/category`, { method: "PATCH", body: JSON.stringify({ category: ticketCategory, subcategory: ticketSubcategory || undefined, note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Category updated."); }
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/category`, { method: "PATCH", body: JSON.stringify({ category: ticketCategory, subcategory: ticketSubcategory || undefined, note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Category updated."); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update category."); }
   }
   async function assignTicket() {
     if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/assignment`, { method: "PATCH", body: JSON.stringify({ assignedTo: ticketAssignee.trim() || null }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Assignment updated."); }
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/assignment`, { method: "PATCH", body: JSON.stringify({ assignedTo: ticketAssignee.trim() || null }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Assignment updated."); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not assign ticket."); }
   }
   async function escalateTicket() {
     if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/escalate`, { method: "POST", body: JSON.stringify({ note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Ticket escalated."); }
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/escalate`, { method: "POST", body: JSON.stringify({ note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Ticket escalated."); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not escalate ticket."); }
   }
   async function adminReopenTicket() {
     if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/reopen`, { method: "POST", body: JSON.stringify({ note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Ticket reopened."); }
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/reopen`, { method: "POST", body: JSON.stringify({ note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Ticket reopened."); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not reopen ticket."); }
   }
   async function requestEvidence() {
@@ -1231,22 +1243,28 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       const saved = await api<any>("/v1/admin/support/sla", { method: "PUT", body: JSON.stringify(payload) }); setSlaDraft(saved); notify("SLA policy saved.");
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not save SLA policy."); }
   }
-  async function openTicket(ticketId: string) {
+  const [ticketMsgLimit, setTicketMsgLimit] = useState(60);
+  const [ticketLoading, setTicketLoading] = useState(false);
+  async function openTicket(ticketId: string, full = false) {
+    setTicketLoading(true);
     try {
+      const lim = full ? 500 : 60;
+      if (full) setTicketMsgLimit(500); else setTicketMsgLimit(60);
       const [detail, context] = await Promise.all([
-        api<TicketDetail>(`/v1/admin/support/tickets/${ticketId}`),
+        api<TicketDetail>(`/v1/admin/support/tickets/${ticketId}?messageLimit=${lim}`),
         api<any>(`/v1/admin/support/tickets/${ticketId}/context`).catch(() => null)
       ]);
       setTicketDetail(detail); setTicketContext(context);
+      void api(`/v1/admin/support/tickets/${ticketId}/read`, { method: "POST" }).catch(() => undefined);
       setTicketStatus(detail.status === "OPEN" ? "IN_PROGRESS" : detail.status);
       setTicketPriority((detail.priority === "URGENT" ? "CRITICAL" : detail.priority) as any);
       setTicketCategory(detail.category || "general");
       setTicketSubcategory(detail.subcategory ?? "");
       setTicketAssignee(detail.assignedTo ?? "");
       setTicketResolution(detail.resolutionNote ?? "");
-      void api(`/v1/admin/support/tickets/${ticketId}/read`, { method: "POST" }).catch(() => undefined);
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load ticket."); }
+    finally { setTicketLoading(false); }
   }
 
   async function replyToTicket(event: FormEvent) {
@@ -1256,7 +1274,8 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
     try {
       await api(`/v1/admin/support/tickets/${ticketDetail.id}/messages`, { method: "POST", body: JSON.stringify({ body: ticketReply.trim(), internal: wasInternal }) });
       setTicketReply(""); setTicketInternal(false);
-      await openTicket(ticketDetail.id);
+      try { window.localStorage.removeItem("admin-support-reply-draft-v1"); } catch {}
+      await openTicket(ticketDetail.id, ticketMsgLimit >= 500);
       notify(wasInternal ? "Internal note added." : "Support reply sent.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not reply to ticket."); }
   }
@@ -1629,9 +1648,9 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
           </div>
         </div>
 
-        <div className="panel"><div className="panel-head"><div><p className="eyebrow">SEARCH & FILTERS</p><h2>Ticket queue</h2></div><button className="ghost" onClick={() => void loadSupportTickets()}>Refresh</button></div>
+        <div className="panel"><div className="panel-head"><div><p className="eyebrow">SEARCH & FILTERS</p><h2>Ticket queue</h2></div><button className="ghost" onClick={() => void loadSupportTickets(true)}>Refresh</button></div>
           <div className="inline-form" style={{marginBottom:12, flexWrap:'wrap', gap:8}}>
-            <input value={supportQuery} onChange={(e) => setSupportQuery(e.target.value)} placeholder="Search subject/order/phone/category/ticket #" style={{minWidth:260}} />
+            <input defaultValue={supportQuery} onChange={(e) => { const v = e.target.value; window.clearTimeout((window as any).__adminSupportSearchT); (window as any).__adminSupportSearchT = window.setTimeout(() => setSupportQuery(v), 300); }} placeholder="Search subject/order/phone/category/ticket #" style={{minWidth:260}} />
             <select value={supportRole} onChange={(e)=>setSupportRole(e.target.value)}><option value="">All roles</option>{['customer','merchant','courier','admin','support','operations'].map(r=><option key={r} value={r}>{r}</option>)}</select>
             <select value={supportCategory} onChange={(e) => setSupportCategory(e.target.value)}><option value="">All categories</option>{supportCategories.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}</select>
             <select value={supportPriority} onChange={(e) => setSupportPriority(e.target.value)}><option value="">All priorities</option>{['LOW','NORMAL','HIGH','CRITICAL','URGENT'].map((s) => <option key={s} value={s}>{s}</option>)}</select>
@@ -1641,9 +1660,9 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
             <label className="check-row"><input type="checkbox" checked={supportOverdue} onChange={(e)=>setSupportOverdue(e.target.checked)} /> Overdue</label>
             <label>From<input type="date" value={supportFrom} onChange={(e)=>setSupportFrom(e.target.value)} /></label>
             <label>To<input type="date" value={supportTo} onChange={(e)=>setSupportTo(e.target.value)} /></label>
-            <button type="button" onClick={() => void loadSupportTickets()}>Apply</button>
+            <button type="button" onClick={() => void loadSupportTickets(true)}>Apply</button>
           </div>
-          <div className="table-wrap"><table><thead><tr><th>Ticket</th><th>Role</th><th>Category</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.ticketNumber ? `${ticket.ticketNumber} · ` : ""}{ticket.subject}</strong><small className="block">{ticket.requesterName ?? ticket.requesterPhone ?? "Unknown"} · {ticket.orderNumber ?? "No order"}</small></td><td>{ticket.requesterRole ?? "—"}</td><td>{ticket.category}{ticket.subcategory ? `/${ticket.subcategory}` : ""}</td><td><span className={`status-pill ${ticket.priority === 'CRITICAL' || ticket.priority === 'URGENT' || ticket.priority === 'HIGH' ? 'urgent' : ''}`}>{ticket.priority}</span></td><td><span className="status-text">{ticket.status.replaceAll('_',' ')}</span></td><td>{ticket.assigneeName ?? (ticket.assignedTo ? ticket.assignedTo.slice(0,8) : 'Unassigned')}</td><td>{ticket.overdue ? <span className="status-pill danger">Overdue</span> : <span className="status-pill">On track</span>}</td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases match these filters.</p>}</div>
+          <div className="table-wrap"><table><thead><tr><th>Ticket</th><th>Role</th><th>Category</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.ticketNumber ? `${ticket.ticketNumber} · ` : ""}{ticket.subject}</strong><small className="block">{ticket.requesterName ?? ticket.requesterPhone ?? "Unknown"} · {ticket.orderNumber ?? "No order"}</small></td><td>{ticket.requesterRole ?? "—"}</td><td>{ticket.category}{ticket.subcategory ? `/${ticket.subcategory}` : ""}</td><td><span className={`status-pill ${ticket.priority === 'CRITICAL' || ticket.priority === 'URGENT' || ticket.priority === 'HIGH' ? 'urgent' : ''}`}>{ticket.priority}</span></td><td><span className="status-text">{ticket.status.replaceAll('_',' ')}</span></td><td>{ticket.assigneeName ?? (ticket.assignedTo ? ticket.assignedTo.slice(0,8) : 'Unassigned')}</td><td>{ticket.overdue ? <span className="status-pill danger">Overdue</span> : <span className="status-pill">On track</span>}</td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases match these filters.</p>}{supportHasMore ? <div style={{padding:'8px 0'}}><button type="button" className="ghost" disabled={supportLoadingMore} onClick={() => void loadSupportTickets(false)}>{supportLoadingMore ? 'Loading…' : 'Load more'}</button></div> : null}</div>
         </div>
 
         <div className="two-column">
@@ -1665,7 +1684,7 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
             <button type="button" className="ghost" onClick={() => void adminReopenTicket()}>Reopen</button>
           </div>
           <div className="inline-form"><input value={ticketEvidenceRequest} onChange={(e)=>setTicketEvidenceRequest(e.target.value)} placeholder="Request more evidence / info from requester" maxLength={2000} /><button type="button" className="ghost" onClick={() => void requestEvidence()}>Request evidence</button></div>
-          <div className="stack"><p className="eyebrow">CONVERSATION / INTERNAL NOTES</p><div className="message-list">{ticketDetail.messages.map((message) => <article className="message" key={message.id}><strong>{message.isInternal ? "Internal note" : (message.senderName ?? (message.senderRole === 'CUSTOMER' ? 'Customer' : 'Support/Staff'))}</strong><p>{message.body}</p>{(ticketDetail.attachments ?? []).filter((a) => a.messageId === message.id).map((a) => <small key={a.id} className="block">Evidence: <button type="button" className="link-button" onClick={() => void openAttachment(a.id, a.fileName)}>{a.fileName}</button> <span className="muted">({a.contentType}, {Math.max(1, Math.round(a.sizeBytes/1024))} KB)</span></small>)}<small>{shortDate(message.createdAt)}</small></article>)}{!ticketDetail.messages.length && <p className="empty">No messages yet.</p>}</div></div>
+          <div className="stack"><p className="eyebrow">CONVERSATION / INTERNAL NOTES</p>{ticketMsgLimit < 500 && ticketDetail.messages.length >= 60 ? <button type="button" className="ghost" disabled={ticketLoading} onClick={() => void openTicket(ticketDetail.id, true)}>{ticketLoading ? 'Loading…' : 'Load earlier messages'}</button> : null}<div className="message-list">{ticketDetail.messages.map((message) => <article className="message" key={message.id}><strong>{message.isInternal ? "Internal note" : (message.senderName ?? (message.senderRole === 'CUSTOMER' ? 'Customer' : 'Support/Staff'))}</strong><p>{message.body}</p>{(ticketDetail.attachments ?? []).filter((a) => a.messageId === message.id).map((a) => <small key={a.id} className="block">Evidence: <button type="button" className="link-button" onClick={() => void openAttachment(a.id, a.fileName)}>{a.fileName}</button> <span className="muted">({a.contentType}, {Math.max(1, Math.round(a.sizeBytes/1024))} KB)</span></small>)}<small>{shortDate(message.createdAt)}</small></article>)}{!ticketDetail.messages.length && <p className="empty">No messages yet.</p>}</div></div>
           <form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester / add internal note" maxLength={4000} required /><label className="check-row"><input type="checkbox" checked={ticketInternal} onChange={(e)=>setTicketInternal(e.target.checked)} /> Internal note</label><button>Send</button></form>
         </> : <div className="empty"><h3>Select a case</h3><p>Open a support ticket to investigate, reply, escalate, or resolve.</p></div>}</div>
 

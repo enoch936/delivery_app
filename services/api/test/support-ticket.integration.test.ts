@@ -88,3 +88,119 @@ test("support API: create/upload/reply/admin status/reopen/rate (live DB, suppor
     await db.end();
   }
 });
+
+test("support hardening: pagination, read state, rate limits, SLA dedupe (live DB)", { skip: !process.env.DATABASE_URL }, async () => {
+  const db = new pg.Client({ connectionString: databaseUrl, ssl: databaseUrl?.includes("sslmode=require") ? { rejectUnauthorized: false } : undefined });
+  await db.connect();
+  const app = await createApp();
+  let originalSla: Record<string, unknown> | null = null;
+  let adminAccessToken = "";
+  try {
+    const customer = await createSession(app, randomPhone());
+    const admin = await createSession(app, randomPhone());
+    adminAccessToken = admin.accessToken;
+    await db.query(`INSERT INTO user_role_assignments (user_id, role) VALUES ($1,'admin') ON CONFLICT DO NOTHING`, [admin.user.id]);
+    const categories = await api(app, "GET", "/api/v1/support/categories", { token: customer.accessToken });
+    assert.equal(categories.statusCode, 200, categories.body);
+    const category = (categories.json() as { items: Array<{ code: string }> }).items[0]!.code;
+
+    const badUpload = await api(app, "POST", "/api/v1/support/attachments", { token: customer.accessToken, payload: { fileName: "broken.jpg", contentType: "image/jpeg", dataBase64: Buffer.from("not a jpeg", "utf8").toString("base64") } });
+    assert.equal(badUpload.statusCode, 400, badUpload.body);
+    const goodUpload = await api(app, "POST", "/api/v1/support/attachments", { token: customer.accessToken, payload: { fileName: "notes.txt", contentType: "text/plain", dataBase64: Buffer.from("recovery works", "utf8").toString("base64") } });
+    assert.equal(goodUpload.statusCode, 201, goodUpload.body);
+
+    const created = await api(app, "POST", "/api/v1/support/tickets", { token: customer.accessToken, payload: { subject: "Hardening coverage", category, priority: "NORMAL", message: "initial", attachmentIds: [(goodUpload.json() as { id: string }).id] } });
+    assert.equal(created.statusCode, 201, created.body);
+    const ticket = created.json() as { id: string };
+    for (let index = 0; index < 4; index += 1) {
+      const reply = await api(app, "POST", `/api/v1/support/tickets/${ticket.id}/messages`, { token: customer.accessToken, payload: { body: `reply ${index}` } });
+      assert.equal(reply.statusCode, 201, reply.body);
+    }
+
+    const paged = await api(app, "GET", `/api/v1/support/tickets/${ticket.id}?messageLimit=2`, { token: customer.accessToken });
+    assert.equal(paged.statusCode, 200, paged.body);
+    const pagedBody = paged.json() as { messages: Array<{ body: string }> };
+    assert.equal(pagedBody.messages.length, 2, JSON.stringify(pagedBody.messages));
+    assert.deepEqual(pagedBody.messages.map((m) => m.body), ["reply 2", "reply 3"]);
+
+    const adminPaged = await api(app, "GET", `/api/v1/admin/support/tickets/${ticket.id}?messageLimit=1`, { token: admin.accessToken });
+    assert.equal(adminPaged.statusCode, 200, adminPaged.body);
+    assert.equal((adminPaged.json() as { messages: Array<{ body: string }> }).messages.length, 1);
+
+    const full = await api(app, "GET", `/api/v1/support/tickets/${ticket.id}?messageLimit=500`, { token: customer.accessToken });
+    assert.equal((full.json() as { messages: Array<{ body: string }> }).messages.length, 5);
+
+    const requesterRead = await api(app, "POST", `/api/v1/support/tickets/${ticket.id}/read`, { token: customer.accessToken });
+    assert.equal(requesterRead.statusCode, 201, requesterRead.body);
+    const requesterReadAgain = await api(app, "POST", `/api/v1/support/tickets/${ticket.id}/read`, { token: customer.accessToken });
+    assert.equal(requesterReadAgain.statusCode, 201, requesterReadAgain.body);
+    const afterRequesterRead = await api(app, "GET", `/api/v1/admin/support/tickets/${ticket.id}`, { token: admin.accessToken });
+    assert.ok((afterRequesterRead.json() as { readState: { requesterLastReadAt: string | null } }).readState.requesterLastReadAt);
+    const staffRead = await api(app, "POST", `/api/v1/admin/support/tickets/${ticket.id}/read`, { token: admin.accessToken });
+    assert.equal(staffRead.statusCode, 201, staffRead.body);
+    const afterStaffRead = await api(app, "GET", `/api/v1/support/tickets/${ticket.id}`, { token: customer.accessToken });
+    assert.ok((afterStaffRead.json() as { readState: { staffLastReadAt: string | null } }).readState.staffLastReadAt);
+
+    const rateUser = await createSession(app, randomPhone());
+    const rateTicket = await api(app, "POST", "/api/v1/support/tickets", { token: rateUser.accessToken, payload: { subject: "Rate limit coverage", category, priority: "NORMAL", message: "initial" } });
+    assert.equal(rateTicket.statusCode, 201, rateTicket.body);
+    const rateTicketId = (rateTicket.json() as { id: string }).id;
+    for (let index = 0; index < 30; index += 1) {
+      const reply = await api(app, "POST", `/api/v1/support/tickets/${rateTicketId}/messages`, { token: rateUser.accessToken, payload: { body: `bulk ${index}` } });
+      assert.equal(reply.statusCode, 201, `reply ${index}: ${reply.body}`);
+    }
+    const limited = await api(app, "POST", `/api/v1/support/tickets/${rateTicketId}/messages`, { token: rateUser.accessToken, payload: { body: "over limit" } });
+    assert.equal(limited.statusCode, 429, limited.body);
+    await db.query(`INSERT INTO user_role_assignments (user_id, role) VALUES ($1,'admin') ON CONFLICT DO NOTHING`, [rateUser.user.id]);
+    const bypass = await api(app, "POST", `/api/v1/admin/support/tickets/${rateTicketId}/messages`, { token: rateUser.accessToken, payload: { body: "admin bypass" } });
+    assert.equal(bypass.statusCode, 429, bypass.body);
+    const other = await createSession(app, randomPhone());
+    const otherTicket = await api(app, "POST", "/api/v1/support/tickets", { token: other.accessToken, payload: { subject: "Other user", category, priority: "NORMAL", message: "initial" } });
+    assert.equal(otherTicket.statusCode, 201, otherTicket.body);
+    const otherReply = await api(app, "POST", `/api/v1/support/tickets/${(otherTicket.json() as { id: string }).id}/messages`, { token: other.accessToken, payload: { body: "isolated" } });
+    assert.equal(otherReply.statusCode, 201, otherReply.body);
+
+    const currentSla = await api(app, "GET", "/api/v1/admin/support/sla", { token: admin.accessToken });
+    assert.equal(currentSla.statusCode, 200, currentSla.body);
+    originalSla = currentSla.json() as Record<string, unknown>;
+    const deterministicSla = {
+      ...originalSla,
+      enabled: true,
+      timezone: "Africa/Addis_Ababa",
+      businessHours: { days: [0,1,2,3,4,5,6], start: "00:00", end: "23:59" },
+      firstResponseMinutes: { LOW: 10080, NORMAL: 10080, HIGH: 10080, CRITICAL: 10080 },
+      resolutionMinutes: { LOW: 43200, NORMAL: 43200, HIGH: 43200, CRITICAL: 43200 },
+      categoryOverrides: {},
+      autoEscalateOverdue: false,
+      autoEscalateCritical: false,
+    };
+    const savedSla = await api(app, "PUT", "/api/v1/admin/support/sla", { token: admin.accessToken, payload: deterministicSla });
+    assert.equal(savedSla.statusCode, 200, savedSla.body);
+    assert.equal((savedSla.json() as { timezone: string }).timezone, "Africa/Addis_Ababa");
+    const invalidSla = await api(app, "PUT", "/api/v1/admin/support/sla", { token: admin.accessToken, payload: { ...deterministicSla, timezone: "Invalid/Zone" } });
+    assert.equal(invalidSla.statusCode, 400, invalidSla.body);
+
+    const slaUser = await createSession(app, randomPhone());
+    const slaTicket = await api(app, "POST", "/api/v1/support/tickets", { token: slaUser.accessToken, payload: { subject: "SLA concurrency", category, priority: "NORMAL", message: "initial" } });
+    assert.equal(slaTicket.statusCode, 201, slaTicket.body);
+    const slaTicketId = (slaTicket.json() as { id: string }).id;
+    await db.query(`UPDATE support_tickets SET first_response_due_at=$2, resolution_due_at=$3, first_response_at=NULL, sla_breached_at=NULL, escalated_at=NULL WHERE id=$1`, [slaTicketId, new Date(Date.now() + 10 * 60 * 1000), new Date(Date.now() + 60 * 60 * 1000)]);
+    const slaRuns = await Promise.all([
+      api(app, "POST", "/api/v1/admin/support/sla/run", { token: admin.accessToken }),
+      api(app, "POST", "/api/v1/admin/support/sla/run", { token: admin.accessToken }),
+    ]);
+    for (const run of slaRuns) assert.equal(run.statusCode, 201, run.body);
+    const warnings = await db.query(`SELECT id FROM support_ticket_events WHERE ticket_id=$1 AND event_type='sla_warning'`, [slaTicketId]);
+    assert.equal(warnings.rowCount, 1, `expected one warning, got ${warnings.rowCount}`);
+    const followUp = await api(app, "POST", "/api/v1/admin/support/sla/run", { token: admin.accessToken });
+    assert.equal(followUp.statusCode, 201, followUp.body);
+    const warningsAfter = await db.query(`SELECT id FROM support_ticket_events WHERE ticket_id=$1 AND event_type='sla_warning'`, [slaTicketId]);
+    assert.equal(warningsAfter.rowCount, 1, `expected warning dedupe, got ${warningsAfter.rowCount}`);
+  } finally {
+    if (originalSla && adminAccessToken) {
+      await api(app, "PUT", "/api/v1/admin/support/sla", { token: adminAccessToken, payload: originalSla });
+    }
+    await app.close();
+    await db.end();
+  }
+});

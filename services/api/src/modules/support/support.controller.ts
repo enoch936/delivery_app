@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Header, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards, HttpException, HttpStatus } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Header, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Length, Max, Min, ValidateNested } from "class-validator";
@@ -88,16 +88,7 @@ class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED
 @UseGuards(SessionGuard, RolesGuard)
 @Controller("v1")
 export class SupportController {
-  private readonly rateBuckets = new Map<string, { count: number; resetAt: number }>();
   constructor(private readonly service: SupportService) {}
-
-  private limit(key: string, max: number, windowMs: number) {
-    const now = Date.now();
-    const cur = this.rateBuckets.get(key);
-    if (!cur || cur.resetAt <= now) { this.rateBuckets.set(key, { count: 1, resetAt: now + windowMs }); return; }
-    if (cur.count >= max) throw new HttpException("Too many support requests. Please wait and try again.", HttpStatus.TOO_MANY_REQUESTS);
-    cur.count += 1;
-  }
 
   @Get("support/categories")
   categories() { return this.service.categories(); }
@@ -105,7 +96,6 @@ export class SupportController {
   @Post("support/attachments")
   upload(@Req() request: AuthenticatedRequest, @Body() body: UploadDto) {
     const user = requireUser(request);
-    this.limit(`att:${user.id}`, 20, 10 * 60 * 1000);
     return this.service.uploadAttachment(user.id, body);
   }
 
@@ -124,7 +114,6 @@ export class SupportController {
   @Post("support/tickets")
   create(@Req() request: AuthenticatedRequest, @Body() body: CreateTicketDto) {
     const user = requireUser(request);
-    this.limit(`create:${user.id}`, 10, 60 * 60 * 1000);
     return this.service.create(user.id, {
       subject: body.subject, category: body.category ?? "general", subcategory: body.subcategory ?? null,
       orderId: body.orderId ?? null, priority: body.priority ?? "NORMAL", message: body.message,
@@ -148,7 +137,6 @@ export class SupportController {
   @Post("support/tickets/:ticketId/messages")
   replyMessage(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: ReplyDto) {
     const user = requireUser(request);
-    this.limit(`reply:${user.id}`, 30, 10 * 60 * 1000);
     const roles = Array.isArray((user as any).roles) ? (user as any).roles : [];
     return this.service.reply(user.id, ticketId, body.body, roles.some((role: string) => ["admin", "support", "operations"].includes(role)), body.internal ?? false, body.attachmentIds ?? []);
   }
@@ -182,7 +170,10 @@ export class SupportController {
 
   @Get("admin/support/tickets/:ticketId")
   @Roles("admin", "support", "operations")
-  adminDetail(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string) { return this.service.detail(requireUser(request).id, ticketId, true); }
+  adminDetail(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Query("messageLimit") messageLimit?: string) {
+    const lim = messageLimit ? Number(messageLimit) : undefined;
+    return this.service.detail(requireUser(request).id, ticketId, true, Number.isFinite(lim) ? lim : undefined);
+  }
 
   @Post("admin/support/tickets/:ticketId/messages")
   @Roles("admin", "support")

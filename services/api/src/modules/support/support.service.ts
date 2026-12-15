@@ -1,4 +1,4 @@
-﻿import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+﻿import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -25,6 +25,12 @@ const MAX_ATTACHMENTS_PER_MESSAGE = 5;
 
 @Injectable()
 export class SupportService {
+  private static readonly RATE_LIMITS = {
+    attachment: { max: 20, windowMs: 10 * 60 * 1000 },
+    create: { max: 10, windowMs: 60 * 60 * 1000 },
+    reply: { max: 30, windowMs: 10 * 60 * 1000 },
+  } as const;
+
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
@@ -32,7 +38,28 @@ export class SupportService {
     @Inject(RUNTIME_CONFIG) private readonly config: RuntimeConfig
   ) {}
 
+  private async enforceRateLimit(userId: string, action: keyof typeof SupportService.RATE_LIMITS) {
+    const rule = SupportService.RATE_LIMITS[action];
+    const key = `support:rate:${action}:${userId}`;
+    const now = Date.now();
+    const result = await this.database.query<{ count: number }>(
+      `INSERT INTO support_settings (key, value_json, updated_at)
+       VALUES ($1, jsonb_build_object('count', 1, 'resetAt', to_char(to_timestamp(($2::bigint + $3::bigint)/1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')), now())
+       ON CONFLICT (key) DO UPDATE SET
+         value_json = CASE
+           WHEN COALESCE((support_settings.value_json->>'resetAt')::timestamptz, to_timestamp(0)) <= to_timestamp($2::bigint/1000.0)
+             THEN jsonb_build_object('count', 1, 'resetAt', to_char(to_timestamp(($2::bigint + $3::bigint)/1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+             ELSE jsonb_build_object('count', COALESCE((support_settings.value_json->>'count')::int, 0) + 1, 'resetAt', support_settings.value_json->'resetAt')
+         END,
+         updated_at = now()
+       RETURNING (value_json->>'count')::int AS count`,
+      [key, now, rule.windowMs]
+    );
+    if (Number(result.rows[0]?.count ?? 0) > rule.max) throw new HttpException("Too many support requests. Please wait and try again.", HttpStatus.TOO_MANY_REQUESTS);
+  }
+
   async create(userId: string, input: Readonly<{ subject: string; category: string; subcategory?: string | null; orderId: string | null; priority: string; message: string; source?: string; requesterRole?: string; attachmentIds?: readonly string[]; merchantId?: string | null }>) {
+    await this.enforceRateLimit(userId, "create");
     const category = this.normalizeCategory(input.category, input.subcategory ?? null);
     const priority = this.normalizePriority(input.priority);
     const attachmentIds = this.normalizeAttachmentIds(input.attachmentIds);
@@ -90,6 +117,7 @@ export class SupportService {
   }
 
   async uploadAttachment(userId: string, input: Readonly<{ fileName: string; contentType: string; dataBase64: string }>) {
+    await this.enforceRateLimit(userId, "attachment");
     const contentType = input.contentType.trim().toLowerCase();
     const ext = ALLOWED_ATTACHMENT_TYPES.get(contentType);
     if (!ext) throw new BadRequestException("Unsupported attachment type. Use an image, PDF, or text file.");
@@ -248,6 +276,7 @@ export class SupportService {
     return { ok: true, readAt: new Date().toISOString(), lastMessageId: last?.id ?? null };
   }
   async reply(userId: string, ticketId: string, body: string, staff: boolean, internal: boolean, attachmentIds: readonly string[] = []) {
+    await this.enforceRateLimit(userId, "reply");
     const ticket = await this.lookup(ticketId);
     const merchantMember = !staff && ticket.user_id !== userId ? await this.isMerchantMember(userId, ticket.merchant_id) : false;
     if (!staff && ticket.user_id !== userId && !merchantMember) throw new ForbiddenException("Ticket not found.");
@@ -797,35 +826,47 @@ export class SupportService {
       const firstApproaching = row.first_response_at == null && frDue != null && frDue >= now && frDue - now <= warnMs;
       const resApproaching = !resOverdue && resDue != null && resDue >= now && resDue - now <= warnMs;
       if ((firstApproaching || resApproaching) && !overdue) {
-        const exists = await this.database.query(`SELECT 1 FROM support_ticket_events WHERE ticket_id=$1 AND event_type='sla_warning' AND created_at > now() - interval '30 minutes' LIMIT 1`, [row.id]);
-        if ((exists.rowCount ?? 0) === 0) {
-          await this.database.query(`INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'sla_warning',$3,$4::jsonb)`, [row.id, actorUserId, 'SLA deadline approaching', JSON.stringify({ firstResponseDueAt: row.first_response_due_at, resolutionDueAt: row.resolution_due_at, priority: row.priority, status: row.status })]);
+        let didWarn = false;
+        await this.database.withTransaction(async (client) => {
+          await client.query(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [row.id]);
+          const exists = await client.query(`SELECT 1 FROM support_ticket_events WHERE ticket_id=$1 AND event_type='sla_warning' AND created_at > now() - interval '30 minutes' LIMIT 1`, [row.id]);
+          if ((exists.rowCount ?? 0) > 0) return;
+          await client.query(`INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'sla_warning',$3,$4::jsonb)`, [row.id, actorUserId, 'SLA deadline approaching', JSON.stringify({ firstResponseDueAt: row.first_response_due_at, resolutionDueAt: row.resolution_due_at, priority: row.priority, status: row.status })]);
+          didWarn = true;
+        });
+        if (didWarn) {
           await this.notifications.create({ userId: row.user_id, type: 'support.sla_warning', title: 'Support ticket SLA approaching', body: `Ticket ${this.ticketNumber(row.ticket_number, row.id)} is nearing its response deadline.`, data: { ticketId: row.id, ticketNumber: this.ticketNumber(row.ticket_number, row.id) } } as any).catch(() => undefined);
           warnings++;
         }
       }
       if (!overdue) continue;
       if (!row.sla_breached_at) {
-        await this.database.query(`UPDATE support_tickets SET sla_breached_at = now(), updated_at = now() WHERE id = $1 AND sla_breached_at IS NULL`, [row.id]);
-        await this.database.query(`INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'sla_breached',$3,$4::jsonb)`, [row.id, actorUserId, 'SLA breached', JSON.stringify({ firstResponseDueAt: row.first_response_due_at, resolutionDueAt: row.resolution_due_at, priority: row.priority, status: row.status })]);
-        await this.audit.record({ actorUserId, action: 'support.ticket_sla_breached', entityType: 'support_ticket', entityId: row.id, requestId: null, metadata: { priority: row.priority, status: row.status } });
-        breached++;
+        const marked = await this.database.query(`UPDATE support_tickets SET sla_breached_at = now(), updated_at = now() WHERE id = $1 AND sla_breached_at IS NULL RETURNING id`, [row.id]);
+        if ((marked.rowCount ?? 0) > 0) {
+          await this.database.query(`INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'sla_breached',$3,$4::jsonb)`, [row.id, actorUserId, 'SLA breached', JSON.stringify({ firstResponseDueAt: row.first_response_due_at, resolutionDueAt: row.resolution_due_at, priority: row.priority, status: row.status })]);
+          await this.audit.record({ actorUserId, action: 'support.ticket_sla_breached', entityType: 'support_ticket', entityId: row.id, requestId: null, metadata: { priority: row.priority, status: row.status } });
+          breached++;
+        }
       }
       const priority = this.normalizePriority(String(row.priority || 'NORMAL'));
       const shouldEscalate = policy.autoEscalateOverdue || (policy.autoEscalateCritical && priority === 'CRITICAL');
       const status = this.normalizeStatus(String(row.status));
       if (shouldEscalate && !['ESCALATED','RESOLVED','CLOSED','CANCELLED'].includes(status)) {
+        let didEscalate = false;
         await this.database.withTransaction(async (client) => {
           const current = (await client.query(`SELECT * FROM support_tickets WHERE id = $1 FOR UPDATE`, [row.id])).rows[0] as any;
           if (!current) return;
           const from = this.normalizeStatus(String(current.status));
           if (['ESCALATED','RESOLVED','CLOSED','CANCELLED'].includes(from)) return;
+          const exists = await client.query(`SELECT 1 FROM support_ticket_events WHERE ticket_id=$1 AND event_type='escalated' AND note='Automatic SLA escalation' LIMIT 1`, [row.id]);
+          if ((exists.rowCount ?? 0) > 0) return;
           await client.query(`UPDATE support_tickets SET priority = 'CRITICAL', escalated_at = COALESCE(escalated_at, now()), updated_at = now() WHERE id = $1`, [row.id]);
           await client.query(`INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'escalated',$3,$4::jsonb)`, [row.id, actorUserId, 'Automatic SLA escalation', JSON.stringify({ reason: 'sla_overdue', fromPriority: current.priority, toPriority: 'CRITICAL' })]);
           await this.applyStatusChange({ ticketId: row.id, actorUserId, to: 'ESCALATED', reason: 'Automatic escalation: SLA overdue', eventType: 'status_changed', notify: true, client, metadata: { automatic: true, sla: true } });
           await this.audit.record({ actorUserId, action: 'support.ticket_auto_escalated', entityType: 'support_ticket', entityId: row.id, requestId: null, metadata: { fromPriority: current.priority, toPriority: 'CRITICAL' } }, client);
+          didEscalate = true;
         });
-        escalated++;
+        if (didEscalate) escalated++;
       }
     }
     return { scanned: due.rowCount ?? 0, escalated, breached, warnings };
