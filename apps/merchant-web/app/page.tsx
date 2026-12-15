@@ -1143,6 +1143,37 @@ async function prepareAvatarUpload(file: File) {
   }
 }
 
+/** Product photos are re-encoded on the server; this only trims upload bandwidth. */
+async function prepareProductImageUpload(file: File) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    throw new Error("Choose a JPEG, PNG, or WebP image.");
+  }
+  if (file.size > 8 * 1024 * 1024) throw new Error("Choose a photo smaller than 8 MB.");
+  const bitmap = await createImageBitmap(file);
+  try {
+    if (bitmap.width < 64 || bitmap.height < 64) throw new Error("Choose an image at least 64×64 pixels.");
+    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("This browser cannot process images.");
+    context.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+    if (!blob) throw new Error("Could not prepare that photo.");
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = "";
+    for (let index = 0; index < bytes.length; index += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+    }
+    return { fileName: "product-photo.jpg", contentType: "image/jpeg", dataBase64: btoa(binary) };
+  } finally {
+    bitmap.close();
+  }
+}
+
 function AccountPhoto({ name, notify, size = 34 }: { name: string | null; notify: (message: string) => void; size?: number }) {
   const [profile, setProfile] = useState<SelfProfile | null>(null);
   const [open, setOpen] = useState(false);
@@ -1486,6 +1517,7 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   const [editingId, setEditingId] = useState<string | null>(null);
   const [edit, setEdit] = useState<{ displayName: string; description: string; imageUrl: string; basePriceMinor: string; compareAtPriceMinor: string; categoryId: string; isAvailable: boolean; prepMinutes: string; brand: string; attributesJson: string } | null>(null);
   const [newImageUrl, setNewImageUrl] = useState("");
+  const [imageBusy, setImageBusy] = useState(false);
   const [bulkText, setBulkText] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
@@ -1729,6 +1761,24 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     try { await api(`/v1/merchant/products/${editingId}/images`, { method: "POST", body: JSON.stringify({ imageUrl: newImageUrl.trim(), isPrimary: !(editingProduct?.images?.length) }) }); setNewImageUrl(""); notify("Image added."); await load(); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not add image."); }
   }
+  async function uploadProductImageFile(file: File | undefined) {
+    if (!file || !editingId) return;
+    setImageBusy(true);
+    try {
+      const payload = await prepareProductImageUpload(file);
+      await api(`/v1/merchant/products/${editingId}/images/upload`, {
+        method: "POST",
+        body: JSON.stringify({ ...payload, isPrimary: !(editingProduct?.images?.length) })
+      });
+      notify("Product photo uploaded and optimized.");
+      await load();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not upload the product photo.");
+    } finally {
+      setImageBusy(false);
+    }
+  }
+
   async function removeProductImage(imageId: string) {
     try { await api(`/v1/merchant/product-images/${imageId}`, { method: "DELETE" }); notify("Image removed."); await load(); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not remove image."); }
@@ -1926,8 +1976,8 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
                 <div className="panel-head"><div><p className="eyebrow">IMAGES</p><h2>Product gallery</h2></div></div>
                 <div className="stack">{(editingProduct.images ?? []).map((img) => <div className="flag-row" key={img.id}><div style={{display:"flex",gap:10,alignItems:"center"}}>{img.imageUrl ? <img src={img.imageUrl} alt={img.altText ?? "Product image"} style={{width:52,height:52,objectFit:"cover",borderRadius:10,border:"1px solid #eee"}} /> : null}<small style={{wordBreak:"break-all"}}>{img.isPrimary ? "Primary ? " : ""}{img.imageUrl.startsWith("data:") ? "Uploaded image" : img.imageUrl}</small></div><button className="ghost danger" type="button" onClick={() => void removeProductImage(img.id)}>Remove</button></div>)}{!(editingProduct.images ?? []).length ? <p className="muted">No gallery images yet.</p> : null}</div>
                 <div className="inline-form"><input value={newImageUrl.startsWith("data:") ? "" : newImageUrl} onChange={(event) => setNewImageUrl(event.target.value)} placeholder="https://image-url" maxLength={2000000} /><button type="button" className="ghost" onClick={() => void addProductImage()}>Add image</button></div>
-                <label className="ghost" style={{display:"inline-block",cursor:"pointer",width:"fit-content"}}>Pick image file<input type="file" accept="image/*" style={{display:"none"}} onChange={async (e)=>{ const f=e.target.files?.[0]; if(!f) return; const r=new FileReader(); r.onload=()=>{ if(typeof r.result==="string") setNewImageUrl(r.result); }; r.readAsDataURL(f); e.target.value=""; }} /></label>
-                {newImageUrl.startsWith("data:") ? <small className="muted">Image file selected. Click ?Add image?.</small> : null}
+                <label className="ghost" style={{display:"inline-block",cursor:imageBusy?"progress":"pointer",width:"fit-content",opacity:imageBusy?0.6:1}}>{imageBusy ? "Uploading…" : "Upload image file"}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={imageBusy} style={{display:"none"}} onChange={(event)=>{ void uploadProductImageFile(event.target.files?.[0]); event.target.value=""; }} /></label>
+                <small className="muted">Files are resized to at most 1600px and converted to WebP by the server.</small>
               </section>
               <section className="panel stack">
                 <div className="panel-head"><div><p className="eyebrow">OPTIONS</p><h2>Variants & customisations</h2></div></div>

@@ -6,6 +6,7 @@ import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { inspectRasterImage, MAX_AVATAR_EDGE, MAX_AVATAR_PIXELS } from "../users/avatar-image.js";
+import { encodeWebp } from "../../common/image-optimizer.js";
 import { SocialService } from "./social.service.js";
 
 const CHUNK_BYTES = 512 * 1024;
@@ -138,8 +139,8 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
   private async completeUploadTransaction(userId: string, uploadId: string, requestId: string | null, onPaths: (storageKey: string, temporaryKey: string) => void) {
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
-      const uploadResult = await query<{ id: string; content_type: string; size_bytes: number; checksum_sha256: string; total_chunks: number; status: string; expires_at: Date }>(
-        "SELECT id,content_type,size_bytes,checksum_sha256,total_chunks,status,expires_at FROM social_media_uploads WHERE id=$1 AND owner_user_id=$2 FOR UPDATE", [uploadId,userId]
+      const uploadResult = await query<{ id: string; content_type: string; size_bytes: number; checksum_sha256: string; total_chunks: number; status: string; expires_at: Date; file_name: string }>(
+        "SELECT id,content_type,size_bytes,checksum_sha256,total_chunks,status,expires_at,file_name FROM social_media_uploads WHERE id=$1 AND owner_user_id=$2 FOR UPDATE", [uploadId,userId]
       );
       const upload = uploadResult.rows[0];
       if (!upload || upload.expires_at <= new Date()) throw new NotFoundException("Upload not found or expired.");
@@ -155,31 +156,47 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
         if (bytes.length !== Number(chunk.size_bytes)) throw new ConflictException("A stored chunk failed its size check.");
         parts.push(bytes);
       }
-      const file = Buffer.concat(parts);
+      let file: Buffer = Buffer.concat(parts);
       if (file.length !== Number(upload.size_bytes)) throw new ConflictException("The assembled file size does not match its upload manifest.");
-      const checksum = createHash("sha256").update(file).digest("hex");
-      if (checksum !== upload.checksum_sha256.trim()) throw new BadRequestException("The uploaded file checksum does not match its manifest.");
+      const sourceChecksum = createHash("sha256").update(file).digest("hex");
+      if (sourceChecksum !== upload.checksum_sha256.trim()) throw new BadRequestException("The uploaded file checksum does not match its manifest.");
+      let contentType = upload.content_type;
+      let fileName = upload.file_name;
       if (upload.content_type.startsWith("image/")) {
         const image = inspectRasterImage(file, upload.content_type);
         if (!image) throw new BadRequestException("The media file signature does not match the selected image type.");
         if (image.width > MAX_AVATAR_EDGE || image.height > MAX_AVATAR_EDGE || image.width * image.height > MAX_AVATAR_PIXELS) {
           throw new BadRequestException("Image dimensions exceed the safe upload limit.");
         }
+        // Store the optimized copy, not the client's original bytes.
+        let optimized: Awaited<ReturnType<typeof encodeWebp>>;
+        try {
+          optimized = await encodeWebp(file, 2048, 82);
+        } catch {
+          throw new BadRequestException("Image could not be processed.");
+        }
+        if (optimized.data.length === 0) throw new BadRequestException("Image could not be optimized.");
+        file = optimized.data;
+        contentType = "image/webp";
+        fileName = this.sanitizeFileName(upload.file_name, "webp");
       } else if (!this.detectContentType(file, upload.content_type)) {
         throw new BadRequestException("The media file signature does not match the selected video type.");
       }
-      const extension = TYPES.get(upload.content_type)?.extension;
+      const extension = TYPES.get(contentType)?.extension;
       if (!extension) throw new BadRequestException("Unsupported media type.");
       const storageKey = `${uploadId}/media.${extension}`;
       const temporaryKey = `${uploadId}/media.tmp`;
       onPaths(storageKey,temporaryKey);
       await writeFile(this.safePath(temporaryKey), file, { flag: "wx", mode: 0o600 });
       await rename(this.safePath(temporaryKey), this.safePath(storageKey));
-      const updated = await query("UPDATE social_media_uploads SET storage_key=$2,status='ready' WHERE id=$1 AND status='uploading' RETURNING id", [uploadId,storageKey]);
+      const updated = await query(
+        "UPDATE social_media_uploads SET storage_key=$2,status='ready',content_type=$3,size_bytes=$4,file_name=$5 WHERE id=$1 AND status='uploading' RETURNING id",
+        [uploadId,storageKey,contentType,file.length,fileName]
+      );
       if (!updated.rows[0]) throw new ConflictException("Upload state changed before finalization.");
       await query("DELETE FROM social_media_upload_chunks WHERE upload_id=$1", [uploadId]);
-      await this.audit.record({ actorUserId: userId, action: "social.media_upload_completed", entityType: "social_media_upload", entityId: uploadId, requestId, metadata: { contentType: upload.content_type, sizeBytes: Number(upload.size_bytes) } }, client);
-      return { uploadId, contentType: upload.content_type, sizeBytes: Number(upload.size_bytes), status: "ready" };
+      await this.audit.record({ actorUserId: userId, action: "social.media_upload_completed", entityType: "social_media_upload", entityId: uploadId, requestId, metadata: { sourceContentType: upload.content_type, contentType, sourceBytes: Number(upload.size_bytes), sizeBytes: file.length } }, client);
+      return { uploadId, contentType, sizeBytes: file.length, status: "ready" };
     });
     return result;
   }

@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import type { FastifyReply } from "fastify";
 import { Type } from "class-transformer";
@@ -8,6 +8,7 @@ import { requireUser, requestId } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { MERCHANT_PERMISSIONS } from "./merchant.permissions.js";
 import { MerchantService } from "./merchant.service.js";
 
@@ -95,6 +96,14 @@ class CategoryAttributeUpdateDto {
 
 class ProductImageDto {
   @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl!: string;
+  @IsOptional() @IsString() @Length(0, 200) altText?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
+  @IsOptional() @IsBoolean() isPrimary?: boolean;
+}
+
+class ProductImageUploadDto {
+  @IsIn(["image/jpeg", "image/png", "image/webp"]) contentType!: string;
+  @IsString() @Length(1, 14_000_000) dataBase64!: string;
   @IsOptional() @IsString() @Length(0, 200) altText?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsBoolean() isPrimary?: boolean;
@@ -529,6 +538,12 @@ export class MerchantController {
     return this.service.addProductImage(requireUser(request).id, productId, body, requestId(request));
   }
 
+  @Post("products/:productId/images/upload")
+  @Roles("merchant_staff")
+  uploadProductImage(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string, @Body() body: ProductImageUploadDto) {
+    return this.service.uploadProductImage(requireUser(request).id, productId, body, requestId(request));
+  }
+
   @Patch("product-images/:imageId")
   @Roles("merchant_staff")
   updateProductImage(@Req() request: AuthenticatedRequest, @Param("imageId", ParseUUIDPipe) imageId: string, @Body() body: ProductImageUpdateDto) {
@@ -698,3 +713,22 @@ export class MerchantController {
   }
 }
 
+/**
+ * Public, cacheable product photo route. Uploaded images are stored optimized,
+ * so this serves the single canonical copy used by storefronts and apps.
+ */
+@ApiTags("catalog")
+@Controller("v1/products/images")
+export class ProductImagesController {
+  constructor(private readonly service: MerchantService) {}
+
+  @Get(":imageId")
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 600, durationSeconds: 60 })
+  async image(@Param("imageId", ParseUUIDPipe) imageId: string, @Res({ passthrough: true }) response: FastifyReply) {
+    const file = await this.service.productImageFile(imageId);
+    response.header("Content-Type", file.contentType);
+    response.header("Cache-Control", "public, max-age=86400, immutable");
+    return new StreamableFile(file.buffer);
+  }
+}

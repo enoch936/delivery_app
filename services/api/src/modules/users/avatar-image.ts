@@ -1,5 +1,5 @@
 import { BadRequestException } from "@nestjs/common";
-import sharp from "sharp";
+import { encodeWebp, MAX_IMAGE_PIXELS } from "../../common/image-optimizer.js";
 
 /**
  * Server-side validation for profile photos.
@@ -16,7 +16,7 @@ export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 export const OPTIMIZED_AVATAR_EDGE = 512;
 export const MIN_AVATAR_EDGE = 64;
 export const MAX_AVATAR_EDGE = 4096;
-export const MAX_AVATAR_PIXELS = 16_000_000;
+export const MAX_AVATAR_PIXELS = MAX_IMAGE_PIXELS;
 
 export type AvatarContentType = "image/jpeg" | "image/png" | "image/webp";
 
@@ -89,19 +89,11 @@ export function decodeAvatarImage(input: Readonly<{ contentType: string; dataBas
  */
 export async function optimizeAvatarImage(data: Buffer): Promise<DecodedAvatarImage> {
   try {
-    const { data: output, info } = await sharp(data, {
-      limitInputPixels: MAX_AVATAR_PIXELS,
-      failOn: "error",
-      animated: false
-    })
-      .rotate()
-      .resize({ width: OPTIMIZED_AVATAR_EDGE, height: OPTIMIZED_AVATAR_EDGE, fit: "inside", withoutEnlargement: true })
-      .webp({ quality: 82, effort: 4 })
-      .toBuffer({ resolveWithObject: true });
+    const { data: output, width, height } = await encodeWebp(data, OPTIMIZED_AVATAR_EDGE, 82);
     if (output.length === 0 || output.length > MAX_AVATAR_BYTES) {
       throw new BadRequestException("Profile photo could not be optimized.");
     }
-    return { data: output, contentType: "image/webp", width: info.width, height: info.height };
+    return { data: output, contentType: "image/webp", width, height };
   } catch (cause) {
     if (cause instanceof BadRequestException) throw cause;
     throw new BadRequestException("Profile photo could not be processed as an image.");

@@ -6,6 +6,7 @@ import { OrdersService } from "../orders/orders.service.js";
 import { PromotionsService } from "../promotions/promotions.service.js";
 import { SupportService } from "../support/support.service.js";
 import { validateProductAttributes } from "./product-attributes.js";
+import { optimizeProductImage } from "./product-images.js";
 import {
   hasMerchantPermission,
   normalizeInvitationPermissions,
@@ -1066,6 +1067,47 @@ export class MerchantService {
       await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [userId, "merchant.product_image_add", "product_image", row.id, requestId, JSON.stringify({ productId })]);
       return { id: row.id };
     });
+  }
+
+  /**
+   * Upload a product photo. The API optimizes it (WebP, ≤1600px, EXIF stripped)
+   * and stores the bytes with the row; the public image route serves them.
+   */
+  async uploadProductImage(userId: string, productId: string, input: Readonly<{
+    contentType: string; dataBase64: string; altText?: string | undefined; sortOrder?: number | undefined; isPrimary?: boolean | undefined;
+  }>, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    await this.assertProductOwned(membership.merchantId, productId);
+    const image = await optimizeProductImage(input);
+    return this.database.withTransaction(async (client) => {
+      if (input.isPrimary) await client.query("UPDATE product_images SET is_primary = false WHERE product_id = $1", [productId]);
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO product_images (product_id, image_url, alt_text, sort_order, is_primary, image_data, content_type)
+         VALUES ($1, '', $2, $3, $4, $5, $6) RETURNING id`,
+        [productId, input.altText ?? null, input.sortOrder ?? 0, input.isPrimary ?? false, image.data, image.contentType]
+      );
+      const id = inserted.rows[0]?.id;
+      if (!id) throw new NotFoundException("Image create failed.");
+      const imageUrl = `/v1/products/images/${id}`;
+      await client.query("UPDATE product_images SET image_url = $2 WHERE id = $1", [id, imageUrl]);
+      if (input.isPrimary) await client.query("UPDATE products SET image_url = $2, updated_at = now() WHERE id = $1", [productId, imageUrl]);
+      await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [
+        userId, "merchant.product_image_upload", "product_image", id, requestId,
+        JSON.stringify({ productId, contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length })
+      ]);
+      return { id, imageUrl, contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length };
+    });
+  }
+
+  /** Public bytes for an uploaded product photo; URL-sourced images have none. */
+  async productImageFile(imageId: string): Promise<{ buffer: Buffer; contentType: string }> {
+    const result = await this.database.query<{ image_data: Buffer | null; content_type: string | null }>(
+      "SELECT image_data, content_type FROM product_images WHERE id = $1",
+      [imageId]
+    );
+    const row = result.rows[0];
+    if (!row || !row.image_data || !row.content_type) throw new NotFoundException("Product image not found.");
+    return { buffer: row.image_data, contentType: row.content_type };
   }
 
   async updateProductImage(userId: string, imageId: string, input: Readonly<{ imageUrl?: string | undefined; altText?: string | null | undefined; sortOrder?: number | undefined; isPrimary?: boolean | undefined }>, requestId: string | null) {
