@@ -22,16 +22,36 @@ class _SupportScreenState extends State<SupportScreen> {
   bool loading = true;
   String? error;
   String statusFilter = 'all';
+  final TextEditingController _search = TextEditingController();
 
   List<Map<String, dynamic>> get filteredTickets {
-    if (statusFilter == 'all') return tickets;
-    return tickets.where((ticket) => ticket['status']?.toString() == statusFilter).toList();
+    final q = _search.text.trim().toLowerCase();
+    final base = statusFilter == 'all'
+        ? tickets
+        : statusFilter == 'RESOLVED'
+            ? tickets.where((t) => t['status'] == 'RESOLVED' || t['status'] == 'CLOSED').toList()
+            : statusFilter == 'WAITING'
+                ? tickets.where((t) => const ['WAITING_FOR_CUSTOMER', 'WAITING_CUSTOMER'].contains(t['status']?.toString())).toList()
+                : statusFilter == 'OPEN_ACTIVE'
+                    ? tickets.where((t) => !const ['RESOLVED', 'CLOSED', 'CANCELLED'].contains(t['status']?.toString())).toList()
+                    : tickets.where((ticket) => ticket['status']?.toString() == statusFilter).toList();
+    if (q.isEmpty) return base;
+    return base.where((t) {
+      final hay = '${t['ticketNumber'] ?? ''} ${t['subject'] ?? ''} ${t['orderNumber'] ?? ''} ${t['category'] ?? ''} ${t['status'] ?? ''}'.toLowerCase();
+      return hay.contains(q);
+    }).toList();
   }
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -86,19 +106,42 @@ class _SupportScreenState extends State<SupportScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final visible = statusFilter == 'RESOLVED'
-        ? tickets.where((t) => t['status'] == 'RESOLVED' || t['status'] == 'CLOSED').toList()
-        : filteredTickets;
+    final visible = filteredTickets;
+    final openCount = tickets.where((t) => !const ['RESOLVED', 'CLOSED', 'CANCELLED'].contains(t['status']?.toString())).length;
+    final waitingCount = tickets.where((t) => const ['WAITING_FOR_CUSTOMER', 'WAITING_CUSTOMER'].contains(t['status']?.toString())).length;
     return Scaffold(
       appBar: AppBar(title: const Text('Support')),
       body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('How can we help?', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'Search ticket or order number',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _search.text.isEmpty ? null : IconButton(icon: const Icon(Icons.close_rounded), onPressed: () { _search.clear(); setState(() {}); }),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              ActionChip(label: Text('Active ($openCount)'), avatar: const Icon(Icons.inbox_outlined, size: 16), onPressed: () => setState(() => statusFilter = 'OPEN_ACTIVE')),
+              ActionChip(label: Text('Waiting for you ($waitingCount)'), avatar: const Icon(Icons.reply_outlined, size: 16), onPressed: () => setState(() => statusFilter = 'WAITING')),
+              ActionChip(label: const Text('New ticket'), avatar: const Icon(Icons.add_rounded, size: 16), onPressed: _newTicket),
+            ]),
+          ]),
+        ),
         Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: _ticketFilterBar()),
         Expanded(child: RefreshIndicator(onRefresh: _load, child: loading
           ? const AccountLoading()
           : error != null
             ? ListView(physics: const AlwaysScrollableScrollPhysics(), children: [AccountEmpty(icon: Icons.support_agent_outlined, title: 'Could not load tickets', message: error!)])
             : visible.isEmpty
-              ? ListView(physics: const AlwaysScrollableScrollPhysics(), children: [AccountEmpty(icon: Icons.support_agent_outlined, title: tickets.isEmpty ? 'No support tickets yet' : 'No tickets in this filter', message: tickets.isEmpty ? 'Open a ticket when an order needs help.' : 'Choose another filter or open a new ticket.')])
+              ? ListView(physics: const AlwaysScrollableScrollPhysics(), children: [AccountEmpty(icon: Icons.support_agent_outlined, title: tickets.isEmpty ? 'No support tickets yet' : 'No tickets found', message: tickets.isEmpty ? 'Open a ticket when an order needs help.' : 'Try another search or filter, or create a new ticket.'), Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: FilledButton.icon(onPressed: _newTicket, icon: const Icon(Icons.add_rounded), label: const Text('Create ticket')))])
               : ListView.separated(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),

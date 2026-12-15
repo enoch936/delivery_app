@@ -4087,6 +4087,7 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
       final target = openId ?? detail?['id']?.toString();
       if (target != null && target.isNotEmpty) {
         nextDetail = asMap(await widget.client.get('/v1/courier/support/tickets/$target'));
+        unawaited(widget.client.post('/v1/support/tickets/$target/read', const {}).catchError((_) => <String, dynamic>{}));
       } else {
         nextDetail = null;
       }

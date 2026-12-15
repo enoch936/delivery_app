@@ -2859,6 +2859,7 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
   const openTicket = useCallback(async (ticketId: string) => {
     try {
       setTicketDetail(await api<SupportTicketDetail>(`/v1/merchant/support/tickets/${ticketId}`));
+      void api("/v1/support/tickets/" + ticketId + "/read", { method: "POST", body: JSON.stringify({}) }).catch(() => undefined);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not load the support ticket.");
     }
