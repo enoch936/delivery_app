@@ -1064,7 +1064,7 @@ export class MerchantService {
       const row = result.rows[0];
       if (!row) throw new NotFoundException("Image create failed.");
       if (input.isPrimary) await client.query("UPDATE products SET image_url = $2, updated_at = now() WHERE id = $1", [productId, input.imageUrl]);
-      await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [userId, "merchant.product_image_add", "product_image", row.id, requestId, JSON.stringify({ productId })]);
+      await this.audit.record({ actorUserId: userId, action: "merchant.product_image_add", entityType: "product_image", entityId: row.id, requestId, metadata: { productId } }, client);
       return { id: row.id };
     });
   }
@@ -1091,10 +1091,10 @@ export class MerchantService {
       const imageUrl = `/v1/products/images/${id}`;
       await client.query("UPDATE product_images SET image_url = $2 WHERE id = $1", [id, imageUrl]);
       if (input.isPrimary) await client.query("UPDATE products SET image_url = $2, updated_at = now() WHERE id = $1", [productId, imageUrl]);
-      await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [
-        userId, "merchant.product_image_upload", "product_image", id, requestId,
-        JSON.stringify({ productId, contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length })
-      ]);
+      await this.audit.record({
+        actorUserId: userId, action: "merchant.product_image_upload", entityType: "product_image", entityId: id, requestId,
+        metadata: { productId, contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length }
+      }, client);
       return { id, imageUrl, contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length };
     });
   }
@@ -1127,7 +1127,7 @@ export class MerchantService {
       const row = result.rows[0];
       if (!row) throw new NotFoundException("Product image not found.");
       if (row.is_primary) await client.query("UPDATE products SET image_url = $2, updated_at = now() WHERE id = $1", [productId, row.image_url]);
-      await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [userId, "merchant.product_image_update", "product_image", imageId, requestId, JSON.stringify({ productId })]);
+      await this.audit.record({ actorUserId: userId, action: "merchant.product_image_update", entityType: "product_image", entityId: imageId, requestId, metadata: { productId } }, client);
       return { updated: true };
     });
   }
@@ -1148,7 +1148,7 @@ export class MerchantService {
         );
         await client.query("UPDATE products SET image_url = $2, updated_at = now() WHERE id = $1", [row.product_id, next.rows[0]?.image_url ?? null]);
       }
-      await client.query(`INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, [userId, "merchant.product_image_delete", "product_image", imageId, requestId, JSON.stringify({ productId: row.product_id })]);
+      await this.audit.record({ actorUserId: userId, action: "merchant.product_image_delete", entityType: "product_image", entityId: imageId, requestId, metadata: { productId: row.product_id } }, client);
       return { deleted: true };
     });
   }
