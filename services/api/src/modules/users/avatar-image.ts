@@ -1,4 +1,5 @@
 import { BadRequestException } from "@nestjs/common";
+import sharp from "sharp";
 
 /**
  * Server-side validation for profile photos.
@@ -11,6 +12,8 @@ import { BadRequestException } from "@nestjs/common";
  */
 
 export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+/** Stored profile photos are re-encoded to this maximum edge. */
+export const OPTIMIZED_AVATAR_EDGE = 512;
 export const MIN_AVATAR_EDGE = 64;
 export const MAX_AVATAR_EDGE = 4096;
 export const MAX_AVATAR_PIXELS = 16_000_000;
@@ -73,6 +76,36 @@ export function decodeAvatarImage(input: Readonly<{ contentType: string; dataBas
     throw new BadRequestException(`Profile photo must be at most ${MAX_AVATAR_EDGE}×${MAX_AVATAR_EDGE} pixels.`);
   }
   return { data, contentType: detected, width, height };
+}
+
+/**
+ * Re-encode a validated photo for storage.
+ *
+ * The client's pixels are never stored as-is: the image is decoded with libvips
+ * (bounded by the same pixel cap that guards against decompression bombs),
+ * rotated using its EXIF orientation, capped at 512px, and written as WebP.
+ * Sharp drops EXIF/ICC metadata unless asked to keep it, so camera make, GPS
+ * coordinates and other photo metadata never reach storage or clients.
+ */
+export async function optimizeAvatarImage(data: Buffer): Promise<DecodedAvatarImage> {
+  try {
+    const { data: output, info } = await sharp(data, {
+      limitInputPixels: MAX_AVATAR_PIXELS,
+      failOn: "error",
+      animated: false
+    })
+      .rotate()
+      .resize({ width: OPTIMIZED_AVATAR_EDGE, height: OPTIMIZED_AVATAR_EDGE, fit: "inside", withoutEnlargement: true })
+      .webp({ quality: 82, effort: 4 })
+      .toBuffer({ resolveWithObject: true });
+    if (output.length === 0 || output.length > MAX_AVATAR_BYTES) {
+      throw new BadRequestException("Profile photo could not be optimized.");
+    }
+    return { data: output, contentType: "image/webp", width: info.width, height: info.height };
+  } catch (cause) {
+    if (cause instanceof BadRequestException) throw cause;
+    throw new BadRequestException("Profile photo could not be processed as an image.");
+  }
 }
 
 export function extensionForAvatarContentType(contentType: AvatarContentType): ".jpg" | ".png" | ".webp" {

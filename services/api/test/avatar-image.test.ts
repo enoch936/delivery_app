@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decodeAvatarImage, MAX_AVATAR_BYTES } from "../src/modules/users/avatar-image.js";
+import sharp from "sharp";
+import { decodeAvatarImage, MAX_AVATAR_BYTES, optimizeAvatarImage } from "../src/modules/users/avatar-image.js";
 
 function png(width: number, height: number, padding = 64): Buffer {
   const buffer = Buffer.alloc(Math.max(33, padding));
@@ -79,4 +80,39 @@ test("avatar validation rejects undersized, oversized and malformed images", () 
     /2 MB/
   );
   assert.throws(() => decodeAvatarImage({ contentType: "image/png", dataBase64: "not base64!" }), /Invalid image data/);
+});
+
+test("avatar optimization caps dimensions, converts to WebP and drops EXIF metadata", async () => {
+  const source = await sharp({
+    create: { width: 1400, height: 900, channels: 3, background: { r: 40, g: 120, b: 90 } }
+  })
+    .jpeg({ quality: 95 })
+    .withMetadata({ orientation: 1, exif: { IFD0: { Copyright: "camera-owner" } } })
+    .toBuffer();
+  const sourceMetadata = await sharp(source).metadata();
+  assert.ok(sourceMetadata.exif, "the fixture must carry EXIF metadata");
+
+  const optimized = await optimizeAvatarImage(source);
+  assert.equal(optimized.contentType, "image/webp");
+  assert.equal(optimized.width, 512);
+  assert.equal(optimized.height, 329);
+  assert.ok(optimized.data.length < source.length, "optimized output must be smaller than the original");
+
+  const metadata = await sharp(optimized.data).metadata();
+  assert.equal(metadata.format, "webp");
+  assert.equal(metadata.exif, undefined, "EXIF metadata must not survive optimization");
+});
+
+test("avatar optimization never enlarges a small image", async () => {
+  const source = await sharp({
+    create: { width: 200, height: 150, channels: 3, background: { r: 200, g: 30, b: 30 } }
+  })
+    .png()
+    .toBuffer();
+  const optimized = await optimizeAvatarImage(source);
+  assert.deepEqual([optimized.width, optimized.height], [200, 150]);
+});
+
+test("avatar optimization rejects bytes that are not a real image", async () => {
+  await assert.rejects(() => optimizeAvatarImage(Buffer.from("definitely not an image")), /could not be processed/);
 });

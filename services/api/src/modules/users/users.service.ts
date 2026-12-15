@@ -5,7 +5,7 @@ import { extname, join } from "node:path";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
-import { decodeAvatarImage } from "./avatar-image.js";
+import { decodeAvatarImage, optimizeAvatarImage } from "./avatar-image.js";
 
 const DELETION_GRACE_DAYS = 30;
 
@@ -187,7 +187,9 @@ export class UsersService {
     input: Readonly<{ fileName: string; contentType: string; dataBase64: string }>,
     requestId: string | null = null
   ) {
-    const image = decodeAvatarImage(input);
+    const validated = decodeAvatarImage(input);
+    // Re-encode server-side: the client's bytes are never stored verbatim.
+    const image = await optimizeAvatarImage(validated.data);
     const payload = image.data;
     const previous = await this.database.query<{ avatar_storage_key: string | null }>(
       "SELECT avatar_storage_key FROM users WHERE id = $1",
@@ -213,7 +215,10 @@ export class UsersService {
       entityType: "user",
       entityId: userId,
       requestId,
-      metadata: { contentType: image.contentType, sizeBytes: payload.length, width: image.width, height: image.height }
+      metadata: {
+        contentType: image.contentType, sizeBytes: payload.length, width: image.width, height: image.height,
+        sourceContentType: validated.contentType, sourceSizeBytes: validated.data.length
+      }
     });
     return this.profile(userId);
   }
