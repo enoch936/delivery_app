@@ -1077,9 +1077,33 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       error = null;
     });
     try {
-      await widget.client.post('/v1/parcel-requests/${request['id']}/accept');
+      final offerId = request['dispatchOfferId']?.toString();
+      if (offerId != null && offerId.isNotEmpty) {
+        await widget.client.post(
+          '/v1/parcel-requests/courier/offers/$offerId/accept',
+        );
+      } else {
+        await widget.client.post('/v1/parcel-requests/${request['id']}/accept');
+      }
       await _refreshData();
       if (mounted) setState(() => _todayFilter = 'parcels');
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _rejectParcel(Map<String, dynamic> request) async {
+    final id = request['id']?.toString();
+    if (id == null || id.isEmpty || request['dispatchOfferId'] == null) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.client.post('/v1/parcel-requests/$id/reject');
+      await _refreshData();
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
@@ -2444,6 +2468,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final online = availability['isOnline'] == true;
     final accepting = availability['acceptingOffers'] == true;
     final approved = profile?['status']?.toString() == 'approved';
+    final isOffer = request['dispatchOfferId'] != null;
     final canAccept =
         approved &&
         online &&
@@ -2497,24 +2522,64 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12),
               ),
             ],
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: canAccept ? () => _acceptParcel(request) : null,
-                child: Text(
-                  !approved
-                      ? 'Courier approval required'
-                      : !online || !accepting
-                      ? 'Go online and accept offers'
-                      : activeDelivery != null
-                      ? 'Finish active delivery first'
-                      : busy
-                      ? 'Updating…'
-                      : 'Accept parcel',
+            if (isOffer) ...[
+              const SizedBox(height: 6),
+              Text(
+                request['offerExpiresAt'] == null
+                    ? 'Courier offer'
+                    : 'Courier offer · expires ${shortDate(request['offerExpiresAt']?.toString())}',
+                style: const TextStyle(
+                  color: Color(0xFFB26A00),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
                 ),
               ),
-            ),
+            ],
+            const SizedBox(height: 12),
+            if (isOffer)
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: canAccept ? () => _acceptParcel(request) : null,
+                      child: Text(
+                        !approved
+                            ? 'Courier approval required'
+                            : !online || !accepting
+                            ? 'Go online to accept'
+                            : activeDelivery != null || activeParcel != null
+                            ? 'Finish active work first'
+                            : busy
+                            ? 'Updating…'
+                            : 'Accept offer',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: busy ? null : () => _rejectParcel(request),
+                    child: const Text('Pass'),
+                  ),
+                ],
+              )
+            else
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: canAccept ? () => _acceptParcel(request) : null,
+                  child: Text(
+                    !approved
+                        ? 'Courier approval required'
+                        : !online || !accepting
+                        ? 'Go online and accept offers'
+                        : activeDelivery != null
+                        ? 'Finish active delivery first'
+                        : busy
+                        ? 'Updating…'
+                        : 'Accept parcel',
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -3033,17 +3098,21 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 if (showParcels) ...[
                   Text('Parcel history', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
                   const SizedBox(height: 8),
-                  const Text('Quoted delivery fees are estimates only and are not courier earnings or payout records.', style: TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
+                  const Text('Completed parcel earnings appear after confirmed delivery; other amounts are estimates.', style: TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
                   const SizedBox(height: 8),
                   if (parcelHistory.isEmpty) const Text('Completed or cancelled parcel requests will appear here.', style: TextStyle(color: Color(0xFF6B7468))),
-                  ...parcelHistory.map((parcel) => Card(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    child: ListTile(
-                      title: Text('${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${label(parcel['status']?.toString())} · Quote only · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}'),
-                      trailing: Text(money(parcel['quotedFeeMinor'] as num?, parcel['currency']?.toString()), style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468))),
-                    ),
-                  )),
+                  ...parcelHistory.map((parcel) {
+                    final earning = parcel['courierEarningMinor'] as num?;
+                    final isEarned = parcel['feeStatus'] == 'earned' && earning != null;
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        title: Text('${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text('${label(parcel['status']?.toString())} · ${isEarned ? 'Courier earning' : 'Estimate · no earning recorded'} · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}'),
+                        trailing: Text(money(isEarned ? earning : parcel['quotedFeeMinor'] as num?, parcel['currency']?.toString()), style: TextStyle(fontSize: 12, color: isEarned ? Theme.of(context).colorScheme.primary : const Color(0xFF6B7468), fontWeight: isEarned ? FontWeight.w700 : FontWeight.normal)),
+                      ),
+                    );
+                  }),
                   const SizedBox(height: 20),
                 ],
                 if (showPayouts) ...[

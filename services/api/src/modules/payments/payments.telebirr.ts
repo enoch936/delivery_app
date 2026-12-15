@@ -1,4 +1,4 @@
-import { constants as cryptoConstants, createPublicKey, randomInt, sign as cryptoSign, verify as cryptoVerify } from "node:crypto";
+import { constants as cryptoConstants, createHash, createPublicKey, randomInt, sign as cryptoSign, verify as cryptoVerify } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import { rootCertificates } from "node:tls";
 import { TELEBIRR_CA_CERTIFICATE } from "./payments.telebirr-ca.js";
@@ -239,11 +239,13 @@ export class TelebirrPaymentProvider implements PaymentProvider {
     };
   }
 
-  async refund(input: Readonly<{ providerReference: string; amountMinor: number; currency: string; reason: string }>): Promise<RefundResult> {
+  async refund(input: Readonly<{ providerReference: string; amountMinor: number; currency: string; reason: string; idempotencyKey?: string }>): Promise<RefundResult> {
     try {
       if (input.currency.toUpperCase() !== "ETB") throw new Error("Telebirr only supports ETB refunds.");
       const fabricToken = await this.fabricToken();
-      const refundRequestNo = `RF${Date.now()}${randomInt(100_000, 1_000_000)}`;
+      const refundRequestNo = input.idempotencyKey
+        ? `RF${createHash("sha256").update(input.idempotencyKey).digest("hex").slice(0, 24)}`
+        : `RF${Date.now()}${randomInt(100_000, 1_000_000)}`;
       const business: Record<string, unknown> = {
         appid: this.config.merchantAppId,
         merch_code: this.config.merchantCode,

@@ -24,6 +24,10 @@ class ReviewRefundDto {
   @IsOptional() @IsString() @Length(0, 500) note?: string;
 }
 
+class RetryParcelRefundDto {
+  @IsString() @Length(1, 400) reason!: string;
+}
+
 class RefundListQuery {
   @IsOptional() @IsIn(["PENDING", "APPROVED", "REJECTED", "PROCESSING", "SUCCEEDED", "FAILED"]) status?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
@@ -58,6 +62,43 @@ export class PaymentsController {
   ) {
     const user = requireUser(request);
     return this.service.initiate({ userId: user.id, orderId, method: body.method, idempotencyKey: idempotencyKey ?? null, requestId: requestId(request) });
+  }
+
+  @Get("payments/parcels/methods")
+  parcelPaymentMethods() {
+    return this.service.parcelPaymentMethods();
+  }
+
+  @Post("payments/parcels/:parcelId/initiate")
+  @ApiHeader({ name: "Idempotency-Key", required: true })
+  initiateParcel(
+    @Req() request: AuthenticatedRequest,
+    @Param("parcelId", ParseUUIDPipe) parcelRequestId: string,
+    @Body() body: InitiatePaymentDto,
+    @Headers("idempotency-key") idempotencyKey: string | undefined
+  ) {
+    return this.service.initiateParcel({
+      userId: requireUser(request).id, parcelRequestId, method: body.method,
+      idempotencyKey: idempotencyKey ?? null, requestId: requestId(request)
+    });
+  }
+
+  @Get("payments/parcels/:parcelId")
+  parcelPaymentState(@Req() request: AuthenticatedRequest, @Param("parcelId", ParseUUIDPipe) parcelRequestId: string) {
+    return this.service.parcelPaymentState(requireUser(request).id, parcelRequestId);
+  }
+
+  @Post("payments/parcels/:parcelId/sync")
+  syncParcel(@Req() request: AuthenticatedRequest, @Param("parcelId", ParseUUIDPipe) parcelRequestId: string) {
+    return this.service.syncParcelPayments(requireUser(request).id, parcelRequestId, requestId(request));
+  }
+
+  @Post("payments/admin/parcel-refunds/:parcelId/retry")
+  @Roles("admin", "finance")
+  retryParcelRefund(@Req() request: AuthenticatedRequest, @Param("parcelId", ParseUUIDPipe) parcelRequestId: string, @Body() body: RetryParcelRefundDto) {
+    return this.service.retryParcelRefund({
+      parcelRequestId, actorUserId: requireUser(request).id, requestId: requestId(request), reason: body.reason
+    });
   }
 
   @Get("payments/orders/:orderId")

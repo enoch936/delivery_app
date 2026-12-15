@@ -17,6 +17,11 @@ type CourierOrderRow = {
   courier_earning_minor: string; tip_minor: string;
 };
 
+type CourierParcelRow = {
+  parcel_request_id: string; courier_user_id: string; courier_name: string | null; courier_phone: string | null; currency: string;
+  courier_earning_minor: string; delivered_at: Date;
+};
+
 type SettlementRow = {
   id: string; merchant_id?: string; courier_user_id?: string; period_start: Date; period_end: Date;
   gross_sales_minor?: string; gross_earnings_minor?: string; commission_minor?: string; deductions_minor?: string;
@@ -38,8 +43,10 @@ export class SettlementsService {
       const rows = await this.merchantOrders(this.database.getPool(), from, to);
       return { kind, from: from.toISOString(), to: to.toISOString(), items: this.groupMerchantRows(rows) };
     }
-    const rows = await this.courierOrders(this.database.getPool(), from, to);
-    return { kind, from: from.toISOString(), to: to.toISOString(), items: this.groupCourierRows(rows) };
+    const [orders, parcels] = await Promise.all([
+      this.courierOrders(this.database.getPool(), from, to), this.courierParcels(this.database.getPool(), from, to)
+    ]);
+    return { kind, from: from.toISOString(), to: to.toISOString(), items: this.groupCourierRows(orders, parcels) };
   }
 
   async generate(input: Readonly<{ kind: SettlementKind; from: Date; to: Date; actorUserId: string; requestId: string | null }>) {
@@ -50,8 +57,9 @@ export class SettlementsService {
         const generated = await this.generateMerchantSettlements(client, rows, input.from, input.to, input.actorUserId, input.requestId);
         return { kind: input.kind, ...generated };
       }
-      const rows = await this.courierOrders(client, input.from, input.to, true);
-      const generated = await this.generateCourierPayouts(client, rows, input.from, input.to, input.actorUserId, input.requestId);
+      const orders = await this.courierOrders(client, input.from, input.to, true);
+      const parcels = await this.courierParcels(client, input.from, input.to, true);
+      const generated = await this.generateCourierPayouts(client, orders, parcels, input.from, input.to, input.actorUserId, input.requestId);
       return { kind: input.kind, ...generated };
     });
   }
@@ -77,9 +85,10 @@ export class SettlementsService {
   }
 
   async listCouriers(status: string | undefined, limit: number, offset: number) {
-    const result = await this.database.query<SettlementRow & { courier_name: string | null; courier_phone: string | null; order_count: number }>(
+    const result = await this.database.query<SettlementRow & { courier_name: string | null; courier_phone: string | null; order_count: number; parcel_count: number }>(
       `SELECT p.*, cp.full_name AS courier_name, u.phone_e164 AS courier_phone,
-              (SELECT count(*)::int FROM courier_payout_orders po WHERE po.payout_id = p.id) AS order_count
+              (SELECT count(*)::int FROM courier_payout_orders po WHERE po.payout_id = p.id) AS order_count,
+              (SELECT count(*)::int FROM courier_payout_parcels pp WHERE pp.payout_id = p.id) AS parcel_count
        FROM courier_payouts p JOIN courier_profiles cp ON cp.user_id = p.courier_user_id JOIN users u ON u.id = p.courier_user_id
        WHERE ($1::text IS NULL OR p.status = $1)
        ORDER BY p.period_end DESC, p.created_at DESC LIMIT $2 OFFSET $3`,
@@ -90,7 +99,8 @@ export class SettlementsService {
         id: row.id, courierUserId: row.courier_user_id, courierName: row.courier_name, courierPhone: row.courier_phone,
         periodStart: row.period_start.toISOString(), periodEnd: row.period_end.toISOString(),
         grossMinor: Number(row.gross_earnings_minor), deductionsMinor: Number(row.deductions_minor), tipsMinor: Number(row.tips_minor),
-        netPayableMinor: Number(row.net_payable_minor), currency: row.currency, status: row.status, orderCount: row.order_count,
+        netPayableMinor: Number(row.net_payable_minor), currency: row.currency, status: row.status,
+        orderCount: row.order_count, parcelCount: row.parcel_count, deliveryCount: row.order_count + row.parcel_count,
         paymentReference: row.payment_reference ?? null, notes: row.notes ?? null,
         paidAt: row.paid_at?.toISOString() ?? null, createdAt: row.created_at.toISOString()
       }))
@@ -137,6 +147,12 @@ export class SettlementsService {
        WHERE po.payout_id = $1 ORDER BY o.delivered_at ASC`,
       [payoutId]
     );
+    const parcels = await this.database.query(
+      `SELECT pp.parcel_request_id, pr.delivered_at, pp.courier_earning_minor, pp.net_minor
+       FROM courier_payout_parcels pp JOIN parcel_requests pr ON pr.id = pp.parcel_request_id
+       WHERE pp.payout_id = $1 ORDER BY pr.delivered_at ASC`,
+      [payoutId]
+    );
     return {
       id: row.id, courierName: row.courier_name, courierPhone: row.courier_phone,
       periodStart: row.period_start.toISOString(), periodEnd: row.period_end.toISOString(),
@@ -146,6 +162,10 @@ export class SettlementsService {
       orders: orders.rows.map((order) => ({
         orderId: order.order_id, orderNumber: order.order_number, deliveredAt: (order.delivered_at as Date | null)?.toISOString() ?? null,
         earningMinor: Number(order.courier_earning_minor), tipMinor: Number(order.tip_minor), netMinor: Number(order.net_minor)
+      })),
+      parcels: parcels.rows.map((parcel) => ({
+        parcelRequestId: parcel.parcel_request_id, deliveredAt: (parcel.delivered_at as Date | null)?.toISOString() ?? null,
+        earningMinor: Number(parcel.courier_earning_minor), netMinor: Number(parcel.net_minor)
       }))
     };
   }
@@ -295,11 +315,12 @@ export class SettlementsService {
   }
 
   private async generateCourierPayouts(
-    client: PoolClient, rows: readonly CourierOrderRow[], from: Date, to: Date, actorUserId: string, requestId: string | null
+    client: PoolClient, orderRows: readonly CourierOrderRow[], parcelRows: readonly CourierParcelRow[],
+    from: Date, to: Date, actorUserId: string, requestId: string | null
   ) {
-    const generated: Array<{ id: string; courierUserId: string; netPayableMinor: number; currency: string; orderCount: number }> = [];
+    const generated: Array<{ id: string; courierUserId: string; netPayableMinor: number; currency: string; orderCount: number; parcelCount: number }> = [];
     const skipped: Array<{ courierUserId: string; reason: string }> = [];
-    for (const group of this.groupRawCourierRows(rows)) {
+    for (const group of this.groupRawCourierRows(orderRows, parcelRows)) {
       const existing = await client.query<{ id: string; status: string }>(
         `SELECT id, status FROM courier_payouts
          WHERE courier_user_id = $1 AND period_start = $2 AND period_end = $3 AND currency = $4 FOR UPDATE`,
@@ -324,10 +345,27 @@ export class SettlementsService {
         );
         inserted += line.rowCount ?? 0;
       }
-      const totals = await client.query<{ earnings: string; tips: string; net: string; order_count: number }>(
-        `SELECT COALESCE(sum(courier_earning_minor),0)::text AS earnings, COALESCE(sum(tip_minor),0)::text AS tips,
-                COALESCE(sum(net_minor),0)::text AS net, count(*)::int AS order_count
-         FROM courier_payout_orders WHERE payout_id = $1`,
+      let insertedParcels = 0;
+      for (const parcel of group.parcels) {
+        const line = await client.query(
+          `INSERT INTO courier_payout_parcels (payout_id, parcel_request_id, courier_earning_minor, net_minor)
+           VALUES ($1,$2,$3,$3) ON CONFLICT (parcel_request_id) DO NOTHING`,
+          [payoutId, parcel.parcelRequestId, parcel.earningMinor]
+        );
+        insertedParcels += line.rowCount ?? 0;
+      }
+      const totals = await client.query<{ earnings: string; tips: string; net: string; order_count: number; parcel_count: number }>(
+        `SELECT COALESCE(sum(earning),0)::text AS earnings, COALESCE(sum(tips),0)::text AS tips,
+                COALESCE(sum(net),0)::text AS net, COALESCE(sum(order_count),0)::int AS order_count,
+                COALESCE(sum(parcel_count),0)::int AS parcel_count
+         FROM (
+           SELECT COALESCE(sum(courier_earning_minor),0) AS earning, COALESCE(sum(tip_minor),0) AS tips,
+                  COALESCE(sum(net_minor),0) AS net, count(*) AS order_count, 0::bigint AS parcel_count
+           FROM courier_payout_orders WHERE payout_id = $1
+           UNION ALL
+           SELECT COALESCE(sum(courier_earning_minor),0), 0::bigint, COALESCE(sum(net_minor),0), 0::bigint, count(*)
+           FROM courier_payout_parcels WHERE payout_id = $1
+         ) payout_lines`,
         [payoutId]
       );
       const total = totals.rows[0];
@@ -336,10 +374,10 @@ export class SettlementsService {
                 net_payable_minor = $4, status = 'PENDING', updated_at = now() WHERE id = $1`,
         [payoutId, total?.earnings ?? "0", total?.tips ?? "0", total?.net ?? "0"]
       );
-      if (inserted > 0) {
+      if (inserted > 0 || insertedParcels > 0) {
         generated.push({
           id: payoutId, courierUserId: group.courierUserId, netPayableMinor: Number(total?.net ?? 0),
-          currency: group.currency, orderCount: total?.order_count ?? 0
+          currency: group.currency, orderCount: total?.order_count ?? 0, parcelCount: total?.parcel_count ?? 0
         });
       }
     }
@@ -382,6 +420,21 @@ export class SettlementsService {
     return result.rows;
   }
 
+  private async courierParcels(executor: Pick<PoolClient, "query">, from: Date, to: Date, lock = false) {
+    const result = await executor.query<CourierParcelRow>(
+      `SELECT pf.parcel_request_id, pf.courier_user_id, cp.full_name AS courier_name, u.phone_e164 AS courier_phone,
+              pf.currency, pf.courier_earning_minor::text AS courier_earning_minor, pf.delivered_at
+       FROM parcel_financials pf JOIN parcel_requests pr ON pr.id = pf.parcel_request_id
+       JOIN courier_profiles cp ON cp.user_id = pf.courier_user_id JOIN users u ON u.id = pf.courier_user_id
+       WHERE pf.delivered_at >= $1 AND pf.delivered_at < $2 AND pr.status = 'delivered'
+         AND pf.courier_earning_minor > 0
+         AND NOT EXISTS (SELECT 1 FROM courier_payout_parcels pp WHERE pp.parcel_request_id = pf.parcel_request_id)
+       ORDER BY pf.courier_user_id, pf.delivered_at ASC ${lock ? "FOR UPDATE OF pr" : ""}`,
+      [from, to]
+    );
+    return result.rows;
+  }
+
   private groupMerchantRows(rows: readonly MerchantOrderRow[]) {
     return this.groupRawMerchantRows(rows).map((group) => ({
       merchantId: group.merchantId, merchantName: group.merchantName, currency: group.currency, orderCount: group.orders.length,
@@ -391,12 +444,15 @@ export class SettlementsService {
     }));
   }
 
-  private groupCourierRows(rows: readonly CourierOrderRow[]) {
-    return this.groupRawCourierRows(rows).map((group) => ({
+  private groupCourierRows(orderRows: readonly CourierOrderRow[], parcelRows: readonly CourierParcelRow[]) {
+    return this.groupRawCourierRows(orderRows, parcelRows).map((group) => ({
       courierUserId: group.courierUserId, courierName: group.courierName, courierPhone: group.courierPhone, currency: group.currency,
-      orderCount: group.orders.length, grossMinor: group.orders.reduce((sum, order) => sum + order.earningMinor, 0),
+      orderCount: group.orders.length, parcelCount: group.parcels.length, deliveryCount: group.orders.length + group.parcels.length,
+      grossMinor: group.orders.reduce((sum, order) => sum + order.earningMinor, 0)
+        + group.parcels.reduce((sum, parcel) => sum + parcel.earningMinor, 0),
       tipsMinor: group.orders.reduce((sum, order) => sum + order.tipMinor, 0),
       netPayableMinor: group.orders.reduce((sum, order) => sum + order.netMinor, 0)
+        + group.parcels.reduce((sum, parcel) => sum + parcel.netMinor, 0)
     }));
   }
 
@@ -416,19 +472,31 @@ export class SettlementsService {
     return [...groups.values()];
   }
 
-  private groupRawCourierRows(rows: readonly CourierOrderRow[]) {
+  private groupRawCourierRows(rows: readonly CourierOrderRow[], parcelRows: readonly CourierParcelRow[] = []) {
     const groups = new Map<string, {
       courierUserId: string; courierName: string | null; courierPhone: string | null; currency: string;
       orders: Array<{ orderId: string; earningMinor: number; tipMinor: number; netMinor: number }>;
+      parcels: Array<{ parcelRequestId: string; earningMinor: number; netMinor: number }>;
     }>();
     for (const row of rows) {
       const key = `${row.courier_user_id}:${row.currency}`;
       const group = groups.get(key) ?? {
-        courierUserId: row.courier_user_id, courierName: row.courier_name, courierPhone: row.courier_phone, currency: row.currency, orders: []
+        courierUserId: row.courier_user_id, courierName: row.courier_name, courierPhone: row.courier_phone, currency: row.currency,
+        orders: [], parcels: []
       };
       const earning = Number(row.courier_earning_minor);
       const tip = Number(row.tip_minor);
       group.orders.push({ orderId: row.order_id, earningMinor: earning, tipMinor: tip, netMinor: earning + tip });
+      groups.set(key, group);
+    }
+    for (const row of parcelRows) {
+      const key = `${row.courier_user_id}:${row.currency}`;
+      const group = groups.get(key) ?? {
+        courierUserId: row.courier_user_id, courierName: row.courier_name, courierPhone: row.courier_phone, currency: row.currency,
+        orders: [], parcels: []
+      };
+      const earning = Number(row.courier_earning_minor);
+      group.parcels.push({ parcelRequestId: row.parcel_request_id, earningMinor: earning, netMinor: earning });
       groups.set(key, group);
     }
     return [...groups.values()];

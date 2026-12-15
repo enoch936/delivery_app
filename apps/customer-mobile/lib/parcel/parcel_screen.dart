@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../account/address_map_picker.dart';
 import '../main.dart';
@@ -149,9 +150,16 @@ class _ParcelScreenState extends State<ParcelScreen> {
       _success = null;
     });
     try {
-      await widget.client.cancelParcelRequest(id);
+      final result = await widget.client.cancelParcelRequest(id);
       if (!mounted) return;
-      setState(() => _success = 'Parcel request cancelled.');
+      final refundStatus = result['refundStatus']?.toString();
+      final refundMessage = switch (refundStatus) {
+        'succeeded' => ' Your payment was refunded.',
+        'processing' || 'PENDING' => ' Your refund is processing.',
+        'failed' => ' Refund processing failed; contact support for help.',
+        _ => '',
+      };
+      setState(() => _success = 'Parcel request cancelled.$refundMessage');
       await _loadRecent();
     } catch (cause) {
       if (mounted) setState(() => _error = _message(cause));
@@ -432,6 +440,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
               final id = r['id']?.toString() ?? '';
               final status = r['status']?.toString() ?? '';
               final canCancel = const {
+                'quoted',
                 'requested',
                 'matching',
                 'assigned',
@@ -501,11 +510,16 @@ class ParcelDetailsSheet extends StatefulWidget {
   State<ParcelDetailsSheet> createState() => _ParcelDetailsSheetState();
 }
 
-class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
+class _ParcelDetailsSheetState extends State<ParcelDetailsSheet>
+    with WidgetsBindingObserver {
   Map<String, dynamic>? _detail;
   Map<String, dynamic>? _tracking;
+  Map<String, dynamic> _paymentState = const {};
+  List<Map<String, dynamic>> _paymentMethods = const [];
+  String? _selectedPaymentMethod;
   String? _error;
   bool _loading = true;
+  bool _paymentBusy = false;
   Timer? _poll;
   WebSocket? _trackingSocket;
   StreamSubscription<dynamic>? _trackingSubscription;
@@ -513,7 +527,9 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+    _loadPaymentMethods();
     _poll = Timer.periodic(
       const Duration(seconds: 20),
       (_) => _load(quiet: true),
@@ -522,9 +538,97 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     _closeTracking();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_syncPaymentAndLoad());
+  }
+
+  Future<void> _loadPaymentMethods() async {
+    try {
+      final result = await widget.client.get('/v1/payments/parcels/methods');
+      final methods = asList(asMap(result)['items']);
+      if (!mounted) return;
+      setState(() {
+        _paymentMethods = methods;
+        if (!methods.any((item) => item['method'] == _selectedPaymentMethod)) {
+          _selectedPaymentMethod = methods.isEmpty
+              ? null
+              : methods.first['method']?.toString();
+        }
+      });
+    } catch (_) {
+      // A payment configuration outage should not hide the quoted parcel.
+    }
+  }
+
+  Future<void> _payAndDispatch() async {
+    final method = _selectedPaymentMethod;
+    if (method == null || _paymentBusy) return;
+    setState(() { _paymentBusy = true; _error = null; });
+    try {
+      final payment = asMap(await widget.client.post(
+        '/v1/payments/parcels/${widget.id}/initiate',
+        {'method': method},
+        {'Idempotency-Key': _newParcelPaymentKey()},
+      ));
+      if (method == 'sandbox') {
+        final paymentId = payment['id']?.toString();
+        if (paymentId == null || paymentId.isEmpty) {
+          throw StateError('The payment service did not return a payment ID.');
+        }
+        await widget.client.post(
+          '/v1/payments/sandbox/$paymentId/complete',
+          {'outcome': 'succeeded'},
+        );
+        await _syncPaymentAndLoad();
+        return;
+      }
+      final checkoutUrl = payment['checkoutUrl']?.toString();
+      if (checkoutUrl == null || checkoutUrl.isEmpty) {
+        throw StateError('The payment provider did not return a checkout page.');
+      }
+      final opened = await launchUrl(
+        Uri.parse(checkoutUrl),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened) throw StateError('Could not open the secure payment page.');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Complete payment securely. Courier dispatch starts after payment is confirmed.'),
+      ));
+      await _load();
+    } catch (cause) {
+      if (mounted) {
+        setState(() => _error = cause is ApiException
+            ? cause.message
+            : cause.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _paymentBusy = false);
+    }
+  }
+
+  Future<void> _syncPaymentAndLoad() async {
+    try {
+      await widget.client.post('/v1/payments/parcels/${widget.id}/sync', {});
+    } catch (_) {
+      // Provider webhooks remain authoritative; keep showing the last state.
+    }
+    await _load(quiet: true);
+  }
+
+  String _newParcelPaymentKey() {
+    final random = Random.secure();
+    return List.generate(
+      24,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
   }
 
   Future<void> _connectTracking() async {
@@ -565,6 +669,14 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
   Future<void> _load({bool quiet = false}) async {
     try {
       final detail = await widget.client.getParcelRequest(widget.id);
+      Map<String, dynamic> paymentState = const {};
+      try {
+        paymentState = asMap(
+          await widget.client.get('/v1/payments/parcels/${widget.id}'),
+        );
+      } catch (_) {
+        // Older API deployments can still show parcel status while payment routes roll out.
+      }
       Map<String, dynamic>? tracking;
       if (const {
         'assigned',
@@ -576,6 +688,7 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
       if (!mounted) return;
       setState(() {
         _detail = detail;
+        _paymentState = paymentState;
         _tracking = tracking;
         _error = null;
         _loading = false;
@@ -613,6 +726,10 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
     final dropoff = asMap(detail['dropoff']);
     final courier = asMap(asMap(_tracking)['courier']);
     final location = asMap(courier['location']);
+    final paymentStatus = _paymentState['paymentStatus']?.toString() ?? 'UNPAID';
+    final refund = asMap(_paymentState['refund']);
+    final refundStatus = _paymentState['refundStatus']?.toString();
+    final canPay = detail['status'] == 'quoted' && paymentStatus != 'PAID';
     final code = detail['deliveryCode']?.toString();
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
@@ -671,9 +788,94 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
           ],
           _detailRow(
             Icons.payments_outlined,
-            'Estimated fee',
+            'Delivery fee',
             '${detail['currency'] ?? 'ETB'} ${(((detail['estimatedPriceMinor'] as num?)?.toDouble() ?? 0) / 100).toStringAsFixed(2)}',
           ),
+          if (refundStatus != null)
+            _detailRow(
+              Icons.currency_exchange_rounded,
+              'Refund',
+              '${label(refundStatus)}${refund['amountMinor'] == null ? '' : ' · ${refund['currency'] ?? detail['currency'] ?? 'ETB'} ${(((refund['amountMinor'] as num).toDouble()) / 100).toStringAsFixed(2)}'}',
+            ),
+          if (canPay) ...[
+            const SizedBox(height: 4),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      paymentStatus == 'PENDING'
+                          ? 'Payment is pending'
+                          : 'Pay to dispatch your courier',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'The courier is offered this request after the payment provider confirms your payment.',
+                    ),
+                    if (_paymentMethods.length > 1) ...[
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        initialValue: _paymentMethods.any(
+                          (item) => item['method'] == _selectedPaymentMethod,
+                        ) ? _selectedPaymentMethod : null,
+                        decoration: const InputDecoration(
+                          labelText: 'Payment method',
+                          isDense: true,
+                        ),
+                        items: _paymentMethods.map((item) {
+                          final method = item['method']?.toString() ?? '';
+                          return DropdownMenuItem(
+                            value: method,
+                            child: Text(_paymentMethodLabel(method)),
+                          );
+                        }).toList(),
+                        onChanged: _paymentBusy
+                            ? null
+                            : (value) => setState(
+                                  () => _selectedPaymentMethod = value,
+                                ),
+                      ),
+                    ] else if (_paymentMethods.length == 1) ...[
+                      const SizedBox(height: 6),
+                      Text('Secure payment via ${_paymentMethodLabel(_selectedPaymentMethod ?? '')}'),
+                    ],
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: _paymentBusy || _selectedPaymentMethod == null
+                          ? null
+                          : _payAndDispatch,
+                      icon: _paymentBusy
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.lock_outline_rounded),
+                      label: Text(_paymentMethods.isEmpty
+                          ? 'Payments unavailable'
+                          : paymentStatus == 'PENDING'
+                              ? 'Continue secure payment'
+                              : 'Pay and request courier'),
+                    ),
+                    if (_paymentMethods.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 8),
+                        child: Text(
+                          'No parcel payment provider is currently enabled. Your quote is saved; try again later.',
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ] else if (detail['status'] == 'requested' || detail['status'] == 'matching') ...[
+            _detailRow(Icons.payments_outlined, 'Payment', paymentStatus == 'PAID'
+                ? 'Paid · courier dispatch in progress'
+                : paymentStatus),
+          ],
           if (detail['assignedCourier'] != null)
             _detailRow(
               Icons.delivery_dining,
@@ -735,6 +937,14 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
       ),
     );
   }
+
+  String _paymentMethodLabel(String method) => switch (method) {
+        'stripe' => 'Card',
+        'telebirr' => 'Telebirr',
+        'chapa' => 'Chapa',
+        'sandbox' => 'Test payment',
+        _ => method,
+      };
 
   Widget _detailRow(IconData icon, String title, String value) => Padding(
     padding: const EdgeInsets.only(bottom: 12),

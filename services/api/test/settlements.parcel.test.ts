@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { PoolClient } from "pg";
+import type { AuditService } from "../src/common/audit.service.js";
+import type { DatabaseService } from "../src/database/database.service.js";
+import { CourierService } from "../src/modules/courier/courier.service.js";
+import type { LatestLocationService } from "../src/redis/latest-location.service.js";
+import type { OrdersService } from "../src/modules/orders/orders.service.js";
+import type { SupportService } from "../src/modules/support/support.service.js";
+import { SettlementsService } from "../src/modules/settlements/settlements.service.js";
+
+type QueryResult = { rows: Record<string, unknown>[]; rowCount: number | null };
+type Query = (sql: string, values?: readonly unknown[]) => Promise<QueryResult>;
+
+const orderRow = {
+  order_id: "order-1", courier_user_id: "courier-1", courier_name: "Courier One", courier_phone: "+251900000001",
+  currency: "ETB", courier_earning_minor: "500", tip_minor: "50"
+};
+const parcelRow = {
+  parcel_request_id: "parcel-1", courier_user_id: "courier-1", courier_name: "Courier One", courier_phone: "+251900000001",
+  currency: "ETB", courier_earning_minor: "2000", delivered_at: new Date("2026-12-14T10:00:00.000Z")
+};
+
+function settlementService(query: Query, options: { transaction?: boolean } = {}) {
+  const client = { query } as unknown as PoolClient;
+  const database = {
+    query,
+    getPool: () => ({ query }),
+    withTransaction: async <T>(work: (tx: PoolClient) => Promise<T>) => {
+      assert.equal(options.transaction, true);
+      return work(client);
+    }
+  } as unknown as DatabaseService;
+  const audit = { record: async () => undefined } as unknown as AuditService;
+  return new SettlementsService(database, {} as never, audit);
+}
+
+test("courier settlement preview combines paid parcel earnings with order earnings", async () => {
+  const service = settlementService(async (sql) => {
+    if (sql.includes("FROM parcel_financials pf")) return { rows: [parcelRow], rowCount: 1 };
+    if (sql.includes("JOIN delivery_assignments da")) return { rows: [orderRow], rowCount: 1 };
+    throw new Error(`Unexpected query: ${sql}`);
+  });
+  const preview = await service.preview("courier", new Date("2026-12-01T00:00:00Z"), new Date("2026-12-15T00:00:00Z"));
+  const item = preview.items[0];
+  assert.ok(item);
+  assert.ok("parcelCount" in item);
+  assert.equal(item.orderCount, 1);
+  assert.equal(item.parcelCount, 1);
+  assert.equal(item.deliveryCount, 2);
+  assert.equal(item.grossMinor, 2500);
+  assert.equal(item.tipsMinor, 50);
+  assert.equal(item.netPayableMinor, 2550);
+});
+
+test("payout generation inserts parcel payout lines and includes them in totals", async () => {
+  const statements: Array<{ sql: string; values: readonly unknown[] | undefined }> = [];
+  const service = settlementService(async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes("FROM parcel_financials pf")) return { rows: [parcelRow], rowCount: 1 };
+    if (sql.includes("JOIN delivery_assignments da")) return { rows: [orderRow], rowCount: 1 };
+    if (sql.includes("SELECT id, status FROM courier_payouts")) return { rows: [], rowCount: 0 };
+    if (sql.includes("INSERT INTO courier_payouts")) return { rows: [{ id: "payout-1" }], rowCount: 1 };
+    if (sql.includes("INSERT INTO courier_payout_orders")) return { rows: [], rowCount: 1 };
+    if (sql.includes("INSERT INTO courier_payout_parcels")) return { rows: [], rowCount: 1 };
+    if (sql.includes("FROM (")) return { rows: [{ earnings: "2500", tips: "50", net: "2550", order_count: 1, parcel_count: 1 }], rowCount: 1 };
+    if (sql.includes("UPDATE courier_payouts SET")) return { rows: [], rowCount: 1 };
+    throw new Error(`Unexpected query: ${sql}`);
+  }, { transaction: true });
+  const result = await service.generate({
+    kind: "courier", from: new Date("2026-12-01T00:00:00Z"), to: new Date("2026-12-15T00:00:00Z"),
+    actorUserId: "admin-1", requestId: "req-1"
+  });
+  const payout = result.generated[0];
+  assert.ok(payout);
+  assert.ok("parcelCount" in payout);
+  assert.equal(payout.parcelCount, 1);
+  assert.equal(payout.orderCount, 1);
+  assert.equal(payout.netPayableMinor, 2550);
+  const parcelInsert = statements.find(({ sql }) => sql.includes("INSERT INTO courier_payout_parcels"));
+  assert.deepEqual(parcelInsert?.values, ["payout-1", "parcel-1", 2000]);
+  assert.ok(statements.some(({ sql }) => sql.includes("FROM courier_payout_parcels WHERE payout_id = $1")));
+});
+
+test("courier earnings include paid delivered parcels in totals and recent history", async () => {
+  const database = {
+    query: async (sql: string) => {
+      if (sql.includes("AS delivered")) return { rows: [{ delivered: 2, gross: "700", tips: "25" }], rowCount: 1 };
+      if (sql.includes("SELECT id, period_start")) return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT source_type, order_number")) return {
+        rows: [{ source_type: "parcel", order_number: "P-PARCEL-1", parcel_request_id: "parcel-1", delivered_at: new Date("2026-12-14T10:00:00.000Z"), courier_earning_minor: "200", tip_minor: "0", currency: "ETB" }],
+        rowCount: 1
+      };
+      if (sql.includes("acceptance_rate")) return { rows: [{ rating_average: "4.8", acceptance_rate: 0.9 }], rowCount: 1 };
+      throw new Error(`Unexpected query: ${sql}`);
+    }
+  } as unknown as DatabaseService;
+  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService);
+  const earnings = await service.earnings("courier-1");
+  assert.equal(earnings.completedDeliveries, 2);
+  assert.equal(earnings.grossEarningsMinor, 700);
+  assert.equal(earnings.tipsMinor, 25);
+  assert.equal(earnings.recentDeliveries[0]?.sourceType, "parcel");
+  assert.equal(earnings.recentDeliveries[0]?.parcelRequestId, "parcel-1");
+  assert.equal(earnings.recentDeliveries[0]?.earningMinor, 200);
+});

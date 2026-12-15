@@ -1,5 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, Inject, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
@@ -11,9 +12,21 @@ import { TelebirrPaymentProvider } from "./payments.telebirr.js";
 import type { PaymentMethod, PaymentProvider, RefundResult } from "./payments.types.js";
 
 type PaymentRow = {
-  id: string; order_id: string; user_id: string; provider: string; provider_reference: string | null;
+  id: string; order_id: string | null; parcel_request_id: string | null; user_id: string; provider: string; provider_reference: string | null;
   amount_minor: string; currency: string; status: string; checkout_url: string | null; expires_at: Date | null; paid_at: Date | null;
+  parcel_commission_bps: number | null;
 };
+
+export type ParcelRefundOutcome = Readonly<{
+  status: "not_required" | "succeeded" | "processing" | "failed";
+  parcelRequestId: string;
+  refundId?: string;
+  amountMinor?: number;
+  currency?: string;
+  reason?: string;
+}>;
+
+const PARCEL_COMMISSION_DEFAULT_BPS = 1500;
 
 function objectValue(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -41,6 +54,7 @@ function webhookReferences(payload: Record<string, unknown>, data: Record<string
   const values = [
     data.chapa_reference, data.merchant_reference, data.merch_order_id, data.merchOrderId,
     data.out_trade_no, data.outTradeNo, data.tx_ref, data.trx_ref, data.reference, data.id,
+    data.refund_request_no, data.refundRequestNo, data.refund_order_id, data.refundOrderId,
     payload.chapa_reference, payload.merchant_reference, payload.tx_ref
   ];
   return [...new Set(values.filter((value): value is string => typeof value === "string" && value !== ""))];
@@ -134,6 +148,194 @@ export class PaymentsService {
     });
   }
 
+  parcelPaymentMethods() {
+    const items: Array<{ method: PaymentMethod; currencies: string[] }> = [];
+    if (this.config.paymentsProvider === "telebirr") items.push({ method: "telebirr", currencies: ["ETB"] });
+    if (this.config.paymentsProvider === "chapa") items.push({ method: "chapa", currencies: ["ETB"] });
+    if (this.config.paymentsProvider === "stripe") items.push({ method: "stripe", currencies: ["ETB"] });
+    if (this.config.paymentsProvider === "sandbox" && this.config.nodeEnv !== "production") items.push({ method: "sandbox", currencies: ["ETB"] });
+    return { items };
+  }
+
+  async initiateParcel(input: Readonly<{
+    userId: string; parcelRequestId: string; method: PaymentMethod; idempotencyKey: string | null; requestId: string | null;
+  }>) {
+    if (input.method === "cash") throw new BadRequestException("Parcel requests must be paid before courier dispatch.");
+    if (!this.parcelPaymentMethods().items.some((item) => item.method === input.method)) {
+      throw new ServiceUnavailableException(`The ${input.method} provider is not enabled for parcel payments.`);
+    }
+    if (!input.idempotencyKey || !/^[A-Za-z0-9_-]{16,128}$/.test(input.idempotencyKey)) {
+      throw new BadRequestException("A valid Idempotency-Key header is required.");
+    }
+    return this.database.withTransaction(async (client) => {
+      const parcelResult = await client.query<{
+        id: string; requester_user_id: string; status: string; payment_status: string;
+        estimated_price_minor: string; currency: string; delivery_type_slug: string;
+      }>(
+        `SELECT id, requester_user_id, status, payment_status, estimated_price_minor, currency, delivery_type_slug
+         FROM parcel_requests WHERE id = $1 FOR UPDATE`, [input.parcelRequestId]
+      );
+      const parcel = parcelResult.rows[0];
+      if (!parcel || parcel.requester_user_id !== input.userId) throw new NotFoundException("Parcel request not found.");
+      if (parcel.payment_status === "PAID") throw new ConflictException("This parcel request is already paid.");
+      if (parcel.status !== "quoted") throw new ConflictException("Only a quoted parcel request can be paid.");
+      const amountMinor = Number(parcel.estimated_price_minor);
+      if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) throw new ConflictException("This parcel has no payable quote.");
+      await client.query(
+        "UPDATE payments SET status = 'EXPIRED', updated_at = now() WHERE parcel_request_id = $1 AND status = 'PENDING' AND expires_at IS NOT NULL AND expires_at < now()",
+        [parcel.id]
+      );
+      const existing = await client.query<PaymentRow>(
+        "SELECT * FROM payments WHERE user_id = $1 AND idempotency_key = $2 FOR UPDATE",
+        [input.userId, input.idempotencyKey]
+      );
+      if (existing.rows[0]) {
+        if (existing.rows[0].parcel_request_id !== parcel.id || existing.rows[0].order_id !== null) {
+          throw new ConflictException("This idempotency key was already used for a different payment.");
+        }
+        return this.toPaymentView(existing.rows[0]);
+      }
+      const pending = await client.query<PaymentRow>(
+        "SELECT * FROM payments WHERE parcel_request_id = $1 AND status = 'PENDING' AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+        [parcel.id]
+      );
+      if (pending.rows[0]) return this.toPaymentView(pending.rows[0]);
+
+      const commission = await client.query<{ commission_bps: number }>(
+        `SELECT commission_bps FROM pricing_rules
+         WHERE is_active = true AND city_id IS NULL AND service_category_slug IN ($1, 'parcel')
+           AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now())
+         ORDER BY CASE WHEN service_category_slug = $1 THEN 0 ELSE 1 END, effective_from DESC LIMIT 1`,
+        [parcel.delivery_type_slug]
+      );
+      const commissionBps = Number(commission.rows[0]?.commission_bps ?? PARCEL_COMMISSION_DEFAULT_BPS);
+      if (!Number.isInteger(commissionBps) || commissionBps < 0 || commissionBps > 10000) {
+        throw new ServiceUnavailableException("Parcel commission configuration is invalid.");
+      }
+      const paymentResult = await client.query<PaymentRow>(
+        `INSERT INTO payments
+          (order_id, parcel_request_id, user_id, provider, amount_minor, currency, status, idempotency_key, expires_at, parcel_commission_bps)
+         VALUES (NULL,$1,$2,$3,$4,$5,'PENDING',$6,now() + interval '30 minutes',$7) RETURNING *`,
+        [parcel.id, input.userId, input.method, amountMinor, parcel.currency, input.idempotencyKey, commissionBps]
+      );
+      const payment = paymentResult.rows[0];
+      if (!payment) throw new Error("Parcel payment creation failed.");
+      const user = await client.query<{ phone_e164: string | null; email: string | null }>(
+        "SELECT phone_e164, email FROM users WHERE id = $1", [input.userId]
+      );
+      const subjectId = `PARCEL-${parcel.id}`;
+      const { returnUrl, cancelUrl } = this.checkoutReturnUrls({ id: parcel.id, order_number: subjectId });
+      const checkout = await this.providerFor(input.method).createCheckout({
+        paymentId: payment.id, orderId: subjectId, amountMinor, currency: parcel.currency,
+        customerEmail: user.rows[0]?.email ?? null,
+        customerPhone: user.rows[0]?.phone_e164 ?? "+251000000000",
+        returnUrl, cancelUrl, idempotencyKey: `checkout-${payment.id}`
+      });
+      const updated = await client.query<PaymentRow>(
+        `UPDATE payments SET provider_reference = $2, provider_merchant_reference = $3,
+                checkout_url = $4, expires_at = $5, updated_at = now() WHERE id = $1 RETURNING *`,
+        [payment.id, checkout.providerReference, checkout.merchantReference ?? null, checkout.checkoutUrl, checkout.expiresAt]
+      );
+      await client.query("UPDATE parcel_requests SET payment_status = 'PENDING' WHERE id = $1 AND status = 'quoted'", [parcel.id]);
+      await client.query(
+        "INSERT INTO payment_attempts (payment_id, status, provider_reference, response_metadata) VALUES ($1,'PENDING',$2,$3)",
+        [payment.id, checkout.providerReference, JSON.stringify({ checkoutUrl: checkout.checkoutUrl, parcelRequestId: parcel.id })]
+      );
+      await this.audit.record({
+        actorUserId: input.userId, action: "parcel.payment_initiated", entityType: "payment", entityId: payment.id,
+        requestId: input.requestId, metadata: { parcelRequestId: parcel.id, method: input.method, amountMinor, currency: parcel.currency }
+      }, client);
+      return this.toPaymentView(updated.rows[0] ?? payment);
+    });
+  }
+
+  async parcelPaymentState(userId: string, parcelRequestId: string) {
+    const result = await this.database.query<{
+      id: string; status: string; payment_status: string; latest_payment_id: string | null;
+      provider: string | null; payment_state: string | null; checkout_url: string | null; paid_at: Date | null;
+      refund_id: string | null; refund_state: string | null; refund_amount_minor: string | null;
+      refund_currency: string | null; refund_reason: string | null; refund_updated_at: Date | null;
+    }>(
+      `SELECT pr.id, pr.status, pr.payment_status, p.id AS latest_payment_id, p.provider, p.status AS payment_state,
+              p.checkout_url, p.paid_at, r.id AS refund_id, r.status AS refund_state,
+              r.amount_minor::text AS refund_amount_minor, r.currency AS refund_currency,
+              r.failure_reason AS refund_reason, r.updated_at AS refund_updated_at
+       FROM parcel_requests pr LEFT JOIN LATERAL (
+         SELECT id, provider, status, checkout_url, paid_at FROM payments
+         WHERE parcel_request_id = pr.id AND user_id = $2 ORDER BY created_at DESC LIMIT 1
+       ) p ON true LEFT JOIN LATERAL (
+         SELECT id, status, amount_minor, currency, failure_reason, updated_at FROM parcel_refunds
+         WHERE parcel_request_id = pr.id ORDER BY created_at DESC LIMIT 1
+       ) r ON true
+       WHERE pr.id = $1 AND pr.requester_user_id = $2`, [parcelRequestId, userId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Parcel request not found.");
+    return {
+      parcelRequestId: row.id, parcelStatus: row.status, paymentStatus: row.payment_status,
+      payment: row.latest_payment_id ? {
+        id: row.latest_payment_id, provider: row.provider, status: row.payment_state,
+        checkoutUrl: row.checkout_url, paidAt: row.paid_at?.toISOString() ?? null
+      } : null,
+      refundStatus: row.refund_state?.toLowerCase() ?? null,
+      refund: row.refund_id ? {
+        id: row.refund_id, status: row.refund_state?.toLowerCase() ?? "processing",
+        amountMinor: Number(row.refund_amount_minor), currency: row.refund_currency,
+        reason: row.refund_reason, updatedAt: row.refund_updated_at?.toISOString() ?? null
+      } : null
+    };
+  }
+
+  async retryParcelRefund(input: Readonly<{ parcelRequestId: string; actorUserId: string; requestId: string | null; reason: string }>): Promise<ParcelRefundOutcome> {
+    const result = await this.database.query<{ status: string; parcel_status: string; assigned_courier_user_id: string | null }>(
+      `SELECT r.status, pr.status AS parcel_status, pr.assigned_courier_user_id
+       FROM parcel_refunds r JOIN parcel_requests pr ON pr.id = r.parcel_request_id
+       WHERE r.parcel_request_id = $1 ORDER BY r.created_at DESC LIMIT 1`, [input.parcelRequestId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Parcel refund not found.");
+    if (!["FAILED", "PROCESSING"].includes(row.status)) throw new ConflictException("Only failed or processing parcel refunds can be retried.");
+    if (row.assigned_courier_user_id !== null || !["cancelled", "failed", "expired"].includes(row.parcel_status)) {
+      throw new ConflictException("Only terminal, unassigned parcel refunds can be retried.");
+    }
+    const outcome = await this.refundParcelIfUnassigned(input.parcelRequestId, input.reason, true);
+    await this.audit.record({
+      actorUserId: input.actorUserId, action: "parcel.refund_retry_requested", entityType: "parcel_request",
+      entityId: input.parcelRequestId, requestId: input.requestId, metadata: { outcome: outcome.status }
+    });
+    return outcome;
+  }
+
+  async syncParcelPayments(userId: string, parcelRequestId: string, requestId: string | null) {
+    const result = await this.database.query<PaymentRow>(
+      `SELECT * FROM payments WHERE parcel_request_id = $1 AND user_id = $2 AND provider <> 'cash'
+         AND status = 'PENDING' AND provider_reference IS NOT NULL AND (expires_at IS NULL OR expires_at > now())
+       ORDER BY created_at DESC`, [parcelRequestId, userId]
+    );
+    let confirmed = false;
+    for (const payment of result.rows) {
+      const method = paymentMethodFromProvider(payment.provider);
+      if (!method) continue;
+      const remote = await this.providerFor(method).fetchStatus({
+        providerReference: payment.provider_reference ?? "",
+        amountMinor: Number(payment.amount_minor), currency: payment.currency
+      });
+      if (remote.status !== "succeeded") continue;
+      if ((remote.amountMinor !== undefined && remote.amountMinor !== Number(payment.amount_minor)) ||
+          (remote.currency && remote.currency.toUpperCase() !== payment.currency.toUpperCase())) {
+        throw new ConflictException("The payment provider returned an amount or currency that does not match this parcel quote.");
+      }
+      await this.markSucceeded(payment, requestId);
+      confirmed = true;
+      await this.audit.record({
+        actorUserId: userId, action: "parcel.payment_synced_succeeded", entityType: "payment", entityId: payment.id,
+        requestId, metadata: { parcelRequestId, provider: payment.provider, source: "mobile_return" }
+      });
+    }
+    const state = await this.parcelPaymentState(userId, parcelRequestId);
+    return { confirmed, ...state };
+  }
+
   async get(userId: string, paymentId: string) {
     await this.expirePending(userId);
     const result = await this.database.query<PaymentRow>("SELECT * FROM payments WHERE id = $1 AND user_id = $2", [paymentId, userId]);
@@ -200,8 +402,7 @@ export class PaymentsService {
     if (!payment) throw new NotFoundException("Sandbox payment not found.");
     if (payment.status === "SUCCEEDED") return;
     if (outcome === "failed") {
-      await this.database.query("UPDATE payments SET status = 'FAILED', failure_reason = 'Sandbox declined', updated_at = now() WHERE id = $1", [payment.id]);
-      await this.database.query("UPDATE orders SET payment_status = 'FAILED' WHERE id = $1 AND payment_status = 'PENDING'", [payment.order_id]);
+      await this.markPaymentFailed(payment, "Sandbox declined");
       return;
     }
     await this.markSucceeded(payment, requestId);
@@ -239,8 +440,25 @@ export class PaymentsService {
 
   private async applyWebhookPayload(payload: Record<string, unknown>, eventId: string, providerName: string): Promise<{ received: boolean }> {
     const data = webhookData(payload);
-    const webhookType = firstString(payload.webhook_type, data.webhook_type, payload.webhookType).toLowerCase();
-    if (webhookType === "refund") {
+    const webhookType = firstString(payload.webhook_type, data.webhook_type, payload.webhookType, payload.type, payload.event).toLowerCase();
+    if (webhookType === "refund" || webhookType.includes("refund")) {
+      const references = webhookReferences(payload, data);
+      if (references.length > 0) {
+        const refund = await this.database.query<{ id: string; provider_reference: string | null }>(
+          `SELECT r.id, r.provider_reference FROM parcel_refunds r JOIN payments p ON p.id = r.payment_id
+           WHERE p.provider = $1 AND (r.provider_reference = ANY($2::text[]) OR r.id::text = ANY($2::text[]))
+           ORDER BY r.created_at DESC LIMIT 1`, [providerName, references]
+        );
+        const row = refund.rows[0];
+        if (row) {
+          const status = firstString(data.refund_status, data.refundStatus, data.status, payload.status).toLowerCase();
+          if (["succeeded", "success", "completed", "refunded", "refund_success"].includes(status)) {
+            await this.applyParcelRefundWebhookResult(row.id, "succeeded", references[0] ?? row.provider_reference, null);
+          } else if (["failed", "failure", "cancelled", "canceled", "refund_failed"].includes(status)) {
+            await this.applyParcelRefundWebhookResult(row.id, "failed", references[0] ?? row.provider_reference, status);
+          }
+        }
+      }
       await this.database.query("UPDATE payment_webhook_events SET processed_at = now(), processing_error = NULL WHERE id = $1", [eventId]);
       return { received: true };
     }
@@ -290,11 +508,57 @@ export class PaymentsService {
     }
     if (paid) await this.markSucceeded(payment, null);
     else if (["failed", "cancelled", "canceled", "expired", "unpaid", "incomplete", "blocked", "auth_needed", "pay_failed", "pay_cancel", "cancel"].includes(status) || eventType === "checkout.session.expired") {
-      await this.database.query("UPDATE payments SET status = 'FAILED', failure_reason = $2, updated_at = now() WHERE id = $1 AND status = 'PENDING'", [payment.id, status]);
-      await this.database.query("UPDATE orders SET payment_status = 'FAILED' WHERE id = $1 AND payment_status = 'PENDING'", [payment.order_id]);
+      await this.markPaymentFailed(payment, status);
     }
     await this.database.query("UPDATE payment_webhook_events SET processed_at = now(), processing_error = NULL WHERE id = $1", [eventId]);
     return { received: true };
+  }
+
+  private async applyParcelRefundWebhookResult(
+    refundId: string, result: "succeeded" | "failed", providerReference: string | null, failureReason: string | null
+  ): Promise<void> {
+    await this.database.withTransaction(async (client) => {
+      const selected = await client.query<{
+        id: string; parcel_request_id: string; payment_id: string; user_id: string; amount_minor: string; currency: string; status: string;
+      }>(
+        `SELECT r.id, r.parcel_request_id, r.payment_id, p.user_id, r.amount_minor, r.currency, r.status
+         FROM parcel_refunds r JOIN payments p ON p.id = r.payment_id WHERE r.id = $1 FOR UPDATE OF r`, [refundId]
+      );
+      const refund = selected.rows[0];
+      if (!refund || refund.status === "SUCCEEDED") return;
+      if (result === "failed") {
+        await client.query(
+          "UPDATE parcel_refunds SET status = 'FAILED', provider_reference = COALESCE($2, provider_reference), failure_reason = $3, updated_at = now() WHERE id = $1",
+          [refund.id, providerReference, failureReason ?? "Provider reported refund failure."]
+        );
+        await this.audit.record({
+          actorUserId: null, action: "parcel.refund_failed", entityType: "parcel_request", entityId: refund.parcel_request_id,
+          requestId: null, metadata: { refundId: refund.id, source: "provider_webhook", reason: failureReason }
+        }, client);
+        return;
+      }
+      await this.ledger.post({
+        referenceType: "parcel_refund", referenceId: refund.id, description: `Refund for parcel ${refund.parcel_request_id}`,
+        lines: [
+          { accountCode: "parcel_escrow", side: "debit", amountMinor: Number(refund.amount_minor), currency: refund.currency },
+          { accountCode: "payment_clearing", side: "credit", amountMinor: Number(refund.amount_minor), currency: refund.currency }
+        ], metadata: { parcelRequestId: refund.parcel_request_id, paymentId: refund.payment_id, source: "provider_webhook" }
+      }, client);
+      await client.query(
+        "UPDATE parcel_refunds SET status = 'SUCCEEDED', provider_reference = COALESCE($2, provider_reference), failure_reason = NULL, completed_at = now(), updated_at = now() WHERE id = $1",
+        [refund.id, providerReference]
+      );
+      await client.query("UPDATE payments SET status = 'REFUNDED', updated_at = now() WHERE id = $1 AND status = 'SUCCEEDED'", [refund.payment_id]);
+      await client.query("UPDATE parcel_requests SET payment_status = 'REFUNDED', updated_at = now() WHERE id = $1 AND payment_status = 'PAID'", [refund.parcel_request_id]);
+      await this.notifications.create({
+        userId: refund.user_id, type: "parcel.refund_succeeded", title: "Parcel payment refunded",
+        body: "Your parcel payment has been refunded.", data: { parcelRequestId: refund.parcel_request_id, refundId: refund.id, amountMinor: Number(refund.amount_minor) }
+      }, client);
+      await this.audit.record({
+        actorUserId: null, action: "parcel.refund_succeeded", entityType: "parcel_request", entityId: refund.parcel_request_id,
+        requestId: null, metadata: { refundId: refund.id, paymentId: refund.payment_id, source: "provider_webhook" }
+      }, client);
+    });
   }
 
   async reconciliationSummary() {
@@ -528,14 +792,279 @@ export class PaymentsService {
   }
 
   private async markSucceeded(payment: PaymentRow, requestId: string | null): Promise<void> {
+    let parcelRequestId: string | null = null;
     await this.database.withTransaction(async (client) => {
       const result = await client.query<PaymentRow>("SELECT * FROM payments WHERE id = $1 FOR UPDATE", [payment.id]);
       const row = result.rows[0];
       if (!row) throw new NotFoundException("Payment not found.");
-      if (row.status === "SUCCEEDED") return;
+      parcelRequestId = row.parcel_request_id;
+      if (row.status === "SUCCEEDED" || row.status === "REFUNDED") return;
+      if ((row.order_id === null) === (row.parcel_request_id === null)) throw new ConflictException("Payment must reference exactly one order or parcel request.");
       await client.query("UPDATE payments SET status = 'SUCCEEDED', paid_at = now(), failure_reason = NULL, updated_at = now() WHERE id = $1", [row.id]);
       await client.query("INSERT INTO payment_attempts (payment_id, status, provider_reference) VALUES ($1,'SUCCEEDED',$2)", [row.id, row.provider_reference]);
-      await this.orders.markPaymentSucceeded(payment.order_id, payment.id, requestId, client);
+      if (row.order_id) await this.orders.markPaymentSucceeded(row.order_id, row.id, requestId, client);
+      else if (row.parcel_request_id) await this.markParcelPaymentSucceeded(client, row, requestId);
+    });
+    // A late provider success for a cancelled, failed or expired parcel is
+    // first persisted and escrowed transactionally. The provider refund starts
+    // only after that transaction commits, so webhook retries cannot erase a
+    // real collection because dispatch eligibility changed in the meantime.
+    if (parcelRequestId) await this.refundParcelIfUnassigned(parcelRequestId, "Parcel request became terminal before payment confirmation.");
+  }
+
+  private async markParcelPaymentSucceeded(client: PoolClient, payment: PaymentRow, requestId: string | null): Promise<void> {
+    const result = await client.query<{
+      id: string; requester_user_id: string; status: string; payment_status: string; assigned_courier_user_id: string | null;
+      estimated_price_minor: string; currency: string;
+    }>(
+      "SELECT id, requester_user_id, status, payment_status, assigned_courier_user_id, estimated_price_minor, currency FROM parcel_requests WHERE id = $1 FOR UPDATE",
+      [payment.parcel_request_id]
+    );
+    const parcel = result.rows[0];
+    if (!parcel) throw new NotFoundException("Parcel request not found.");
+    const quoteMatches = Number(parcel.estimated_price_minor) === Number(payment.amount_minor) && parcel.currency === payment.currency;
+    const canDispatch = quoteMatches && parcel.payment_status !== "PAID" && ["quoted", "requested"].includes(parcel.status);
+    const commissionBps = payment.parcel_commission_bps ?? PARCEL_COMMISSION_DEFAULT_BPS;
+    await client.query(
+      `INSERT INTO parcel_financials (parcel_request_id, payment_id, total_amount_minor, platform_commission_bps, currency)
+       VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (parcel_request_id) DO NOTHING`,
+      [parcel.id, payment.id, payment.amount_minor, commissionBps, payment.currency]
+    );
+    await client.query(
+      `UPDATE parcel_requests SET payment_status = 'PAID',
+          status = CASE WHEN $2::boolean THEN 'requested' ELSE status END, updated_at = now()
+       WHERE id = $1`, [parcel.id, canDispatch]
+    );
+    if (canDispatch && parcel.status === "quoted") {
+      await client.query(
+        `INSERT INTO parcel_status_events (parcel_request_id, from_status, to_status, actor_user_id, metadata)
+         VALUES ($1,'quoted','requested',NULL,$2)`,
+        [parcel.id, JSON.stringify({ paymentId: payment.id })]
+      );
+      await client.query(
+        "INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) VALUES ('parcel.payment_succeeded','parcel_request',$1,$2)",
+        [parcel.id, JSON.stringify({ parcelRequestId: parcel.id, paymentId: payment.id })]
+      );
+    }
+    await this.ledger.post({
+      referenceType: "parcel_payment", referenceId: payment.id, description: `Prepayment for parcel ${parcel.id}`,
+      lines: [
+        { accountCode: "payment_clearing", side: "debit", amountMinor: Number(payment.amount_minor), currency: payment.currency },
+        { accountCode: "parcel_escrow", side: "credit", amountMinor: Number(payment.amount_minor), currency: payment.currency }
+      ], metadata: { parcelRequestId: parcel.id }
+    }, client);
+    await this.notifications.create({
+      userId: parcel.requester_user_id,
+      type: canDispatch ? "parcel.payment_succeeded" : "parcel.payment_refund_required",
+      title: canDispatch ? "Parcel payment confirmed" : "Parcel payment received",
+      body: canDispatch ? "Your parcel is paid and available for courier dispatch." : "The parcel can no longer be dispatched. We are processing a refund.",
+      data: { parcelRequestId: parcel.id, paymentId: payment.id }
+    }, client);
+    await this.audit.record({
+      actorUserId: null, action: canDispatch ? "parcel.payment_confirmed" : "parcel.payment_refund_required",
+      entityType: "parcel_request", entityId: parcel.id,
+      requestId, metadata: {
+        paymentId: payment.id, amountMinor: Number(payment.amount_minor), currency: payment.currency,
+        parcelStatus: parcel.status, quoteMatches, assignedCourier: parcel.assigned_courier_user_id !== null
+      }
+    }, client);
+  }
+
+  /**
+   * Refunds captured parcel funds only after the parcel is terminal and has no
+   * courier assignment. A PROCESSING row reserves the idempotency key before
+   * contacting a provider, so retries reuse the same provider idempotency key.
+   */
+  async refundParcelIfUnassigned(parcelRequestId: string, reason: string, retryProcessing = false): Promise<ParcelRefundOutcome> {
+    const staged = await this.database.withTransaction(async (client) => {
+      const parcelResult = await client.query<{
+        id: string; status: string; payment_status: string; assigned_courier_user_id: string | null;
+      }>("SELECT id, status, payment_status, assigned_courier_user_id FROM parcel_requests WHERE id = $1 FOR UPDATE", [parcelRequestId]);
+      const parcel = parcelResult.rows[0];
+      if (!parcel) throw new NotFoundException("Parcel request not found.");
+      if (parcel.assigned_courier_user_id !== null) return { outcome: { status: "not_required", parcelRequestId, reason: "courier_assigned" } as const };
+      if (!["cancelled", "failed", "expired"].includes(parcel.status)) {
+        return { outcome: { status: "not_required", parcelRequestId, reason: "parcel_not_terminal" } as const };
+      }
+      if (!["PAID", "REFUNDED"].includes(parcel.payment_status)) {
+        return { outcome: { status: "not_required", parcelRequestId, reason: "parcel_not_paid" } as const };
+      }
+      const paymentResult = await client.query<PaymentRow>(
+        `SELECT * FROM payments WHERE parcel_request_id = $1 AND status IN ('SUCCEEDED','REFUNDED')
+         ORDER BY paid_at DESC NULLS LAST, created_at DESC LIMIT 1 FOR UPDATE`, [parcelRequestId]
+      );
+      const payment = paymentResult.rows[0];
+      if (!payment) return { outcome: { status: "failed", parcelRequestId, reason: "successful_payment_missing" } as const };
+      const existingResult = await client.query<{
+        id: string; status: string; amount_minor: string; currency: string; idempotency_key: string;
+        provider_reference: string | null; payment_id: string;
+      }>("SELECT * FROM parcel_refunds WHERE parcel_request_id = $1 FOR UPDATE", [parcelRequestId]);
+      const existing = existingResult.rows[0];
+      if (existing?.status === "SUCCEEDED") {
+        return { outcome: { status: "succeeded", parcelRequestId, refundId: existing.id, amountMinor: Number(existing.amount_minor), currency: existing.currency } as const };
+      }
+      if ((existing?.status === "PROCESSING" || existing?.status === "PENDING") && !retryProcessing) {
+        return { outcome: { status: "processing", parcelRequestId, refundId: existing.id, amountMinor: Number(existing.amount_minor), currency: existing.currency } as const };
+      }
+      if (parcel.payment_status === "REFUNDED" && !existing) {
+        return { outcome: { status: "not_required", parcelRequestId, reason: "already_refunded" } as const };
+      }
+      if (existing) {
+        await client.query(
+          `UPDATE parcel_refunds SET payment_id = $2, amount_minor = $3, currency = $4, status = 'PROCESSING',
+              provider_reference = NULL, failure_reason = NULL, updated_at = now(), completed_at = NULL WHERE id = $1`,
+          [existing.id, payment.id, payment.amount_minor, payment.currency]
+        );
+        return { payment, refundId: existing.id, amountMinor: Number(payment.amount_minor), currency: payment.currency, idempotencyKey: existing.idempotency_key };
+      }
+      const idempotencyKey = `parcel-refund-${parcelRequestId}`;
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO parcel_refunds (parcel_request_id, payment_id, amount_minor, currency, status, idempotency_key)
+         VALUES ($1,$2,$3,$4,'PROCESSING',$5) RETURNING id`,
+        [parcelRequestId, payment.id, payment.amount_minor, payment.currency, idempotencyKey]
+      );
+      const refundId = inserted.rows[0]?.id;
+      if (!refundId) throw new Error("Parcel refund reservation failed.");
+      return { payment, refundId, amountMinor: Number(payment.amount_minor), currency: payment.currency, idempotencyKey };
+    });
+    if ("outcome" in staged) return staged.outcome;
+
+    let providerResult: RefundResult;
+    try {
+      const method = paymentMethodFromProvider(staged.payment.provider);
+      if (!method || method === "cash") throw new BadRequestException(`Unsupported refund provider ${staged.payment.provider}.`);
+      if (!staged.payment.provider_reference) throw new BadRequestException("The parcel payment has no provider reference.");
+      providerResult = await this.providerFor(method).refund({
+        providerReference: staged.payment.provider_reference, amountMinor: staged.amountMinor, currency: staged.currency,
+        reason: reason.slice(0, 400), idempotencyKey: staged.idempotencyKey, fullRefund: true
+      });
+    } catch (error) {
+      providerResult = {
+        providerReference: staged.payment.provider_reference ?? staged.refundId,
+        status: "failed", failureReason: error instanceof Error ? error.message : "Parcel refund provider failed."
+      };
+    }
+
+    await this.database.withTransaction(async (client) => {
+      const refundResult = await client.query<{ id: string; status: string }>("SELECT id, status FROM parcel_refunds WHERE id = $1 FOR UPDATE", [staged.refundId]);
+      const refund = refundResult.rows[0];
+      if (!refund || refund.status === "SUCCEEDED") return;
+      if (providerResult.status === "failed") {
+        await client.query(
+          "UPDATE parcel_refunds SET status = 'FAILED', provider_reference = $2, failure_reason = $3, updated_at = now() WHERE id = $1",
+          [staged.refundId, providerResult.providerReference, providerResult.failureReason ?? "Provider refund failed."]
+        );
+        await this.audit.record({
+          actorUserId: null, action: "parcel.refund_failed", entityType: "parcel_request", entityId: parcelRequestId,
+          requestId: null, metadata: { refundId: staged.refundId, reason: providerResult.failureReason ?? null }
+        }, client);
+        return;
+      }
+      if (providerResult.status === "pending") {
+        await client.query(
+          "UPDATE parcel_refunds SET status = 'PROCESSING', provider_reference = $2, failure_reason = NULL, updated_at = now() WHERE id = $1",
+          [staged.refundId, providerResult.providerReference]
+        );
+        return;
+      }
+      const parcel = await client.query<{ status: string; payment_status: string; assigned_courier_user_id: string | null }>(
+        "SELECT status, payment_status, assigned_courier_user_id FROM parcel_requests WHERE id = $1 FOR UPDATE", [parcelRequestId]
+      );
+      const parcelRow = parcel.rows[0];
+      if (!parcelRow || parcelRow.assigned_courier_user_id !== null || !["cancelled", "failed", "expired"].includes(parcelRow.status)) {
+        throw new ConflictException("Parcel state changed while its refund was being processed.");
+      }
+      await this.ledger.post({
+        referenceType: "parcel_refund", referenceId: staged.refundId, description: `Refund for parcel ${parcelRequestId}`,
+        lines: [
+          { accountCode: "parcel_escrow", side: "debit", amountMinor: staged.amountMinor, currency: staged.currency },
+          { accountCode: "payment_clearing", side: "credit", amountMinor: staged.amountMinor, currency: staged.currency }
+        ], metadata: { parcelRequestId, paymentId: staged.payment.id, providerReference: providerResult.providerReference }
+      }, client);
+      await client.query(
+        "UPDATE parcel_refunds SET status = 'SUCCEEDED', provider_reference = $2, failure_reason = NULL, completed_at = now(), updated_at = now() WHERE id = $1",
+        [staged.refundId, providerResult.providerReference]
+      );
+      await client.query("UPDATE payments SET status = 'REFUNDED', updated_at = now() WHERE id = $1 AND status = 'SUCCEEDED'", [staged.payment.id]);
+      await client.query("UPDATE parcel_requests SET payment_status = 'REFUNDED', updated_at = now() WHERE id = $1 AND payment_status = 'PAID'", [parcelRequestId]);
+      await this.notifications.create({
+        userId: staged.payment.user_id, type: "parcel.refund_succeeded", title: "Parcel payment refunded",
+        body: "Your parcel payment has been refunded.", data: { parcelRequestId, refundId: staged.refundId, amountMinor: staged.amountMinor }
+      }, client);
+      await this.audit.record({
+        actorUserId: null, action: "parcel.refund_succeeded", entityType: "parcel_request", entityId: parcelRequestId,
+        requestId: null, metadata: { refundId: staged.refundId, paymentId: staged.payment.id, amountMinor: staged.amountMinor, currency: staged.currency }
+      }, client);
+    });
+    if (providerResult.status === "failed") {
+      return { status: "failed", parcelRequestId, refundId: staged.refundId, amountMinor: staged.amountMinor, currency: staged.currency, reason: providerResult.failureReason ?? "provider_refund_failed" };
+    }
+    if (providerResult.status === "pending") {
+      return { status: "processing", parcelRequestId, refundId: staged.refundId, amountMinor: staged.amountMinor, currency: staged.currency };
+    }
+    return { status: "succeeded", parcelRequestId, refundId: staged.refundId, amountMinor: staged.amountMinor, currency: staged.currency };
+  }
+
+  /** Called inside the parcel delivery-code transaction after the request is marked delivered. */
+  async recordParcelDelivered(parcelRequestId: string, courierUserId: string, client: PoolClient): Promise<void> {
+    const parcelResult = await client.query<{ id: string; status: string; payment_status: string; assigned_courier_user_id: string | null }>(
+      "SELECT id, status, payment_status, assigned_courier_user_id FROM parcel_requests WHERE id = $1 FOR UPDATE",
+      [parcelRequestId]
+    );
+    const parcel = parcelResult.rows[0];
+    if (!parcel) throw new NotFoundException("Parcel request not found.");
+    if (parcel.status !== "delivered" || parcel.assigned_courier_user_id !== courierUserId) {
+      throw new ConflictException("Only the assigned courier can settle a delivered parcel.");
+    }
+    if (parcel.payment_status !== "PAID") throw new ConflictException("A parcel must be paid before it can be completed.");
+    const financialResult = await client.query<{
+      payment_id: string; total_amount_minor: string; platform_commission_bps: number; currency: string;
+      courier_user_id: string | null; courier_earning_minor: string | null;
+    }>("SELECT * FROM parcel_financials WHERE parcel_request_id = $1 FOR UPDATE", [parcelRequestId]);
+    const financial = financialResult.rows[0];
+    if (!financial) throw new ConflictException("Parcel payment escrow is missing.");
+    if (financial.courier_earning_minor !== null) {
+      if (financial.courier_user_id !== courierUserId) throw new ConflictException("Parcel earnings are already assigned to another courier.");
+      return;
+    }
+    const total = Number(financial.total_amount_minor);
+    const platformRevenue = Math.floor(total * financial.platform_commission_bps / 10_000);
+    const courierEarning = total - platformRevenue;
+    if (!Number.isSafeInteger(total) || total <= 0 || platformRevenue < 0 || courierEarning < 0) {
+      throw new ConflictException("Parcel financial totals are invalid.");
+    }
+    await client.query(
+      `UPDATE parcel_financials SET courier_user_id = $2, platform_revenue_minor = $3,
+          courier_earning_minor = $4, delivered_at = now()
+       WHERE parcel_request_id = $1 AND courier_earning_minor IS NULL`,
+      [parcelRequestId, courierUserId, platformRevenue, courierEarning]
+    );
+    await this.ledger.post({
+      referenceType: "parcel_delivery", referenceId: parcelRequestId, description: `Settled parcel ${parcelRequestId}`,
+      lines: [
+        { accountCode: "parcel_escrow", side: "debit", amountMinor: total, currency: financial.currency },
+        { accountCode: "platform_revenue", side: "credit", amountMinor: platformRevenue, currency: financial.currency },
+        { accountCode: "courier_payable", side: "credit", amountMinor: courierEarning, currency: financial.currency }
+      ], metadata: { courierUserId, paymentId: financial.payment_id }
+    }, client);
+    await this.audit.record({
+      actorUserId: courierUserId, action: "parcel.earning_recorded", entityType: "parcel_request", entityId: parcelRequestId,
+      requestId: null, metadata: { courierEarningMinor: courierEarning, platformRevenueMinor: platformRevenue, currency: financial.currency }
+    }, client);
+  }
+
+  private async markPaymentFailed(payment: PaymentRow, reason: string): Promise<void> {
+    await this.database.withTransaction(async (client) => {
+      await client.query(
+        "UPDATE payments SET status = 'FAILED', failure_reason = $2, updated_at = now() WHERE id = $1 AND status = 'PENDING'",
+        [payment.id, reason]
+      );
+      if (payment.order_id) {
+        await client.query("UPDATE orders SET payment_status = 'FAILED' WHERE id = $1 AND payment_status = 'PENDING'", [payment.order_id]);
+      } else if (payment.parcel_request_id) {
+        await client.query("UPDATE parcel_requests SET payment_status = 'FAILED' WHERE id = $1 AND payment_status = 'PENDING'", [payment.parcel_request_id]);
+      }
     });
   }
 

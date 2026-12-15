@@ -33,6 +33,7 @@
     "geo:import-buildings": "node scripts/import-geojson-buildings.mjs"
   },
   "devDependencies": {
+    "@neon/config": "1.14.22",
     "@types/node": "26.6.5",
     "osm-pbf-parser": "2.3.0",
     "tsx": "4.23.15",

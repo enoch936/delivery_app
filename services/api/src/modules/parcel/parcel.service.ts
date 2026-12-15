@@ -2,9 +2,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
   Injectable,
   NotFoundException
 } from "@nestjs/common";
+import type { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { calculateDeliveryPrice } from "@delivery-app/domain";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -18,9 +20,15 @@ import {
 } from "../dispatch/courier-work.js";
 import { MapsService } from "../maps/maps.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { PaymentsService } from "../payments/payments.service.js";
 import { SocialMediaService } from "../social/social-media.service.js";
 
 const TERMINAL_PARCEL_STATUSES = ["delivered", "cancelled", "expired", "failed"] as const;
+export const PARCEL_DISPATCH_MAX_ATTEMPTS = 12;
+const PARCEL_DISPATCH_INTERVAL_MS = 5_000;
+const PARCEL_DISPATCH_MAX_BATCH = 10;
+const PARCEL_DISPATCH_MAX_BACKOFF_SECONDS = 300;
+const PARCEL_SCHEDULE_DISPATCH_LEAD_MINUTES = 15;
 const REQUIRED_CAPACITY: Readonly<Record<string, number>> = {
   xs: 1, small: 1, medium: 2, large: 3, xl: 4
 };
@@ -72,12 +80,26 @@ type ParcelRow = {
   courier_display_name?: string | null;
   delivery_code_hash: string | null;
   delivery_attempt_count: number;
+  payment_status?: string;
   created_at: Date;
   updated_at: Date;
   assigned_at: Date | null;
   picked_up_at: Date | null;
   delivered_at: Date | null;
+  dispatch_mode?: "open" | "automatic";
+  dispatch_attempt_count?: number;
+  dispatch_next_attempt_at?: Date | null;
 };
+
+export function parcelDispatchRadiusMeters(baseRadiusMeters: number, attemptNo: number): number {
+  const multiplier = Math.min(2, 1 + Math.max(0, attemptNo - 1) * 0.1);
+  return Math.max(0, Math.round(baseRadiusMeters * multiplier));
+}
+
+export function parcelDispatchBackoffSeconds(attemptNo: number): number {
+  const exponent = Math.max(0, Math.min(16, attemptNo - 1));
+  return Math.min(PARCEL_DISPATCH_MAX_BACKOFF_SECONDS, 5 * 2 ** exponent);
+}
 
 type ParcelPriceRule = Readonly<{
   base_delivery_fee_minor: string;
@@ -90,16 +112,37 @@ type ParcelPriceRule = Readonly<{
 }>;
 
 @Injectable()
-export class ParcelService {
+export class ParcelService implements OnModuleInit, OnModuleDestroy {
   private readonly config = readRuntimeConfig();
+  private readonly logger = new Logger(ParcelService.name);
+  private dispatchTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly maps: MapsService,
-    private readonly media: SocialMediaService
+    private readonly media: SocialMediaService,
+    private readonly payments: PaymentsService
   ) {}
+
+  onModuleInit(): void {
+    if (this.dispatchTimer) return;
+    this.dispatchTimer = setInterval(() => {
+      void this.dispatchPendingParcels().catch((error: unknown) => {
+        this.logger.error("Parcel dispatch cycle failed", error instanceof Error ? error.stack : undefined);
+      });
+    }, PARCEL_DISPATCH_INTERVAL_MS);
+    this.dispatchTimer.unref?.();
+    void this.dispatchPendingParcels().catch((error: unknown) => {
+      this.logger.error("Initial parcel dispatch cycle failed", error instanceof Error ? error.stack : undefined);
+    });
+  }
+
+  onModuleDestroy(): void {
+    if (this.dispatchTimer) clearInterval(this.dispatchTimer);
+    this.dispatchTimer = null;
+  }
 
   async deliveryTypes(includeInactive = false) {
     const result = await this.database.query<{ slug: string; display_name: string; description: string; sort_order: number; is_active: boolean }>(
@@ -107,6 +150,202 @@ export class ParcelService {
        WHERE $1::boolean OR is_active = true ORDER BY sort_order, display_name`, [includeInactive]
     );
     return { items: result.rows.map((row) => ({ slug: row.slug, displayName: row.display_name, description: row.description, sortOrder: row.sort_order, isActive: row.is_active })) };
+  }
+
+  /** Claims due, paid parcel requests and sends one courier offer at a time. */
+  async dispatchPendingParcels(batchSize = PARCEL_DISPATCH_MAX_BATCH): Promise<number> {
+    let processed = 0;
+    const max = Math.max(1, Math.min(PARCEL_DISPATCH_MAX_BATCH, Math.trunc(batchSize)));
+    for (let index = 0; index < max; index += 1) {
+      const claimed = await this.database.withTransaction(async (client): Promise<true | string | false> => {
+        const result = await client.query<ParcelRow>(
+          `SELECT pr.* FROM parcel_requests pr
+           WHERE pr.dispatch_mode = 'automatic'
+             AND pr.payment_status = 'PAID'
+             AND pr.status IN ('requested', 'matching')
+             AND (pr.dispatch_next_attempt_at IS NULL OR pr.dispatch_next_attempt_at <= now())
+             AND (pr.scheduled_pickup_at IS NULL OR pr.scheduled_pickup_at <= now() + ($1::int * interval '1 minute'))
+             AND NOT EXISTS (
+               SELECT 1 FROM parcel_dispatch_offers pdo
+               WHERE pdo.parcel_request_id = pr.id AND pdo.status = 'pending' AND pdo.expires_at > now()
+             )
+           ORDER BY COALESCE(pr.dispatch_next_attempt_at, pr.created_at), pr.created_at
+           LIMIT 1 FOR UPDATE OF pr SKIP LOCKED`,
+          [PARCEL_SCHEDULE_DISPATCH_LEAD_MINUTES]
+        );
+        const parcel = result.rows[0];
+        if (!parcel) return false;
+
+        await client.query(
+          `UPDATE parcel_dispatch_offers SET status = 'expired', responded_at = now()
+           WHERE parcel_request_id = $1 AND status = 'pending' AND expires_at <= now()`,
+          [parcel.id]
+        );
+
+        const currentAttempts = Number(parcel.dispatch_attempt_count ?? 0);
+        if (currentAttempts >= PARCEL_DISPATCH_MAX_ATTEMPTS) {
+          await this.exhaustDispatch(client, parcel);
+          return parcel.id;
+        }
+
+        const attemptNo = currentAttempts + 1;
+        const radiusMeters = parcelDispatchRadiusMeters(this.config.dispatchRadiusMeters, attemptNo);
+        const candidateResult = await client.query<{
+          user_id: string;
+          distance_meters: number | string;
+        }>(
+          `SELECT cp.user_id,
+                  ST_DistanceSphere(
+                    ca.last_location::geometry,
+                    ST_SetSRID(ST_MakePoint(pr.pickup_longitude, pr.pickup_latitude), 4326)
+                  )::float8 AS distance_meters
+           FROM courier_profiles cp
+           JOIN parcel_requests pr ON pr.id = $1
+           JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
+           JOIN courier_delivery_types cdt ON cdt.slug = pr.delivery_type_slug AND cdt.is_active = true
+           WHERE pr.id = $1 AND cp.status = 'approved'
+             AND ca.is_online = true AND ca.accepting_offers = true AND ca.active_order_id IS NULL
+             AND ca.last_location IS NOT NULL
+             AND (cp.service_category_slug IS NULL OR cp.service_category_slug = 'courier' OR cp.service_category_slug = pr.delivery_type_slug)
+             AND cp.capacity_units >= CASE pr.package_size WHEN 'xs' THEN 1 WHEN 'small' THEN 1 WHEN 'medium' THEN 2 WHEN 'large' THEN 3 ELSE 4 END
+             AND ST_DWithin(
+               ca.last_location::geography,
+               ST_SetSRID(ST_MakePoint(pr.pickup_longitude, pr.pickup_latitude), 4326)::geography,
+               $2
+             )
+             AND (SELECT count(*) FROM dispatch_offers o
+                  WHERE o.courier_user_id = cp.user_id AND o.status = 'pending' AND o.expires_at > now())
+               + (SELECT count(*) FROM parcel_dispatch_offers po
+                  WHERE po.courier_user_id = cp.user_id AND po.status = 'pending' AND po.expires_at > now()) < $3
+             AND NOT EXISTS (
+               SELECT 1 FROM dispatch_offers active_order
+               JOIN delivery_assignments da ON da.id = active_order.assignment_id
+               WHERE active_order.courier_user_id = cp.user_id
+                 AND active_order.status = 'accepted'
+                 AND da.status IN ('accepted', 'arrived_pickup', 'picked_up')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM parcel_requests active_parcel
+               WHERE active_parcel.assigned_courier_user_id = cp.user_id
+                 AND active_parcel.status IN ('assigned', 'picked_up', 'in_transit')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM parcel_dispatch_offers prior
+               WHERE prior.parcel_request_id = pr.id AND prior.courier_user_id = cp.user_id
+             )
+           ORDER BY distance_meters ASC, cp.rating_average DESC, cp.user_id
+           LIMIT 1 FOR UPDATE OF cp, ca SKIP LOCKED`,
+          [parcel.id, radiusMeters, this.config.maxPendingOffersPerCourier]
+        );
+        const candidate = candidateResult.rows[0];
+        if (!candidate) {
+          const nextAttemptCount = attemptNo;
+          if (nextAttemptCount >= PARCEL_DISPATCH_MAX_ATTEMPTS) {
+            await this.exhaustDispatch(client, parcel, nextAttemptCount);
+            return parcel.id;
+          }
+          const backoffSeconds = parcelDispatchBackoffSeconds(nextAttemptCount);
+          await client.query(
+            `UPDATE parcel_requests SET status = 'matching', dispatch_attempt_count = $2,
+               dispatch_next_attempt_at = now() + ($3::int * interval '1 second'), updated_at = now()
+             WHERE id = $1`,
+            [parcel.id, nextAttemptCount, backoffSeconds]
+          );
+          if (parcel.status !== 'matching') {
+            await this.recordStatusEvent(client, parcel.id, parcel.status, 'matching', null, { dispatch: 'searching', attemptNo: nextAttemptCount });
+          }
+          return true;
+        }
+
+        const timeoutSeconds = Math.max(15, Math.min(600, this.config.courierOfferTimeoutSeconds));
+        const offer = await client.query<{ id: string; expires_at: Date }>(
+          `INSERT INTO parcel_dispatch_offers
+             (parcel_request_id, courier_user_id, attempt_no, distance_to_pickup_meters, expires_at)
+           VALUES ($1, $2, $3, $4, now() + ($5::int * interval '1 second'))
+           RETURNING id, expires_at`,
+          [parcel.id, candidate.user_id, attemptNo, Math.round(Number(candidate.distance_meters)), timeoutSeconds]
+        );
+        const offerRow = offer.rows[0];
+        if (!offerRow) throw new Error('Parcel dispatch offer creation failed.');
+        await client.query(
+          `UPDATE parcel_requests SET status = 'matching', dispatch_attempt_count = $2,
+             dispatch_next_attempt_at = NULL, updated_at = now()
+           WHERE id = $1`,
+          [parcel.id, attemptNo]
+        );
+        if (parcel.status !== 'matching') {
+          await this.recordStatusEvent(client, parcel.id, parcel.status, 'matching', null, { dispatch: 'offer_sent', attemptNo });
+        }
+        await this.notifications.create({
+          userId: candidate.user_id,
+          type: 'parcel.offer_received',
+          title: 'New parcel delivery offer',
+          body: `A ${parcel.delivery_type_slug ?? 'parcel'} pickup is available nearby. Accept before the offer expires.`,
+          data: {
+            parcelRequestId: parcel.id,
+            parcelDispatchOfferId: offerRow.id,
+            deliveryTypeSlug: parcel.delivery_type_slug ?? 'parcel',
+            attemptNo,
+            expiresAt: offerRow.expires_at.toISOString()
+          }
+        }, client);
+        await this.audit.record({
+          actorUserId: null,
+          action: 'parcel.dispatch_offer_sent',
+          entityType: 'parcel_request',
+          entityId: parcel.id,
+          requestId: null,
+          metadata: { courierId: candidate.user_id, offerId: offerRow.id, attemptNo, radiusMeters }
+        }, client);
+        return true;
+      });
+      if (!claimed) break;
+      processed += 1;
+      if (typeof claimed === "string") {
+        try {
+          await this.payments.refundParcelIfUnassigned(
+            claimed,
+            "No courier was found after automatic dispatch attempts."
+          );
+        } catch (error) {
+          this.logger.error(
+            `Automatic parcel refund could not be started for ${claimed}`,
+            error instanceof Error ? error.stack : undefined
+          );
+        }
+      }
+    }
+    return processed;
+  }
+
+  private async exhaustDispatch(client: PoolClient, parcel: ParcelRow, attemptCount = PARCEL_DISPATCH_MAX_ATTEMPTS): Promise<void> {
+    await client.query(
+      `UPDATE parcel_requests SET status = 'failed', dispatch_attempt_count = $2,
+         dispatch_next_attempt_at = NULL, dispatch_exhausted_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [parcel.id, attemptCount]
+    );
+    await client.query(
+      `UPDATE parcel_dispatch_offers SET status = 'expired', responded_at = now()
+       WHERE parcel_request_id = $1 AND status = 'pending'`,
+      [parcel.id]
+    );
+    await this.recordStatusEvent(client, parcel.id, parcel.status, 'failed', null, { dispatch: 'exhausted', attempts: attemptCount });
+    await this.notifications.create({
+      userId: parcel.requester_user_id,
+      type: 'parcel.dispatch_unavailable',
+      title: 'No courier was available',
+      body: 'This parcel was not dispatched after several courier searches. Check payment details for the refund status.',
+      data: { parcelRequestId: parcel.id, status: 'failed' }
+    }, client);
+    await this.audit.record({
+      actorUserId: null,
+      action: 'parcel.dispatch_exhausted',
+      entityType: 'parcel_request',
+      entityId: parcel.id,
+      requestId: null,
+      metadata: { attempts: attemptCount }
+    }, client);
   }
 
   async createDeliveryType(actorUserId: string, input: Readonly<{ slug: string; displayName: string; description: string; sortOrder?: number; isActive?: boolean }>, requestId: string | null) {
@@ -179,7 +418,7 @@ export class ParcelService {
            requester_user_id, status, pickup_address_line, pickup_latitude, pickup_longitude,
            dropoff_address_line, dropoff_latitude, dropoff_longitude, recipient_name, recipient_phone_e164,
            package_description, package_size, delivery_type_slug, declared_value_minor, estimated_price_minor, currency, notes, scheduled_pickup_at
-         ) VALUES ($1,'requested',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+         ) VALUES ($1,'quoted',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          RETURNING id, status, created_at`,
         [
           userId, input.pickupAddressLine.trim(), input.pickupLatitude, input.pickupLongitude,
@@ -194,7 +433,7 @@ export class ParcelService {
       const attachedMedia = await this.media.attachToParcel(client, userId, row.id, input.mediaUploadIds ?? []);
       const deliveryCodeHash = this.hashCode(this.deliveryCodeForParcel(row.id));
       await client.query("UPDATE parcel_requests SET delivery_code_hash = $2 WHERE id = $1", [row.id, deliveryCodeHash]);
-      await this.recordStatusEvent(client, row.id, null, "requested", userId, {
+      await this.recordStatusEvent(client, row.id, null, "quoted", userId, {
         distanceMeters: price.distanceMeters,
         estimatedPriceMinor: price.estimatedPriceMinor,
         currency: price.currency
@@ -257,8 +496,10 @@ export class ParcelService {
   }
 
   async availableForCourier(courierUserId: string, limit: number, offset: number) {
-    const result = await this.database.query<ParcelRow & { distance_meters: number | string }>(
-      `SELECT pr.*, cdt.display_name AS delivery_type_name, ST_DistanceSphere(
+    const result = await this.database.query<ParcelRow & { distance_meters: number | string; dispatch_offer_id: string | null; offer_expires_at: Date | null }>(
+      `SELECT pr.*, cdt.display_name AS delivery_type_name,
+              parcel_offer.id AS dispatch_offer_id, parcel_offer.expires_at AS offer_expires_at,
+              ST_DistanceSphere(
                 ca.last_location::geometry,
                 ST_SetSRID(ST_MakePoint(pr.pickup_longitude, pr.pickup_latitude), 4326)
               )::float8 AS distance_meters
@@ -266,7 +507,14 @@ export class ParcelService {
        JOIN courier_delivery_types cdt ON cdt.slug = pr.delivery_type_slug AND cdt.is_active = true
        JOIN courier_profiles cp ON cp.user_id = $1 AND cp.status = 'approved'
        JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
+       LEFT JOIN LATERAL (
+         SELECT pdo.id, pdo.expires_at FROM parcel_dispatch_offers pdo
+         WHERE pdo.parcel_request_id = pr.id AND pdo.courier_user_id = cp.user_id
+           AND pdo.status = 'pending' AND pdo.expires_at > now()
+         ORDER BY pdo.created_at DESC LIMIT 1
+       ) parcel_offer ON true
        WHERE pr.status IN ('requested','matching')
+         AND (pr.dispatch_mode = 'open' OR parcel_offer.id IS NOT NULL)
          AND pr.pickup_latitude IS NOT NULL AND pr.pickup_longitude IS NOT NULL
          AND ca.is_online = true AND ca.accepting_offers = true AND ca.active_order_id IS NULL
          AND ca.last_location IS NOT NULL
@@ -298,6 +546,8 @@ export class ParcelService {
         declaredValueMinor: row.declared_value_minor === null ? null : Number(row.declared_value_minor),
         estimatedPriceMinor: row.estimated_price_minor === null ? null : Number(row.estimated_price_minor),
         currency: row.currency,
+        dispatchOfferId: row.dispatch_offer_id,
+        offerExpiresAt: row.offer_expires_at?.toISOString() ?? null,
         scheduledPickupAt: row.scheduled_pickup_at?.toISOString() ?? null,
         distanceToPickupMeters: Math.round(Number(row.distance_meters)),
         createdAt: row.created_at.toISOString()
@@ -319,9 +569,10 @@ export class ParcelService {
   async courierHistory(courierUserId: string, limit: number, offset: number) {
     const statuses = [...TERMINAL_PARCEL_STATUSES];
     const [items, count] = await Promise.all([
-      this.database.query<ParcelRow>(
-        `SELECT pr.*, cdt.display_name AS delivery_type_name
+      this.database.query<ParcelRow & { courier_earning_minor: string | number | null }>(
+        `SELECT pr.*, cdt.display_name AS delivery_type_name, pf.courier_earning_minor
          FROM parcel_requests pr JOIN courier_delivery_types cdt ON cdt.slug = pr.delivery_type_slug
+         LEFT JOIN parcel_financials pf ON pf.parcel_request_id = pr.id
          WHERE pr.assigned_courier_user_id = $1 AND pr.status = ANY($2::text[])
          ORDER BY COALESCE(pr.delivered_at, pr.updated_at) DESC LIMIT $3 OFFSET $4`,
         [courierUserId, statuses, Math.min(limit, 100), Math.max(offset, 0)]
@@ -334,7 +585,11 @@ export class ParcelService {
         deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
         packageDescription: row.package_description, packageSize: row.package_size,
         quotedFeeMinor: row.estimated_price_minor === null ? null : Number(row.estimated_price_minor),
-        currency: row.currency, feeStatus: "quote_only" as const,
+        courierEarningMinor: row.status === "delivered" && row.courier_earning_minor !== null
+          ? Number(row.courier_earning_minor)
+          : null,
+        currency: row.currency,
+        feeStatus: row.status === "delivered" && row.courier_earning_minor !== null ? "earned" as const : "quote_only" as const,
         requestedAt: row.created_at.toISOString(), deliveredAt: row.delivered_at?.toISOString() ?? null
       })),
       total: Number(count.rows[0]?.total ?? "0")
@@ -349,89 +604,211 @@ export class ParcelService {
       );
       const parcel = parcelResult.rows[0];
       if (!parcel) throw new NotFoundException("Parcel request not found.");
-      if (!["requested", "matching"].includes(parcel.status)) {
-        throw new ConflictException("This parcel request is no longer available.");
+      let offerId: string | null = null;
+      let attemptNo: number | null = null;
+      if (parcel.dispatch_mode === "automatic") {
+        const offerResult = await client.query<{ id: string; attempt_no: number }>(
+          `SELECT id, attempt_no FROM parcel_dispatch_offers
+           WHERE parcel_request_id = $1 AND courier_user_id = $2 AND status = 'pending' AND expires_at > now()
+           ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+          [id, courierUserId]
+        );
+        const offer = offerResult.rows[0];
+        if (!offer) throw new ConflictException("This parcel is assigned through a courier offer. Wait for an offer before accepting it.");
+        offerId = offer.id;
+        attemptNo = offer.attempt_no;
       }
-      if (parcel.pickup_latitude === null || parcel.pickup_longitude === null) {
-        throw new ConflictException("This parcel request has no pinned pickup location.");
-      }
-
-      const courierResult = await client.query<{
-        status: string; service_category_slug: string | null; capacity_units: number; is_online: boolean; accepting_offers: boolean;
-        active_order_id: string | null; distance_meters: number | null;
-      }>(
-        `SELECT cp.status, cp.service_category_slug, cp.capacity_units, ca.is_online, ca.accepting_offers, ca.active_order_id,
-                ST_DistanceSphere(
-                  ca.last_location::geometry,
-                  ST_SetSRID(ST_MakePoint($2, $3), 4326)
-                )::float8 AS distance_meters
-         FROM courier_profiles cp
-         JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
-         WHERE cp.user_id = $1
-         FOR UPDATE OF cp, ca`,
-        [courierUserId, Number(parcel.pickup_longitude), Number(parcel.pickup_latitude)]
-      );
-      const courier = courierResult.rows[0];
-      if (!courier || courier.status !== "approved") throw new ForbiddenException("An approved courier account is required.");
-      if (!courierCanServe(courier.service_category_slug, parcel.delivery_type_slug ?? "parcel")) throw new ForbiddenException("Your courier account is not approved for this delivery type.");
-      if (!courier.is_online || !courier.accepting_offers || courier.active_order_id) {
-        throw new ConflictException("Go online and finish your active delivery before accepting a parcel.");
-      }
-      if (courier.distance_meters === null || Number(courier.distance_meters) > this.config.dispatchRadiusMeters) {
-        throw new ConflictException("This parcel is outside your current pickup radius.");
-      }
-      const needed = REQUIRED_CAPACITY[parcel.package_size] ?? 1;
-      if (courier.capacity_units < needed) throw new ConflictException("This package exceeds your approved courier capacity.");
-      const activeDelivery = await client.query(
-        `SELECT 1 FROM delivery_assignments
-         WHERE courier_user_id = $1 AND status IN ('accepted','arrived_pickup','picked_up')
-         LIMIT 1`,
-        [courierUserId]
-      );
-      const hasActiveParcel = await hasActiveParcelRequest(client, courierUserId);
-      if (!canCourierAcceptParcel({
-        activeOrderId: courier.active_order_id,
-        hasActiveDeliveryAssignment: (activeDelivery.rowCount ?? 0) > 0,
-        hasActiveParcel
-      })) {
-        throw new ConflictException("Complete your active delivery or parcel before accepting another.");
-      }
-
-      await client.query(
-        `UPDATE parcel_requests
-         SET status = 'assigned', assigned_courier_user_id = $2, assigned_at = now(), updated_by = $2
-         WHERE id = $1`,
-        [id, courierUserId]
-      );
-      await this.recordStatusEvent(client, id, parcel.status, "assigned", courierUserId, {});
-      await client.query(
-        "UPDATE courier_availability SET accepting_offers = false, updated_at = now() WHERE courier_user_id = $1",
-        [courierUserId]
-      );
-      await this.notifications.create({
-        userId: parcel.requester_user_id,
-        type: "parcel.courier_assigned",
-        title: "Courier assigned",
-        body: "A courier accepted your parcel request.",
-        data: { parcelRequestId: id, status: "assigned" }
-      }, client);
-      await this.notifications.create({
-        userId: courierUserId,
-        type: "parcel.assigned",
-        title: "Parcel accepted",
-        body: "Open the parcel details for pickup and recipient information.",
-        data: { parcelRequestId: id, status: "assigned" }
-      }, client);
-      await this.audit.record({
-        actorUserId: courierUserId,
-        action: "parcel.courier_assigned",
-        entityType: "parcel_request",
-        entityId: id,
-        requestId,
-        metadata: { requesterUserId: parcel.requester_user_id }
-      }, client);
+      await this.assignParcelToCourier(client, parcel, courierUserId, requestId, offerId, attemptNo);
     });
     return this.detail(courierUserId, id);
+  }
+
+  async acceptDispatchOffer(courierUserId: string, offerId: string, requestId: string | null) {
+    const parcelLookup = await this.database.query<{ parcel_request_id: string }>(
+      "SELECT parcel_request_id FROM parcel_dispatch_offers WHERE id = $1 AND courier_user_id = $2",
+      [offerId, courierUserId]
+    );
+    const parcelId = parcelLookup.rows[0]?.parcel_request_id;
+    if (!parcelId) throw new NotFoundException("Parcel offer not found.");
+
+    await this.database.withTransaction(async (client) => {
+      const parcelResult = await client.query<ParcelRow>(
+        "SELECT * FROM parcel_requests WHERE id = $1 FOR UPDATE",
+        [parcelId]
+      );
+      const parcel = parcelResult.rows[0];
+      if (!parcel) throw new NotFoundException("Parcel request not found.");
+      const offerResult = await client.query<{ id: string; attempt_no: number; status: string; expires_at: Date }>(
+        `SELECT id, attempt_no, status, expires_at FROM parcel_dispatch_offers
+         WHERE id = $1 AND parcel_request_id = $2 AND courier_user_id = $3 FOR UPDATE`,
+        [offerId, parcelId, courierUserId]
+      );
+      const offer = offerResult.rows[0];
+      if (!offer) throw new NotFoundException("Parcel offer not found.");
+      if (offer.status === "accepted" && parcel.assigned_courier_user_id === courierUserId) return;
+      if (offer.status !== "pending") throw new ConflictException("This parcel offer is no longer available.");
+      if (offer.expires_at <= new Date()) throw new ConflictException("This parcel offer has expired.");
+      if (parcel.dispatch_mode !== "automatic") throw new ConflictException("This parcel is no longer using automatic dispatch.");
+      await this.assignParcelToCourier(client, parcel, courierUserId, requestId, offer.id, offer.attempt_no);
+    });
+    return this.detail(courierUserId, parcelId);
+  }
+
+  async rejectParcelOffer(courierUserId: string, parcelId: string, reason: string | undefined, requestId: string | null) {
+    const offerLookup = await this.database.query<{ id: string }>(
+      `SELECT id FROM parcel_dispatch_offers
+       WHERE parcel_request_id = $1 AND courier_user_id = $2 AND status = 'pending'
+       ORDER BY created_at DESC LIMIT 1`,
+      [parcelId, courierUserId]
+    );
+    const offerId = offerLookup.rows[0]?.id;
+    if (!offerId) throw new NotFoundException("Pending parcel offer not found.");
+
+    const expired = await this.database.withTransaction(async (client) => {
+      const parcelResult = await client.query<{ id: string }>(
+        "SELECT id FROM parcel_requests WHERE id = $1 FOR UPDATE",
+        [parcelId]
+      );
+      if (!parcelResult.rows[0]) throw new NotFoundException("Parcel request not found.");
+      const offerResult = await client.query<{ id: string; status: string; expires_at: Date }>(
+        `SELECT id, status, expires_at FROM parcel_dispatch_offers
+         WHERE id = $1 AND parcel_request_id = $2 AND courier_user_id = $3 FOR UPDATE`,
+        [offerId, parcelId, courierUserId]
+      );
+      const offer = offerResult.rows[0];
+      if (!offer) throw new NotFoundException("Parcel offer not found.");
+      if (offer.status !== "pending") throw new ConflictException("This parcel offer is no longer available.");
+      const isExpired = offer.expires_at <= new Date();
+      await client.query(
+        `UPDATE parcel_dispatch_offers SET status = $2, responded_at = now(), rejection_reason = $3
+         WHERE id = $1`,
+        [offerId, isExpired ? "expired" : "rejected", isExpired ? null : reason?.trim().slice(0, 300) || null]
+      );
+      await client.query(
+        `UPDATE parcel_requests SET dispatch_next_attempt_at = now(), updated_at = now()
+         WHERE id = $1 AND dispatch_mode = 'automatic' AND status IN ('requested', 'matching')`,
+        [parcelId]
+      );
+      await this.audit.record({
+        actorUserId: courierUserId,
+        action: isExpired ? "parcel.dispatch_offer_expired" : "parcel.dispatch_offer_rejected",
+        entityType: "parcel_dispatch_offer",
+        entityId: offerId,
+        requestId,
+        metadata: { parcelRequestId: parcelId, reason: isExpired ? null : reason?.trim() || null }
+      }, client);
+      return isExpired;
+    });
+    void this.dispatchPendingParcels(1).catch((error: unknown) => {
+      this.logger.error("Parcel redispatch after courier response failed", error instanceof Error ? error.stack : undefined);
+    });
+    if (expired) throw new ConflictException("This parcel offer has expired.");
+    return { parcelRequestId: parcelId, status: "rejected" as const };
+  }
+
+  private async assignParcelToCourier(
+    client: PoolClient,
+    parcel: ParcelRow,
+    courierUserId: string,
+    requestId: string | null,
+    offerId: string | null,
+    attemptNo: number | null
+  ): Promise<void> {
+    if (!["requested", "matching"].includes(parcel.status)) {
+      throw new ConflictException("This parcel request is no longer available.");
+    }
+    if (parcel.pickup_latitude === null || parcel.pickup_longitude === null) {
+      throw new ConflictException("This parcel request has no pinned pickup location.");
+    }
+    const courierResult = await client.query<{
+      status: string; service_category_slug: string | null; capacity_units: number; is_online: boolean;
+      accepting_offers: boolean; active_order_id: string | null; distance_meters: number | null;
+    }>(
+      `SELECT cp.status, cp.service_category_slug, cp.capacity_units, ca.is_online, ca.accepting_offers, ca.active_order_id,
+              ST_DistanceSphere(
+                ca.last_location::geometry,
+                ST_SetSRID(ST_MakePoint($2, $3), 4326)
+              )::float8 AS distance_meters
+       FROM courier_profiles cp
+       JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
+       WHERE cp.user_id = $1
+       FOR UPDATE OF cp, ca`,
+      [courierUserId, Number(parcel.pickup_longitude), Number(parcel.pickup_latitude)]
+    );
+    const courier = courierResult.rows[0];
+    if (!courier || courier.status !== "approved") throw new ForbiddenException("An approved courier account is required.");
+    if (!courierCanServe(courier.service_category_slug, parcel.delivery_type_slug ?? "parcel")) {
+      throw new ForbiddenException("Your courier account is not approved for this delivery type.");
+    }
+    if (!courier.is_online || !courier.accepting_offers || courier.active_order_id) {
+      throw new ConflictException("Go online and finish your active delivery before accepting a parcel.");
+    }
+    const radius = attemptNo === null
+      ? this.config.dispatchRadiusMeters
+      : parcelDispatchRadiusMeters(this.config.dispatchRadiusMeters, attemptNo);
+    if (courier.distance_meters === null || Number(courier.distance_meters) > radius) {
+      throw new ConflictException("This parcel is outside your current pickup radius.");
+    }
+    const needed = REQUIRED_CAPACITY[parcel.package_size] ?? 1;
+    if (courier.capacity_units < needed) throw new ConflictException("This package exceeds your approved courier capacity.");
+    const activeDelivery = await client.query(
+      `SELECT 1 FROM delivery_assignments
+       WHERE courier_user_id = $1 AND status IN ('accepted','arrived_pickup','picked_up') LIMIT 1`,
+      [courierUserId]
+    );
+    const hasActiveParcel = await hasActiveParcelRequest(client, courierUserId);
+    if (!canCourierAcceptParcel({
+      activeOrderId: courier.active_order_id,
+      hasActiveDeliveryAssignment: (activeDelivery.rowCount ?? 0) > 0,
+      hasActiveParcel
+    })) {
+      throw new ConflictException("Complete your active delivery or parcel before accepting another.");
+    }
+    if (offerId) {
+      await client.query(
+        `UPDATE parcel_dispatch_offers SET status = 'accepted', responded_at = now() WHERE id = $1 AND status = 'pending'`,
+        [offerId]
+      );
+      await client.query(
+        `UPDATE parcel_dispatch_offers SET status = 'cancelled', responded_at = now()
+         WHERE parcel_request_id = $1 AND id <> $2 AND status = 'pending'`,
+        [parcel.id, offerId]
+      );
+    }
+    await client.query(
+      `UPDATE parcel_requests
+       SET status = 'assigned', assigned_courier_user_id = $2, assigned_at = now(),
+           dispatch_next_attempt_at = NULL, updated_by = $2
+       WHERE id = $1`,
+      [parcel.id, courierUserId]
+    );
+    await this.recordStatusEvent(client, parcel.id, parcel.status, "assigned", courierUserId, offerId ? { offerId } : {});
+    await client.query(
+      "UPDATE courier_availability SET accepting_offers = false, updated_at = now() WHERE courier_user_id = $1",
+      [courierUserId]
+    );
+    await this.notifications.create({
+      userId: parcel.requester_user_id,
+      type: "parcel.courier_assigned",
+      title: "Courier assigned",
+      body: "A courier accepted your parcel request.",
+      data: { parcelRequestId: parcel.id, status: "assigned" }
+    }, client);
+    await this.notifications.create({
+      userId: courierUserId,
+      type: "parcel.assigned",
+      title: "Parcel accepted",
+      body: "Open the parcel details for pickup and recipient information.",
+      data: { parcelRequestId: parcel.id, status: "assigned" }
+    }, client);
+    await this.audit.record({
+      actorUserId: courierUserId,
+      action: offerId ? "parcel.dispatch_offer_accepted" : "parcel.courier_assigned",
+      entityType: "parcel_request",
+      entityId: parcel.id,
+      requestId,
+      metadata: { requesterUserId: parcel.requester_user_id, offerId }
+    }, client);
   }
 
   async transitionAsCourier(
@@ -484,6 +861,7 @@ export class ParcelService {
           "UPDATE courier_availability SET accepting_offers = is_online AND active_order_id IS NULL, updated_at = now() WHERE courier_user_id = $1",
           [courierUserId]
         );
+        await this.payments.recordParcelDelivered(id, courierUserId, client);
         await this.notifications.create({
           userId: parcel.requester_user_id,
           type: "parcel.delivered",
@@ -608,7 +986,7 @@ export class ParcelService {
   }
 
   async cancel(userId: string, id: string, reason: string | undefined, requestId: string | null) {
-    await this.database.withTransaction(async (client) => {
+    const shouldRefund = await this.database.withTransaction(async (client) => {
       const result = await client.query<ParcelRow>(
         "SELECT * FROM parcel_requests WHERE id = $1 FOR UPDATE",
         [id]
@@ -620,8 +998,15 @@ export class ParcelService {
         throw new ConflictException("This parcel can no longer be cancelled by the sender.");
       }
       await client.query(
-        "UPDATE parcel_requests SET status = 'cancelled', cancelled_at = now(), cancel_reason = $2, assigned_courier_user_id = NULL, updated_by = $3 WHERE id = $1",
+        `UPDATE parcel_requests SET status = 'cancelled', cancelled_at = now(), cancel_reason = $2,
+           assigned_courier_user_id = NULL, dispatch_next_attempt_at = NULL, updated_by = $3
+         WHERE id = $1`,
         [id, reason?.trim() || null, userId]
+      );
+      await client.query(
+        `UPDATE parcel_dispatch_offers SET status = 'cancelled', responded_at = now()
+         WHERE parcel_request_id = $1 AND status = 'pending'`,
+        [id]
       );
       await this.recordStatusEvent(client, id, parcel.status, "cancelled", userId, { reason: reason?.trim() || null });
       if (parcel.assigned_courier_user_id) {
@@ -645,8 +1030,19 @@ export class ParcelService {
         requestId,
         metadata: { from: parcel.status, reason: reason?.trim() || null }
       }, client);
+      return parcel.payment_status === "PAID";
     });
-    return { id, status: "cancelled" };
+    let refundStatus: string | null = null;
+    if (shouldRefund) {
+      try {
+        const refund = await this.payments.refundParcelIfUnassigned(id, reason?.trim() || "Parcel request cancelled before pickup.");
+        refundStatus = typeof refund === "string" ? refund : refund.status ?? "PENDING";
+      } catch (error) {
+        refundStatus = "PENDING";
+        this.logger.error(`Parcel cancellation refund could not be started for ${id}`, error instanceof Error ? error.stack : undefined);
+      }
+    }
+    return { id, status: "cancelled", refundStatus };
   }
 
   private async getParcel(id: string): Promise<ParcelRow> {

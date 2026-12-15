@@ -11,6 +11,7 @@ import type { AuditInput } from "../src/common/audit.service.js";
 import type { AuditService } from "../src/common/audit.service.js";
 import type { DatabaseService } from "../src/database/database.service.js";
 import { SocialMediaService } from "../src/modules/social/social-media.service.js";
+import { SocialMediaStorage } from "../src/modules/social/social-media-storage.js";
 
 type QueryResultLike = Readonly<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
 type QueryHandler = (sql: string, values?: readonly unknown[]) => Promise<QueryResultLike>;
@@ -85,7 +86,7 @@ test("social media upload verifies chunks and full checksum, then serves only vi
   const audit = { record: async (input: AuditInput) => { events.push(input); } } as unknown as AuditService;
   const social = { assertPostVisible: async (userId: string, postId: string) => { checkedPost = userId === "viewer-1" && postId === "post-1"; } } as never;
   try {
-    const service = new SocialMediaService(database, audit, social);
+    const service = new SocialMediaService(database, audit, social, new SocialMediaStorage({ env: { NODE_ENV: "test", SOCIAL_MEDIA_STORAGE_DIR: root } }));
     const started = await service.startUpload("owner-1", { fileName: "../cover.png", contentType: "image/png", sizeBytes: bytes.length, checksumSha256: sha256(bytes) }, "request-1");
     assert.equal(started.uploadId, id);
     await service.uploadChunk("owner-1", id, 0, bytes.toString("base64"), sha256(bytes));
@@ -129,7 +130,7 @@ test("social media upload rejects images that exceed safe pixel dimensions", asy
   };
   const client = { query: handler } as unknown as PoolClient;
   const database = { query: handler, withTransaction: async <T>(work: (transaction: PoolClient) => Promise<T>) => work(client) } as unknown as DatabaseService;
-  const service = new SocialMediaService(database, { record: async () => undefined } as unknown as AuditService, { assertPostVisible: async () => undefined } as never);
+  const service = new SocialMediaService(database, { record: async () => undefined } as unknown as AuditService, { assertPostVisible: async () => undefined } as never, new SocialMediaStorage({ env: { NODE_ENV: "test", SOCIAL_MEDIA_STORAGE_DIR: root } }));
   try {
     await service.startUpload("owner-1", { fileName: "large-pixels.png", contentType: "image/png", sizeBytes: bytes.length, checksumSha256: checksum }, null);
     await service.uploadChunk("owner-1", id, 0, bytes.toString("base64"), checksum);

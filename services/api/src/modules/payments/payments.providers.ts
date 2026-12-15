@@ -242,7 +242,7 @@ export class StripePaymentProvider implements PaymentProvider {
     };
   }
 
-  async refund(input: Readonly<{ providerReference: string; amountMinor: number; currency: string; reason: string }>): Promise<RefundResult> {
+  async refund(input: Readonly<{ providerReference: string; amountMinor: number; currency: string; reason: string; idempotencyKey?: string }>): Promise<RefundResult> {
     try {
       const session = await this.stripe.checkout.sessions.retrieve(input.providerReference, { expand: ["payment_intent"] });
       const intent = session.payment_intent;
@@ -253,7 +253,7 @@ export class StripePaymentProvider implements PaymentProvider {
         amount: input.amountMinor,
         reason: "requested_by_customer",
         metadata: { reason: input.reason.slice(0, 500) }
-      });
+      }, input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : undefined);
       const status = refund.status === "succeeded" ? "succeeded" : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
       return { providerReference: refund.id, status };
     } catch (error) {

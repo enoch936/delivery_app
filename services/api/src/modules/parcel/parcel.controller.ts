@@ -38,6 +38,10 @@ class CancelParcelDto {
   @IsOptional() @IsString() @Length(0, 500) reason?: string;
 }
 
+class RejectParcelOfferDto {
+  @IsOptional() @IsString() @Length(0, 300) reason?: string;
+}
+
 class DeliveryTypeDto {
   @IsString() @Length(2, 80) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) slug!: string;
   @IsString() @Length(2, 80) displayName!: string;
@@ -114,6 +118,20 @@ export class ParcelController {
   @Roles("courier")
   courierHistory(@Req() request: AuthenticatedRequest, @Query() query: ListQueryDto) {
     return this.parcel.courierHistory(requireUser(request).id, query.limit ?? 30, query.offset ?? 0);
+  }
+
+  @Post("courier/offers/:offerId/accept")
+  @Roles("courier")
+  @RateLimit({ points: 12, durationSeconds: 60, keyPrefix: "parcel-courier-offer-accept" })
+  acceptDispatchOffer(@Req() request: AuthenticatedRequest, @Param("offerId", ParseUUIDPipe) offerId: string) {
+    return this.parcel.acceptDispatchOffer(requireUser(request).id, offerId, requestId(request));
+  }
+
+  @Post(":id/reject")
+  @Roles("courier")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "parcel-courier-offer-reject" })
+  rejectOffer(@Req() request: AuthenticatedRequest, @Param("id", ParseUUIDPipe) id: string, @Body() body: RejectParcelOfferDto = {}) {
+    return this.parcel.rejectParcelOffer(requireUser(request).id, id, body.reason, requestId(request));
   }
 
   @Get(":id/tracking")

@@ -500,17 +500,35 @@ export class CourierService {
   async earnings(userId: string) {
     const [summary, payouts, recent, performance] = await Promise.all([
       this.database.query<{ delivered: number; gross: string; tips: string }>(
-        `SELECT count(*)::int AS delivered,
-                COALESCE(sum(f.courier_earning_minor),0)::text AS gross,
-                COALESCE(sum(f.tip_minor),0)::text AS tips
-         FROM delivery_assignments da JOIN order_financials f ON f.order_id = da.order_id
-         WHERE da.courier_user_id = $1 AND da.status = 'delivered'`, [userId]
+        `SELECT
+           ((SELECT count(*) FROM delivery_assignments da JOIN order_financials f ON f.order_id = da.order_id
+             WHERE da.courier_user_id = $1 AND da.status = 'delivered')
+            + (SELECT count(*) FROM parcel_financials pf JOIN parcel_requests pr ON pr.id = pf.parcel_request_id
+               WHERE pf.courier_user_id = $1 AND pf.delivered_at IS NOT NULL AND pf.courier_earning_minor IS NOT NULL
+                 AND pr.status = 'delivered' AND pr.payment_status = 'PAID'))::int AS delivered,
+           (COALESCE((SELECT sum(f.courier_earning_minor) FROM delivery_assignments da JOIN order_financials f ON f.order_id = da.order_id
+             WHERE da.courier_user_id = $1 AND da.status = 'delivered'),0)
+            + COALESCE((SELECT sum(pf.courier_earning_minor) FROM parcel_financials pf JOIN parcel_requests pr ON pr.id = pf.parcel_request_id
+               WHERE pf.courier_user_id = $1 AND pf.delivered_at IS NOT NULL AND pf.courier_earning_minor IS NOT NULL
+                 AND pr.status = 'delivered' AND pr.payment_status = 'PAID'),0))::text AS gross,
+           COALESCE((SELECT sum(f.tip_minor) FROM delivery_assignments da JOIN order_financials f ON f.order_id = da.order_id
+             WHERE da.courier_user_id = $1 AND da.status = 'delivered'),0)::text AS tips`, [userId]
       ),
       this.database.query("SELECT id, period_start, period_end, gross_earnings_minor, deductions_minor, tips_minor, net_payable_minor, currency, status, paid_at FROM courier_payouts WHERE courier_user_id = $1 ORDER BY period_end DESC LIMIT 20", [userId]),
       this.database.query(
-        `SELECT o.order_number, o.delivered_at, f.courier_earning_minor, f.tip_minor, f.currency
-         FROM delivery_assignments da JOIN orders o ON o.id = da.order_id JOIN order_financials f ON f.order_id = o.id
-         WHERE da.courier_user_id = $1 AND da.status = 'delivered' ORDER BY o.delivered_at DESC LIMIT 20`, [userId]
+        `SELECT source_type, order_number, parcel_request_id, delivered_at, courier_earning_minor, tip_minor, currency
+         FROM (
+           SELECT 'order'::text AS source_type, o.order_number, NULL::uuid AS parcel_request_id, o.delivered_at,
+                  f.courier_earning_minor, f.tip_minor, f.currency
+           FROM delivery_assignments da JOIN orders o ON o.id = da.order_id JOIN order_financials f ON f.order_id = o.id
+           WHERE da.courier_user_id = $1 AND da.status = 'delivered'
+           UNION ALL
+           SELECT 'parcel'::text AS source_type, 'P-' || upper(left(pr.id::text, 8)) AS order_number, pr.id AS parcel_request_id,
+                  pf.delivered_at, pf.courier_earning_minor, 0::bigint AS tip_minor, pf.currency
+           FROM parcel_financials pf JOIN parcel_requests pr ON pr.id = pf.parcel_request_id
+           WHERE pf.courier_user_id = $1 AND pf.delivered_at IS NOT NULL AND pf.courier_earning_minor IS NOT NULL
+             AND pr.status = 'delivered' AND pr.payment_status = 'PAID'
+         ) delivered_rows ORDER BY delivered_at DESC LIMIT 20`, [userId]
       ),
       this.database.query<{ rating_average: string; acceptance_rate: number }>(
         `SELECT cp.rating_average::text AS rating_average,
@@ -540,7 +558,8 @@ export class CourierService {
         paidAt: (row.paid_at as Date | null)?.toISOString() ?? null
       })),
       recentDeliveries: recent.rows.map((row) => ({
-        orderNumber: row.order_number as string, deliveredAt: (row.delivered_at as Date | null)?.toISOString() ?? null,
+        orderNumber: row.order_number as string, sourceType: row.source_type as "order" | "parcel",
+        parcelRequestId: row.parcel_request_id as string | null, deliveredAt: (row.delivered_at as Date | null)?.toISOString() ?? null,
         earningMinor: Number(row.courier_earning_minor), tipMinor: Number(row.tip_minor), currency: row.currency as string
       }))
     };
