@@ -161,14 +161,16 @@ type LiveSnapshot = { activeOrders: LiveActiveOrder[]; unassignedOrders: LiveUna
 
 type TicketRow = {
   id: string; ticketNumber?: string | null; subject: string; category: string; subcategory?: string | null; status: string; priority: string;
-  requesterPhone: string | null; requesterName?: string | null; orderNumber: string | null;
-  assignedTo: string | null; assigneeName?: string | null; lastMessagePreview?: string | null; createdAt: string; updatedAt: string;
+  requesterPhone: string | null; requesterName?: string | null; requesterRole?: string | null; orderNumber: string | null;
+  assignedTo: string | null; assigneeName?: string | null; lastMessagePreview?: string | null; lastMessageAt?: string | null; overdue?: boolean;
+  firstResponseAt?: string | null; firstResponseDueAt?: string | null; resolutionDueAt?: string | null; slaBreachedAt?: string | null; escalatedAt?: string | null;
+  createdAt: string; updatedAt: string;
 };
 type TicketMessage = { id: string; senderUserId: string | null; senderRole?: string | null; senderName?: string | null; body: string; isInternal: boolean; createdAt: string };
 type TicketAttachment = { id: string; messageId: string | null; fileName: string; contentType: string; sizeBytes: number; createdAt: string };
 type TicketEvent = { id: string; eventType: string; note: string | null; createdAt: string; actorName?: string | null; fromStatus?: string | null; toStatus?: string | null };
-type TicketDetail = TicketRow & { orderId: string | null; requesterName: string | null; resolutionNote?: string | null; messages: TicketMessage[]; attachments?: TicketAttachment[]; events?: TicketEvent[]; canReopen?: boolean; canRate?: boolean; rating?: number | null };
-type SupportStats = { open: number; inProgress: number; resolved: number; closed: number; urgent: number; opened24h: number; resolved24h: number; waitingForCustomer?: number; escalated?: number };
+type TicketDetail = TicketRow & { orderId: string | null; requesterName: string | null; requesterRole?: string | null; description?: string | null; resolutionNote?: string | null; messages: TicketMessage[]; attachments?: TicketAttachment[]; events?: TicketEvent[]; canReopen?: boolean; canRate?: boolean; rating?: number | null };
+type SupportStats = { total?: number; open: number; assigned?: number; inProgress: number; waitingCustomer?: number; waitingMerchant?: number; waitingCourier?: number; waitingThirdParty?: number; awaitingResponse?: number; escalated?: number; resolved: number; closed: number; reopened?: number; cancelled?: number; critical?: number; urgent: number; overdue?: number; opened24h: number; resolved24h: number; unassigned?: number; avgFirstResponseMinutes?: number; avgResolutionMinutes?: number; avgResolutionHours?: number; slaCompliancePct?: number };
 
 type OperatorRow = {
   id: string; phoneE164: string | null; displayName: string | null;
@@ -883,8 +885,15 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   const [supportStatus, setSupportStatus] = useState("");
   const [supportPriority, setSupportPriority] = useState("");
   const [supportCategory, setSupportCategory] = useState("");
+  const [supportRole, setSupportRole] = useState("");
+  const [supportAssignee, setSupportAssignee] = useState("");
+  const [supportUnassigned, setSupportUnassigned] = useState(false);
+  const [supportOverdue, setSupportOverdue] = useState(false);
+  const [supportFrom, setSupportFrom] = useState("");
+  const [supportTo, setSupportTo] = useState("");
   const [supportCategories, setSupportCategories] = useState<Array<{code:string;label:string;subcategories:string[]}>>([]);
   const [supportReport, setSupportReport] = useState<any | null>(null);
+  const [supportAgents, setSupportAgents] = useState<OperatorRow[]>([]);
   const [slaDraft, setSlaDraft] = useState<any | null>(null);
   const isAdmin = session?.user.roles.includes("admin") ?? false;
 
@@ -964,11 +973,28 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
         ]);
         setReconciliation(summaryResult); setWebhookEvents(eventsResult.items);
       } else if (tab === "support") {
-        const [ticketsResult, statsResult] = await Promise.all([
-          api<{ items: TicketRow[] }>("/v1/admin/support/tickets?limit=100"),
-          api<SupportStats>("/v1/admin/support/stats")
+        const qs = new URLSearchParams({ limit: "100" });
+        if (supportStatus) qs.set("status", supportStatus);
+        if (supportPriority) qs.set("priority", supportPriority);
+        if (supportCategory) qs.set("category", supportCategory);
+        if (supportRole) qs.set("requesterRole", supportRole);
+        if (supportAssignee) qs.set("assignedTo", supportAssignee);
+        if (supportUnassigned) qs.set("unassigned", "true");
+        if (supportOverdue) qs.set("overdue", "true");
+        if (supportFrom) qs.set("from", new Date(`${supportFrom}T00:00:00`).toISOString());
+        if (supportTo) qs.set("to", new Date(`${supportTo}T23:59:59`).toISOString());
+        if (supportQuery.trim()) qs.set("q", supportQuery.trim());
+        const [ticketsResult, statsResult, catsResult, reportResult, agentsResult, slaResult] = await Promise.all([
+          api<{ items: TicketRow[] }>(`/v1/admin/support/tickets?${qs.toString()}`),
+          api<SupportStats>("/v1/admin/support/stats"),
+          api<any>("/v1/support/categories").catch(() => ({ items: [] })),
+          api<any>("/v1/admin/support/report").catch(() => null),
+          api<{ items: OperatorRow[] }>("/v1/admin/operators?limit=100").catch(() => ({ items: [] })),
+          api<any>("/v1/admin/support/sla").catch(() => null)
         ]);
         setSupportTickets(ticketsResult.items); setSupportStats(statsResult);
+        setSupportCategories((catsResult.items ?? []).map((c: any) => ({ code: c.code, label: c.label, subcategories: (c.subcategories ?? []).map((s: any) => s.code) })));
+        setSupportReport(reportResult); setSupportAgents(agentsResult.items ?? []); if (slaResult) setSlaDraft(slaResult);
       } else if (tab === "social") {
         // The moderation panel owns its filtered report loading and review state.
       } else if (tab === "config") {
@@ -1151,8 +1177,21 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
 
   async function loadSupportTickets() {
     try {
-      const ticketsResult = await api<{ items: TicketRow[] }>(`/v1/admin/support/tickets?limit=100${supportStatus ? `&status=${encodeURIComponent(supportStatus)}` : ''}${supportPriority ? `&priority=${encodeURIComponent(supportPriority)}` : ''}${supportCategory ? `&category=${encodeURIComponent(supportCategory)}` : ''}${supportQuery ? `&q=${encodeURIComponent(supportQuery)}` : ''}`);
+      const qs = new URLSearchParams({ limit: "100" });
+      if (supportStatus) qs.set("status", supportStatus);
+      if (supportPriority) qs.set("priority", supportPriority);
+      if (supportCategory) qs.set("category", supportCategory);
+      if (supportRole) qs.set("requesterRole", supportRole);
+      if (supportAssignee) qs.set("assignedTo", supportAssignee);
+      if (supportUnassigned) qs.set("unassigned", "true");
+      if (supportOverdue) qs.set("overdue", "true");
+      if (supportFrom) qs.set("from", new Date(`${supportFrom}T00:00:00`).toISOString());
+      if (supportTo) qs.set("to", new Date(`${supportTo}T23:59:59`).toISOString());
+      if (supportQuery.trim()) qs.set("q", supportQuery.trim());
+      const ticketsResult = await api<{ items: TicketRow[] }>(`/v1/admin/support/tickets?${qs.toString()}`);
       setSupportTickets(ticketsResult.items);
+      const [statsResult, reportResult] = await Promise.all([api<SupportStats>("/v1/admin/support/stats").catch(()=>null), api<any>("/v1/admin/support/report").catch(()=>null)]);
+      if (statsResult) setSupportStats(statsResult); if (reportResult) setSupportReport(reportResult);
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not load support tickets."); }
   }
   async function updateTicketPriority() {
@@ -1194,10 +1233,18 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   }
   async function openTicket(ticketId: string) {
     try {
-      const detail = await api<TicketDetail>(`/v1/admin/support/tickets/${ticketId}`);
-      setTicketDetail(detail);
+      const [detail, context] = await Promise.all([
+        api<TicketDetail>(`/v1/admin/support/tickets/${ticketId}`),
+        api<any>(`/v1/admin/support/tickets/${ticketId}/context`).catch(() => null)
+      ]);
+      setTicketDetail(detail); setTicketContext(context);
       setTicketStatus(detail.status === "OPEN" ? "IN_PROGRESS" : detail.status);
+      setTicketPriority((detail.priority === "URGENT" ? "CRITICAL" : detail.priority) as any);
+      setTicketCategory(detail.category || "general");
+      setTicketSubcategory(detail.subcategory ?? "");
+      setTicketAssignee(detail.assignedTo ?? "");
       setTicketResolution(detail.resolutionNote ?? "");
+      void api(`/v1/admin/support/tickets/${ticketId}/read`, { method: "POST" }).catch(() => undefined);
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load ticket."); }
   }
@@ -1205,11 +1252,12 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   async function replyToTicket(event: FormEvent) {
     event.preventDefault();
     if (!ticketDetail || !ticketReply.trim()) return;
+    const wasInternal = ticketInternal;
     try {
-      await api(`/v1/admin/support/tickets/${ticketDetail.id}/messages`, { method: "POST", body: JSON.stringify({ body: ticketReply.trim() }) });
-      setTicketReply("");
+      await api(`/v1/admin/support/tickets/${ticketDetail.id}/messages`, { method: "POST", body: JSON.stringify({ body: ticketReply.trim(), internal: wasInternal }) });
+      setTicketReply(""); setTicketInternal(false);
       await openTicket(ticketDetail.id);
-      notify("Support reply sent.");
+      notify(wasInternal ? "Internal note added." : "Support reply sent.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not reply to ticket."); }
   }
   async function openAttachment(attachmentId: string, fileName: string) {
@@ -1568,34 +1616,47 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       </section>}
 
       {tab === "support" && <section className="stack">
-        <div className="panel"><div className="panel-head"><div><p className="eyebrow">SUPPORT OPERATIONS</p><h2>Case management</h2><p className="muted">Search, assign, investigate, escalate, and resolve tickets with RBAC and audit logging.</p></div>{supportStats ? <span className="status-pill active">{supportStats.open + supportStats.inProgress} active · {supportStats.urgent} urgent</span> : null}</div>
+        <div className="panel"><div className="panel-head"><div><p className="eyebrow">SUPPORT OPERATIONS</p><h2>Advanced support dashboard</h2><p className="muted">Role-gated case management with SLA, audit trail, internal notes, and evidence review. Admin/support actions are server-validated.</p></div><span className="status-pill active">{supportStats?.open ?? 0} open · {supportStats?.critical ?? supportStats?.urgent ?? 0} critical</span></div>
           <div className="metric-grid">
-            <Metric label="Open" value={String(supportStats?.open ?? 0)} note="Needs action" />
-            <Metric label="In progress" value={String(supportStats?.inProgress ?? 0)} note="Being handled" />
-            <Metric label="Unassigned" value={String((supportStats as any)?.unassigned ?? 0)} note="Queue risk" />
-            <Metric label="Avg resolution" value={`${(supportStats as any)?.avgResolutionHours ?? 0}h`} note="Resolved/closed" />
+            <Metric label="Total tickets" value={String(supportStats?.total ?? 0)} note="All cases" />
+            <Metric label="Open tickets" value={String(supportStats?.open ?? 0)} note="Needs action" accent />
+            <Metric label="Unassigned" value={String(supportStats?.unassigned ?? 0)} note="Queue risk" />
+            <Metric label="Critical tickets" value={String(supportStats?.critical ?? supportStats?.urgent ?? 0)} note="High impact" />
+            <Metric label="Overdue tickets" value={String(supportStats?.overdue ?? 0)} note="SLA breached / due" />
+            <Metric label="Awaiting response" value={String(supportStats?.awaitingResponse ?? ((supportStats?.waitingCustomer ?? 0)+(supportStats?.waitingMerchant ?? 0)+(supportStats?.waitingCourier ?? 0)+(supportStats?.waitingThirdParty ?? 0)))} note="Waiting parties" />
+            <Metric label="Resolved tickets" value={String(supportStats?.resolved ?? 0)} note={`${supportStats?.closed ?? 0} closed`} />
+            <Metric label="SLA compliance" value={`${supportStats?.slaCompliancePct ?? 100}%`} note={`Avg first response ${(supportStats?.avgFirstResponseMinutes ?? 0)}m`} />
           </div>
         </div>
-        <div className="two-column">
-        <div className="panel table-wrap"><div className="panel-head"><div><p className="eyebrow">CASE QUEUE</p><h2>Support & disputes</h2></div></div>
-          <div className="inline-form" style={{marginBottom:12}}>
-            <input value={supportQuery} onChange={(e) => setSupportQuery(e.target.value)} placeholder="Search subject/order/phone/category" />
-            <select value={supportStatus} onChange={(e) => setSupportStatus(e.target.value)}><option value="">All statuses</option>{['OPEN','IN_PROGRESS','RESOLVED','CLOSED'].map((s) => <option key={s} value={s}>{s}</option>)}</select>
-            <select value={supportPriority} onChange={(e) => setSupportPriority(e.target.value)}><option value="">All priorities</option>{['LOW','NORMAL','HIGH','URGENT'].map((s) => <option key={s} value={s}>{s}</option>)}</select>
+
+        <div className="panel"><div className="panel-head"><div><p className="eyebrow">SEARCH & FILTERS</p><h2>Ticket queue</h2></div><button className="ghost" onClick={() => void loadSupportTickets()}>Refresh</button></div>
+          <div className="inline-form" style={{marginBottom:12, flexWrap:'wrap', gap:8}}>
+            <input value={supportQuery} onChange={(e) => setSupportQuery(e.target.value)} placeholder="Search subject/order/phone/category/ticket #" style={{minWidth:260}} />
+            <select value={supportRole} onChange={(e)=>setSupportRole(e.target.value)}><option value="">All roles</option>{['customer','merchant','courier','admin','support','operations'].map(r=><option key={r} value={r}>{r}</option>)}</select>
             <select value={supportCategory} onChange={(e) => setSupportCategory(e.target.value)}><option value="">All categories</option>{supportCategories.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}</select>
-            <button type="button" onClick={() => void loadSupportTickets()}>Filter</button>
+            <select value={supportPriority} onChange={(e) => setSupportPriority(e.target.value)}><option value="">All priorities</option>{['LOW','NORMAL','HIGH','CRITICAL','URGENT'].map((s) => <option key={s} value={s}>{s}</option>)}</select>
+            <select value={supportStatus} onChange={(e) => setSupportStatus(e.target.value)}><option value="">All statuses</option>{TICKET_STATUSES.map((s) => <option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select>
+            <select value={supportAssignee} onChange={(e)=>setSupportAssignee(e.target.value)}><option value="">All agents</option>{supportAgents.map(a=><option key={a.id} value={a.id}>{a.displayName ?? a.phoneE164 ?? a.id.slice(0,8)}</option>)}</select>
+            <label className="check-row"><input type="checkbox" checked={supportUnassigned} onChange={(e)=>setSupportUnassigned(e.target.checked)} /> Unassigned</label>
+            <label className="check-row"><input type="checkbox" checked={supportOverdue} onChange={(e)=>setSupportOverdue(e.target.checked)} /> Overdue</label>
+            <label>From<input type="date" value={supportFrom} onChange={(e)=>setSupportFrom(e.target.value)} /></label>
+            <label>To<input type="date" value={supportTo} onChange={(e)=>setSupportTo(e.target.value)} /></label>
+            <button type="button" onClick={() => void loadSupportTickets()}>Apply</button>
           </div>
-          <table><thead><tr><th>Subject</th><th>Priority</th><th>Status</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.ticketNumber ? `${ticket.ticketNumber} · ` : ""}{ticket.subject}</strong><small className="block">{ticket.requesterName ?? ticket.requesterPhone ?? "Unknown requester"} · {ticket.orderNumber ?? "No order"} · {ticket.category}{ticket.subcategory ? `/${ticket.subcategory}` : ""}</small></td><td>{ticket.priority}</td><td><span className="status-text">{ticket.status}</span></td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases.</p>}</div>
-        <div className="panel stack">{ticketDetail ? <><div className="panel-head"><div><p className="eyebrow">CASE {ticketDetail.ticketNumber ?? ticketDetail.id.slice(0, 8)}</p><h2>{ticketDetail.subject}</h2><p className="muted">{ticketDetail.requesterName ?? ticketDetail.requesterPhone ?? "Unknown requester"} · {ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""} · {ticketDetail.status}</p>{ticketDetail.orderNumber ? <p className="muted">Order {ticketDetail.orderNumber}</p> : null}{ticketContext?.order ? <p className="muted">Order status: {(ticketContext.order as any).status} · Payment: {(ticketContext.order as any).payment_status ?? "—"}</p> : null}</div></div>
+          <div className="table-wrap"><table><thead><tr><th>Ticket</th><th>Role</th><th>Category</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.ticketNumber ? `${ticket.ticketNumber} · ` : ""}{ticket.subject}</strong><small className="block">{ticket.requesterName ?? ticket.requesterPhone ?? "Unknown"} · {ticket.orderNumber ?? "No order"}</small></td><td>{ticket.requesterRole ?? "—"}</td><td>{ticket.category}{ticket.subcategory ? `/${ticket.subcategory}` : ""}</td><td><span className={`status-pill ${ticket.priority === 'CRITICAL' || ticket.priority === 'URGENT' || ticket.priority === 'HIGH' ? 'urgent' : ''}`}>{ticket.priority}</span></td><td><span className="status-text">{ticket.status.replaceAll('_',' ')}</span></td><td>{ticket.assigneeName ?? (ticket.assignedTo ? ticket.assignedTo.slice(0,8) : 'Unassigned')}</td><td>{ticket.overdue ? <span className="status-pill danger">Overdue</span> : <span className="status-pill">On track</span>}</td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases match these filters.</p>}</div>
+        </div>
+
+        <div className="two-column">
+        <div className="panel stack">{ticketDetail ? <><div className="panel-head"><div><p className="eyebrow">CASE {ticketDetail.ticketNumber ?? ticketDetail.id.slice(0, 8)}</p><h2>{ticketDetail.subject}</h2><p className="muted">{ticketDetail.requesterName ?? ticketDetail.requesterPhone ?? "Unknown requester"}{ticketDetail.requesterRole ? ` · ${ticketDetail.requesterRole}` : ""} · {ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""}</p>{ticketDetail.orderNumber ? <p className="muted">Order {ticketDetail.orderNumber}</p> : <p className="muted">No linked order</p>}{ticketDetail.description ? <p className="muted">{ticketDetail.description}</p> : null}</div><span className={`status-pill ${ticketDetail.overdue ? 'danger' : ''}`}>{ticketDetail.status.replaceAll('_',' ')}</span></div>
           <div className="form-grid">
-            <label>Status<select value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)}>{['OPEN','IN_PROGRESS','RESOLVED','CLOSED'].map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
-            <label>Priority<select value={ticketPriority} onChange={(e) => setTicketPriority(e.target.value)}>{['LOW','NORMAL','HIGH','URGENT'].map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
+            <label>Status<select value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)}>{TICKET_STATUSES.map((s) => <option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label>
+            <label>Priority<select value={ticketPriority} onChange={(e) => setTicketPriority(e.target.value)}>{['LOW','NORMAL','HIGH','CRITICAL'].map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
             <label>Category<select value={ticketCategory} onChange={(e) => { setTicketCategory(e.target.value); setTicketSubcategory(''); }}>{supportCategories.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}</select></label>
-            <label>Subcategory<select value={ticketSubcategory} onChange={(e) => setTicketSubcategory(e.target.value)}><option value="">(none)</option>{(supportCategories.find((c)=>c.code===ticketCategory)?.subcategories ?? []).map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
-            <label>Assign to user ID<input value={ticketAssignee} onChange={(e) => setTicketAssignee(e.target.value)} placeholder="UUID (blank to unassign)" /></label>
-            <label>Resolution / action note<input value={ticketResolution} onChange={(e) => setTicketResolution(e.target.value)} placeholder="Resolution note / reason" maxLength={2000} /></label>
+            <label>Subcategory<select value={ticketSubcategory} onChange={(e) => setTicketSubcategory(e.target.value)}><option value="">(none)</option>{(supportCategories.find((c)=>c.code===ticketCategory)?.subcategories ?? []).map((s) => <option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label>
+            <label>Assign agent<select value={ticketAssignee} onChange={(e) => setTicketAssignee(e.target.value)}><option value="">Unassigned</option>{supportAgents.map(a=><option key={a.id} value={a.id}>{(a.displayName ?? a.phoneE164 ?? a.id.slice(0,8)) + ` (${a.roles.join('/')})`}</option>)}</select></label>
+            <label>Resolution / action note<input value={ticketResolution} onChange={(e) => setTicketResolution(e.target.value)} placeholder="Required for resolve/escalate/waiting states" maxLength={2000} /></label>
           </div>
-          <div className="toolbar-inline">
+          <div className="toolbar-inline" style={{flexWrap:'wrap', gap:8}}>
             <button type="button" onClick={() => void updateTicketStatus()}>Update status</button>
             <button type="button" className="ghost" onClick={() => void updateTicketPriority()}>Update priority</button>
             <button type="button" className="ghost" onClick={() => void updateTicketCategory()}>Update category</button>
@@ -1604,22 +1665,40 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
             <button type="button" className="ghost" onClick={() => void adminReopenTicket()}>Reopen</button>
           </div>
           <div className="inline-form"><input value={ticketEvidenceRequest} onChange={(e)=>setTicketEvidenceRequest(e.target.value)} placeholder="Request more evidence / info from requester" maxLength={2000} /><button type="button" className="ghost" onClick={() => void requestEvidence()}>Request evidence</button></div>
-          <div className="message-list">{ticketDetail.messages.map((message) => <article className="message" key={message.id}><strong>{message.isInternal ? "Internal note" : (message.senderName ?? (message.senderRole === 'CUSTOMER' ? 'Customer' : 'Support'))}</strong><p>{message.body}</p>{(ticketDetail.attachments ?? []).filter((a) => a.messageId === message.id).map((a) => <small key={a.id} className="block">Attachment: <button type="button" className="link-button" onClick={() => void openAttachment(a.id, a.fileName)}>{a.fileName}</button></small>)}<small>{shortDate(message.createdAt)}</small></article>)}</div>
-          {(ticketDetail.events?.length ?? 0) > 0 && <div className="stack" style={{marginTop:12}}><p className="eyebrow">TIMELINE</p>{(ticketDetail.events ?? []).slice(0,12).map((ev) => <small key={ev.id} className="block">{ev.eventType}{ev.toStatus ? ` → ${ev.toStatus}` : ""}{ev.note ? ` · ${ev.note}` : ""} · {shortDate(ev.createdAt)}</small>)}</div>}
-          {ticketContext ? <div className="stack" style={{marginTop:12}}><p className="eyebrow">INVESTIGATION CONTEXT</p>{ticketContext.order ? <small className="block">Order: {(ticketContext.order as any).order_number} · {(ticketContext.order as any).merchant_name ?? "Merchant"} · {(ticketContext.order as any).status}</small> : <small className="block">No linked order.</small>}<small className="block">Payments: {((ticketContext.payments as any[]) ?? []).length} · Refunds: {((ticketContext.refunds as any[]) ?? []).length} · Deliveries: {((ticketContext.deliveries as any[]) ?? []).length}</small><small className="block">Related tickets: {((ticketContext.relatedTickets as any[]) ?? []).length}</small>{((ticketContext.payments as any[]) ?? []).slice(0,3).map((p:any)=><small key={p.id} className="block">Payment {p.status} · {p.amountMinor} {p.currency} {p.failureReason ? `· ${p.failureReason}` : ""}</small>)}</div> : null}
-          <form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester" maxLength={4000} required /><label className="check-row"><input type="checkbox" checked={ticketInternal} onChange={(e)=>setTicketInternal(e.target.checked)} /> Internal note</label><button>Send</button></form>
-        </> : <div className="empty"><h3>Select a case</h3><p>Open a support ticket to review its history and reply.</p></div>}</div>
+          <div className="stack"><p className="eyebrow">CONVERSATION / INTERNAL NOTES</p><div className="message-list">{ticketDetail.messages.map((message) => <article className="message" key={message.id}><strong>{message.isInternal ? "Internal note" : (message.senderName ?? (message.senderRole === 'CUSTOMER' ? 'Customer' : 'Support/Staff'))}</strong><p>{message.body}</p>{(ticketDetail.attachments ?? []).filter((a) => a.messageId === message.id).map((a) => <small key={a.id} className="block">Evidence: <button type="button" className="link-button" onClick={() => void openAttachment(a.id, a.fileName)}>{a.fileName}</button> <span className="muted">({a.contentType}, {Math.max(1, Math.round(a.sizeBytes/1024))} KB)</span></small>)}<small>{shortDate(message.createdAt)}</small></article>)}{!ticketDetail.messages.length && <p className="empty">No messages yet.</p>}</div></div>
+          <form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester / add internal note" maxLength={4000} required /><label className="check-row"><input type="checkbox" checked={ticketInternal} onChange={(e)=>setTicketInternal(e.target.checked)} /> Internal note</label><button>Send</button></form>
+        </> : <div className="empty"><h3>Select a case</h3><p>Open a support ticket to investigate, reply, escalate, or resolve.</p></div>}</div>
+
+        <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">INVESTIGATION CONTEXT</p><h2>Order, payment, delivery, dispute</h2></div></div>
+          {ticketContext ? <>
+            <div className="stack"><strong>Requester</strong><small className="block">{ticketContext.requester?.displayName ?? ticketDetail?.requesterName ?? "—"} · {ticketContext.requester?.phoneE164 ?? ticketDetail?.requesterPhone ?? "—"}</small><small className="block">Role: {ticketContext.ticket?.requesterRole ?? ticketDetail?.requesterRole ?? "—"} · User: {ticketContext.requester?.id ?? "—"}</small></div>
+            <div className="stack"><strong>Order / payment</strong>{ticketContext.order ? <><small className="block">Order {(ticketContext.order as any).order_number} · {(ticketContext.order as any).status} · payment {(ticketContext.order as any).payment_status ?? "—"}</small><small className="block">Merchant: {(ticketContext.order as any).merchant_name ?? "—"} · Customer: {(ticketContext.order as any).customer_name ?? "—"} {(ticketContext.order as any).customer_phone ?? ""}</small><small className="block">Total: {(ticketContext.order as any).total_minor ?? 0} {(ticketContext.order as any).currency ?? ""}</small></> : <small className="block">No linked order.</small>}</div>
+            <div className="stack"><strong>Payments</strong>{((ticketContext.payments as any[]) ?? []).length ? (ticketContext.payments as any[]).slice(0,5).map((p:any)=><small key={p.id} className="block">{p.provider} · {p.status} · {p.amountMinor} {p.currency} {p.failureReason ? `· ${p.failureReason}` : ""}</small>) : <small className="block">No payments.</small>}</div>
+            <div className="stack"><strong>Refunds</strong>{((ticketContext.refunds as any[]) ?? []).length ? (ticketContext.refunds as any[]).slice(0,5).map((r:any)=><small key={r.id} className="block">{r.status} · {r.amountMinor} {r.currency} {r.reason ? `· ${r.reason}` : ""}</small>) : <small className="block">No refunds.</small>}</div>
+            <div className="stack"><strong>Deliveries / courier</strong>{((ticketContext.deliveries as any[]) ?? []).length ? (ticketContext.deliveries as any[]).slice(0,5).map((d:any)=><small key={d.id} className="block">{d.status} · {d.courierName ?? d.courierUserId ?? "Courier"} {d.courierPhone ?? ""}</small>) : <small className="block">No delivery assignment.</small>}</div>
+            <div className="stack"><strong>Related tickets (dispute context)</strong>{((ticketContext.relatedTickets as any[]) ?? []).length ? (ticketContext.relatedTickets as any[]).slice(0,6).map((t:any)=><small key={t.id} className="block">{t.ticketNumber ?? t.id.slice(0,8)} · {t.status} · {t.priority} · {t.subject}</small>) : <small className="block">No related tickets.</small>}</div>
+            <div className="stack"><strong>Timeline / audit</strong>{(ticketDetail?.events ?? []).length ? (ticketDetail?.events ?? []).slice().reverse().slice(0,12).map((ev) => <small key={ev.id} className="block">{shortDate(ev.createdAt)} · {ev.actorName ?? "System"} · {ev.eventType}{ev.fromStatus || ev.toStatus ? ` (${ev.fromStatus ?? "—"} → ${ev.toStatus ?? "—"})` : ""}{ev.note ? ` · ${ev.note}` : ""}</small>) : <small className="block">No timeline events.</small>}</div>
+          </> : <p className="muted">Select a ticket to load investigation context.</p>}
         </div>
+        </div>
+
         <div className="two-column">
           <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">SLA POLICY</p><h2>Response & resolution targets</h2></div>{!isAdmin ? <span className="status-pill">Admin only</span> : null}</div>
             {slaDraft ? <><div className="form-grid">
               <label className="check-row"><input type="checkbox" checked={!!slaDraft.enabled} onChange={(e)=>setSlaDraft({...slaDraft, enabled:e.target.checked})} /> SLA enabled</label>
+              <label>Timezone<input value={slaDraft.timezone ?? "Africa/Addis_Ababa"} onChange={(e)=>setSlaDraft({...slaDraft, timezone:e.target.value})} /></label>
               <label>Reopen window (days)<input type="number" value={slaDraft.reopenWindowDays ?? 14} onChange={(e)=>setSlaDraft({...slaDraft, reopenWindowDays:Number(e.target.value)})} /></label>
               <label>Max reopens<input type="number" value={slaDraft.maxReopens ?? 3} onChange={(e)=>setSlaDraft({...slaDraft, maxReopens:Number(e.target.value)})} /></label>
-            </div><button type="button" disabled={!isAdmin} onClick={()=>void saveSlaPolicy()}>Save SLA policy</button><small className="muted">Stored in `support_settings` (additive). Applied operationally by support policy.</small></> : <p className="muted">Loading SLA…</p>}
+            </div><small className="muted">Auto-escalation: overdue {String(slaDraft.autoEscalateOverdue ?? true)} · critical {String(slaDraft.autoEscalateCritical ?? true)} (configured via API policy).</small><button type="button" disabled={!isAdmin} onClick={()=>void saveSlaPolicy()}>Save SLA policy</button></> : <p className="muted">Loading SLA…</p>}
           </div>
-          <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">REPORT</p><h2>Operational report</h2></div></div>
-            {supportReport ? <div className="stack"><small className="block">By status: {(supportReport.byStatus ?? []).map((r:any)=>`${r.status}:${r.count}`).join(" · ") || "—"}</small><small className="block">By priority: {(supportReport.byPriority ?? []).map((r:any)=>`${r.priority}:${r.count}`).join(" · ") || "—"}</small><small className="block">Top categories: {(supportReport.byCategory ?? []).slice(0,5).map((r:any)=>`${r.category}:${r.count}`).join(" · ") || "—"}</small></div> : <p className="muted">No report yet.</p>}
+          <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">SUPPORT PERFORMANCE</p><h2>Analytics</h2></div></div>
+            {supportReport ? <div className="stack">
+              <small className="block">Avg first response: {supportReport.metrics?.avgFirstResponseMinutes ?? 0} min · Avg resolution: {supportReport.metrics?.avgResolutionMinutes ?? 0} min · Overdue: {supportReport.metrics?.overdueCount ?? 0}</small>
+              <small className="block">By status: {(supportReport.byStatus ?? []).map((r:any)=>`${r.status}:${r.count}`).join(" · ") || "—"}</small>
+              <small className="block">By priority: {(supportReport.byPriority ?? []).map((r:any)=>`${r.priority}:${r.count}`).join(" · ") || "—"}</small>
+              <small className="block">Top categories: {(supportReport.byCategory ?? []).slice(0,6).map((r:any)=>`${r.category}:${r.count}`).join(" · ") || "—"}</small>
+              <div className="table-wrap"><table><thead><tr><th>Overdue case</th><th>Priority</th><th>Status</th><th>Due</th></tr></thead><tbody>{(supportReport.overdue ?? []).slice(0,6).map((t:any)=><tr key={t.id} className="clickable-row" onClick={()=>void openTicket(t.id)}><td>{t.ticketNumber ?? t.id.slice(0,8)} · {t.subject}</td><td>{t.priority}</td><td>{String(t.status).replaceAll('_',' ')}</td><td>{shortDate(t.resolutionDueAt ?? t.firstResponseDueAt ?? t.createdAt)}</td></tr>)}</tbody></table>{!(supportReport.overdue ?? []).length && <p className="empty">No overdue cases.</p>}</div>
+            </div> : <p className="muted">No report yet.</p>}
           </div>
         </div>
       </section>}

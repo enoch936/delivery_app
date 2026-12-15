@@ -81,7 +81,7 @@ class SlaSettingsDto {
 
 class PageQuery { @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number; @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number; }
 class MyTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status?: string; }
-class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status?: string; @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "CRITICAL", "URGENT"]) priority?: string; @IsOptional() @IsUUID() assignedTo?: string; @IsOptional() @IsString() @Length(1, 120) q?: string; @IsOptional() @IsString() @Length(1, 40) category?: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsIn(["true","false","1","0"]) unassigned?: string; }
+class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status?: string; @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "CRITICAL", "URGENT"]) priority?: string; @IsOptional() @IsUUID() assignedTo?: string; @IsOptional() @IsString() @Length(1, 120) q?: string; @IsOptional() @IsString() @Length(1, 40) category?: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsIn(["true","false","1","0"]) unassigned?: string; @IsOptional() @IsIn(["customer","courier","merchant","admin","support","operations"]) requesterRole?: string; @IsOptional() @IsString() @Length(10, 30) from?: string; @IsOptional() @IsString() @Length(10, 30) to?: string; @IsOptional() @IsIn(["true","false","1","0"]) overdue?: string; }
 
 @ApiTags("support")
 @ApiBearerAuth()
@@ -163,7 +163,7 @@ export class SupportController {
 
   @Get("admin/support/tickets")
   @Roles("admin", "support", "operations")
-  adminList(@Query() query: AdminTicketQuery) { return this.service.adminList(query.status, query.priority, query.assignedTo, query.q, query.limit ?? 50, query.offset ?? 0, query.category, query.subcategory, query.unassigned === 'true' || query.unassigned === '1'); }
+  adminList(@Query() query: AdminTicketQuery) { return this.service.adminList(query.status, query.priority, query.assignedTo, query.q, query.limit ?? 50, query.offset ?? 0, query.category, query.subcategory, query.unassigned === 'true' || query.unassigned === '1', query.requesterRole, query.from, query.to, query.overdue === 'true' || query.overdue === '1'); }
 
   @Get("admin/support/tickets/:ticketId")
   @Roles("admin", "support", "operations")

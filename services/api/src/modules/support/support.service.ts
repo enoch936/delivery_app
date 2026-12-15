@@ -264,7 +264,7 @@ export class SupportService {
     return { sent: true };
   }
 
-  async adminList(status: string | undefined, priority: string | undefined, assignedTo: string | undefined, query: string | undefined, limit: number, offset: number, category?: string, subcategory?: string, unassigned?: boolean) {
+  async adminList(status: string | undefined, priority: string | undefined, assignedTo: string | undefined, query: string | undefined, limit: number, offset: number, category?: string, subcategory?: string, unassigned?: boolean, requesterRole?: string, from?: string, to?: string, overdue?: boolean) {
     if (status) this.normalizeStatus(status);
     const priorityNorm = priority ? this.normalizePriority(priority) : null;
     await this.runSlaAutomation(null).catch(() => undefined);
@@ -278,10 +278,14 @@ export class SupportService {
          AND ($4::text IS NULL OR t.subject ILIKE '%' || $4 || '%' OR t.description ILIKE '%' || $4 || '%' OR u.phone_e164 ILIKE '%' || $4 || '%' OR o.order_number ILIKE '%' || $4 || '%' OR t.category ILIKE '%' || $4 || '%')
          AND ($5::text IS NULL OR t.category = $5) AND ($6::text IS NULL OR t.subcategory = $6)
          AND ($7::boolean IS NOT TRUE OR t.assigned_to IS NULL)
+         AND ($8::text IS NULL OR t.requester_role = $8)
+         AND ($9::timestamptz IS NULL OR t.created_at >= $9::timestamptz)
+         AND ($10::timestamptz IS NULL OR t.created_at <= $10::timestamptz)
+         AND ($11::boolean IS NOT TRUE OR (t.status NOT IN ('RESOLVED','CLOSED','CANCELLED') AND ((t.first_response_at IS NULL AND t.first_response_due_at IS NOT NULL AND t.first_response_due_at < now()) OR (t.resolution_due_at IS NOT NULL AND t.resolution_due_at < now()))))
        ORDER BY CASE WHEN t.status IN ('OPEN','REOPENED','ASSIGNED','IN_PROGRESS','ESCALATED','WAITING_CUSTOMER','WAITING_MERCHANT','WAITING_COURIER','WAITING_THIRD_PARTY') THEN 0 ELSE 1 END,
                 CASE t.priority WHEN 'CRITICAL' THEN 0 WHEN 'URGENT' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
-                COALESCE(t.last_message_at, t.updated_at) DESC LIMIT $8 OFFSET $9`,
-      [status ?? null, priorityNorm, assignedTo ?? null, query ?? null, category ?? null, subcategory ?? null, unassigned ?? null, limit, offset]
+                COALESCE(t.last_message_at, t.updated_at) DESC LIMIT $12 OFFSET $13`,
+      [status ?? null, priorityNorm, assignedTo ?? null, query ?? null, category ?? null, subcategory ?? null, unassigned ?? null, requesterRole ?? null, from ?? null, to ?? null, overdue ?? null, limit, offset]
     );
     return { items: result.rows.map((row) => {
       const firstResponseDueAt = (row.first_response_due_at as Date | null)?.toISOString() ?? null;
@@ -693,7 +697,14 @@ export class SupportService {
         round(avg(extract(epoch from (COALESCE(resolved_at, updated_at) - created_at))/60) FILTER (WHERE status IN ('RESOLVED','CLOSED','CANCELLED')))::numeric AS avg_resolution_minutes
       FROM support_tickets`);
     const row = result.rows[0];
-    return { open: row?.open_count ?? 0, assigned: row?.assigned_count ?? 0, inProgress: row?.in_progress_count ?? 0, waitingCustomer: row?.waiting_customer_count ?? 0, waitingMerchant: row?.waiting_merchant_count ?? 0, waitingCourier: row?.waiting_courier_count ?? 0, waitingThirdParty: row?.waiting_third_party_count ?? 0, escalated: row?.escalated_count ?? 0, resolved: row?.resolved_count ?? 0, closed: row?.closed_count ?? 0, reopened: row?.reopened_count ?? 0, cancelled: row?.cancelled_count ?? 0, critical: row?.critical_count ?? 0, urgent: row?.critical_count ?? 0, overdue: row?.overdue_count ?? 0, opened24h: row?.opened_24h ?? 0, resolved24h: row?.resolved_24h ?? 0, unassigned: row?.unassigned_count ?? 0, avgFirstResponseMinutes: Number(row?.avg_first_response_minutes ?? 0), avgResolutionMinutes: Number(row?.avg_resolution_minutes ?? 0), avgResolutionHours: Number(((row?.avg_resolution_minutes ?? 0) / 60).toFixed(2)) };
+    const open = row?.open_count ?? 0; const assigned = row?.assigned_count ?? 0; const inProgress = row?.in_progress_count ?? 0;
+    const waitingCustomer = row?.waiting_customer_count ?? 0; const waitingMerchant = row?.waiting_merchant_count ?? 0; const waitingCourier = row?.waiting_courier_count ?? 0; const waitingThirdParty = row?.waiting_third_party_count ?? 0;
+    const escalated = row?.escalated_count ?? 0; const resolved = row?.resolved_count ?? 0; const closed = row?.closed_count ?? 0; const reopened = row?.reopened_count ?? 0; const cancelled = row?.cancelled_count ?? 0;
+    const overdue = row?.overdue_count ?? 0; const total = open+assigned+inProgress+waitingCustomer+waitingMerchant+waitingCourier+waitingThirdParty+escalated+resolved+closed+reopened+cancelled;
+    const awaitingResponse = waitingCustomer+waitingMerchant+waitingCourier+waitingThirdParty;
+    const active = Math.max(0, total - resolved - closed - cancelled);
+    const slaCompliancePct = active > 0 ? Number((((active - overdue) / active) * 100).toFixed(1)) : 100;
+    return { total, open, assigned, inProgress, waitingCustomer, waitingMerchant, waitingCourier, waitingThirdParty, awaitingResponse, escalated, resolved, closed, reopened, cancelled, critical: row?.critical_count ?? 0, urgent: row?.critical_count ?? 0, overdue, opened24h: row?.opened_24h ?? 0, resolved24h: row?.resolved_24h ?? 0, unassigned: row?.unassigned_count ?? 0, avgFirstResponseMinutes: Number(row?.avg_first_response_minutes ?? 0), avgResolutionMinutes: Number(row?.avg_resolution_minutes ?? 0), avgResolutionHours: Number(((row?.avg_resolution_minutes ?? 0) / 60).toFixed(2)), slaCompliancePct };
   }
 
   async adminReport() {
