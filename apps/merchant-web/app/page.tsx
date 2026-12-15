@@ -126,7 +126,7 @@ type CourierSelection = {
 
 type MerchantOrderDetail = {
   id: string; orderNumber: string; status: string; paymentStatus: string; currency: string;
-  fulfillmentType: string; checkoutChannel?: string; menuQrCodeId?: string | null;
+  fulfillmentType: string; checkoutChannel?: string; menuQrCodeId?: string | null; tableReference?: string | null;
   pickupLocation: { id: string; name: string; addressLine: string | null } | null;
   deliveryAddress: Record<string, unknown>; deliveryInstructions: string | null;
   scheduledFor: string | null; deliveryEstimateMinutes: number | null; deliveryCode: string | null; createdAt: string;
@@ -930,6 +930,7 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
       <span>Payment</span><span>{detail.paymentStatus.replaceAll("_", " ")}</span>
       <span>Fulfillment</span><span>{detail.fulfillmentType}</span>
       <span>Order source</span><span>{(detail.checkoutChannel ?? "app").replaceAll("_", " ")}</span>
+      {detail.tableReference ? <><span>Table</span><span>{detail.tableReference}</span></> : null}
       {detail.pickupLocation ? <><span>Pickup location</span><span>{detail.pickupLocation.name}{detail.pickupLocation.addressLine ? ` · ${detail.pickupLocation.addressLine}` : ""}</span></> : null}
       <span>Delivery estimate</span><span>{detail.deliveryEstimateMinutes ? `~${detail.deliveryEstimateMinutes} min` : "—"}</span>
       <span>Scheduled</span><span>{detail.scheduledFor ? new Date(detail.scheduledFor).toLocaleString() : "—"}</span>
@@ -1474,7 +1475,7 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
   </section>;
 }
 
-type MenuQrRow = { id: string; code: string; label: string | null; locationId: string | null; isActive: boolean; createdAt: string };
+type MenuQrRow = { id: string; code: string; label: string | null; locationId: string | null; isActive: boolean; fulfillmentMode: "pickup" | "table"; tableLabel: string | null; createdAt: string };
 
 function downloadMenuQr(id: string, code: string) {
   const svg = document.getElementById(`menu-qr-${id}`);
@@ -1483,7 +1484,7 @@ function downloadMenuQr(id: string, code: string) {
   const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `pickup-menu-${code}.svg`;
+  anchor.download = `digital-menu-${code}.svg`;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -1532,6 +1533,8 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   const [qrCodes, setQrCodes] = useState<MenuQrRow[]>([]);
   const [qrLabel, setQrLabel] = useState("");
   const [qrLocationId, setQrLocationId] = useState(() => me.locations.find((location) => location.isActive)?.id ?? "");
+  const [qrMode, setQrMode] = useState<"pickup" | "table">("pickup");
+  const [qrTableLabel, setQrTableLabel] = useState("");
   const [qrBusy, setQrBusy] = useState(false);
 
   useEffect(() => {
@@ -1851,16 +1854,33 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     try {
       const created = await api<{ id: string; code: string }>("/v1/merchant/menu-qr", {
         method: "POST",
-        body: JSON.stringify({ label: qrLabel.trim() || undefined, locationId: qrLocationId })
+        body: JSON.stringify({
+          label: qrLabel.trim() || undefined,
+          locationId: qrLocationId,
+          fulfillmentMode: qrMode,
+          ...(qrMode === "table" ? { tableLabel: qrTableLabel.trim() } : {})
+        })
       });
       notify(`QR code created: ${created.code}`);
       setQrLabel("");
+      setQrTableLabel("");
       const qr = await api<{ items: MenuQrRow[] }>("/v1/merchant/menu-qr").catch(() => ({ items: [] as MenuQrRow[] }));
       setQrCodes(qr.items ?? []);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not create QR code.");
     } finally {
       setQrBusy(false);
+    }
+  }
+
+  async function setMenuQrActive(qr: MenuQrRow, isActive: boolean) {
+    try {
+      await api(`/v1/merchant/menu-qr/${qr.id}`, { method: "PATCH", body: JSON.stringify({ isActive }) });
+      const result = await api<{ items: MenuQrRow[] }>("/v1/merchant/menu-qr");
+      setQrCodes(result.items);
+      notify(isActive ? "Menu QR code reactivated." : "Menu QR code disabled.");
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not update the menu QR code.");
     }
   }
 
@@ -2034,22 +2054,28 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
       </section>
       <section className="panel">
         <p className="eyebrow">DIGITAL MENU / QR</p><h2>QR codes</h2>
-        <p className="muted">Create a location-bound pickup menu. Customers scan it in the customer app, choose products, and collect at this store.</p>
+        <p className="muted">Publish a location-bound digital menu for table service or pickup. Customers scan it, customize products, and send orders into your existing order queue.</p>
         <form className="stack" onSubmit={(event) => void createMenuQr(event)}>
-          <label>Pickup location<select value={qrLocationId} onChange={(event) => setQrLocationId(event.target.value)} required>
+          <label>Order mode<select value={qrMode} onChange={(event) => setQrMode(event.target.value as "pickup" | "table")}>
+            <option value="pickup">Pickup / counter collection</option>
+            <option value="table">Table service</option>
+          </select></label>
+          <label>Business location<select value={qrLocationId} onChange={(event) => setQrLocationId(event.target.value)} required>
             {me.locations.filter((location) => location.isActive).map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
           </select></label>
+          {qrMode === "table" ? <label>Table label<input value={qrTableLabel} onChange={(event) => setQrTableLabel(event.target.value)} required maxLength={48} placeholder="Table A3" /></label> : null}
           <label>Label (optional)<input value={qrLabel} onChange={(e) => setQrLabel(e.target.value)} placeholder="Front counter" maxLength={120} /></label>
-          <button disabled={qrBusy || !qrLocationId}>{qrBusy ? "Creating…" : "Create pickup QR"}</button>
+          <button disabled={qrBusy || !qrLocationId || (qrMode === "table" && !qrTableLabel.trim())}>{qrBusy ? "Creating…" : "Publish digital menu QR"}</button>
         </form>
         {qrCodes.length === 0 ? <p className="muted">No QR codes yet.</p> : (
           <ul className="stack" style={{ listStyle: "none", padding: 0 }}>
             {qrCodes.map((q) => (
               <li key={q.id} className="flag-row" style={{ flexWrap: "wrap", gap: 8 }}>
-                <QRCodeSVG id={`menu-qr-${q.id}`} value={menuQrPublicUrl(q.code)} size={144} level="M" marginSize={2} title={q.label ?? "Merchant pickup menu QR code"} />
-                <div style={{ flex: "1 1 200px" }}><strong>{q.label || q.code}</strong><small className="block">{me.locations.find((location) => location.id === q.locationId)?.name ?? "Pickup location unavailable"}</small><small className="block muted">{menuQrPublicUrl(q.code)}</small></div>
+                <QRCodeSVG id={`menu-qr-${q.id}`} value={menuQrPublicUrl(q.code)} size={144} level="M" marginSize={2} title={q.label ?? (q.fulfillmentMode === "table" ? "Table-service digital menu" : "Pickup digital menu")} />
+                <div style={{ flex: "1 1 200px" }}><strong>{q.label || q.tableLabel || q.code}</strong><small className="block">{q.fulfillmentMode === "table" ? `Table ${q.tableLabel ?? ""}` : "Pickup menu"} · {me.locations.find((location) => location.id === q.locationId)?.name ?? "Location unavailable"}</small><small className="block muted">{menuQrPublicUrl(q.code)}</small></div>
                 <button className="ghost" type="button" onClick={() => downloadMenuQr(q.id, q.code)}>Download QR</button>
                 <span className="tag">{q.isActive ? "Active" : "Off"}</span>
+                <button className="ghost" type="button" onClick={() => void setMenuQrActive(q, !q.isActive)}>{q.isActive ? "Disable" : "Reactivate"}</button>
               </li>
             ))}
           </ul>

@@ -84,6 +84,7 @@ type OrderRow = {
   pickup_location_id: string | null;
   checkout_channel: "app" | "web_storefront" | "qr_table" | "qr_pickup";
   menu_qr_code_id: string | null;
+  table_reference?: string | null;
   scheduled_for: Date | null;
   delivery_estimate_minutes: number | null;
   distance_meters: number | null;
@@ -124,6 +125,7 @@ type QuoteRow = {
   pricing_rule_id: string | null;
   checkout_channel: "app" | "web_storefront" | "qr_table" | "qr_pickup";
   menu_qr_code_id: string | null;
+  table_reference?: string | null;
   business_account_id: string | null;
   business_location_id: string | null;
   business_purchase_order_id: string | null;
@@ -191,20 +193,28 @@ export class OrdersService {
       if (!hasCheckoutProvenance && (quote.menu_qr_code_id || quote.checkout_channel === "qr_pickup")) {
         throw new ConflictException("QR pickup checkout is not available until its additive database migration is applied.");
       }
-      if (quote.checkout_channel === "qr_table") throw new ConflictException("Table ordering is not available yet.");
+      const hasTableReference = Object.prototype.hasOwnProperty.call(quote, "table_reference");
+      if (quote.checkout_channel === "qr_table" && (!hasTableReference || !quote.menu_qr_code_id || quote.fulfillment_type !== "pickup" || !quote.table_reference?.trim())) {
+        throw new ConflictException("This table menu quote is incomplete. Scan the table code and request a new quote.");
+      }
       if (quote.checkout_channel === "qr_pickup" && (!quote.menu_qr_code_id || quote.fulfillment_type !== "pickup")) {
         throw new ConflictException("This QR pickup quote is incomplete. Scan the store code and request a new quote.");
       }
       if (quote.menu_qr_code_id) {
-        const activeQr = await client.query(
-          `SELECT q.id FROM menu_qr_codes q
+        const activeQr = await client.query<{ context: unknown }>(
+          `SELECT q.id, q.context FROM menu_qr_codes q
            JOIN merchant_locations ml ON ml.id = q.location_id AND ml.merchant_id = q.merchant_id AND ml.is_active = true
            WHERE q.id = $1 AND q.merchant_id = $2 AND q.location_id = $3 AND q.is_active = true
            FOR SHARE OF q, ml`,
           [quote.menu_qr_code_id, quote.merchant_id, quote.pickup_location_id]
         );
         if ((activeQr.rowCount ?? 0) === 0) {
-          throw new ConflictException("This pickup QR code is no longer active. Scan the current store code and request a new quote.");
+          throw new ConflictException("This menu QR code is no longer active. Scan the current store code and request a new quote.");
+        }
+        const menuContext = parseMenuQrContext(activeQr.rows[0]?.context);
+        if ((quote.checkout_channel === "qr_table" && (menuContext.fulfillmentMode !== "table" || menuContext.tableLabel !== quote.table_reference))
+          || (quote.checkout_channel === "qr_pickup" && menuContext.fulfillmentMode !== "pickup")) {
+          throw new ConflictException("This menu QR context changed. Scan the current code and request a new quote.");
         }
       }
 
@@ -352,7 +362,23 @@ export class OrdersService {
         quote.scheduled_for, quote.distance_meters, quote.delivery_estimate_minutes, this.config.deliveryProofOtpRequired, quote.promotion_id,
         quote.fulfillment_type ?? "delivery", isPickup ? quote.pickup_location_id : null
       ];
-      const insert = hasCheckoutProvenance
+      const insert = hasCheckoutProvenance && hasTableReference
+        ? await client.query<OrderRow>(
+            `INSERT INTO orders (
+               order_number, user_id, merchant_id, merchant_location_id, delivery_address_id, quote_id, kind, status, currency,
+               items_subtotal_minor, delivery_fee_minor, service_fee_minor, discount_minor, total_minor, idempotency_key,
+               tip_minor, tax_minor, payment_status, delivery_instructions, delivery_lat, delivery_lng,
+               delivery_address_snapshot, merchant_name_snapshot, scheduled_for, distance_meters,
+               delivery_estimate_minutes, delivery_otp_hash, delivery_proof_required, promotion_id,
+               fulfillment_type, pickup_location_id, checkout_channel, menu_qr_code_id, table_reference
+             ) VALUES (
+               'D-' || to_char(now(), 'YYMMDD') || '-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
+               $22,$23,$24,$25,NULL,$26,$27,$28,$29,$30,$31,$32
+             ) RETURNING *`,
+            [...orderValues, quote.checkout_channel ?? "app", quote.menu_qr_code_id ?? null, quote.table_reference ?? null]
+          )
+        : hasCheckoutProvenance
         ? await client.query<OrderRow>(
             `INSERT INTO orders (
                order_number, user_id, merchant_id, merchant_location_id, delivery_address_id, quote_id, kind, status, currency,
@@ -1511,6 +1537,7 @@ export class OrdersService {
       kind: order.kind,
       checkoutChannel: order.checkout_channel ?? "app",
       menuQrCodeId: order.menu_qr_code_id ?? null,
+      tableReference: order.table_reference ?? null,
       paymentStatus: order.payment_status,
       paymentMethod: order.payment_method ?? null,
       currency: order.currency,
@@ -1668,6 +1695,18 @@ function parseBucket(value: string | undefined): OrderBucket {
   return value === "active" || value === "past" || value === "cancelled" || value === "failed"
     ? value
     : "all";
+}
+
+function parseMenuQrContext(value: unknown): { fulfillmentMode: "pickup" | "table"; tableLabel: string | null } {
+  let context: unknown = value;
+  if (typeof context === "string") {
+    try { context = JSON.parse(context) as unknown; } catch { context = null; }
+  }
+  if (!context || typeof context !== "object" || Array.isArray(context)) return { fulfillmentMode: "pickup", tableLabel: null };
+  const record = context as Record<string, unknown>;
+  const fulfillmentMode = record.fulfillmentMode === "table" ? "table" : "pickup";
+  const tableLabel = typeof record.tableLabel === "string" ? record.tableLabel.trim().slice(0, 48) : null;
+  return { fulfillmentMode, tableLabel: fulfillmentMode === "table" ? tableLabel : null };
 }
 
 function orderStatusesForBucket(bucket: OrderBucket): readonly string[] {

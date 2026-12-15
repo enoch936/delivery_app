@@ -36,7 +36,9 @@ type StoreMerchant = {
   websiteUrl: string | null;
   establishedAt: string | null;
   galleryUrls: string[];
-  ownerDisplayName: string | null;
+  ownerDisplayName?: string | null;
+  owner?: { name?: string | null; avatarUrl?: string | null };
+  status?: string | null;
   verificationStatus: string;
   isVerified: boolean;
   completedOrders: number;
@@ -66,6 +68,7 @@ type ProductGroup = { key: string; label: string; items: StoreProduct[] };
 type StorePromotion = { id: string; code: string; displayName: string; kind: "PERCENT" | "FIXED"; value: number; currency: string; minimumOrderMinor: number; maximumDiscountMinor: number | null; endsAt: string | null };
 type StoreReview = { rating: number; comment: string | null; createdAt: string };
 type StoreReviews = { average: number; count: number; items: StoreReview[] };
+type MenuQrContext = { merchantId: string; code: string; fulfillmentMode: "pickup" | "table"; tableLabel: string | null; locationName: string | null };
 
 async function fetchJson<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(`${apiBaseUrl()}${path}`, { signal, cache: "no-store" });
@@ -171,10 +174,17 @@ export default function StorePage() {
   const [catalog, setCatalog] = useState<StoreCatalog | null>(null);
   const [promotions, setPromotions] = useState<StorePromotion[]>([]);
   const [reviews, setReviews] = useState<StoreReviews | null>(null);
+  const [menuQrContext, setMenuQrContext] = useState<MenuQrContext | null>(null);
+  const [menuQrCode, setMenuQrCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get("menuQr");
+    setMenuQrCode(code && /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(code) ? code : null);
+  }, []);
 
   useEffect(() => {
     if (!merchantId) return;
@@ -190,11 +200,15 @@ export default function StorePage() {
           fetchJson<{ items: StorePromotion[] }>(`${apiBaseUrl()}/v1/promotions?merchantId=${encodeURIComponent(detail.id)}`, controller.signal).catch(() => ({ items: [] as StorePromotion[] })),
           fetchJson<StoreReviews>(`${apiBaseUrl()}/v1/reviews/merchant/${encodeURIComponent(detail.id)}?limit=3&offset=0`, controller.signal).catch(() => null)
         ]);
+        const qrContext = menuQrCode
+          ? await fetchJson<MenuQrContext>(`${apiBaseUrl()}/v1/menu/qr/${encodeURIComponent(menuQrCode)}`, controller.signal).catch(() => null)
+          : null;
         if (!active) return;
         setMerchant(detail);
         setCatalog(products);
         setPromotions(campaignResult.items);
         setReviews(reviewResult);
+        setMenuQrContext(qrContext?.merchantId === detail.id ? qrContext : null);
       } catch (cause) {
         if (!active || controller.signal.aborted) return;
         setError(cause instanceof Error ? cause.message : "The storefront could not be loaded.");
@@ -206,7 +220,7 @@ export default function StorePage() {
       active = false;
       controller.abort();
     };
-  }, [merchantId]);
+  }, [merchantId, menuQrCode]);
 
   const categoryTree = catalog?.categories ?? [];
   const categories = flattenCategories(categoryTree).filter((category) => category.totalProductCount > 0);
@@ -390,6 +404,14 @@ export default function StorePage() {
             <span className="store-count">{visibleCount} items</span>
           </div>
 
+          {menuQrContext ? (
+            <div className="store-note" role="status">
+              <strong>{menuQrContext.fulfillmentMode === "table" ? `Table ${menuQrContext.tableLabel ?? ""}` : "Pickup menu"}</strong>
+              <span> · {menuQrContext.locationName ?? merchant.primaryLocationName ?? merchant.displayName}</span>
+              <p>Live catalog and availability. Scan this code in the delivery_app customer app to customize items and submit the order.</p>
+            </div>
+          ) : null}
+
           <label className="store-search">
             <span aria-hidden="true">⌕</span>
             <input
@@ -527,7 +549,7 @@ export default function StorePage() {
           ) : null}
         </section>
 
-        {(merchant.legalName || merchant.businessPhone || merchant.businessEmail || merchant.websiteUrl || merchant.establishedAt || merchant.ownerDisplayName) ? (
+        {(merchant.legalName || merchant.businessPhone || merchant.businessEmail || merchant.websiteUrl || merchant.establishedAt || merchant.ownerDisplayName || merchant.owner?.name) ? (
           <section className="store-panel" aria-labelledby="store-business">
             <div className="store-section-head">
               <div>
@@ -537,7 +559,22 @@ export default function StorePage() {
             </div>
             <dl className="detail-list">
               {merchant.legalName ? <div><dt>Legal name</dt><dd>{merchant.legalName}</dd></div> : null}
-              {merchant.ownerDisplayName ? <div><dt>Owner / representative</dt><dd>{merchant.ownerDisplayName}</dd></div> : null}
+              {((merchant.owner?.name ?? merchant.ownerDisplayName) || merchant.owner?.avatarUrl) ? (
+                <div>
+                  <dt>Owner / representative</dt>
+                  <dd>
+                    {merchant.owner?.avatarUrl ? (
+                      <img
+                        src={merchant.owner.avatarUrl}
+                        alt={`${merchant.owner.name ?? "Business owner"} profile`}
+                        className="store-thumb"
+                        loading="lazy"
+                      />
+                    ) : null}
+                    {merchant.owner?.name ?? merchant.ownerDisplayName}
+                  </dd>
+                </div>
+              ) : null}
               {merchant.establishedAt ? <div><dt>Established</dt><dd>{merchant.establishedAt}</dd></div> : null}
               {merchant.completedOrders > 0 ? <div><dt>Completed orders</dt><dd>{merchant.completedOrders.toLocaleString()}</dd></div> : null}
               <div><dt>Verification</dt><dd>{merchant.isVerified ? "Verified business" : "Documents under review"}</dd></div>

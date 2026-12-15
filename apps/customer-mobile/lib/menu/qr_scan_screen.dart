@@ -36,7 +36,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
     appBar: AppBar(
-      title: const Text('Scan pickup menu'),
+      title: const Text('Scan digital menu'),
       backgroundColor: Colors.black,
       foregroundColor: Colors.white,
       actions: [

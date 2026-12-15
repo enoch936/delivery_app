@@ -115,14 +115,14 @@ export class CheckoutService {
       throw new ServiceUnavailableException("QR pickup checkout is not enabled until the additive QR checkout migration is applied.");
     }
 
-    let qrCode: { id: string; merchantId: string; locationId: string | null } | null = null;
+    let qrCode: { id: string; merchantId: string; locationId: string | null; fulfillmentMode: "pickup" | "table"; tableLabel: string | null } | null = null;
     if (input.menuQrCode !== undefined) {
       const code = input.menuQrCode.trim();
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(code)) {
         throw new BadRequestException("QR menu code is invalid.");
       }
-      const qrResult = await this.database.query<{ id: string; merchant_id: string; location_id: string | null }>(
-        `SELECT q.id, q.merchant_id, q.location_id
+      const qrResult = await this.database.query<{ id: string; merchant_id: string; location_id: string | null; context: unknown }>(
+        `SELECT q.id, q.merchant_id, q.location_id, q.context
          FROM menu_qr_codes q
          JOIN merchants m ON m.id = q.merchant_id AND m.status = 'active'
          LEFT JOIN merchant_locations ml ON ml.id = q.location_id AND ml.merchant_id = q.merchant_id AND ml.is_active = true
@@ -131,7 +131,14 @@ export class CheckoutService {
         [code]
       );
       const row = qrResult.rows[0];
-      qrCode = row ? { id: row.id, merchantId: row.merchant_id, locationId: row.location_id } : null;
+      const context = parseMenuQrContext(row?.context);
+      qrCode = row ? {
+        id: row.id,
+        merchantId: row.merchant_id,
+        locationId: row.location_id,
+        fulfillmentMode: context.fulfillmentMode,
+        tableLabel: context.tableLabel
+      } : null;
     }
     const checkoutContext = resolveCheckoutContext({
       ...(input.channel ? { requestedChannel: input.channel } : {}),
@@ -141,6 +148,9 @@ export class CheckoutService {
       fulfillmentType,
       ...(input.pickupLocationId ? { pickupLocationId: input.pickupLocationId } : {})
     });
+    if (checkoutContext.channel === "qr_table" && !(await this.hasTableReferenceSchema())) {
+      throw new ServiceUnavailableException("Table menu checkout is not enabled until the additive table menu migration is applied.");
+    }
 
     if (fulfillmentType === "delivery" && input.deliveryAddressId) {
       const addressResult = await this.database.query<{ id: string; has_location: boolean }>(
@@ -305,7 +315,18 @@ export class CheckoutService {
       estimateMinutes, promotion?.id ?? null, pricing?.id ?? null, merchant.category_slug,
       fulfillmentType, scheduledFor, fulfillmentType === "pickup" ? merchant.pickup_location_id : null, deliveryInstructions
     ];
-    const result = supportsQrCheckout
+    const result = supportsQrCheckout && checkoutContext.channel === "qr_table"
+      ? await this.database.query<{ id: string; created_at: Date }>(
+          `INSERT INTO checkout_quotes (
+             user_id, merchant_id, delivery_address_id, currency, items_subtotal_minor, delivery_fee_minor,
+             service_fee_minor, discount_minor, total_minor, line_items, expires_at, tip_minor, tax_minor,
+             distance_meters, distance_source, delivery_estimate_minutes, promotion_id, pricing_rule_id, service_category_slug,
+             fulfillment_type, scheduled_for, pickup_location_id, delivery_instructions, checkout_channel, menu_qr_code_id, table_reference
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+           RETURNING id, created_at`,
+          [...quoteValues, checkoutContext.channel, checkoutContext.menuQrCodeId, checkoutContext.tableReference]
+        )
+      : supportsQrCheckout
       ? await this.database.query<{ id: string; created_at: Date }>(
           `INSERT INTO checkout_quotes (
              user_id, merchant_id, delivery_address_id, currency, items_subtotal_minor, delivery_fee_minor,
@@ -366,6 +387,7 @@ export class CheckoutService {
       deliveryInstructions,
       promotionCode: promotion?.code ?? null,
       channel: checkoutContext.channel,
+      tableReference: checkoutContext.tableReference,
       expiresAt: expiresAt.toISOString(),
       createdAt: created.created_at.toISOString(),
       warnings: routeEta ? [] : [fulfillmentType === "delivery"
@@ -407,6 +429,14 @@ export class CheckoutService {
          AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'checkout_channel')
          AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'menu_qr_code_id')
        AS supported`
+    );
+    return result.rows[0]?.supported === true;
+  }
+
+  private async hasTableReferenceSchema(): Promise<boolean> {
+    const result = await this.database.query<{ supported: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'checkout_quotes' AND column_name = 'table_reference')
+         AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'table_reference') AS supported`
     );
     return result.rows[0]?.supported === true;
   }
@@ -514,6 +544,18 @@ type PromotionRow = {
   total_redemptions: number;
   user_redemptions: number;
 };
+
+function parseMenuQrContext(value: unknown): { fulfillmentMode: "pickup" | "table"; tableLabel: string | null } {
+  let context: unknown = value;
+  if (typeof context === "string") {
+    try { context = JSON.parse(context) as unknown; } catch { context = null; }
+  }
+  if (!context || typeof context !== "object" || Array.isArray(context)) return { fulfillmentMode: "pickup", tableLabel: null };
+  const record = context as Record<string, unknown>;
+  const fulfillmentMode = record.fulfillmentMode === "table" ? "table" : "pickup";
+  const tableLabel = typeof record.tableLabel === "string" ? record.tableLabel.trim().slice(0, 48) : null;
+  return { fulfillmentMode, tableLabel: fulfillmentMode === "table" ? tableLabel : null };
+}
 
 function parseScheduledFor(value: string | undefined): Date | null {
   if (!value) return null;

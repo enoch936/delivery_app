@@ -11,7 +11,7 @@ test("legacy checkout remains on the app channel without QR context", () => {
     qrCode: null,
     cartMerchantId: "merchant-a",
     fulfillmentType: "delivery"
-  }), { channel: "app", menuQrCodeId: null });
+  }), { channel: "app", menuQrCodeId: null, tableReference: null });
 });
 
 test("QR pickup channel is derived only from a valid matching QR context", () => {
@@ -22,7 +22,34 @@ test("QR pickup channel is derived only from a valid matching QR context", () =>
     cartMerchantId: "merchant-a",
     fulfillmentType: "pickup",
     pickupLocationId: "location-a"
-  }), { channel: "qr_pickup", menuQrCodeId: "qr-id" });
+  }), { channel: "qr_pickup", menuQrCodeId: "qr-id", tableReference: null });
+});
+
+test("table QR context is server-derived and tied to its location and table label", () => {
+  assert.deepEqual(resolveCheckoutContext({
+    requestedChannel: "qr_table",
+    hasMenuQrCode: true,
+    qrCode: { ...qr, fulfillmentMode: "table", tableLabel: "A-12" },
+    cartMerchantId: "merchant-a",
+    fulfillmentType: "pickup",
+    pickupLocationId: "location-a"
+  }), { channel: "qr_table", menuQrCodeId: "qr-id", tableReference: "A-12" });
+  assert.throws(() => resolveCheckoutContext({
+    requestedChannel: "qr_table",
+    hasMenuQrCode: true,
+    qrCode: { ...qr, fulfillmentMode: "table", tableLabel: " " },
+    cartMerchantId: "merchant-a",
+    fulfillmentType: "pickup",
+    pickupLocationId: "location-a"
+  }), ConflictException);
+  assert.throws(() => resolveCheckoutContext({
+    requestedChannel: "qr_pickup",
+    hasMenuQrCode: true,
+    qrCode: { ...qr, fulfillmentMode: "table", tableLabel: "A-12" },
+    cartMerchantId: "merchant-a",
+    fulfillmentType: "pickup",
+    pickupLocationId: "location-a"
+  }), BadRequestException);
 });
 
 test("QR checkout rejects missing, foreign, locationless, or mismatched context", () => {
@@ -37,6 +64,5 @@ test("QR checkout rejects missing, foreign, locationless, or mismatched context"
 test("QR channel cannot be claimed without the corresponding workflow", () => {
   const base = { qrCode: null, cartMerchantId: "merchant-a", fulfillmentType: "pickup" as const, pickupLocationId: "location-a" };
   assert.throws(() => resolveCheckoutContext({ ...base, hasMenuQrCode: false, requestedChannel: "qr_pickup" }), BadRequestException);
-  assert.throws(() => resolveCheckoutContext({ ...base, hasMenuQrCode: true, requestedChannel: "qr_table", qrCode: qr }), BadRequestException);
   assert.throws(() => resolveCheckoutContext({ ...base, hasMenuQrCode: false, requestedChannel: "qr_table" }), BadRequestException);
 });

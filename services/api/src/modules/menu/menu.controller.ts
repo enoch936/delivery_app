@@ -1,6 +1,6 @@
-import { Body, Controller, ForbiddenException, Get, Param, Post, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, ForbiddenException, Get, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
-import { IsOptional, IsString, IsUUID, MaxLength } from "class-validator";
+import { IsBoolean, IsIn, IsOptional, IsString, IsUUID, MaxLength } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -12,6 +12,12 @@ import { MenuService } from "./menu.service.js";
 class CreateMenuQrDto {
   @IsOptional() @IsString() @MaxLength(120) label?: string;
   @IsOptional() @IsUUID() locationId?: string;
+  @IsOptional() @IsIn(["pickup", "table"]) fulfillmentMode?: "pickup" | "table";
+  @IsOptional() @IsString() @MaxLength(48) tableLabel?: string;
+}
+
+class UpdateMenuQrDto {
+  @IsBoolean() isActive!: boolean;
 }
 
 @ApiTags("menu")
@@ -53,8 +59,20 @@ export class MerchantMenuQrController {
     const requestIdHeader = request.headers["x-request-id"];
     return this.menu.createForMerchant(user.id, { merchantId: membership.merchantId, role: membership.role }, {
       ...(body.label !== undefined ? { label: body.label } : {}),
-      locationId: body.locationId ?? null
+      locationId: body.locationId ?? null,
+      fulfillmentMode: body.fulfillmentMode ?? "pickup",
+      ...(body.tableLabel !== undefined ? { tableLabel: body.tableLabel } : {})
     }, typeof requestIdHeader === "string" ? requestIdHeader : null);
+  }
+
+  @Patch(":id")
+  @Roles("merchant_staff")
+  async update(@Req() request: AuthenticatedRequest, @Param("id", ParseUUIDPipe) id: string, @Body() body: UpdateMenuQrDto) {
+    const user = requireUser(request);
+    const membership = await this.merchant.membership(user.id);
+    this.requireSettingsPermission(membership);
+    const requestIdHeader = request.headers["x-request-id"];
+    return this.menu.setActive(user.id, membership.merchantId, id, body.isActive, typeof requestIdHeader === "string" ? requestIdHeader : null);
   }
 
   private requireSettingsPermission(membership: Readonly<{ role: "owner" | "manager" | "staff"; permissions: readonly string[] }>): void {

@@ -48,7 +48,7 @@ test("resolves only an active code and returns its merchant context", async () =
         merchant_name: "Harvest Grocery",
         location_id: "location-1",
         location_name: "Main",
-        context: { table: "A3" }
+        context: { fulfillmentMode: "table", tableLabel: "A3" }
       }],
       rowCount: 1
     })),
@@ -59,7 +59,9 @@ test("resolves only an active code and returns its merchant context", async () =
   assert.equal(result.merchantId, "merchant-1");
   assert.equal(result.merchantSlug, "harvest-grocery");
   assert.equal(result.locationName, "Main");
-  assert.deepEqual(result.context, { table: "A3" });
+  assert.equal(result.fulfillmentMode, "table");
+  assert.equal(result.tableLabel, "A3");
+  assert.deepEqual(result.context, { fulfillmentMode: "table", tableLabel: "A3" });
 });
 
 test("returns not found for inactive or unknown QR codes", async () => {
@@ -128,4 +130,36 @@ test("rejects a QR location owned by another merchant without inserting", async 
   );
   assert.equal(insertAttempted, false);
   assert.equal(events.length, 0);
+});
+
+test("creates table QR codes with a validated table context", async () => {
+  let storedContext: unknown;
+  const service = new MenuService(
+    database(async (sql, values = []) => {
+      if (sql.startsWith("SELECT 1 FROM merchant_locations")) return { rows: [{ valid: true }], rowCount: 1 };
+      storedContext = JSON.parse(String(values[4]));
+      return { rows: [{ id: "table-qr", code: values[2] as string }], rowCount: 1 };
+    }),
+    audit([])
+  );
+
+  await service.createForMerchant("user-1", { merchantId: "merchant-1", role: "owner" }, {
+    locationId: "location-1", fulfillmentMode: "table", tableLabel: "  Table A3  "
+  }, null);
+  assert.deepEqual(storedContext, { fulfillmentMode: "table", tableLabel: "Table A3" });
+  await assert.rejects(service.createForMerchant("user-1", { merchantId: "merchant-1", role: "owner" }, {
+    locationId: "location-1", fulfillmentMode: "table", tableLabel: "   "
+  }, null), BadRequestException);
+});
+
+test("merchant can revoke only its own menu QR code and the change is audited", async () => {
+  const events: AuditInput[] = [];
+  const service = new MenuService(
+    database(async (sql) => sql.startsWith("UPDATE menu_qr_codes")
+      ? { rows: [{ id: "qr-id", is_active: false }], rowCount: 1 }
+      : { rows: [], rowCount: 0 }),
+    audit(events)
+  );
+  assert.deepEqual(await service.setActive("user-1", "merchant-1", "qr-id", false, "request-1"), { id: "qr-id", isActive: false });
+  assert.equal(events[0]?.action, "merchant.menu_qr_deactivated");
 });

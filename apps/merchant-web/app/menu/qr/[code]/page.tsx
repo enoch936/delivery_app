@@ -1,6 +1,6 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL?.trim() ?? "http://127.0.0.1:3000/api";
@@ -12,10 +12,13 @@ type Resolved = {
   merchantName: string;
   locationId: string | null;
   locationName: string | null;
+  fulfillmentMode: "pickup" | "table";
+  tableLabel: string | null;
 };
 
 export default function MenuQrPage() {
   const params = useParams<{ code: string }>();
+  const router = useRouter();
   const code = typeof params?.code === "string" ? params.code : "";
   const [data, setData] = useState<Resolved | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,20 +43,27 @@ export default function MenuQrPage() {
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    if (!data) return;
+    const menuUrl = `/store/${encodeURIComponent(data.merchantId)}?menuQr=${encodeURIComponent(data.code)}`;
+    router.replace(menuUrl);
+  }, [data, router]);
+
   return (
     <div className="wrap" style={{ padding: 24, maxWidth: 640, margin: "0 auto" }}>
-      <p className="eyebrow">PICKUP MENU</p>
-      <h1 style={{ marginTop: 0 }}>Order for collection</h1>
-      {loading ? <p className="muted">Loading…</p> : null}
+      <p className="eyebrow">DIGITAL MENU</p>
+      <h1 style={{ marginTop: 0 }}>Opening the live menu</h1>
+      {loading || data ? <p className="muted">Loading the merchant catalog, options, and current availability…</p> : null}
       {error ? <p className="form-error">{error}</p> : null}
       {data && !loading ? (
         <div className="panel stack">
           <h2 style={{ margin: 0 }}>{data.merchantName}</h2>
           {data.locationName ? <p className="muted">{data.locationName}</p> : null}
           <p className="muted">Merchant: {data.merchantSlug}</p>
-          <p>Open this QR code in the customer app to add items and place a pickup order. You can browse the storefront here.</p>
-          <a className="ghost" href={`/store/${data.merchantId}`} style={{ display: "inline-block", textAlign: "center" }}>
-            Browse storefront
+          {data.fulfillmentMode === "table" && data.tableLabel ? <p className="tag">Table {data.tableLabel}</p> : null}
+          <p>The menu is opening with live product details and availability. Use the customer app to customize items and submit this QR order.</p>
+          <a className="ghost" href={`/store/${data.merchantId}?menuQr=${encodeURIComponent(data.code)}`} style={{ display: "inline-block", textAlign: "center" }}>
+            Open digital menu
           </a>
         </div>
       ) : null}

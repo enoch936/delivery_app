@@ -17,6 +17,8 @@ export class MenuService {
     merchantName: string;
     locationId: string | null;
     locationName: string | null;
+    fulfillmentMode: "pickup" | "table";
+    tableLabel: string | null;
     context: Record<string, unknown>;
   }> {
     const normalized = code.trim();
@@ -43,6 +45,8 @@ export class MenuService {
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("QR menu code not found.");
+    const context = (row.context && typeof row.context === "object" ? row.context : {}) as Record<string, unknown>;
+    const menuContext = readQrContext(context);
     return {
       code: row.code,
       merchantId: row.merchant_id,
@@ -50,17 +54,26 @@ export class MenuService {
       merchantName: row.merchant_name,
       locationId: row.location_id,
       locationName: row.location_name,
-      context: (row.context && typeof row.context === "object" ? row.context : {}) as Record<string, unknown>
+      ...menuContext,
+      context
     };
   }
 
   async createForMerchant(
     userId: string,
     membership: { merchantId: string; role: string },
-    input: { label?: string; locationId?: string | null },
+    input: { label?: string; locationId?: string | null; fulfillmentMode?: "pickup" | "table"; tableLabel?: string },
     requestId: string | null
   ): Promise<{ id: string; code: string }> {
     const code = this.generateCode();
+    const fulfillmentMode = input.fulfillmentMode ?? "pickup";
+    const tableLabel = input.tableLabel?.trim() ?? "";
+    if (fulfillmentMode === "table" && (tableLabel.length < 1 || tableLabel.length > 48)) {
+      throw new BadRequestException("Enter a table label between 1 and 48 characters.");
+    }
+    if (fulfillmentMode === "table" && !input.locationId) {
+      throw new BadRequestException("Choose an active location for this table menu QR code.");
+    }
     return this.database.withTransaction(async (client) => {
       if (input.locationId) {
         const location = await client.query(
@@ -73,10 +86,11 @@ export class MenuService {
       }
 
       const result = await client.query<{ id: string; code: string }>(
-        `INSERT INTO menu_qr_codes (merchant_id, location_id, code, label, created_by)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO menu_qr_codes (merchant_id, location_id, code, label, context, created_by)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)
          RETURNING id, code`,
-        [membership.merchantId, input.locationId ?? null, code, input.label?.trim() || null, userId]
+        [membership.merchantId, input.locationId, code, input.label?.trim() || null,
+          JSON.stringify({ fulfillmentMode, ...(fulfillmentMode === "table" ? { tableLabel } : {}) }), userId]
       );
       const row = result.rows[0];
       if (!row) throw new Error("Failed to create QR code.");
@@ -93,11 +107,11 @@ export class MenuService {
     });
   }
 
-  async listForMerchant(merchantId: string): Promise<readonly { id: string; code: string; label: string | null; locationId: string | null; isActive: boolean; createdAt: string }[]> {
+  async listForMerchant(merchantId: string): Promise<readonly { id: string; code: string; label: string | null; locationId: string | null; isActive: boolean; fulfillmentMode: "pickup" | "table"; tableLabel: string | null; createdAt: string }[]> {
     const result = await this.database.query<{
-      id: string; code: string; label: string | null; location_id: string | null; is_active: boolean; created_at: Date;
+      id: string; code: string; label: string | null; location_id: string | null; is_active: boolean; context: unknown; created_at: Date;
     }>(
-      `SELECT id, code, label, location_id, is_active, created_at
+      `SELECT id, code, label, location_id, is_active, context, created_at
        FROM menu_qr_codes WHERE merchant_id = $1 ORDER BY created_at DESC LIMIT 200`,
       [merchantId]
     );
@@ -107,11 +121,43 @@ export class MenuService {
       label: r.label,
       locationId: r.location_id,
       isActive: r.is_active,
+      fulfillmentMode: readQrContext(r.context).fulfillmentMode,
+      tableLabel: readQrContext(r.context).tableLabel,
       createdAt: r.created_at.toISOString()
     }));
+  }
+
+  async setActive(userId: string, merchantId: string, id: string, isActive: boolean, requestId: string | null): Promise<{ id: string; isActive: boolean }> {
+    return this.database.withTransaction(async (client) => {
+      const result = await client.query<{ id: string; is_active: boolean }>(
+        `UPDATE menu_qr_codes SET is_active = $3
+         WHERE id = $1 AND merchant_id = $2
+         RETURNING id, is_active`,
+        [id, merchantId, isActive]
+      );
+      const row = result.rows[0];
+      if (!row) throw new NotFoundException("Menu QR code not found.");
+      await this.audit.record({
+        actorUserId: userId,
+        action: isActive ? "merchant.menu_qr_activated" : "merchant.menu_qr_deactivated",
+        entityType: "menu_qr_code",
+        entityId: row.id,
+        requestId,
+        metadata: { merchantId, isActive }
+      }, client);
+      return { id: row.id, isActive: row.is_active };
+    });
   }
 
   private generateCode(): string {
     return `QR${randomBytes(12).toString("hex").toUpperCase()}`;
   }
+}
+
+function readQrContext(value: unknown): { fulfillmentMode: "pickup" | "table"; tableLabel: string | null } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { fulfillmentMode: "pickup", tableLabel: null };
+  const context = value as Record<string, unknown>;
+  const fulfillmentMode = context.fulfillmentMode === "table" ? "table" : "pickup";
+  const tableLabel = typeof context.tableLabel === "string" ? context.tableLabel.trim().slice(0, 48) : null;
+  return { fulfillmentMode, tableLabel: fulfillmentMode === "table" ? tableLabel : null };
 }

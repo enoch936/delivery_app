@@ -53,6 +53,7 @@ export type CheckoutQuoteRecord = Readonly<{
   deliveryInstructions: string | null;
   promotionCode: string | null;
   channel: "app" | "web_storefront" | "qr_table" | "qr_pickup";
+  tableReference: string | null;
   expiresAt: string;
   createdAt: string;
   warnings: readonly string[];

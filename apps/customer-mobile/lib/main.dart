@@ -1337,7 +1337,7 @@ class _CustomerHomeState extends State<CustomerHome> {
     if (code == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('This QR code is not a merchant pickup menu.'),
+          content: Text('This QR code is not a merchant digital menu.'),
         ),
       );
       return;
@@ -1348,9 +1348,17 @@ class _CustomerHomeState extends State<CustomerHome> {
       );
       final merchantId = resolved['merchantId']?.toString() ?? '';
       final locationId = resolved['locationId']?.toString() ?? '';
+      final fulfillmentMode = resolved['fulfillmentMode'] == 'table'
+          ? 'table'
+          : 'pickup';
+      final tableLabel = resolved['tableLabel']?.toString();
       if (merchantId.isEmpty || locationId.isEmpty) {
+        throw ApiException('This QR code is not linked to an active location.');
+      }
+      if (fulfillmentMode == 'table' &&
+          (tableLabel == null || tableLabel.trim().isEmpty)) {
         throw ApiException(
-          'This QR code is not linked to an active pickup location.',
+          'This table menu needs to be refreshed by the merchant.',
         );
       }
       if (!mounted) return;
@@ -1362,6 +1370,8 @@ class _CustomerHomeState extends State<CustomerHome> {
             menuQrCode: code,
             qrPickupLocationId: locationId,
             qrPickupLocationName: resolved['locationName']?.toString(),
+            qrFulfillmentMode: fulfillmentMode,
+            qrTableLabel: tableLabel,
           ),
         ),
       );
@@ -2466,6 +2476,8 @@ class MerchantScreen extends StatefulWidget {
     this.menuQrCode,
     this.qrPickupLocationId,
     this.qrPickupLocationName,
+    this.qrFulfillmentMode = 'pickup',
+    this.qrTableLabel,
   });
 
   final ApiClient client;
@@ -2475,6 +2487,8 @@ class MerchantScreen extends StatefulWidget {
   final String? menuQrCode;
   final String? qrPickupLocationId;
   final String? qrPickupLocationName;
+  final String qrFulfillmentMode;
+  final String? qrTableLabel;
 
   @override
   State<MerchantScreen> createState() => _MerchantScreenState();
@@ -2884,6 +2898,8 @@ class _MerchantScreenState extends State<MerchantScreen> {
             qrMerchantId: widget.menuQrCode == null ? null : widget.merchantId,
             qrPickupLocationId: widget.qrPickupLocationId,
             qrPickupLocationName: widget.qrPickupLocationName,
+            qrFulfillmentMode: widget.qrFulfillmentMode,
+            qrTableLabel: widget.qrTableLabel,
           ),
         ),
       );
@@ -3566,14 +3582,42 @@ class _MerchantScreenState extends State<MerchantScreen> {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                          if (merchant?['ownerDisplayName'] != null)
-                            Text(
-                              'Represented by ${merchant!['ownerDisplayName']}',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: const Color(0xFF6B7468),
+                          if (merchant?['owner'] != null) {
+                            final owner = merchant!['owner'] as Map<String, dynamic>;
+                            final ownerAvatar = owner['avatarUrl'] as String?;
+                            if (ownerAvatar != null && ownerAvatar.isNotEmpty) {
+                              children.add(
+                                Image.network(
+                                  ownerAvatar,
+                                  width: 30,
+                                  height: 30,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => CircleAvatar(
+                                    radius: 15,
+                                    backgroundColor: const Color(0xFFE7E2D7),
+                                    child: Icon(Icons.person, size: 16, color: const Color(0xFF6B7468)),
+                                  ),
+                                ),
+                              );
+                            }
+                            children.add(
+                              Text(
+                                'Represented by ${owner['name'] ?? merchant!['ownerDisplayName']}',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: const Color(0xFF6B7468),
+                                ),
                               ),
-                            ),
-                        ],
+                            );
+                          } else if (merchant?['ownerDisplayName'] != null)
+                            children.add(
+                              Text(
+                                'Represented by ${merchant!['ownerDisplayName']}',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: const Color(0xFF6B7468),
+                                ),
+                              ),
+                            );
+                        },
                       ),
                     ),
                   const SizedBox(height: 18),
@@ -3788,6 +3832,8 @@ class _MerchantScreenState extends State<MerchantScreen> {
                     : widget.merchantId,
                 qrPickupLocationId: widget.qrPickupLocationId,
                 qrPickupLocationName: widget.qrPickupLocationName,
+                qrFulfillmentMode: widget.qrFulfillmentMode,
+                qrTableLabel: widget.qrTableLabel,
               ),
             ),
           );
@@ -3807,12 +3853,16 @@ class CartScreen extends StatefulWidget {
     this.qrMerchantId,
     this.qrPickupLocationId,
     this.qrPickupLocationName,
+    this.qrFulfillmentMode = 'pickup',
+    this.qrTableLabel,
   });
   final ApiClient client;
   final String? qrMenuCode;
   final String? qrMerchantId;
   final String? qrPickupLocationId;
   final String? qrPickupLocationName;
+  final String qrFulfillmentMode;
+  final String? qrTableLabel;
 
   @override
   State<CartScreen> createState() => _CartScreenState();
@@ -4131,8 +4181,10 @@ class _CartScreenState extends State<CartScreen> {
                     ),
                     child: Text(
                       qrContextMatchesCart
-                          ? 'Pickup order at ${widget.qrPickupLocationName ?? 'the selected store'}'
-                          : 'Switch to ${widget.qrPickupLocationName ?? 'the QR store'} to continue this pickup order.',
+                          ? widget.qrFulfillmentMode == 'table'
+                                ? 'Table ${widget.qrTableLabel} · ${widget.qrPickupLocationName ?? 'this location'}'
+                                : 'Pickup order at ${widget.qrPickupLocationName ?? 'the selected store'}'
+                          : 'Switch to ${widget.qrPickupLocationName ?? 'the QR store'} to continue this QR order.',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ),
@@ -4315,6 +4367,8 @@ class _CartScreenState extends State<CartScreen> {
                                 qrPickupLocationId: widget.qrPickupLocationId,
                                 qrPickupLocationName:
                                     widget.qrPickupLocationName,
+                                qrFulfillmentMode: widget.qrFulfillmentMode,
+                                qrTableLabel: widget.qrTableLabel,
                               ),
                             ),
                           );
@@ -4338,6 +4392,8 @@ class CheckoutScreen extends StatefulWidget {
     this.menuQrCode,
     this.qrPickupLocationId,
     this.qrPickupLocationName,
+    this.qrFulfillmentMode = 'pickup',
+    this.qrTableLabel,
   });
 
   final ApiClient client;
@@ -4345,6 +4401,8 @@ class CheckoutScreen extends StatefulWidget {
   final String? menuQrCode;
   final String? qrPickupLocationId;
   final String? qrPickupLocationName;
+  final String qrFulfillmentMode;
+  final String? qrTableLabel;
 
   @override
   State<CheckoutScreen> createState() => _CheckoutScreenState();
@@ -4533,7 +4591,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         'merchantId': widget.merchantId,
         'fulfillmentType': fulfillmentType,
         if (widget.menuQrCode != null) ...{
-          'channel': 'qr_pickup',
+          'channel': widget.qrFulfillmentMode == 'table'
+              ? 'qr_table'
+              : 'qr_pickup',
           'menuQrCode': widget.menuQrCode,
         },
         if (fulfillmentType == 'delivery') 'deliveryAddressId': selectedAddress,
@@ -4653,7 +4713,11 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         SnackBar(
           content: Text(
             method == 'cash'
-                ? 'Cash payment selected. Pay the courier on delivery.'
+                ? widget.qrFulfillmentMode == 'table'
+                      ? 'Cash payment selected. Pay the merchant at your table.'
+                      : fulfillmentType == 'pickup'
+                      ? 'Cash payment selected. Pay at the pickup counter.'
+                      : 'Cash payment selected. Pay the courier on delivery.'
                 : 'Sandbox payment completed.',
           ),
         ),
@@ -4756,7 +4820,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Pickup at ${widget.qrPickupLocationName ?? 'the location on this QR code'}',
+                      widget.qrFulfillmentMode == 'table'
+                          ? 'Order for table ${widget.qrTableLabel ?? ''} · ${widget.qrPickupLocationName ?? 'this location'}'
+                          : 'Pickup at ${widget.qrPickupLocationName ?? 'the location on this QR code'}',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ),
@@ -4880,7 +4946,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             ],
           ] else ...[
             Text(
-              'Collect from',
+              widget.qrFulfillmentMode == 'table'
+                  ? 'Table service'
+                  : 'Collect from',
               style: theme.textTheme.titleLarge?.copyWith(
                 fontWeight: FontWeight.w800,
               ),
@@ -4900,8 +4968,10 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        widget.qrPickupLocationName ??
-                            'Pickup location from scanned QR code',
+                        widget.qrFulfillmentMode == 'table'
+                            ? 'Table ${widget.qrTableLabel ?? ''} · ${widget.qrPickupLocationName ?? 'this location'}'
+                            : widget.qrPickupLocationName ??
+                                  'Pickup location from scanned QR code',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
@@ -5037,30 +5107,32 @@ class _CheckoutScreenState extends State<CheckoutScreen>
               ),
             ),
           const SizedBox(height: 12),
-          Text(
-            'Courier tip',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w700,
+          if (widget.qrFulfillmentMode != 'table') ...[
+            Text(
+              'Courier tip',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            children: [0, 1000, 2000, 3000, 5000]
-                .map(
-                  (amount) => ChoiceChip(
-                    label: Text(
-                      amount == 0 ? 'No tip' : 'ETB ${amount ~/ 100}',
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              children: [0, 1000, 2000, 3000, 5000]
+                  .map(
+                    (amount) => ChoiceChip(
+                      label: Text(
+                        amount == 0 ? 'No tip' : 'ETB ${amount ~/ 100}',
+                      ),
+                      selected: tipMinor == amount,
+                      onSelected: (_) => setState(() {
+                        tipMinor = amount;
+                        quote = null;
+                      }),
                     ),
-                    selected: tipMinor == amount,
-                    onSelected: (_) => setState(() {
-                      tipMinor = amount;
-                      quote = null;
-                    }),
-                  ),
-                )
-                .toList(),
-          ),
+                  )
+                  .toList(),
+            ),
+          ],
           if (fulfillmentType == 'delivery') ...[
             const SizedBox(height: 12),
             TextField(
@@ -5157,7 +5229,11 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                   breakdown['currency']?.toString(),
                 ),
                 _amountRow(
-                  isPickup ? 'Collection' : 'Delivery',
+                  widget.qrFulfillmentMode == 'table'
+                      ? 'Table service'
+                      : isPickup
+                      ? 'Collection'
+                      : 'Delivery',
                   breakdown['deliveryFeeMinor'] as num?,
                   breakdown['currency']?.toString(),
                 ),
@@ -5194,7 +5270,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    isPickup
+                    widget.qrFulfillmentMode == 'table'
+                        ? 'For table ${widget.qrTableLabel ?? ''} · preparing at ${pickup['name'] ?? 'the store'}'
+                        : isPickup
                         ? 'Collect from ${pickup['name'] ?? 'the store'} · ready in about ${breakdown['deliveryEstimateMinutes'] ?? '—'} min'
                         : 'Estimated ${breakdown['deliveryEstimateMinutes'] ?? '—'} min · ${((breakdown['distanceMeters'] as num? ?? 0) / 1000).toStringAsFixed(1)} km',
                     style: theme.textTheme.bodySmall?.copyWith(
@@ -5259,7 +5337,11 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   Map<String, String> _paymentOptions(Map<String, dynamic> breakdown) {
     final provider = breakdown['paymentProvider']?.toString();
     return {
-      'cash': 'Cash on delivery',
+      'cash': widget.qrFulfillmentMode == 'table'
+          ? 'Cash at table'
+          : fulfillmentType == 'pickup'
+          ? 'Cash at store'
+          : 'Cash on delivery',
       if (provider != null && provider != 'disabled' && provider != 'cash')
         provider: switch (provider) {
           'sandbox' => 'Sandbox card',
@@ -5340,6 +5422,16 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
+                if (current['tableReference'] != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Table ${current['tableReference']}',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -5395,7 +5487,12 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                 },
                 title: entry.value,
                 subtitle: switch (entry.key) {
-                  'cash' => 'Pay the courier when your order arrives',
+                  'cash' =>
+                    widget.qrFulfillmentMode == 'table'
+                        ? 'Pay the merchant when they serve your table'
+                        : fulfillmentType == 'pickup'
+                        ? 'Pay at the pickup counter'
+                        : 'Pay the courier when your order arrives',
                   'telebirr' => 'Instant mobile payment via Telebirr',
                   'stripe' => 'Pay securely with Visa or Mastercard',
                   'sandbox' => 'Simulate an instant payment',
