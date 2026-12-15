@@ -215,6 +215,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url,
               m.legal_name, m.business_phone, m.business_email, m.website_url, m.established_at,
               m.owner_display_name, m.status, m.gallery_urls,
+              merchant_owner.display_name AS owner_name, merchant_owner.avatar_url AS owner_avatar_url,
               m.business_kind, m.storefront_enabled, m.storefront_slug,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
@@ -237,6 +238,14 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
          WHERE ml.merchant_id = m.id AND ml.is_active = true AND ($2::text IS NULL OR c.slug = $2) AND c.is_active = true
           ORDER BY ${this.branchOrder(latitude, longitude)} LIMIT 1
        ) ml ON true
+       LEFT JOIN LATERAL (
+         SELECT u.display_name, COALESCE(u.avatar_url, cp.avatar_url) AS avatar_url
+         FROM merchant_members mm
+         JOIN users u ON u.id = mm.user_id
+         LEFT JOIN courier_profiles cp ON cp.user_id = u.id
+         WHERE mm.merchant_id = m.id AND mm.role = 'owner' AND mm.is_active = true
+         ORDER BY mm.created_at LIMIT 1
+       ) merchant_owner ON true
         WHERE ${bySlug ? "m.storefront_slug = $1" : "m.id = $1::uuid"}
           AND ${publicMerchantEligibility("m")}
        LIMIT 1`,
@@ -253,6 +262,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
        ORDER BY ml.created_at ASC`,
       [row.id]
     );
+    const ownerName = row.owner_name?.trim() || row.owner_display_name?.trim() || null;
     return {
       ...summary,
       openingHours: row.opening_hours ?? {},
@@ -286,7 +296,12 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       websiteUrl: row.website_url ?? null,
       establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),
       ownerDisplayName: row.owner_display_name ?? null,
-      verificationStatus: row.status ?? "active",
+      owner: ownerName === null ? null : {
+        name: ownerName,
+        avatarUrl: row.owner_avatar_url ?? null
+      },
+      status: row.status ?? null,
+      verificationStatus: row.is_verified === true ? "verified" : "unverified",
       isVerified: row.is_verified === true,
       completedOrders: row.completed_orders ?? 0,
       galleryUrls: Array.isArray(row.gallery_urls) ? row.gallery_urls.filter((value): value is string => typeof value === "string") : []
@@ -1078,6 +1093,8 @@ type MerchantRow = {
   established_at?: Date | string | null;
   owner_display_name?: string | null;
   status?: string;
+  owner_name?: string | null;
+  owner_avatar_url?: string | null;
   gallery_urls?: unknown;
   business_kind?: string | null;
   storefront_enabled?: boolean;
