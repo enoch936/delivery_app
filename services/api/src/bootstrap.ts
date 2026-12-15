@@ -41,7 +41,8 @@ export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Pr
     reply.header("X-Frame-Options", "DENY");
     reply.header("Referrer-Policy", "no-referrer");
     reply.header("Permissions-Policy", "geolocation=(self), camera=(), microphone=()");
-    reply.header("Cache-Control", "no-store");
+    // Keep the safe default, but let deliberately cacheable media routes opt in.
+    if (!reply.hasHeader("Cache-Control")) reply.header("Cache-Control", "no-store");
     if (config.nodeEnv === "production") reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     done(null, payload);
   });
