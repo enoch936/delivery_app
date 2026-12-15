@@ -82,7 +82,9 @@ const detail: MerchantDetailRecord = {
   websiteUrl: "https://example.com",
   establishedAt: "2024-01-01",
   ownerDisplayName: "Owner",
-  verificationStatus: "active",
+  owner: { name: "Owner", avatarUrl: null },
+  status: "active",
+  verificationStatus: "verified",
   isVerified: true,
   completedOrders: 128,
   galleryUrls: []
@@ -187,6 +189,9 @@ test("loads a published storefront by a validated public slug", async () => {
   assert.equal(storefront.id, merchant.id);
   // Customers must be able to identify the business representative and trust status.
   assert.equal(storefront.ownerDisplayName, "Owner");
+  assert.equal(storefront.owner?.name, "Owner");
+  assert.equal(storefront.owner?.avatarUrl, null);
+  assert.equal(storefront.status, "active");
   assert.equal(storefront.isVerified, true);
   assert.equal(storefront.completedOrders, 128);
   // Verification paperwork stays private; only the badge is public.

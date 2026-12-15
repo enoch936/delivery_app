@@ -88,8 +88,8 @@ FROM merchants m
 CROSS JOIN cities c
 JOIN service_zones sz ON sz.city_id = c.id AND sz.slug = 'central'
 CROSS JOIN (VALUES
-  ('sunrise-kitchen', 38.7865, 9.0110, '{"default":{"open":"07:00","close":"22:00"}}'::jsonb),
-  ('harvest-grocery', 38.7742, 9.0225, '{"default":{"open":"08:00","close":"21:00"}}'::jsonb),
+  ('sunrise-kitchen', 38.7865, 9.0110, '{"default":{"open":"00:00","close":"23:59"}}'::jsonb),
+  ('harvest-grocery', 38.7742, 9.0225, '{"default":{"open":"00:00","close":"23:59"}}'::jsonb),
   ('bole-pharmacy', 38.7938, 9.0054, '{"default":{"open":"00:00","close":"23:59"}}'::jsonb),
   ('merkato-electronics', 38.7590, 9.0340, '{"default":{"open":"09:00","close":"20:00"}}'::jsonb),
   ('habesha-table', 38.7661, 9.0148, '{"default":{"open":"11:00","close":"23:00"}}'::jsonb),
@@ -111,8 +111,8 @@ SET location = ST_SetSRID(ST_MakePoint(coords.lng, coords.lat), 4326),
     is_active = true
 FROM merchants m
 JOIN (VALUES
-  ('sunrise-kitchen', 38.7865, 9.0110, '{"default":{"open":"07:00","close":"22:00"}}'::jsonb),
-  ('harvest-grocery', 38.7742, 9.0225, '{"default":{"open":"08:00","close":"21:00"}}'::jsonb),
+  ('sunrise-kitchen', 38.7865, 9.0110, '{"default":{"open":"00:00","close":"23:59"}}'::jsonb),
+  ('harvest-grocery', 38.7742, 9.0225, '{"default":{"open":"00:00","close":"23:59"}}'::jsonb),
   ('bole-pharmacy', 38.7938, 9.0054, '{"default":{"open":"00:00","close":"23:59"}}'::jsonb),
   ('merkato-electronics', 38.7590, 9.0340, '{"default":{"open":"09:00","close":"20:00"}}'::jsonb),
   ('habesha-table', 38.7661, 9.0148, '{"default":{"open":"11:00","close":"23:00"}}'::jsonb),

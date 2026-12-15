@@ -189,6 +189,8 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url,
               m.legal_name, m.business_phone, m.business_email, m.website_url, m.established_at,
               m.owner_display_name, m.status, m.gallery_urls,
+              (SELECT u.display_name FROM merchant_members mm JOIN users u ON u.id = mm.user_id WHERE mm.merchant_id = m.id AND mm.role = 'owner' ORDER BY mm.created_at LIMIT 1) AS owner_name,
+              (SELECT COALESCE(u.avatar_url, cp.avatar_url) FROM users u LEFT JOIN courier_profiles cp ON cp.user_id = u.id WHERE u.id = (SELECT mm.user_id FROM merchant_members mm WHERE mm.merchant_id = m.id AND mm.role = 'owner' ORDER BY mm.created_at LIMIT 1)) AS owner_avatar_url,
               m.business_kind, m.storefront_enabled, m.storefront_slug,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
@@ -259,7 +261,12 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       websiteUrl: row.website_url ?? null,
       establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),
       ownerDisplayName: row.owner_display_name ?? null,
-      verificationStatus: row.status ?? "active",
+      owner: {
+        name: row.owner_name ?? row.owner_display_name ?? null,
+        avatarUrl: row.owner_avatar_url ?? row.logo_url ?? null
+      },
+      status: row.status ?? null,
+      verificationStatus: row.is_verified === true ? "verified" : "unverified",
       isVerified: row.is_verified === true,
       completedOrders: row.completed_orders ?? 0,
       galleryUrls: Array.isArray(row.gallery_urls) ? row.gallery_urls.filter((value): value is string => typeof value === "string") : []
@@ -1041,6 +1048,8 @@ type MerchantRow = {
   established_at?: Date | string | null;
   owner_display_name?: string | null;
   status?: string;
+  owner_name?: string | null;
+  owner_avatar_url?: string | null;
   gallery_urls?: unknown;
   business_kind?: string | null;
   storefront_enabled?: boolean;

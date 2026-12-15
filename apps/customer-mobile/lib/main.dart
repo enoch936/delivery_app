@@ -3487,6 +3487,75 @@ class _MerchantScreenState extends State<MerchantScreen> {
     );
   }
 
+  Widget _buildOwnerChip(Map<String, dynamic>? merchant, ThemeData theme) {
+    final completedOrders = merchant?['completedOrders'];
+    final List<Widget> row = [
+      if (merchant?['isVerified'] == true)
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 8,
+            vertical: 3,
+          ),
+          decoration: BoxDecoration(
+            color: const Color(0xFFE6F4EA),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: const Text(
+            '✓ VERIFIED BUSINESS',
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF1B6B3A),
+            ),
+          ),
+        ),
+      if (completedOrders is num && completedOrders > 0)
+        Text(
+          '$completedOrders orders delivered',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: const Color(0xFF6B7468),
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+    ];
+    if (merchant?['owner'] != null) {
+      final owner = merchant!['owner'] as Map<String, dynamic>;
+      final ownerAvatar = owner['avatarUrl'] as String?;
+      if (ownerAvatar != null && ownerAvatar.isNotEmpty) {
+        row.add(
+          Image.network(
+            ownerAvatar,
+            width: 30,
+            height: 30,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => const CircleAvatar(
+              radius: 15,
+              backgroundColor: Color(0xFFE7E2D7),
+              child: Icon(Icons.person, size: 16, color: Color(0xFF6B7468)),
+            ),
+          ),
+        );
+      }
+      row.add(
+        Text(
+          'Represented by ${owner['name'] ?? merchant['ownerDisplayName']}',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: const Color(0xFF6B7468),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: row,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -3547,79 +3616,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
                     ),
                   if (merchant?['isVerified'] == true ||
                       merchant?['ownerDisplayName'] != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Wrap(
-                        spacing: 10,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          if (merchant?['isVerified'] == true)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFE6F4EA),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: const Text(
-                                '✓ VERIFIED BUSINESS',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFF1B6B3A),
-                                ),
-                              ),
-                            ),
-                          if ((merchant?['completedOrders'] as num?) != null &&
-                              (merchant!['completedOrders'] as num) > 0)
-                            Text(
-                              '${merchant!['completedOrders']} orders delivered',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: const Color(0xFF6B7468),
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          if (merchant?['owner'] != null) {
-                            final owner = merchant!['owner'] as Map<String, dynamic>;
-                            final ownerAvatar = owner['avatarUrl'] as String?;
-                            if (ownerAvatar != null && ownerAvatar.isNotEmpty) {
-                              children.add(
-                                Image.network(
-                                  ownerAvatar,
-                                  width: 30,
-                                  height: 30,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => CircleAvatar(
-                                    radius: 15,
-                                    backgroundColor: const Color(0xFFE7E2D7),
-                                    child: Icon(Icons.person, size: 16, color: const Color(0xFF6B7468)),
-                                  ),
-                                ),
-                              );
-                            }
-                            children.add(
-                              Text(
-                                'Represented by ${owner['name'] ?? merchant!['ownerDisplayName']}',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: const Color(0xFF6B7468),
-                                ),
-                              ),
-                            );
-                          } else if (merchant?['ownerDisplayName'] != null)
-                            children.add(
-                              Text(
-                                'Represented by ${merchant!['ownerDisplayName']}',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: const Color(0xFF6B7468),
-                                ),
-                              ),
-                            );
-                        },
-                      ),
-                    ),
+                    _buildOwnerChip(merchant, theme),
                   const SizedBox(height: 18),
                   _productsHeader(theme),
                   ..._productGroups(
