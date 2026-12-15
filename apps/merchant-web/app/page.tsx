@@ -2858,9 +2858,36 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
   const [ticketQuery, setTicketQuery] = useState("");
   const [ticketFilter, setTicketFilter] = useState<"all" | "active" | "waiting" | "resolved">("all");
 
-  const openTicket = useCallback(async (ticketId: string) => {
+  const [ticketMsgLimit, setTicketMsgLimit] = useState(60);
+
+  useEffect(() => {
     try {
-      setTicketDetail(await api<SupportTicketDetail>(`/v1/merchant/support/tickets/${ticketId}`));
+      const raw = window.localStorage.getItem("merchant-support-draft-v1");
+      if (!raw) return;
+      const d = JSON.parse(raw) as any;
+      if (d?.ticketSubject) setTicketSubject(String(d.ticketSubject));
+      if (d?.ticketMessage) setTicketMessage(String(d.ticketMessage));
+      if (d?.ticketCategory) setTicketCategory(String(d.ticketCategory));
+      if (d?.ticketSubcategory) setTicketSubcategory(String(d.ticketSubcategory));
+      if (d?.ticketPriority) setTicketPriority(String(d.ticketPriority) as any);
+      if (d?.ticketOrderId) setTicketOrderId(String(d.ticketOrderId));
+      if (d?.reply) setReply(String(d.reply));
+    } catch {}
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    try {
+      const payload = { ticketSubject, ticketMessage, ticketCategory, ticketSubcategory, ticketPriority, ticketOrderId, reply };
+      const has = Object.values(payload).some((v) => String(v ?? "").trim().length > 0 && !(v === "merchant_store" || v === "NORMAL"));
+      if (!has) window.localStorage.removeItem("merchant-support-draft-v1");
+      else window.localStorage.setItem("merchant-support-draft-v1", JSON.stringify(payload));
+    } catch {}
+  }, [ticketSubject, ticketMessage, ticketCategory, ticketSubcategory, ticketPriority, ticketOrderId, reply]);
+  const openTicket = useCallback(async (ticketId: string, full = false) => {
+    try {
+      const lim = full ? 500 : 60;
+      if (full) setTicketMsgLimit(500);
+      setTicketDetail(await api<SupportTicketDetail>(`/v1/merchant/support/tickets/${ticketId}?messageLimit=${lim}`));
       void api("/v1/support/tickets/" + ticketId + "/read", { method: "POST", body: JSON.stringify({}) }).catch(() => undefined);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not load the support ticket.");
@@ -3007,6 +3034,7 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
       });
       notify("Support ticket opened.");
       setTicketSubject(""); setTicketMessage(""); setTicketSubcategory(""); setTicketOrderId(""); setTicketFiles([]); setTicketPriority("NORMAL");
+      try { window.localStorage.removeItem("merchant-support-draft-v1"); } catch {}
       await load();
       await openTicket(created.id);
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not open support ticket."); }
@@ -3160,7 +3188,7 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
           <button disabled={busyTicket}>{busyTicket ? "Submitting…" : "Open ticket"}</button>
         </form>
         <div className="inline-form">
-          <input value={ticketQuery} onChange={(event) => setTicketQuery(event.target.value)} placeholder="Search tickets or order #" />
+          <input defaultValue={ticketQuery} onChange={(event) => { const v = event.target.value; window.clearTimeout((window as any).__supportTicketSearchT); (window as any).__supportTicketSearchT = window.setTimeout(() => setTicketQuery(v), 300); }} placeholder="Search tickets or order #" />
           <select value={ticketFilter} onChange={(event) => setTicketFilter(event.target.value as "all" | "active" | "waiting" | "resolved")}>
             <option value="all">All tickets</option>
             <option value="active">Active</option>
@@ -3181,6 +3209,7 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
       {ticketDetail ? <div className="stack">
         <div className="panel-head"><div><h3>{ticketDetail.ticketNumber ?? ticketDetail.id.slice(0,8)} · {ticketDetail.subject}</h3><p>{ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""} · {ticketDetail.priority}{ticketDetail.orderNumber ? ` · ${ticketDetail.orderNumber}` : ""}</p></div><span className="status-pill">{ticketDetail.status}</span></div>
         {ticketDetail.resolutionNote ? <p className="fine-print"><strong>Resolution:</strong> {ticketDetail.resolutionNote}</p> : null}
+        {ticketMsgLimit < 500 && ticketDetail.messages.length >= 60 ? <button type="button" className="ghost" onClick={() => void openTicket(ticketDetail.id, true)}>Load earlier messages</button> : null}
         <div className="stack">{ticketDetail.messages.map((message) => <div className="flag-row" key={message.id}><div><p>{message.body}</p>{(message.attachments ?? []).length > 0 ? <div className="toolbar-inline" style={{flexWrap:"wrap"}}>{(message.attachments ?? []).map((attachment) => <button key={attachment.id} type="button" className="ghost" onClick={() => void downloadAttachment(attachment)}>{attachment.fileName}</button>)}</div> : null}<small>{new Date(message.createdAt).toLocaleString()}</small></div></div>)}</div>
         {(ticketDetail.events ?? []).length > 0 ? <details><summary>Progress timeline</summary><div className="stack">{(ticketDetail.events ?? []).map((event) => <div key={event.id} className="flag-row"><div><strong>{event.type.replaceAll("_"," ")}</strong><p>{event.note ?? [event.fromStatus, event.toStatus].filter(Boolean).join(" → ")}</p><small>{new Date(event.createdAt).toLocaleString()}</small></div></div>)}</div></details> : null}
         <div className="toolbar-inline">{(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"] as const).map((status) => <button key={status} className="ghost" disabled={ticketDetail.status === status || busyTicket} onClick={() => void setTicketStatus(status)}>{status.replace("_", " ")}</button>)}{ticketDetail.canReopen ? <button className="ghost" disabled={busyTicket} onClick={() => void reopenTicket()}>Reopen</button> : null}</div>

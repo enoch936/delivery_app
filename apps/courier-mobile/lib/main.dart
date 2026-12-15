@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -4144,7 +4145,12 @@ class CourierSupportScreen extends StatefulWidget {
 class _CourierSupportScreenState extends State<CourierSupportScreen> {
   bool loading = true;
   bool submitting = false;
+  bool loadingMore = false;
+  bool hasMore = true;
+  bool loadingFullHistory = false;
+  bool fullHistory = false;
   String? error;
+  String? actionError;
   List<Map<String, dynamic>> tickets = [];
   Map<String, dynamic>? detail;
   final subject = TextEditingController();
@@ -4152,12 +4158,19 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
   final reply = TextEditingController();
   final orderId = TextEditingController();
   final ratingComment = TextEditingController();
+  final search = TextEditingController();
+  Timer? _searchDebounce;
+  Timer? _draftDebounce;
+  String query = '';
+  int offset = 0;
+  static const int pageSize = 20;
   String category = 'delivery';
   String subcategory = 'failed_delivery';
   String priority = 'NORMAL';
   int rating = 5;
   final List<XFile> files = [];
   final List<XFile> replyFiles = [];
+  String get _draftKey => 'courier_support_draft_${widget.profile['id'] ?? 'me'}';
 
   static const categories = <Map<String, dynamic>>[
     {'code': 'delivery', 'label': 'Pickup / delivery problem', 'subs': ['failed_pickup','failed_delivery','incorrect_address','customer_unavailable','courier_delay','pickup_issue','other']},
@@ -4169,38 +4182,75 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
   ];
 
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() { super.initState(); _restoreDraft(); subject.addListener(_scheduleDraftSave); message.addListener(_scheduleDraftSave); orderId.addListener(_scheduleDraftSave); _load(); }
   @override
-  void dispose() { subject.dispose(); message.dispose(); reply.dispose(); orderId.dispose(); ratingComment.dispose(); super.dispose(); }
+  void dispose() { _searchDebounce?.cancel(); _draftDebounce?.cancel(); subject.removeListener(_scheduleDraftSave); message.removeListener(_scheduleDraftSave); orderId.removeListener(_scheduleDraftSave); _saveDraftNow(); search.dispose(); subject.dispose(); message.dispose(); reply.dispose(); orderId.dispose(); ratingComment.dispose(); super.dispose(); }
+
+  Future<void> _restoreDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_draftKey);
+      if (raw == null || raw.isEmpty) return;
+      final map = asMap(jsonDecode(raw));
+      if (!mounted) return;
+      subject.text = (map['subject'] ?? '').toString();
+      message.text = (map['message'] ?? '').toString();
+      orderId.text = (map['orderId'] ?? '').toString();
+      category = (map['category'] ?? category).toString();
+      subcategory = (map['subcategory'] ?? subcategory).toString();
+      priority = (map['priority'] ?? priority).toString();
+      if (!subs.contains(subcategory)) subcategory = subs.first;
+      setState(() {});
+    } catch (_) {}
+  }
+  void _scheduleDraftSave() { _draftDebounce?.cancel(); _draftDebounce = Timer(const Duration(milliseconds: 400), _saveDraftNow); }
+  Future<void> _saveDraftNow() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = {'subject': subject.text, 'message': message.text, 'orderId': orderId.text, 'category': category, 'subcategory': subcategory, 'priority': priority};
+      final hasAny = subject.text.trim().isNotEmpty || message.text.trim().isNotEmpty || orderId.text.trim().isNotEmpty;
+      if (!hasAny) { await prefs.remove(_draftKey); } else { await prefs.setString(_draftKey, jsonEncode(payload)); }
+    } catch (_) {}
+  }
 
   List<String> get subs => List<String>.from((categories.firstWhere((c) => c['code'] == category, orElse: () => categories.first)['subs'] as List));
 
-  Future<void> _load({String? openId}) async {
-    setState(() { loading = true; error = null; });
+  Future<void> _load({String? openId, bool reset = true}) async {
+    if (reset) { setState(() { loading = true; error = null; offset = 0; hasMore = true; }); }
+    else { setState(() { loadingMore = true; error = null; }); }
     try {
-      final result = asMap(await widget.client.get('/v1/courier/support/tickets'));
+      final result = asMap(await widget.client.get('/v1/courier/support/tickets?limit=$pageSize&offset=${reset ? 0 : offset}'));
       final items = asList(result['items']).map(asMap).toList();
       Map<String, dynamic>? nextDetail = detail;
       final target = openId ?? detail?['id']?.toString();
       if (target != null && target.isNotEmpty) {
-        nextDetail = asMap(await widget.client.get('/v1/courier/support/tickets/$target'));
+        final lim = fullHistory ? '' : '?messageLimit=60';
+        nextDetail = asMap(await widget.client.get('/v1/courier/support/tickets/$target$lim'));
         unawaited(widget.client.post('/v1/support/tickets/$target/read', const {}).catchError((_) => <String, dynamic>{}));
       } else {
         nextDetail = null;
       }
       if (!mounted) return;
-      setState(() { tickets = items; detail = nextDetail; loading = false; });
+      setState(() {
+        if (reset) { tickets = items; } else { final seen = tickets.map((t) => t['id']?.toString()).toSet(); tickets = [...tickets, ...items.where((t) => !seen.contains(t['id']?.toString()))]; }
+        offset = tickets.length;
+        hasMore = items.length >= pageSize;
+        detail = nextDetail; loading = false; loadingMore = false;
+      });
     } catch (e) {
       if (!mounted) return;
-      setState(() { error = e.toString(); loading = false; });
+      setState(() { error = e.toString(); loading = false; loadingMore = false; });
     }
   }
+
+  Future<void> _loadMore() async { if (loading || loadingMore || !hasMore) return; await _load(reset: false); }
+  Future<void> _loadFullHistory() async { if (detail == null) return; setState(() { fullHistory = true; loadingFullHistory = true; }); await _load(openId: detail?['id']?.toString()); if (mounted) setState(() => loadingFullHistory = false); }
 
   Future<List<String>> _upload(List<XFile> selected) async {
     final ids = <String>[];
     for (final file in selected.take(5)) {
       final bytes = await file.readAsBytes();
-      if (bytes.length > 5 * 1024 * 1024) throw Exception('${file.name} is larger than 5 MB.');
+      if (bytes.length > 5 * 1024 * 1024) throw Exception('${file.name} is larger than 5 MB. Please choose a smaller image.');
       final lower = file.name.toLowerCase();
       final contentType = lower.endsWith('.png') ? 'image/png'
           : lower.endsWith('.webp') ? 'image/webp'
@@ -4310,7 +4360,15 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
           const SizedBox(height: 14),
           const Text('Your tickets', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
           const SizedBox(height: 8),
-          ...tickets.map((t) => Card(child: ListTile(onTap: () => _load(openId: t['id']?.toString()), title: Text('${t['ticketNumber'] ?? t['id'].toString().substring(0,8)} · ${t['subject'] ?? ''}'), subtitle: Text('${label(t['category']?.toString())} · ${label(t['status']?.toString())}${t['orderNumber'] != null ? ' · ${t['orderNumber']}' : ''}'), trailing: const Icon(Icons.chevron_right)))),
+          TextField(controller: search, decoration: const InputDecoration(prefixIcon: Icon(Icons.search), labelText: 'Search tickets', border: OutlineInputBorder()), onChanged: (v){ _searchDebounce?.cancel(); _searchDebounce = Timer(const Duration(milliseconds: 300), (){ if(!mounted) return; setState(()=>query=v.trim().toLowerCase()); }); }),
+          const SizedBox(height: 8),
+          ...((){ final q=query; final visible = q.isEmpty ? tickets : tickets.where((t)=>'${t['ticketNumber']??''} ${t['subject']??''} ${t['category']??''} ${t['status']??''}'.toLowerCase().contains(q)).toList();
+            if (visible.isEmpty) return [const Card(child: ListTile(title: Text('No matching support tickets')))];
+            return [
+              ...visible.take(20).map((t) => Card(child: ListTile(onTap: () => _load(openId: t['id']?.toString()), title: Text('${t['ticketNumber'] ?? t['id'].toString().substring(0,8)} · ${t['subject'] ?? ''}'), subtitle: Text('${label(t['category']?.toString())} · ${label(t['status']?.toString())}${t['orderNumber'] != null ? ' · ${t['orderNumber']}' : ''}'), trailing: const Icon(Icons.chevron_right)))),
+              if (hasMore) Padding(padding: const EdgeInsets.only(bottom: 8), child: Center(child: loadingMore ? const CircularProgressIndicator() : OutlinedButton(onPressed: _loadMore, child: const Text('Load more')))),
+            ];
+          }()),
           if (d != null) ...[
             const SizedBox(height: 14),
             Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -4319,12 +4377,14 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
               Text('${label(d['category']?.toString())} / ${label(d['subcategory']?.toString())} · ${label(d['status']?.toString())}'),
               if ((d['resolutionNote']?.toString() ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Resolution: ${d['resolutionNote']}', style: const TextStyle(color: Color(0xFF2F6B4F)))),
               const Divider(height: 20),
+              if (!fullHistory && asList(d['messages']).length >= 60) Align(alignment: Alignment.centerLeft, child: TextButton(onPressed: loadingFullHistory ? null : _loadFullHistory, child: Text(loadingFullHistory ? 'Loading...' : 'Load earlier messages'))),
               ...asList(d['messages']).map(asMap).map((m) => Padding(padding: const EdgeInsets.only(bottom: 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(m['body']?.toString() ?? ''), if (asList(m['attachments']).isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text('Attachments: ${asList(m['attachments']).map((a)=>asMap(a)['fileName']).join(', ')}', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468)))), Text(m['createdAt']?.toString() ?? '', style: const TextStyle(fontSize: 11, color: Color(0xFF6B7468)))]))),
               if (d['canReopen'] == true) Align(alignment: Alignment.centerLeft, child: OutlinedButton(onPressed: submitting ? null : _reopen, child: const Text('Reopen ticket'))),
               TextField(controller: reply, decoration: const InputDecoration(labelText: 'Reply to support'), minLines: 2, maxLines: 5),
               const SizedBox(height: 8),
               Row(children: [OutlinedButton.icon(onPressed: submitting ? null : () => _pickFiles(forReply: true), icon: const Icon(Icons.attach_file), label: const Text('Reply photos')), const SizedBox(width: 8), Expanded(child: Text(replyFiles.isEmpty ? 'No photos' : replyFiles.map((f)=>f.name).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis))]),
               const SizedBox(height: 8),
+              if (actionError != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(actionError!, style: const TextStyle(color: Colors.red, fontSize: 12))),
               FilledButton(onPressed: submitting ? null : _reply, child: const Text('Send reply')),
               if (d['canRate'] == true) ...[const Divider(height: 20), const Text('Rate support', style: TextStyle(fontWeight: FontWeight.w700)), DropdownButtonFormField<int>(key: ValueKey(rating), initialValue: rating, items: [5,4,3,2,1].map((v)=>DropdownMenuItem(value:v, child: Text('$v star${v==1?'':'s'}'))).toList(), onChanged: (v)=>setState(()=>rating=v??5)), TextField(controller: ratingComment, decoration: const InputDecoration(labelText: 'Feedback (optional)')), const SizedBox(height: 8), OutlinedButton(onPressed: submitting ? null : _rate, child: const Text('Submit rating'))],
               if (d['rating'] != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Rated: ${d['rating']}/5')),

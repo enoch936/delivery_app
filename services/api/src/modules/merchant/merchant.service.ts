@@ -494,11 +494,11 @@ export class MerchantService {
     })) };
   }
 
-  async supportTicketDetail(userId: string, ticketId: string) {
+  async supportTicketDetail(userId: string, ticketId: string, messageLimit?: number) {
     const membership = await this.requirePermission(userId, "support:manage");
     const ticket = await this.database.query(`SELECT t.id FROM support_tickets t LEFT JOIN orders o ON o.id = t.order_id WHERE t.id = $1 AND (t.merchant_id = $2 OR (t.merchant_id IS NULL AND o.merchant_id = $2))`, [ticketId, membership.merchantId]);
     if ((ticket.rowCount ?? 0) === 0) throw new NotFoundException("Support ticket not found.");
-    return this.support.detail(userId, ticketId, true);
+    return this.support.detail(userId, ticketId, true, messageLimit);
   }
 
   async createSupportTicket(userId: string, input: Readonly<{ subject: string; category: string; subcategory?: string | null; orderId: string | null; priority: string; message: string; attachmentIds?: readonly string[] }>, requestIdValue: string | null) {

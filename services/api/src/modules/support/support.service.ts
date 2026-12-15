@@ -158,15 +158,23 @@ export class SupportService {
     })) };
   }
 
-  async detail(userId: string, ticketId: string, staff: boolean) {
+  async detail(userId: string, ticketId: string, staff: boolean, messageLimit?: number) {
     const ticket = await this.lookup(ticketId);
     const merchantMember = !staff && ticket.user_id !== userId ? await this.isMerchantMember(userId, ticket.merchant_id) : false;
     if (!staff && ticket.user_id !== userId && !merchantMember) throw new ForbiddenException("Ticket not found.");
-    const [messages, attachments, events, users] = await Promise.all([
-      this.database.query(`SELECT m.id, m.sender_user_id, m.body, m.is_internal, m.created_at, u.display_name AS sender_name
+    const limit = Number.isFinite(messageLimit) && (messageLimit as number) > 0 ? Math.min(Math.floor(messageLimit as number), 200) : null;
+    const msgSql = limit
+      ? `SELECT * FROM (SELECT m.id, m.sender_user_id, m.body, m.is_internal, m.created_at, u.display_name AS sender_name
          FROM support_messages m LEFT JOIN users u ON u.id = m.sender_user_id
          WHERE m.ticket_id = $1 AND ($2::boolean OR m.is_internal = false)
-         ORDER BY m.created_at ASC`, [ticketId, staff]),
+         ORDER BY m.created_at DESC LIMIT $3) recent ORDER BY created_at ASC`
+      : `SELECT m.id, m.sender_user_id, m.body, m.is_internal, m.created_at, u.display_name AS sender_name
+         FROM support_messages m LEFT JOIN users u ON u.id = m.sender_user_id
+         WHERE m.ticket_id = $1 AND ($2::boolean OR m.is_internal = false)
+         ORDER BY m.created_at ASC`;
+    const msgParams = limit ? [ticketId, staff, limit] : [ticketId, staff];
+    const [messages, attachments, events, users] = await Promise.all([
+      this.database.query(msgSql, msgParams),
       this.database.query(`SELECT a.id, a.message_id, a.uploaded_by, a.storage_key, a.file_name, a.content_type, a.size_bytes, a.created_at, m.is_internal
          FROM support_message_attachments a LEFT JOIN support_messages m ON m.id = a.message_id
          WHERE a.ticket_id = $1 ORDER BY a.created_at ASC`, [ticketId]),
@@ -769,17 +777,33 @@ export class SupportService {
 
   async runSlaAutomation(actorUserId: string | null = null) {
     const policy = await this.getSlaPolicy();
-    if (!policy.enabled) return { scanned: 0, escalated: 0, breached: 0 };
+    if (!policy.enabled) return { scanned: 0, escalated: 0, breached: 0, warnings: 0 };
     const due = await this.database.query(
       `SELECT id, user_id, ticket_number, status, priority, category, created_at, first_response_at, first_response_due_at, resolution_due_at, sla_breached_at, escalated_at
          FROM support_tickets
         WHERE status NOT IN ('RESOLVED','CLOSED','CANCELLED')
-          AND ((first_response_at IS NULL AND first_response_due_at IS NOT NULL AND first_response_due_at < now())
-            OR (resolution_due_at IS NOT NULL AND resolution_due_at < now()))`
+          AND ((first_response_at IS NULL AND first_response_due_at IS NOT NULL)
+            OR resolution_due_at IS NOT NULL)`
     );
-    let escalated = 0; let breached = 0;
+    let escalated = 0; let breached = 0; let warnings = 0;
+    const now = Date.now();
+    const warnMs = 30 * 60 * 1000;
     for (const row of due.rows as any[]) {
-      const overdue = (row.first_response_at == null && row.first_response_due_at && new Date(row.first_response_due_at) < new Date()) || (row.resolution_due_at && new Date(row.resolution_due_at) < new Date());
+      const frDue = row.first_response_due_at ? new Date(row.first_response_due_at).getTime() : null;
+      const resDue = row.resolution_due_at ? new Date(row.resolution_due_at).getTime() : null;
+      const firstOverdue = row.first_response_at == null && frDue != null && frDue < now;
+      const resOverdue = resDue != null && resDue < now;
+      const overdue = firstOverdue || resOverdue;
+      const firstApproaching = row.first_response_at == null && frDue != null && frDue >= now && frDue - now <= warnMs;
+      const resApproaching = !resOverdue && resDue != null && resDue >= now && resDue - now <= warnMs;
+      if ((firstApproaching || resApproaching) && !overdue) {
+        const exists = await this.database.query(`SELECT 1 FROM support_ticket_events WHERE ticket_id=$1 AND event_type='sla_warning' AND created_at > now() - interval '30 minutes' LIMIT 1`, [row.id]);
+        if ((exists.rowCount ?? 0) === 0) {
+          await this.database.query(`INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'sla_warning',$3,$4::jsonb)`, [row.id, actorUserId, 'SLA deadline approaching', JSON.stringify({ firstResponseDueAt: row.first_response_due_at, resolutionDueAt: row.resolution_due_at, priority: row.priority, status: row.status })]);
+          await this.notifications.create({ userId: row.user_id, type: 'support.sla_warning', title: 'Support ticket SLA approaching', body: `Ticket ${this.ticketNumber(row.ticket_number, row.id)} is nearing its response deadline.`, data: { ticketId: row.id, ticketNumber: this.ticketNumber(row.ticket_number, row.id) } } as any).catch(() => undefined);
+          warnings++;
+        }
+      }
       if (!overdue) continue;
       if (!row.sla_breached_at) {
         await this.database.query(`UPDATE support_tickets SET sla_breached_at = now(), updated_at = now() WHERE id = $1 AND sla_breached_at IS NULL`, [row.id]);
@@ -804,7 +828,7 @@ export class SupportService {
         escalated++;
       }
     }
-    return { scanned: due.rowCount ?? 0, escalated, breached };
+    return { scanned: due.rowCount ?? 0, escalated, breached, warnings };
   }
 
   private async attachToMessage(client: any, ticketId: string, messageId: string, userId: string, attachmentIds: readonly string[], staff: boolean) {

@@ -628,8 +628,8 @@ export class CourierService {
     })) };
   }
 
-  async supportTicketDetail(userId: string, ticketId: string) {
-    return this.support.detail(userId, ticketId, false);
+  async supportTicketDetail(userId: string, ticketId: string, messageLimit?: number) {
+    return this.support.detail(userId, ticketId, false, messageLimit);
   }
 
   async createSupportTicket(userId: string, input: Readonly<{ subject: string; category: string; subcategory?: string | null; orderId: string | null; priority: string; message: string; attachmentIds?: readonly string[] }>, requestIdValue: string | null) {

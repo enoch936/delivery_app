@@ -417,8 +417,9 @@ export class MerchantController {
 
   @Get("support/tickets/:ticketId")
   @Roles("merchant_staff", "admin")
-  supportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string) {
-    return this.service.supportTicketDetail(requireUser(request).id, ticketId);
+  supportTicket(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Query("messageLimit") messageLimit?: string) {
+    const lim = messageLimit ? Number(messageLimit) : undefined;
+    return this.service.supportTicketDetail(requireUser(request).id, ticketId, Number.isFinite(lim) ? lim : undefined);
   }
 
   @Post("support/tickets/:ticketId/messages")

@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../design/floating_bars.dart';
 import '../main.dart';
@@ -20,12 +22,18 @@ class SupportScreen extends StatefulWidget {
 class _SupportScreenState extends State<SupportScreen> {
   List<Map<String, dynamic>> tickets = [];
   bool loading = true;
+  bool loadingMore = false;
+  bool hasMore = true;
   String? error;
   String statusFilter = 'all';
   final TextEditingController _search = TextEditingController();
+  Timer? _searchDebounce;
+  String _query = ''; // ignore: prefer_final_fields
+  int _offset = 0;
+  static const int _pageSize = 20;
 
   List<Map<String, dynamic>> get filteredTickets {
-    final q = _search.text.trim().toLowerCase();
+    final q = _query.trim().toLowerCase();
     final base = statusFilter == 'all'
         ? tickets
         : statusFilter == 'RESOLVED'
@@ -50,27 +58,48 @@ class _SupportScreenState extends State<SupportScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _search.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() { loading = true; error = null; });
+  Future<void> _load({bool reset = true}) async {
+    if (reset) {
+      setState(() { loading = true; error = null; _offset = 0; hasMore = true; });
+    } else {
+      setState(() { loadingMore = true; error = null; });
+    }
     try {
-      final result = asMap(await widget.client.get('/v1/support/tickets?limit=30'));
-      if (mounted) setState(() => tickets = asList(result['items']));
+      final result = asMap(await widget.client.get('/v1/support/tickets?limit=$_pageSize&offset=${reset ? 0 : _offset}'));
+      final items = asList(result['items']);
+      if (!mounted) return;
+      setState(() {
+        if (reset) {
+          tickets = items;
+        } else {
+          final seen = tickets.map((t) => t['id']?.toString()).toSet();
+          tickets = [...tickets, ...items.where((t) => !seen.contains(t['id']?.toString()))];
+        }
+        _offset = tickets.length;
+        hasMore = items.length >= _pageSize;
+      });
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted) setState(() { loading = false; loadingMore = false; });
     }
+  }
+
+  Future<void> _loadMore() async {
+    if (loading || loadingMore || !hasMore) return;
+    await _load(reset: false);
   }
 
   Future<void> _openTicket(String ticketId) async {
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => SupportTicketScreen(client: widget.client, ticketId: ticketId),
     ));
-    if (mounted) _load();
+    if (mounted) _load(reset: true);
   }
 
   Future<void> _newTicket() async {
@@ -145,9 +174,12 @@ class _SupportScreenState extends State<SupportScreen> {
               : ListView.separated(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-                  itemCount: visible.length,
+                  itemCount: visible.length + (hasMore ? 1 : 0),
                   separatorBuilder: (_, _) => const SizedBox(height: 10),
                   itemBuilder: (context, index) {
+                    if (index >= visible.length) {
+                      return Center(child: loadingMore ? const Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()) : OutlinedButton(onPressed: _loadMore, child: const Text('Load more')));
+                    }
                     final ticket = visible[index];
                     return _SupportTicketCard(ticket: ticket, onOpen: () => _openTicket(ticket['id']?.toString() ?? ''));
                   },
@@ -197,14 +229,22 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
   List<Map<String, dynamic>> events = [];
   bool loading = true;
   bool sending = false;
+  bool loadingFullHistory = false;
+  bool fullHistory = false;
   String? error;
+  String? _sendError;
   final TextEditingController _draft = TextEditingController();
   final List<Map<String, dynamic>> _pendingAttachments = [];
   Timer? _poll;
+  Timer? _draftDebounce;
+
+  String get _draftKey => 'support_draft_${widget.ticketId}';
 
   @override
   void initState() {
     super.initState();
+    _restoreDraft();
+    _draft.addListener(_scheduleSaveDraft);
     _load();
     _poll = Timer.periodic(const Duration(seconds: 8), (_) => _load(silent: true));
   }
@@ -212,14 +252,45 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
   @override
   void dispose() {
     _poll?.cancel();
+    _draftDebounce?.cancel();
+    _draft.removeListener(_scheduleSaveDraft);
+    _saveDraftNow();
     _draft.dispose();
     super.dispose();
+  }
+
+  Future<void> _restoreDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final text = prefs.getString(_draftKey);
+      if (!mounted || text == null || text.isEmpty || _draft.text.isNotEmpty) return;
+      _draft.text = text;
+      _draft.selection = TextSelection.collapsed(offset: _draft.text.length);
+    } catch (_) {}
+  }
+
+  void _scheduleSaveDraft() {
+    _draftDebounce?.cancel();
+    _draftDebounce = Timer(const Duration(milliseconds: 400), _saveDraftNow);
+  }
+
+  Future<void> _saveDraftNow() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final text = _draft.text;
+      if (text.trim().isEmpty) {
+        await prefs.remove(_draftKey);
+      } else {
+        await prefs.setString(_draftKey, text);
+      }
+    } catch (_) {}
   }
 
   Future<void> _load({bool silent = false}) async {
     if (!silent) setState(() { loading = true; error = null; });
     try {
-      final result = asMap(await widget.client.get('/v1/support/tickets/${widget.ticketId}'));
+      final limit = fullHistory ? '' : '?messageLimit=60';
+      final result = asMap(await widget.client.get('/v1/support/tickets/${widget.ticketId}$limit'));
       if (!mounted) return;
       setState(() { _ticket = result; messages = asList(result['messages']); attachments = asList(result['attachments']); events = asList(result['events']); error = null; });
       unawaited(widget.client.post('/v1/support/tickets/${widget.ticketId}/read', const {}).catchError((_) => <String, dynamic>{}));
@@ -230,12 +301,22 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
     }
   }
 
+  Future<void> _loadFullHistory() async {
+    setState(() { loadingFullHistory = true; fullHistory = true; });
+    await _load();
+    if (mounted) setState(() => loadingFullHistory = false);
+  }
+
   Future<void> _pickAttachment() async {
     try {
       final picker = ImagePicker();
-      final file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 85);
+      final file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 75, maxWidth: 1600);
       if (file == null) return;
       final bytes = await file.readAsBytes();
+      if (bytes.length > 5 * 1024 * 1024) {
+        if (mounted) showAccountMessage(context, 'Attachment is too large after compression (max 5MB).');
+        return;
+      }
       await _uploadAttachment(bytes: bytes, fileName: file.name.isEmpty ? 'image.jpg' : file.name, contentType: _guessContentType(file.name, bytes));
     } catch (cause) {
       if (mounted) showAccountMessage(context, cause.toString());
@@ -254,14 +335,14 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
   }
 
   Future<void> _uploadAttachment({required Uint8List bytes, required String fileName, required String contentType}) async {
-    setState(() => sending = true);
+    setState(() { sending = true; _sendError = null; });
     try {
       final result = await widget.client.uploadBytes('/v1/support/attachments', fieldName: 'file', fileName: fileName, bytes: bytes, contentType: contentType);
       if (!mounted) return;
-      setState(() => _pendingAttachments.add(result));
+      setState(() => _pendingAttachments.add({...result, '_localBytes': bytes, '_localName': fileName}));
       showAccountMessage(context, 'Attachment added. Send your message to attach it.');
     } catch (cause) {
-      if (mounted) showAccountMessage(context, cause.toString());
+      if (mounted) setState(() => _sendError = 'Upload failed. Please retry. ${cause.toString()}');
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -274,7 +355,7 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
       showAccountMessage(context, 'Add a short message with your attachment.');
       return;
     }
-    setState(() => sending = true);
+    setState(() { sending = true; _sendError = null; });
     try {
       await widget.client.post('/v1/support/tickets/${widget.ticketId}/messages', {
         'body': body,
@@ -283,9 +364,10 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
       if (!mounted) return;
       _draft.clear();
       _pendingAttachments.clear();
+      await _saveDraftNow();
       await _load(silent: true);
     } catch (cause) {
-      if (mounted) showAccountMessage(context, cause.toString());
+      if (mounted) setState(() => _sendError = 'Message not sent. Tap retry. ${cause.toString()}');
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -373,6 +455,8 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
           if (canReopen || canRate) Padding(padding: const EdgeInsets.only(top: 8), child: Wrap(spacing: 8, children: [if (canRate) OutlinedButton.icon(onPressed: _rate, icon: const Icon(Icons.star_outline_rounded), label: const Text('Rate support')), if (canReopen) OutlinedButton.icon(onPressed: _reopen, icon: const Icon(Icons.refresh_rounded), label: const Text('Reopen'))])),
         ])),
         Expanded(child: RefreshIndicator(onRefresh: _load, child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.fromLTRB(16, 8, 16, 16), children: [
+          if (!fullHistory && messages.length >= 60)
+            Padding(padding: const EdgeInsets.only(bottom: 8), child: Center(child: loadingFullHistory ? const CircularProgressIndicator() : OutlinedButton(onPressed: _loadFullHistory, child: const Text('Load earlier messages')))),
           if (events.isNotEmpty) ...[
             const Text('Timeline', style: TextStyle(fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
@@ -383,10 +467,17 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
           else ...messages.map((message) => _SupportMessageBubble(message: message, mine: message['senderRole']?.toString() == 'CUSTOMER', attachments: attachments.where((a) => a['messageId']?.toString() == message['id']?.toString()).toList(), onOpenAttachment: _openAttachment)),
           const SizedBox(height: 12),
         ]))),
-        if (_pendingAttachments.isNotEmpty) Container(width: double.infinity, padding: const EdgeInsets.fromLTRB(12, 0, 12, 6), child: Wrap(spacing: 6, runSpacing: 6, children: _pendingAttachments.map((a) => InputChip(label: Text(a['fileName']?.toString() ?? 'Attachment', overflow: TextOverflow.ellipsis), onDeleted: () => setState(() => _pendingAttachments.removeWhere((x) => x['id'] == a['id'])))).toList())),
+        if (_sendError != null) Container(width: double.infinity, padding: const EdgeInsets.fromLTRB(12, 0, 12, 6), child: Row(children: [Expanded(child: Text(_sendError!, style: const TextStyle(color: Colors.red, fontSize: 12))), TextButton(onPressed: sending ? null : _send, child: const Text('Retry'))])),
+        if (_pendingAttachments.isNotEmpty) Container(width: double.infinity, padding: const EdgeInsets.fromLTRB(12, 0, 12, 6), child: Wrap(spacing: 8, runSpacing: 8, children: _pendingAttachments.map((a) {
+          final bytes = a['_localBytes'];
+          return Stack(children: [
+            Container(width: 72, height: 72, decoration: BoxDecoration(color: const Color(0xFFF4F1E8), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFFD8D1C0))), child: bytes is Uint8List ? ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.memory(bytes, fit: BoxFit.cover)) : const Icon(Icons.attach_file_rounded)),
+            Positioned(top: 0, right: 0, child: InkWell(onTap: () => setState(() => _pendingAttachments.removeWhere((x) => x['id'] == a['id'])), child: const CircleAvatar(radius: 10, backgroundColor: Colors.white, child: Icon(Icons.close, size: 14)))),
+          ]);
+        }).toList())),
         SafeArea(child: Container(padding: const EdgeInsets.fromLTRB(12, 8, 12, 8), child: Row(children: [
           IconButton(onPressed: sending ? null : _pickAttachment, icon: const Icon(Icons.attach_file_rounded)),
-          Expanded(child: TextField(controller: _draft, textInputAction: TextInputAction.send, onSubmitted: (_) => _send(), decoration: InputDecoration(hintText: 'Write a message...', border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)), contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)))),
+          Expanded(child: TextField(controller: _draft, textInputAction: TextInputAction.send, onSubmitted: (_) => _send(), minLines: 1, maxLines: 4, decoration: InputDecoration(hintText: 'Write a message...', border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)), contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)))),
           const SizedBox(width: 10),
           FilledButton(onPressed: sending ? null : _send, style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE8613D)), child: sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.send_rounded)),
         ]))),
@@ -442,17 +533,41 @@ class _SupportNewTicketScreenState extends State<SupportNewTicketScreen> {
   bool _loadingMeta = true;
   String? _error;
   final List<Map<String, dynamic>> _attachments = [];
+  Timer? _draftDebounce;
+  String get _draftKey => 'support_new_ticket_draft_${widget.orderId ?? 'general'}';
 
   @override
   void initState() {
     super.initState();
     _category = widget.initialCategory ?? (widget.orderId != null ? 'ORDER_ISSUE' : 'ORDER_ISSUE');
     _subjectController.text = widget.initialSubject ?? (widget.orderNumber != null ? 'Help with order ${widget.orderNumber}' : '');
+    _subjectController.addListener(_scheduleSaveDraft);
+    _messageController.addListener(_scheduleSaveDraft);
+    _restoreDraft();
     _loadMeta();
   }
 
   @override
-  void dispose() { _subjectController.dispose(); _messageController.dispose(); super.dispose(); }
+  void dispose() { _draftDebounce?.cancel(); _subjectController.removeListener(_scheduleSaveDraft); _messageController.removeListener(_scheduleSaveDraft); _saveDraftNow(); _subjectController.dispose(); _messageController.dispose(); super.dispose(); }
+
+  Future<void> _restoreDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_draftKey); if (raw == null || raw.isEmpty) return;
+      final map = asMap(jsonDecode(raw)); if (!mounted) return;
+      if (_subjectController.text.trim().isEmpty) _subjectController.text = (map['subject'] ?? '').toString();
+      if (_messageController.text.trim().isEmpty) _messageController.text = (map['message'] ?? '').toString();
+      setState(() { _category = (map['category'] ?? _category).toString(); _subcategory = (map['subcategory'] as String?); _priority = (map['priority'] ?? _priority).toString(); });
+    } catch (_) {}
+  }
+  void _scheduleSaveDraft() { _draftDebounce?.cancel(); _draftDebounce = Timer(const Duration(milliseconds: 400), _saveDraftNow); }
+  Future<void> _saveDraftNow() async {
+    try { final prefs = await SharedPreferences.getInstance();
+      final payload = {'subject': _subjectController.text, 'message': _messageController.text, 'category': _category, 'subcategory': _subcategory, 'priority': _priority};
+      final has = _subjectController.text.trim().isNotEmpty || _messageController.text.trim().isNotEmpty;
+      if (!has) { await prefs.remove(_draftKey); } else { await prefs.setString(_draftKey, jsonEncode(payload)); }
+    } catch (_) {}
+  }
 
   Future<void> _loadMeta() async {
     try {
@@ -483,9 +598,10 @@ class _SupportNewTicketScreenState extends State<SupportNewTicketScreen> {
 
   Future<void> _pickAttachment() async {
     try {
-      final file = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 85);
+      final file = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 75, maxWidth: 1600);
       if (file == null) return;
       final bytes = await file.readAsBytes();
+      if (bytes.length > 5 * 1024 * 1024) { if (mounted) showAccountMessage(context, 'Attachment is too large after compression (max 5MB).'); return; }
       final name = file.name.isEmpty ? 'image.jpg' : file.name;
       final lower = name.toLowerCase();
       final type = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
