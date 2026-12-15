@@ -39,6 +39,7 @@ import { OperatorModule } from "./modules/operator/operator.module.js";
 import { ParcelModule } from "./modules/parcel/parcel.module.js";
 import { MenuModule } from "./modules/menu/menu.module.js";
 import { SocialModule } from "./modules/social/social.module.js";
+import { IntegrationsModule } from "./modules/integrations/integrations.module.js";
 
 @Module({
   imports: [
@@ -81,7 +82,8 @@ import { SocialModule } from "./modules/social/social.module.js";
     OperatorModule,
     ParcelModule,
     MenuModule,
-    SocialModule
+    SocialModule,
+    IntegrationsModule
   ]
 })
 export class AppModule {}

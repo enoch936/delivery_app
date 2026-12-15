@@ -21,7 +21,7 @@ export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Pr
     origin: [...config.corsOrigins],
     credentials: true,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["content-type", "authorization", "idempotency-key", "x-request-id"],
+    allowedHeaders: ["content-type", "authorization", "idempotency-key", "x-request-id", "x-api-key"],
     maxAge: 600
   });
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true, transformOptions: { enableImplicitConversion: false } }));
@@ -55,6 +55,7 @@ export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Pr
         .setDescription("Versioned API contracts for delivery_app. All protected routes require an opaque bearer session.")
         .setVersion("1.0.0")
         .addBearerAuth()
+        .addApiKey({ type: "apiKey", name: "x-api-key", in: "header" }, "api-key")
         .build()
     );
     SwaggerModule.setup("docs", app, document, { jsonDocumentUrl: "docs/openapi.json" });

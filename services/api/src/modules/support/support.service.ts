@@ -111,6 +111,7 @@ export class SupportService {
       await this.attachToMessage(client, row.id, messageId, userId, attachmentIds, false);
       await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, to_status, note, metadata) VALUES ($1,$2,'created','OPEN',$3,$4)", [row.id, userId, "Ticket created", JSON.stringify({ category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length, merchantId, priority, firstResponseDueAt: sla.firstResponseDueAt.toISOString(), resolutionDueAt: sla.resolutionDueAt.toISOString() })]);
       await this.audit.record({ actorUserId: userId, action: "support.ticket_created", entityType: "support_ticket", entityId: row.id, requestId: null, metadata: { category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length, merchantId, source: input.source ?? "app", priority, firstResponseDueAt: sla.firstResponseDueAt.toISOString(), resolutionDueAt: sla.resolutionDueAt.toISOString() } }, client);
+      await client.query("INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) VALUES ('support.ticket_created','support_ticket',$1,$2)", [row.id, JSON.stringify({ ticketId: row.id, ticketNumber: this.ticketNumber(row.ticket_number, row.id), orderId: input.orderId, merchantId, priority })]);
       return row;
     });
     return { id: ticket.id, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id), status: "OPEN", createdAt: ticket.created_at.toISOString() };

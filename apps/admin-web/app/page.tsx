@@ -1364,6 +1364,8 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
             <strong>{session.user.displayName ?? session.user.phoneE164 ?? "Staff"}</strong>
             <small>{session.user.roles.join(", ") || "No assigned operator role"}</small>
           </div>
+          {session.user.roles.some((role) => role === "admin" || role === "operations") ? <a className="ghost" href="/operator">Operator</a> : null}
+          {session.user.roles.includes("admin") ? <a className="ghost" href="/integrations">Integrations</a> : null}
           <button className="ghost" onClick={() => void signOut()}>Sign out</button>
         </div>
       </header>
