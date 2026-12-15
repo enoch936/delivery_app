@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../account/address_map_picker.dart';
 import '../main.dart';
@@ -24,6 +28,10 @@ class _ParcelScreenState extends State<ParcelScreen> {
   AddressLocation? _pickup;
   AddressLocation? _dropoff;
   String _size = 'small';
+  String _deliveryType = 'parcel';
+  List<Map<String, dynamic>> _deliveryTypes = const [{'slug': 'parcel', 'displayName': 'Parcel'}];
+  final List<String> _packagePhotoUploadIds = [];
+  bool _uploadingPhoto = false;
   bool _busy = false;
   String? _error;
   String? _success;
@@ -35,6 +43,20 @@ class _ParcelScreenState extends State<ParcelScreen> {
   void initState() {
     super.initState();
     _loadRecent();
+    _loadDeliveryTypes();
+  }
+
+  Future<void> _loadDeliveryTypes() async {
+    try {
+      final types = await widget.client.listParcelDeliveryTypes();
+      if (!mounted || types.isEmpty) return;
+      setState(() {
+        _deliveryTypes = types;
+        if (!types.any((item) => item['slug'] == _deliveryType)) _deliveryType = types.first['slug']?.toString() ?? 'parcel';
+      });
+    } catch (_) {
+      // Keep the request flow available if categories are temporarily unavailable.
+    }
   }
 
   @override
@@ -56,6 +78,44 @@ class _ParcelScreenState extends State<ParcelScreen> {
       if (mounted) setState(() => _recent = asList(result['items']));
     } catch (_) {
       // Keep the draft usable if the history endpoint is temporarily unavailable.
+    }
+  }
+
+  Future<void> _addPackagePhoto() async {
+    if (widget.client.session == null || _packagePhotoUploadIds.length >= 3 || _uploadingPhoto) return;
+    final file = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1800, imageQuality: 84);
+    if (file == null || !mounted) return;
+    final bytes = await file.readAsBytes();
+    final type = (file.mimeType ?? 'image/jpeg').toLowerCase();
+    if (bytes.isEmpty || bytes.length > 8 * 1024 * 1024 || !const {'image/jpeg', 'image/png', 'image/webp'}.contains(type)) {
+      setState(() => _error = 'Choose a JPEG, PNG or WebP photo up to 8 MB.');
+      return;
+    }
+    setState(() { _uploadingPhoto = true; _error = null; });
+    String? uploadId;
+    try {
+      final started = asMap(await widget.client.post('/v1/social/media/uploads', {
+        'fileName': file.name, 'contentType': type, 'sizeBytes': bytes.length,
+        'checksumSha256': sha256.convert(bytes).toString(),
+      }));
+      uploadId = started['uploadId']?.toString();
+      if (uploadId == null || uploadId.isEmpty) throw ApiException('Photo upload could not start.');
+      const chunkSize = 512 * 1024;
+      final count = (bytes.length / chunkSize).ceil();
+      for (var index = 0; index < count; index++) {
+        final start = index * chunkSize;
+        final chunk = bytes.sublist(start, min(start + chunkSize, bytes.length));
+        await widget.client.put('/v1/social/media/uploads/$uploadId/chunks/$index', {
+          'dataBase64': base64Encode(chunk), 'checksumSha256': sha256.convert(chunk).toString(),
+        });
+      }
+      await widget.client.post('/v1/social/media/uploads/$uploadId/complete');
+      if (mounted) setState(() => _packagePhotoUploadIds.add(uploadId!));
+    } catch (cause) {
+      if (uploadId != null) { try { await widget.client.delete('/v1/social/media/uploads/$uploadId'); } catch (_) {} }
+      if (mounted) setState(() => _error = _message(cause));
+    } finally {
+      if (mounted) setState(() => _uploadingPhoto = false);
     }
   }
 
@@ -145,8 +205,10 @@ class _ParcelScreenState extends State<ParcelScreen> {
       'dropoffLongitude': dropoff.longitude,
       'recipientName': _recipientName.text.trim(),
       'recipientPhoneE164': phone,
+      'deliveryTypeSlug': _deliveryType,
       'packageSize': _size,
       'packageDescription': _description.text.trim(),
+      if (_packagePhotoUploadIds.isNotEmpty) 'mediaUploadIds': List<String>.from(_packagePhotoUploadIds),
       if (_notes.text.trim().isNotEmpty) 'notes': _notes.text.trim(),
     };
     final fingerprint = jsonEncode(requestBody);
@@ -175,6 +237,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
       _recipientPhone.text = '+251';
       _description.clear();
       _notes.clear();
+      _packagePhotoUploadIds.clear();
       await _loadRecent();
       final id = created['id']?.toString();
       if (id != null && id.isNotEmpty && mounted) await _openDetails(id);
@@ -287,6 +350,18 @@ class _ParcelScreenState extends State<ParcelScreen> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
+            initialValue: _deliveryTypes.any((item) => item['slug'] == _deliveryType)
+                ? _deliveryType
+                : _deliveryTypes.first['slug']?.toString() ?? 'parcel',
+            decoration: const InputDecoration(labelText: 'Courier service'),
+            items: _deliveryTypes.map((item) => DropdownMenuItem<String>(
+              value: item['slug']?.toString() ?? 'parcel',
+              child: Text(item['displayName']?.toString() ?? 'Parcel'),
+            )).toList(),
+            onChanged: (value) => setState(() => _deliveryType = value ?? 'parcel'),
+          ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
             initialValue: _size,
             decoration: const InputDecoration(labelText: 'Package size'),
             items: const [
@@ -306,6 +381,13 @@ class _ParcelScreenState extends State<ParcelScreen> {
             ),
             maxLines: 2,
             maxLength: 500,
+          ),
+          OutlinedButton.icon(
+            onPressed: _uploadingPhoto || _packagePhotoUploadIds.length >= 3 ? null : _addPackagePhoto,
+            icon: _uploadingPhoto
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.add_a_photo_outlined),
+            label: Text(_uploadingPhoto ? 'Uploading photo…' : 'Add package photo (${_packagePhotoUploadIds.length}/3)'),
           ),
           const SizedBox(height: 10),
           TextField(
@@ -364,7 +446,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Text(
-                    '${label(status)} · ${r['packageSize'] ?? 'small'}',
+                    '${label(status)} · ${r['deliveryTypeLabel'] ?? 'Parcel'} · ${r['packageSize'] ?? 'small'}',
                   ),
                   trailing: canCancel && id.isNotEmpty
                       ? IconButton(
@@ -425,6 +507,8 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
   String? _error;
   bool _loading = true;
   Timer? _poll;
+  WebSocket? _trackingSocket;
+  StreamSubscription<dynamic>? _trackingSubscription;
 
   @override
   void initState() {
@@ -439,7 +523,43 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
   @override
   void dispose() {
     _poll?.cancel();
+    _closeTracking();
     super.dispose();
+  }
+
+  Future<void> _connectTracking() async {
+    if (_trackingSubscription != null) return;
+    try {
+      final socket = await widget.client.openParcelTracking(widget.id);
+      if (!mounted) { await socket.close(); return; }
+      _trackingSocket = socket;
+      _trackingSubscription = socket.listen((event) {
+        try {
+          final message = asMap(jsonDecode(event as String));
+          if (!const {'snapshot', 'tracking'}.contains(message['type'])) return;
+          final tracking = asMap(message['data']);
+          if (mounted && tracking.isNotEmpty) setState(() => _tracking = tracking);
+        } catch (_) {
+          // Keep the last REST snapshot when a frame is malformed.
+        }
+      }, onDone: _resetTracking, onError: (_) => _resetTracking());
+    } catch (_) {
+      // REST polling remains the fallback.
+    }
+  }
+
+  void _resetTracking() {
+    _trackingSubscription = null;
+    _trackingSocket = null;
+  }
+
+  void _closeTracking() {
+    final subscription = _trackingSubscription;
+    final socket = _trackingSocket;
+    _trackingSubscription = null;
+    _trackingSocket = null;
+    if (subscription != null) unawaited(subscription.cancel());
+    if (socket != null) unawaited(socket.close());
   }
 
   Future<void> _load({bool quiet = false}) async {
@@ -460,6 +580,11 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
         _error = null;
         _loading = false;
       });
+      if (const {'assigned', 'picked_up', 'in_transit'}.contains(detail['status'])) {
+        unawaited(_connectTracking());
+      } else {
+        _closeTracking();
+      }
     } catch (cause) {
       if (!mounted) return;
       setState(() {
@@ -537,8 +662,13 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
           _detailRow(
             Icons.inventory_2_outlined,
             'Package',
-            '${detail['packageDescription'] ?? 'Parcel'} · ${detail['packageSize'] ?? 'small'}',
+            '${detail['deliveryTypeLabel'] ?? 'Parcel'} · ${detail['packageDescription'] ?? 'Parcel'} · ${detail['packageSize'] ?? 'small'}',
           ),
+          if (asList(detail['media']).isNotEmpty) ...[
+            const Text('Package photos', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            SizedBox(height: 100, child: ListView(scrollDirection: Axis.horizontal, children: asList(detail['media']).map((item) => _ParcelPhotoPreview(client: widget.client, path: item['url']?.toString() ?? '')).toList())),
+          ],
           _detailRow(
             Icons.payments_outlined,
             'Estimated fee',
@@ -623,5 +753,28 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet> {
         Expanded(child: Text(value)),
       ],
     ),
+  );
+}
+
+class _ParcelPhotoPreview extends StatefulWidget {
+  const _ParcelPhotoPreview({required this.client, required this.path});
+  final ApiClient client;
+  final String path;
+
+  @override
+  State<_ParcelPhotoPreview> createState() => _ParcelPhotoPreviewState();
+}
+
+class _ParcelPhotoPreviewState extends State<_ParcelPhotoPreview> {
+  late final Future<Uint8List> bytes = widget.client.getBytes(widget.path);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
+    future: bytes,
+    builder: (context, snapshot) {
+      if (!snapshot.hasData) return const SizedBox(width: 96, child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+      if (snapshot.hasError) return const SizedBox(width: 96, child: Icon(Icons.broken_image_outlined));
+      return Padding(padding: const EdgeInsets.only(right: 8), child: ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(snapshot.data!, width: 96, height: 96, fit: BoxFit.cover)));
+    },
   );
 }

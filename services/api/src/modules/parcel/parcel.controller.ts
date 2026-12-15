@@ -1,13 +1,15 @@
-import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Header, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { IsIn, IsInt, IsISO8601, IsLatitude, IsLongitude, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsISO8601, IsLatitude, IsLongitude, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from "class-validator";
+import type { FastifyReply } from "fastify";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { ParcelService } from "./parcel.service.js";
+import { SocialMediaService } from "../social/social-media.service.js";
 
 class CreateParcelDto {
   @IsString() @Length(3, 500) pickupAddressLine!: string;
@@ -19,6 +21,8 @@ class CreateParcelDto {
   @IsString() @Length(2, 120) recipientName!: string;
   @IsString() @Matches(/^\+[1-9]\d{7,14}$/) recipientPhoneE164!: string;
   @IsString() @Length(3, 500) packageDescription!: string;
+  @IsOptional() @IsString() @Length(2, 80) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) deliveryTypeSlug?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(3) @IsUUID(undefined, { each: true }) mediaUploadIds?: string[];
   @IsOptional() @IsIn(["xs", "small", "medium", "large", "xl"]) packageSize?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) declaredValueMinor?: number;
   @IsOptional() @IsString() @Length(0, 2000) notes?: string;
@@ -34,6 +38,21 @@ class CancelParcelDto {
   @IsOptional() @IsString() @Length(0, 500) reason?: string;
 }
 
+class DeliveryTypeDto {
+  @IsString() @Length(2, 80) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) slug!: string;
+  @IsString() @Length(2, 80) displayName!: string;
+  @IsString() @Length(2, 300) description!: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10000) sortOrder?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
+class UpdateDeliveryTypeDto {
+  @IsOptional() @IsString() @Length(2, 80) displayName?: string;
+  @IsOptional() @IsString() @Length(2, 300) description?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10000) sortOrder?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
 class CourierParcelTransitionDto {
   @IsOptional() @IsString() @Matches(/^\d{6}$/) deliveryCode?: string;
 }
@@ -43,7 +62,26 @@ class CourierParcelTransitionDto {
 @UseGuards(SessionGuard, RolesGuard, RateLimitGuard)
 @Controller("v1/parcel-requests")
 export class ParcelController {
-  constructor(private readonly parcel: ParcelService) {}
+  constructor(private readonly parcel: ParcelService, private readonly media: SocialMediaService) {}
+
+  @Get("delivery-types")
+  deliveryTypes() { return this.parcel.deliveryTypes(); }
+
+  @Get("admin/delivery-types")
+  @Roles("admin", "operations")
+  adminDeliveryTypes() { return this.parcel.deliveryTypes(true); }
+
+  @Post("admin/delivery-types")
+  @Roles("admin", "operations")
+  createDeliveryType(@Req() request: AuthenticatedRequest, @Body() body: DeliveryTypeDto) {
+    return this.parcel.createDeliveryType(requireUser(request).id, body, requestId(request));
+  }
+
+  @Patch("admin/delivery-types/:slug")
+  @Roles("admin", "operations")
+  updateDeliveryType(@Req() request: AuthenticatedRequest, @Param("slug") slug: string, @Body() body: UpdateDeliveryTypeDto) {
+    return this.parcel.updateDeliveryType(requireUser(request).id, slug, body, requestId(request));
+  }
 
   @Post()
   @RateLimit({ points: 8, durationSeconds: 60, keyPrefix: "parcel-create" })
@@ -72,10 +110,26 @@ export class ParcelController {
     return this.parcel.activeForCourier(requireUser(request).id);
   }
 
+  @Get("courier/history")
+  @Roles("courier")
+  courierHistory(@Req() request: AuthenticatedRequest, @Query() query: ListQueryDto) {
+    return this.parcel.courierHistory(requireUser(request).id, query.limit ?? 30, query.offset ?? 0);
+  }
+
   @Get(":id/tracking")
   @ApiOkResponse({ description: "Live parcel location for its requester or assigned courier." })
   tracking(@Req() request: AuthenticatedRequest, @Param("id", ParseUUIDPipe) id: string) {
     return this.parcel.tracking(requireUser(request).id, id);
+  }
+
+  @Get(":id/media/:uploadId")
+  @Header("Cache-Control", "private, no-store")
+  async mediaFile(@Req() request: AuthenticatedRequest, @Param("id", ParseUUIDPipe) id: string, @Param("uploadId", ParseUUIDPipe) uploadId: string, @Res({ passthrough: true }) reply: FastifyReply) {
+    const file = await this.media.downloadParcelMedia(requireUser(request).id, id, uploadId);
+    reply.header("Content-Type", file.contentType);
+    reply.header("Content-Length", String(file.sizeBytes));
+    reply.header("X-Content-Type-Options", "nosniff");
+    return new StreamableFile(file.body);
   }
 
   @Get(":id")

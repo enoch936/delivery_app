@@ -50,6 +50,11 @@ export class DispatchService {
        JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
        WHERE o.id = $1 AND o.fulfillment_type = 'delivery' AND o.status = 'READY_FOR_PICKUP'
          AND ca.is_online = true AND ca.accepting_offers = true AND ca.active_order_id IS NULL
+         AND (cp.service_category_slug IS NULL OR cp.service_category_slug = 'courier' OR EXISTS (
+           SELECT 1 FROM merchant_service_categories msc
+           JOIN service_categories sc ON sc.id = msc.service_category_id
+           WHERE msc.merchant_id = o.merchant_id AND sc.slug = cp.service_category_slug AND sc.is_active = true
+         ))
          AND ca.last_location IS NOT NULL AND ml.location IS NOT NULL
          AND ST_DWithin(ca.last_location::geography, ml.location::geography, $2)
          AND (SELECT count(*) FROM dispatch_offers po WHERE po.courier_user_id = cp.user_id AND po.status = 'pending' AND po.expires_at > now()) < $3
@@ -117,8 +122,8 @@ export class DispatchService {
     const candidate = available.find((item) => item.courierId === input.courierId);
     if (!candidate) throw new ConflictException("That courier is not available right now. Choose another courier.");
     return this.database.withTransaction(async (client) => {
-      const locked = await client.query<{ id: string; order_number: string; status: string; fulfillment_type: string }>(
-        "SELECT id, order_number, status, fulfillment_type FROM orders WHERE id = $1 FOR UPDATE",
+      const locked = await client.query<{ id: string; order_number: string; status: string; fulfillment_type: string; merchant_id: string }>(
+        "SELECT id, order_number, status, fulfillment_type, merchant_id FROM orders WHERE id = $1 FOR UPDATE",
         [order.id]
       );
       const current = locked.rows[0];
@@ -143,6 +148,7 @@ export class DispatchService {
       if (!profile || profile.status !== "approved" || !profile.is_online || profile.active_order_id) {
         throw new ConflictException("That courier is not available right now. Choose another courier.");
       }
+      await this.assertCourierServiceScope(client, input.courierId, current.merchant_id);
       if (!canCourierTakeDeliveryOrder(await hasActiveParcelRequest(client, input.courierId))) {
         throw new ConflictException("That courier is completing an active parcel and is not available for a delivery.");
       }
@@ -200,6 +206,11 @@ export class DispatchService {
        JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
        WHERE o.id = $1
          AND ca.is_online = true AND ca.accepting_offers = true AND ca.active_order_id IS NULL
+         AND (cp.service_category_slug IS NULL OR cp.service_category_slug = 'courier' OR EXISTS (
+           SELECT 1 FROM merchant_service_categories msc
+           JOIN service_categories sc ON sc.id = msc.service_category_id
+           WHERE msc.merchant_id = o.merchant_id AND sc.slug = cp.service_category_slug AND sc.is_active = true
+         ))
          AND ca.last_location IS NOT NULL AND ml.location IS NOT NULL
          AND ST_DWithin(ca.last_location::geography, ml.location::geography, $2)
          AND (SELECT count(*) FROM dispatch_offers po WHERE po.courier_user_id = cp.user_id AND po.status = 'pending' AND po.expires_at > now()) < $3
@@ -393,13 +404,14 @@ export class DispatchService {
       }
       const assignment = await client.query<{ id: string; status: string }>("SELECT id, status FROM delivery_assignments WHERE id = $1 FOR UPDATE", [offer.assignment_id]);
       if (!assignment.rows[0] || assignment.rows[0].status !== "offered") throw new ConflictException("This delivery has already been assigned to another courier.");
-      const order = await client.query<{ id: string; order_number: string; user_id: string; status: string; fulfillment_type: string }>("SELECT id, order_number, user_id, status, fulfillment_type FROM orders WHERE id = $1 FOR UPDATE", [offer.order_id]);
+      const order = await client.query<{ id: string; order_number: string; user_id: string; status: string; fulfillment_type: string; merchant_id: string }>("SELECT id, order_number, user_id, status, fulfillment_type, merchant_id FROM orders WHERE id = $1 FOR UPDATE", [offer.order_id]);
       const orderRow = order.rows[0];
       if (!orderRow) throw new NotFoundException("Order not found.");
       if (!canDispatchOrderToCourier(orderRow.fulfillment_type, orderRow.status)) {
         if (orderRow.fulfillment_type !== "delivery") throw new ConflictException("Pickup orders cannot be accepted for courier delivery.");
         throw new ConflictException("This order is no longer available for dispatch.");
       }
+      await this.assertCourierServiceScope(client, courierId, orderRow.merchant_id);
       await client.query("UPDATE delivery_assignments SET status = 'accepted', accepted_at = now(), courier_user_id = $2, distance_to_pickup_meters = $3 WHERE id = $1", [offer.assignment_id, courierId, offer.distance_to_pickup_meters]);
       await client.query("UPDATE dispatch_offers SET status = 'accepted', responded_at = now() WHERE id = $1", [offer.id]);
       await client.query("UPDATE dispatch_offers SET status = 'cancelled', responded_at = now() WHERE assignment_id = $1 AND id <> $2 AND status = 'pending'", [offer.assignment_id, offer.id]);
@@ -441,7 +453,7 @@ export class DispatchService {
 
   async reassign(input: Readonly<{ orderId: string; courierId: string; actorUserId: string; reason: string; requestId: string | null }>): Promise<void> {
     await this.database.withTransaction(async (client) => {
-      const order = await client.query<{ id: string; status: string; user_id: string; fulfillment_type: string }>("SELECT id, status, user_id, fulfillment_type FROM orders WHERE id = $1 FOR UPDATE", [input.orderId]);
+      const order = await client.query<{ id: string; status: string; user_id: string; fulfillment_type: string; merchant_id: string }>("SELECT id, status, user_id, fulfillment_type, merchant_id FROM orders WHERE id = $1 FOR UPDATE", [input.orderId]);
       const row = order.rows[0];
       if (!row) throw new NotFoundException("Order not found.");
       if (row.fulfillment_type !== "delivery") throw new ConflictException("Pickup orders cannot be reassigned to a courier.");
@@ -454,6 +466,7 @@ export class DispatchService {
         [input.courierId]
       );
       if (!courier.rows[0]) throw new ConflictException("The selected courier is not approved.");
+      await this.assertCourierServiceScope(client, input.courierId, row.merchant_id);
       if (courier.rows[0].active_order_id && courier.rows[0].active_order_id !== row.id) {
         throw new ConflictException("The selected courier already has an active delivery.");
       }
@@ -473,5 +486,17 @@ export class DispatchService {
       await this.notifications.create({ userId: row.user_id, type: "order.courier_reassigned", title: "Courier reassigned", body: "A new courier has been assigned to your order.", data: { orderId: row.id } }, client);
       await this.audit.record({ actorUserId: input.actorUserId, action: "dispatch.reassigned", entityType: "order", entityId: row.id, requestId: input.requestId, metadata: { courierId: input.courierId, reason: input.reason } }, client);
     });
+  }
+
+  private async assertCourierServiceScope(client: PoolClient, courierId: string, merchantId: string): Promise<void> {
+    const result = await client.query<{ can_serve: boolean }>(
+      `SELECT (cp.service_category_slug IS NULL OR cp.service_category_slug = 'courier' OR EXISTS (
+                SELECT 1 FROM merchant_service_categories msc
+                JOIN service_categories sc ON sc.id = msc.service_category_id
+                WHERE msc.merchant_id = $2 AND sc.slug = cp.service_category_slug AND sc.is_active = true
+              )) AS can_serve
+       FROM courier_profiles cp WHERE cp.user_id = $1`, [courierId, merchantId]
+    );
+    if (result.rows[0]?.can_serve !== true) throw new ConflictException("This courier is not authorized for the business service category.");
   }
 }

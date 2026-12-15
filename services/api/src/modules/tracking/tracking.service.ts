@@ -228,6 +228,40 @@ export class TrackingService {
     };
   }
 
+  async trackParcel(parcelRequestId: string, viewer: Readonly<{ userId: string; roles: readonly string[] }>) {
+    const result = await this.database.query<{
+      id: string; requester_user_id: string; assigned_courier_user_id: string | null; status: string;
+      courier_name: string | null; latitude: number | null; longitude: number | null;
+      last_seen_at: Date | null; vehicle_type: string | null;
+    }>(
+      `SELECT pr.id, pr.requester_user_id, pr.assigned_courier_user_id, pr.status,
+              u.display_name AS courier_name, ST_Y(ca.last_location::geometry) AS latitude,
+              ST_X(ca.last_location::geometry) AS longitude, ca.last_seen_at, cp.vehicle_type
+       FROM parcel_requests pr LEFT JOIN users u ON u.id = pr.assigned_courier_user_id
+       LEFT JOIN courier_profiles cp ON cp.user_id = pr.assigned_courier_user_id
+       LEFT JOIN courier_availability ca ON ca.courier_user_id = pr.assigned_courier_user_id
+       WHERE pr.id = $1`, [parcelRequestId]
+    );
+    const parcel = result.rows[0];
+    if (!parcel) throw new NotFoundException("Parcel request not found.");
+    if (parcel.requester_user_id !== viewer.userId && parcel.assigned_courier_user_id !== viewer.userId) throw new ForbiddenException("You cannot track this parcel request.");
+    const active = ["assigned", "picked_up", "in_transit"].includes(parcel.status);
+    const hasLocation = active && parcel.latitude !== null && parcel.longitude !== null;
+    const lastSeenAt = hasLocation ? parcel.last_seen_at?.toISOString() ?? null : null;
+    return {
+      parcelRequestId: parcel.id,
+      status: parcel.status,
+      courier: parcel.assigned_courier_user_id ? {
+        userId: parcel.assigned_courier_user_id,
+        displayName: parcel.courier_name,
+        vehicleType: parcel.vehicle_type,
+        location: hasLocation ? { latitude: Number(parcel.latitude), longitude: Number(parcel.longitude) } : null,
+        lastSeenAt,
+        isFresh: lastSeenAt !== null && Date.now() - new Date(lastSeenAt).getTime() < 120_000
+      } : null
+    };
+  }
+
   async participants(viewer: Readonly<{ userId: string; roles: readonly string[] }>) {
     const roles = Array.isArray(viewer.roles) ? viewer.roles : [];
     const operator = roles.some((role) => ["admin", "support", "operations"].includes(role));

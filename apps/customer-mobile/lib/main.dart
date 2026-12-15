@@ -539,6 +539,18 @@ class ApiClient {
     );
   }
 
+  Future<WebSocket> openParcelTracking(String parcelRequestId) async {
+    final token = accessToken;
+    if (token == null) throw ApiException('Please sign in again.');
+    final base = Uri.parse(apiBaseUrl);
+    final basePath = base.path.endsWith('/') ? base.path.substring(0, base.path.length - 1) : base.path;
+    final uri = base.replace(
+      scheme: base.scheme == 'https' ? 'wss' : 'ws',
+      path: '$basePath/v1/parcel-requests/$parcelRequestId/tracking/ws',
+    );
+    return WebSocket.connect(uri.toString(), headers: {'authorization': 'Bearer $token'});
+  }
+
   Future<dynamic> _send(
     String method,
     String path, {
@@ -746,6 +758,11 @@ class ApiClient {
       cacheResponse: false,
     );
     return asMap(result);
+  }
+
+  Future<List<Map<String, dynamic>>> listParcelDeliveryTypes() async {
+    final result = await _send('GET', '/v1/parcel-requests/delivery-types', cacheResponse: false);
+    return asList(asMap(result)['items']);
   }
 
   Future<void> signOut() async {
@@ -3490,6 +3507,10 @@ class _MerchantScreenState extends State<MerchantScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final owner = merchant?['owner'] is Map<String, dynamic>
+        ? merchant!['owner'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final ownerAvatar = owner['avatarUrl']?.toString();
     return Scaffold(
       appBar: AppBar(
         title: Text(merchant?['displayName']?.toString() ?? 'Merchant'),
@@ -3546,6 +3567,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
                       ),
                     ),
                   if (merchant?['isVerified'] == true ||
+                      owner.isNotEmpty ||
                       merchant?['ownerDisplayName'] != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
@@ -3582,42 +3604,34 @@ class _MerchantScreenState extends State<MerchantScreen> {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                          if (merchant?['owner'] != null) {
-                            final owner = merchant!['owner'] as Map<String, dynamic>;
-                            final ownerAvatar = owner['avatarUrl'] as String?;
-                            if (ownerAvatar != null && ownerAvatar.isNotEmpty) {
-                              children.add(
-                                Image.network(
-                                  ownerAvatar,
-                                  width: 30,
-                                  height: 30,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => CircleAvatar(
-                                    radius: 15,
-                                    backgroundColor: const Color(0xFFE7E2D7),
-                                    child: Icon(Icons.person, size: 16, color: const Color(0xFF6B7468)),
+                          if (ownerAvatar != null && ownerAvatar.isNotEmpty)
+                            ClipOval(
+                              child: Image.network(
+                                ownerAvatar,
+                                width: 30,
+                                height: 30,
+                                fit: BoxFit.cover,
+                                errorBuilder: (context, error, stackTrace) =>
+                                    const CircleAvatar(
+                                  radius: 15,
+                                  backgroundColor: Color(0xFFE7E2D7),
+                                  child: Icon(
+                                    Icons.person,
+                                    size: 16,
+                                    color: Color(0xFF6B7468),
                                   ),
                                 ),
-                              );
-                            }
-                            children.add(
-                              Text(
-                                'Represented by ${owner['name'] ?? merchant!['ownerDisplayName']}',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: const Color(0xFF6B7468),
-                                ),
                               ),
-                            );
-                          } else if (merchant?['ownerDisplayName'] != null)
-                            children.add(
-                              Text(
-                                'Represented by ${merchant!['ownerDisplayName']}',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: const Color(0xFF6B7468),
-                                ),
+                            ),
+                          if (owner.isNotEmpty ||
+                              merchant?['ownerDisplayName'] != null)
+                            Text(
+                              'Represented by ${owner['name'] ?? merchant!['ownerDisplayName']}',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: const Color(0xFF6B7468),
                               ),
-                            );
-                        },
+                            ),
+                        ],
                       ),
                     ),
                   const SizedBox(height: 18),

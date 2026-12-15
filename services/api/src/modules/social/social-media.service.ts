@@ -44,6 +44,50 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);
   }
 
+  async attachToParcel(client: PoolClient, ownerUserId: string, parcelRequestId: string, uploadIds: readonly string[]) {
+    if (uploadIds.length > 3 || new Set(uploadIds).size !== uploadIds.length) throw new BadRequestException("Attach up to three unique package photos.");
+    if (uploadIds.length === 0) return [];
+    const query = asQuery(client);
+    const result = await query<{ id: string; content_type: string }>(
+      `SELECT id, content_type FROM social_media_uploads
+       WHERE id = ANY($1::uuid[]) AND owner_user_id = $2 AND status = 'ready'
+       ORDER BY id FOR UPDATE`, [uploadIds, ownerUserId]
+    );
+    if (result.rows.length !== uploadIds.length) throw new ForbiddenException("One or more package photos are invalid or no longer available.");
+    if (result.rows.some((row) => !row.content_type.startsWith("image/"))) throw new BadRequestException("Package attachments must be images.");
+    for (let sortOrder = 0; sortOrder < uploadIds.length; sortOrder++) {
+      const uploadId = uploadIds[sortOrder]!;
+      await query("INSERT INTO parcel_request_media (parcel_request_id, upload_id, sort_order) VALUES ($1,$2,$3)", [parcelRequestId, uploadId, sortOrder]);
+      const updated = await query("UPDATE social_media_uploads SET status = 'attached' WHERE id = $1 AND owner_user_id = $2 AND status = 'ready' RETURNING id", [uploadId, ownerUserId]);
+      if (!updated.rows[0]) throw new ConflictException("A package photo was already attached to another request.");
+    }
+    return uploadIds.map((uploadId, sortOrder) => ({ uploadId, sortOrder }));
+  }
+
+  async listParcelMedia(userId: string, parcelRequestId: string) {
+    const result = await this.database.query<{ upload_id: string; content_type: string; size_bytes: number; sort_order: number }>(
+      `SELECT prm.upload_id, smu.content_type, smu.size_bytes, prm.sort_order
+       FROM parcel_request_media prm JOIN social_media_uploads smu ON smu.id = prm.upload_id AND smu.status = 'attached'
+       JOIN parcel_requests pr ON pr.id = prm.parcel_request_id
+       WHERE prm.parcel_request_id = $1 AND (pr.requester_user_id = $2 OR pr.assigned_courier_user_id = $2)
+       ORDER BY prm.sort_order`, [parcelRequestId, userId]
+    );
+    return result.rows.map((row) => ({ uploadId: row.upload_id, contentType: row.content_type, sizeBytes: Number(row.size_bytes), sortOrder: row.sort_order, url: `/v1/parcel-requests/${parcelRequestId}/media/${row.upload_id}` }));
+  }
+
+  async downloadParcelMedia(userId: string, parcelRequestId: string, uploadId: string) {
+    const result = await this.database.query<{ storage_key: string; content_type: string; file_name: string; size_bytes: number }>(
+      `SELECT smu.storage_key, smu.content_type, smu.file_name, smu.size_bytes
+       FROM parcel_request_media prm JOIN social_media_uploads smu ON smu.id = prm.upload_id AND smu.status = 'attached'
+       JOIN parcel_requests pr ON pr.id = prm.parcel_request_id
+       WHERE prm.parcel_request_id = $1 AND prm.upload_id = $2
+         AND (pr.requester_user_id = $3 OR pr.assigned_courier_user_id = $3)`, [parcelRequestId, uploadId, userId]
+    );
+    const media = result.rows[0];
+    if (!media) throw new NotFoundException("Parcel photo not found.");
+    return { body: await readFile(this.safePath(media.storage_key)), contentType: media.content_type, fileName: media.file_name, sizeBytes: Number(media.size_bytes) };
+  }
+
   async startUpload(userId: string, input: Readonly<{ fileName: string; contentType: string; sizeBytes: number; checksumSha256: string }>, requestId: string | null) {
     const contentType = input.contentType.trim().toLowerCase();
     const type = TYPES.get(contentType);

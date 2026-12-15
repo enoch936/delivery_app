@@ -18,6 +18,7 @@ import {
 } from "../dispatch/courier-work.js";
 import { MapsService } from "../maps/maps.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { SocialMediaService } from "../social/social-media.service.js";
 
 const TERMINAL_PARCEL_STATUSES = ["delivered", "cancelled", "expired", "failed"] as const;
 const REQUIRED_CAPACITY: Readonly<Record<string, number>> = {
@@ -38,6 +39,8 @@ export type ParcelCreateInput = Readonly<{
   recipientName: string;
   recipientPhoneE164: string;
   packageDescription: string;
+  deliveryTypeSlug?: string;
+  mediaUploadIds?: readonly string[];
   packageSize?: string;
   declaredValueMinor?: number | null;
   notes?: string | null;
@@ -58,6 +61,8 @@ type ParcelRow = {
   recipient_phone_e164: string | null;
   package_description: string | null;
   package_size: string;
+  delivery_type_slug?: string;
+  delivery_type_name?: string;
   declared_value_minor: string | number | null;
   estimated_price_minor: string | number | null;
   currency: string;
@@ -92,8 +97,46 @@ export class ParcelService {
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
-    private readonly maps: MapsService
+    private readonly maps: MapsService,
+    private readonly media: SocialMediaService
   ) {}
+
+  async deliveryTypes(includeInactive = false) {
+    const result = await this.database.query<{ slug: string; display_name: string; description: string; sort_order: number; is_active: boolean }>(
+      `SELECT slug, display_name, description, sort_order, is_active FROM courier_delivery_types
+       WHERE $1::boolean OR is_active = true ORDER BY sort_order, display_name`, [includeInactive]
+    );
+    return { items: result.rows.map((row) => ({ slug: row.slug, displayName: row.display_name, description: row.description, sortOrder: row.sort_order, isActive: row.is_active })) };
+  }
+
+  async createDeliveryType(actorUserId: string, input: Readonly<{ slug: string; displayName: string; description: string; sortOrder?: number; isActive?: boolean }>, requestId: string | null) {
+    const slug = input.slug.trim().toLowerCase();
+    const displayName = input.displayName.trim();
+    const description = input.description.trim();
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new BadRequestException("Use a lowercase hyphenated service type slug.");
+    if (displayName.length < 2 || displayName.length > 80 || description.length < 2 || description.length > 300) throw new BadRequestException("Add a valid service type name and description.");
+    const row = await this.database.withTransaction(async (client) => {
+      await client.query("INSERT INTO service_categories (slug, display_name, description, sort_order, is_active) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (slug) DO NOTHING", [slug, displayName, description, input.sortOrder ?? 0, input.isActive ?? true]);
+      const inserted = await client.query<{ slug: string }>("INSERT INTO courier_delivery_types (slug, display_name, description, sort_order, is_active) VALUES ($1,$2,$3,$4,$5) RETURNING slug", [slug, displayName, description, input.sortOrder ?? 0, input.isActive ?? true]);
+      await this.audit.record({ actorUserId, action: "courier.delivery_type_created", entityType: "courier_delivery_type", entityId: slug, requestId, metadata: { isActive: input.isActive ?? true } }, client);
+      return inserted.rows[0];
+    });
+    return row ? (await this.deliveryTypes(true)).items.find((item) => item.slug === row.slug) ?? null : null;
+  }
+
+  async updateDeliveryType(actorUserId: string, slug: string, input: Readonly<{ displayName?: string; description?: string; sortOrder?: number; isActive?: boolean }>, requestId: string | null) {
+    const key = slug.trim().toLowerCase();
+    const displayName = input.displayName?.trim();
+    const description = input.description?.trim();
+    if ((displayName !== undefined && (displayName.length < 2 || displayName.length > 80)) || (description !== undefined && (description.length < 2 || description.length > 300))) throw new BadRequestException("Add a valid service type name and description.");
+    const row = await this.database.withTransaction(async (client) => {
+      const updated = await client.query<{ slug: string }>("UPDATE courier_delivery_types SET display_name = COALESCE($2, display_name), description = COALESCE($3, description), sort_order = COALESCE($4, sort_order), is_active = COALESCE($5, is_active), updated_at = now() WHERE slug = $1 RETURNING slug", [key, displayName ?? null, description ?? null, input.sortOrder ?? null, input.isActive ?? null]);
+      if (!updated.rows[0]) throw new NotFoundException("Courier delivery type not found.");
+      await this.audit.record({ actorUserId, action: "courier.delivery_type_updated", entityType: "courier_delivery_type", entityId: key, requestId, metadata: { fields: Object.keys(input) } }, client);
+      return updated.rows[0];
+    });
+    return (await this.deliveryTypes(true)).items.find((item) => item.slug === row.slug) ?? null;
+  }
 
   async create(userId: string, input: ParcelCreateInput, idempotencyKey: string, requestId: string | null) {
     this.validateCreateInput(input);
@@ -102,6 +145,10 @@ export class ParcelService {
     }
     const size = (input.packageSize ?? "small").toLowerCase();
     if (!Object.hasOwn(REQUIRED_CAPACITY, size)) throw new BadRequestException("Invalid package size.");
+    const deliveryTypeSlug = input.deliveryTypeSlug ?? "parcel";
+    const deliveryType = await this.database.query<{ slug: string }>("SELECT slug FROM courier_delivery_types WHERE slug = $1 AND is_active = true", [deliveryTypeSlug]);
+    if (!deliveryType.rows[0]) throw new BadRequestException("Choose an active courier service type.");
+    if (input.mediaUploadIds && (input.mediaUploadIds.length > 3 || new Set(input.mediaUploadIds).size !== input.mediaUploadIds.length)) throw new BadRequestException("Attach up to three unique package photos.");
     const scheduled = input.scheduledPickupAt ? new Date(input.scheduledPickupAt) : null;
     if (scheduled) {
       const earliest = Date.now() + 5 * 60_000;
@@ -111,7 +158,7 @@ export class ParcelService {
       }
     }
 
-    const price = await this.quote(input.pickupLatitude, input.pickupLongitude, input.dropoffLatitude, input.dropoffLongitude);
+    const price = await this.quote(input.pickupLatitude, input.pickupLongitude, input.dropoffLatitude, input.dropoffLongitude, deliveryTypeSlug);
     return this.database.withTransaction(async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`parcel:${userId}:${idempotencyKey}`]);
       const existing = await client.query<{ request_path: string; response_status: number; response_body: unknown }>(
@@ -131,19 +178,20 @@ export class ParcelService {
         `INSERT INTO parcel_requests (
            requester_user_id, status, pickup_address_line, pickup_latitude, pickup_longitude,
            dropoff_address_line, dropoff_latitude, dropoff_longitude, recipient_name, recipient_phone_e164,
-           package_description, package_size, declared_value_minor, estimated_price_minor, currency, notes, scheduled_pickup_at
-         ) VALUES ($1,'requested',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+           package_description, package_size, delivery_type_slug, declared_value_minor, estimated_price_minor, currency, notes, scheduled_pickup_at
+         ) VALUES ($1,'requested',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          RETURNING id, status, created_at`,
         [
           userId, input.pickupAddressLine.trim(), input.pickupLatitude, input.pickupLongitude,
           input.dropoffAddressLine.trim(), input.dropoffLatitude, input.dropoffLongitude,
           input.recipientName.trim(), input.recipientPhoneE164.trim(), input.packageDescription.trim(),
-          size, input.declaredValueMinor ?? null, price.estimatedPriceMinor, price.currency,
+          size, deliveryTypeSlug, input.declaredValueMinor ?? null, price.estimatedPriceMinor, price.currency,
           input.notes?.trim() || null, scheduled
         ]
       );
       const row = result.rows[0];
       if (!row) throw new Error("Parcel request creation failed.");
+      const attachedMedia = await this.media.attachToParcel(client, userId, row.id, input.mediaUploadIds ?? []);
       const deliveryCodeHash = this.hashCode(this.deliveryCodeForParcel(row.id));
       await client.query("UPDATE parcel_requests SET delivery_code_hash = $2 WHERE id = $1", [row.id, deliveryCodeHash]);
       await this.recordStatusEvent(client, row.id, null, "requested", userId, {
@@ -157,11 +205,13 @@ export class ParcelService {
         entityType: "parcel_request",
         entityId: row.id,
         requestId,
-        metadata: { packageSize: size, estimatedPriceMinor: price.estimatedPriceMinor, currency: price.currency }
+        metadata: { packageSize: size, deliveryTypeSlug, imageCount: attachedMedia.length, estimatedPriceMinor: price.estimatedPriceMinor, currency: price.currency }
       }, client);
       const response = {
         id: row.id,
         status: row.status,
+        deliveryTypeSlug,
+        imageCount: attachedMedia.length,
         estimatedPriceMinor: price.estimatedPriceMinor,
         currency: price.currency,
         createdAt: row.created_at.toISOString()
@@ -177,8 +227,9 @@ export class ParcelService {
 
   async listMine(userId: string, limit: number, offset: number) {
     const result = await this.database.query<ParcelRow>(
-      `SELECT pr.*, u.display_name AS courier_display_name
+      `SELECT pr.*, u.display_name AS courier_display_name, cdt.display_name AS delivery_type_name
        FROM parcel_requests pr LEFT JOIN users u ON u.id = pr.assigned_courier_user_id
+       LEFT JOIN courier_delivery_types cdt ON cdt.slug = pr.delivery_type_slug
        WHERE pr.requester_user_id = $1 ORDER BY pr.created_at DESC LIMIT $2 OFFSET $3`,
       [userId, Math.min(limit, 100), Math.max(offset, 0)]
     );
@@ -190,6 +241,8 @@ export class ParcelService {
       items: result.rows.map((row) => ({
         id: row.id,
         status: row.status,
+        deliveryTypeSlug: row.delivery_type_slug,
+        deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
         packageSize: row.package_size,
         pickupAddressLine: row.pickup_address_line,
         dropoffAddressLine: row.dropoff_address_line,
@@ -205,17 +258,19 @@ export class ParcelService {
 
   async availableForCourier(courierUserId: string, limit: number, offset: number) {
     const result = await this.database.query<ParcelRow & { distance_meters: number | string }>(
-      `SELECT pr.*, ST_DistanceSphere(
+      `SELECT pr.*, cdt.display_name AS delivery_type_name, ST_DistanceSphere(
                 ca.last_location::geometry,
                 ST_SetSRID(ST_MakePoint(pr.pickup_longitude, pr.pickup_latitude), 4326)
               )::float8 AS distance_meters
        FROM parcel_requests pr
+       JOIN courier_delivery_types cdt ON cdt.slug = pr.delivery_type_slug AND cdt.is_active = true
        JOIN courier_profiles cp ON cp.user_id = $1 AND cp.status = 'approved'
        JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
        WHERE pr.status IN ('requested','matching')
          AND pr.pickup_latitude IS NOT NULL AND pr.pickup_longitude IS NOT NULL
          AND ca.is_online = true AND ca.accepting_offers = true AND ca.active_order_id IS NULL
          AND ca.last_location IS NOT NULL
+         AND (cp.service_category_slug IS NULL OR cp.service_category_slug = 'courier' OR cp.service_category_slug = pr.delivery_type_slug)
          AND cp.capacity_units >= CASE pr.package_size WHEN 'xs' THEN 1 WHEN 'small' THEN 1 WHEN 'medium' THEN 2 WHEN 'large' THEN 3 ELSE 4 END
          AND ST_DWithin(
            ca.last_location::geography,
@@ -234,6 +289,8 @@ export class ParcelService {
       items: result.rows.map((row) => ({
         id: row.id,
         status: row.status,
+        deliveryTypeSlug: row.delivery_type_slug,
+        deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
         pickupAddressLine: row.pickup_address_line,
         dropoffAddressLine: row.dropoff_address_line,
         packageDescription: row.package_description,
@@ -259,6 +316,31 @@ export class ParcelService {
     return { item: id ? await this.detail(courierUserId, id) : null };
   }
 
+  async courierHistory(courierUserId: string, limit: number, offset: number) {
+    const statuses = [...TERMINAL_PARCEL_STATUSES];
+    const [items, count] = await Promise.all([
+      this.database.query<ParcelRow>(
+        `SELECT pr.*, cdt.display_name AS delivery_type_name
+         FROM parcel_requests pr JOIN courier_delivery_types cdt ON cdt.slug = pr.delivery_type_slug
+         WHERE pr.assigned_courier_user_id = $1 AND pr.status = ANY($2::text[])
+         ORDER BY COALESCE(pr.delivered_at, pr.updated_at) DESC LIMIT $3 OFFSET $4`,
+        [courierUserId, statuses, Math.min(limit, 100), Math.max(offset, 0)]
+      ),
+      this.database.query<{ total: string }>("SELECT count(*)::text AS total FROM parcel_requests WHERE assigned_courier_user_id = $1 AND status = ANY($2::text[])", [courierUserId, statuses])
+    ]);
+    return {
+      items: items.rows.map((row) => ({
+        id: row.id, status: row.status, deliveryTypeSlug: row.delivery_type_slug,
+        deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
+        packageDescription: row.package_description, packageSize: row.package_size,
+        quotedFeeMinor: row.estimated_price_minor === null ? null : Number(row.estimated_price_minor),
+        currency: row.currency, feeStatus: "quote_only" as const,
+        requestedAt: row.created_at.toISOString(), deliveredAt: row.delivered_at?.toISOString() ?? null
+      })),
+      total: Number(count.rows[0]?.total ?? "0")
+    };
+  }
+
   async accept(courierUserId: string, id: string, requestId: string | null) {
     await this.database.withTransaction(async (client) => {
       const parcelResult = await client.query<ParcelRow>(
@@ -275,10 +357,10 @@ export class ParcelService {
       }
 
       const courierResult = await client.query<{
-        status: string; capacity_units: number; is_online: boolean; accepting_offers: boolean;
+        status: string; service_category_slug: string | null; capacity_units: number; is_online: boolean; accepting_offers: boolean;
         active_order_id: string | null; distance_meters: number | null;
       }>(
-        `SELECT cp.status, cp.capacity_units, ca.is_online, ca.accepting_offers, ca.active_order_id,
+        `SELECT cp.status, cp.service_category_slug, cp.capacity_units, ca.is_online, ca.accepting_offers, ca.active_order_id,
                 ST_DistanceSphere(
                   ca.last_location::geometry,
                   ST_SetSRID(ST_MakePoint($2, $3), 4326)
@@ -291,6 +373,7 @@ export class ParcelService {
       );
       const courier = courierResult.rows[0];
       if (!courier || courier.status !== "approved") throw new ForbiddenException("An approved courier account is required.");
+      if (!courierCanServe(courier.service_category_slug, parcel.delivery_type_slug ?? "parcel")) throw new ForbiddenException("Your courier account is not approved for this delivery type.");
       if (!courier.is_online || !courier.accepting_offers || courier.active_order_id) {
         throw new ConflictException("Go online and finish your active delivery before accepting a parcel.");
       }
@@ -447,9 +530,12 @@ export class ParcelService {
       [id]
     );
     const activeStatuses = ["assigned", "picked_up", "in_transit"];
+    const media = await this.media.listParcelMedia(userId, id);
     return {
       id: row.id,
       status: row.status,
+      deliveryTypeSlug: row.delivery_type_slug,
+      deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
       pickup: {
         addressLine: row.pickup_address_line,
         latitude: row.pickup_latitude === null ? null : Number(row.pickup_latitude),
@@ -470,6 +556,7 @@ export class ParcelService {
       estimatedPriceMinor: row.estimated_price_minor === null ? null : Number(row.estimated_price_minor),
       currency: row.currency,
       notes: row.notes,
+      media,
       scheduledPickupAt: row.scheduled_pickup_at?.toISOString() ?? null,
       assignedCourier: row.assigned_courier_user_id ? {
         userId: row.assigned_courier_user_id,
@@ -564,8 +651,9 @@ export class ParcelService {
 
   private async getParcel(id: string): Promise<ParcelRow> {
     const result = await this.database.query<ParcelRow>(
-      `SELECT pr.*, u.display_name AS courier_display_name
+      `SELECT pr.*, u.display_name AS courier_display_name, cdt.display_name AS delivery_type_name
        FROM parcel_requests pr LEFT JOIN users u ON u.id = pr.assigned_courier_user_id
+       LEFT JOIN courier_delivery_types cdt ON cdt.slug = pr.delivery_type_slug
        WHERE pr.id = $1`,
       [id]
     );
@@ -574,7 +662,7 @@ export class ParcelService {
     return row;
   }
 
-  private async quote(pickupLatitude: number, pickupLongitude: number, dropoffLatitude: number, dropoffLongitude: number) {
+  private async quote(pickupLatitude: number, pickupLongitude: number, dropoffLatitude: number, dropoffLongitude: number, deliveryTypeSlug: string) {
     let distanceMeters = haversineMeters(pickupLatitude, pickupLongitude, dropoffLatitude, dropoffLongitude);
     let distanceIsRoadNetwork = false;
     try {
@@ -598,9 +686,10 @@ export class ParcelService {
       `SELECT base_delivery_fee_minor, per_km_fee_minor, minimum_delivery_fee_minor,
               maximum_delivery_fee_minor, service_fee_minor, night_surcharge_minor, currency
        FROM pricing_rules
-       WHERE is_active = true AND city_id IS NULL AND service_category_slug = 'parcel'
+       WHERE is_active = true AND city_id IS NULL AND service_category_slug IN ($1, 'parcel')
          AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now())
-       ORDER BY effective_from DESC LIMIT 1`
+       ORDER BY CASE WHEN service_category_slug = $1 THEN 0 ELSE 1 END, effective_from DESC LIMIT 1`,
+      [deliveryTypeSlug]
     );
     const rule = pricing.rows[0];
     const price = calculateDeliveryPrice({
@@ -697,4 +786,8 @@ function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number)
   const a = Math.sin(deltaLat / 2) ** 2 +
     Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(deltaLon / 2) ** 2;
   return 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function courierCanServe(serviceCategorySlug: string | null, deliveryTypeSlug: string): boolean {
+  return serviceCategorySlug === null || serviceCategorySlug === "courier" || serviceCategorySlug === deliveryTypeSlug;
 }

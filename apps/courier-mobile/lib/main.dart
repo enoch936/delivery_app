@@ -837,6 +837,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   Map<String, dynamic>? activeParcel;
   List<Map<String, dynamic>> offers = [];
   List<Map<String, dynamic>> parcelRequests = [];
+  List<Map<String, dynamic>> parcelHistory = [];
   bool parcelFeatureAvailable = true;
   List<Map<String, dynamic>> pendingReturns = [];
   List<Map<String, dynamic>> pendingReviews = [];
@@ -1034,9 +1035,16 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       if (!mounted) return;
       final available = asMap(responses[0]);
       final active = asMap(responses[1]);
+      List<Map<String, dynamic>> history = [];
+      try {
+        history = asList(asMap(await widget.client.get('/v1/parcel-requests/courier/history?limit=30&offset=0'))['items']);
+      } catch (_) {
+        // Older APIs can still serve available and active parcel work.
+      }
       setState(() {
         parcelRequests = asList(available['items']);
         activeParcel = active['item'] == null ? null : asMap(active['item']);
+        parcelHistory = history;
         parcelFeatureAvailable = true;
       });
     } catch (cause) {
@@ -1045,6 +1053,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       setState(() {
         parcelRequests = [];
         activeParcel = null;
+        parcelHistory = [];
         parcelFeatureAvailable = false;
       });
       if (cause is ApiException &&
@@ -1682,7 +1691,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   }
 
   Widget _earningsFilterBar() {
-    const values = ['all', 'summary', 'deliveries', 'payouts'];
+    const values = ['all', 'summary', 'deliveries', 'parcels', 'payouts'];
     final selected = values.indexOf(_earningsFilter);
     final data = earnings ?? <String, dynamic>{};
     final payouts = asList(data['payouts']);
@@ -1704,6 +1713,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               ? null
               : '${(data['recentDeliveries'] as List).length}',
         ),
+        FloatingBarItem(icon: Icons.local_shipping_outlined, label: 'Parcels', badge: parcelHistory.isEmpty ? null : '${parcelHistory.length}'),
         FloatingBarItem(
           icon: Icons.account_balance_wallet_outlined,
           label: 'Payouts',
@@ -2455,7 +2465,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '${label(request['packageSize']?.toString() ?? 'small')} parcel',
+                    '${request['deliveryTypeLabel'] ?? 'Parcel'} · ${label(request['packageSize']?.toString() ?? 'small')}',
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -2540,7 +2550,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Active parcel · ${label(status)}',
+                    '${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${label(status)}',
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -2772,6 +2782,8 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         _earningsFilter == 'all' || _earningsFilter == 'deliveries';
     final showPayouts =
         _earningsFilter == 'all' || _earningsFilter == 'payouts';
+    final showParcels =
+        _earningsFilter == 'all' || _earningsFilter == 'parcels';
     return Column(
       children: [
         Padding(
@@ -3016,6 +3028,22 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 20),
+                ],
+                if (showParcels) ...[
+                  Text('Parcel history', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 8),
+                  const Text('Quoted delivery fees are estimates only and are not courier earnings or payout records.', style: TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
+                  const SizedBox(height: 8),
+                  if (parcelHistory.isEmpty) const Text('Completed or cancelled parcel requests will appear here.', style: TextStyle(color: Color(0xFF6B7468))),
+                  ...parcelHistory.map((parcel) => Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      title: Text('${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text('${label(parcel['status']?.toString())} · Quote only · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}'),
+                      trailing: Text(money(parcel['quotedFeeMinor'] as num?, parcel['currency']?.toString()), style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468))),
+                    ),
+                  )),
                   const SizedBox(height: 20),
                 ],
                 if (showPayouts) ...[

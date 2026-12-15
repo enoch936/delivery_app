@@ -7,11 +7,13 @@ import { AuthService } from "../auth/auth.service.js";
 import type { AuthSession } from "../auth/auth.types.js";
 import { TrackingService } from "./tracking.service.js";
 
-const TRACKING_PATH = /^\/api\/v1\/tracking\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/ws$/i;
+const ORDER_TRACKING_PATH = /^\/api\/v1\/tracking\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/ws$/i;
+const PARCEL_TRACKING_PATH = /^\/api\/v1\/parcel-requests\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/tracking\/ws$/i;
 const UPDATE_INTERVAL_MS = 3_000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
 type TrackingViewer = Readonly<{ userId: string; roles: readonly string[] }>;
+type TrackingResource = Readonly<{ kind: "order" | "parcel"; id: string }>;
 
 export function startTrackingGateway(app: NestFastifyApplication): void {
   const authService = app.get(AuthService);
@@ -22,8 +24,12 @@ export function startTrackingGateway(app: NestFastifyApplication): void {
 
   server.on("upgrade", (request, socket, head) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    const match = TRACKING_PATH.exec(path);
-    if (!match) return;
+    const orderMatch = ORDER_TRACKING_PATH.exec(path);
+    const parcelMatch = PARCEL_TRACKING_PATH.exec(path);
+    const resource: TrackingResource | null = orderMatch
+      ? { kind: "order", id: orderMatch[1]! }
+      : parcelMatch ? { kind: "parcel", id: parcelMatch[1]! } : null;
+    if (!resource) return;
 
     socket.on("error", () => undefined);
     const token = bearerToken(request);
@@ -32,19 +38,20 @@ export function startTrackingGateway(app: NestFastifyApplication): void {
       return;
     }
 
-    void authorize(authService, trackingService, match[1]!, token)
+    void authorize(authService, trackingService, resource, token)
       .then(({ session, snapshot }) => {
         sockets.handleUpgrade(request, socket, head, (client) => {
-          sockets.emit("connection", client, request, { session, snapshot });
+          sockets.emit("connection", client, request, { session, resource, snapshot });
         });
       })
       .catch((error: unknown) => {
         const status = error instanceof HttpException ? error.getStatus() : 401;
-        rejectUpgrade(socket, status, status === 403 ? "You cannot track this order." : status === 404 ? "Order not found." : "Authentication failed.");
+        const resourceName = resource.kind === "parcel" ? "parcel request" : "order";
+        rejectUpgrade(socket, status, status === 403 ? `You cannot track this ${resourceName}.` : status === 404 ? `${resource.kind === "parcel" ? "Parcel request" : "Order"} not found.` : "Authentication failed.");
       });
   });
 
-  sockets.on("connection", (client: WebSocket, _request: IncomingMessage, context: { session: AuthSession; snapshot: unknown }) => {
+  sockets.on("connection", (client: WebSocket, _request: IncomingMessage, context: { session: AuthSession; resource: TrackingResource; snapshot: unknown }) => {
     let closed = false;
     let lastPayload = "";
     let alive = true;
@@ -71,8 +78,10 @@ export function startTrackingGateway(app: NestFastifyApplication): void {
         close(4401, "Session expired.");
         return;
       }
-      void trackingService
-        .track(orderIdFromSnapshot(context.snapshot), viewerFromSession(context.session))
+      const update = context.resource.kind === "parcel"
+        ? trackingService.trackParcel(context.resource.id, viewerFromSession(context.session))
+        : trackingService.track(context.resource.id, viewerFromSession(context.session));
+      void update
         .then((snapshot) => send({ type: "tracking", data: snapshot }))
         .catch((error: unknown) => {
           logger.warn(`Tracking subscription failed: ${error instanceof Error ? error.message : "unknown error"}`);
@@ -107,22 +116,19 @@ export function startTrackingGateway(app: NestFastifyApplication): void {
   });
 
   server.on("close", () => sockets.close());
-  logger.log("Tracking WebSocket gateway attached at /api/v1/tracking/:orderId/ws.");
+  logger.log("Tracking WebSocket gateway attached for orders and parcel requests.");
 }
 
-async function authorize(authService: AuthService, trackingService: TrackingService, orderId: string, token: string): Promise<{ session: AuthSession; snapshot: unknown }> {
+async function authorize(authService: AuthService, trackingService: TrackingService, resource: TrackingResource, token: string): Promise<{ session: AuthSession; snapshot: unknown }> {
   const session = await authService.authenticate(token);
-  const snapshot = await trackingService.track(orderId, viewerFromSession(session));
+  const snapshot = resource.kind === "parcel"
+    ? await trackingService.trackParcel(resource.id, viewerFromSession(session))
+    : await trackingService.track(resource.id, viewerFromSession(session));
   return { session, snapshot };
 }
 
 function viewerFromSession(session: AuthSession): TrackingViewer {
   return { userId: session.user.id, roles: session.user.roles };
-}
-
-function orderIdFromSnapshot(snapshot: unknown): string {
-  if (typeof snapshot === "object" && snapshot !== null && "orderId" in snapshot && typeof snapshot.orderId === "string") return snapshot.orderId;
-  throw new Error("Tracking snapshot is missing an order id.");
 }
 
 function bearerToken(request: IncomingMessage): string | null {
