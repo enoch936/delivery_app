@@ -873,6 +873,7 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   const [ticketStatus, setTicketStatus] = useState("OPEN");
   const [ticketStatusReason, setTicketStatusReason] = useState("");
   const [ticketPriority, setTicketPriority] = useState("NORMAL");
+  const TICKET_PRIORITIES = ["LOW","NORMAL","HIGH","CRITICAL"];
   const [ticketCategory, setTicketCategory] = useState("general");
   const [ticketSubcategory, setTicketSubcategory] = useState("");
   const [ticketAssignee, setTicketAssignee] = useState("");

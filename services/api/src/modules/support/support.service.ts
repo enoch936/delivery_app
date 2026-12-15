@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
-import { SUPPORT_CATEGORIES, SUPPORT_FAQS, RUNTIME_CONFIG, SUPPORT_STATUS_TRANSITIONS, SUPPORT_TICKET_STATUSES, canTransitionSupportStatus, isSupportTicketStatus, supportStatusRequiresReason } from "./support.types.js";
+import { SUPPORT_CATEGORIES, SUPPORT_FAQS, RUNTIME_CONFIG, SUPPORT_STATUS_TRANSITIONS, SUPPORT_TICKET_STATUSES, DEFAULT_SUPPORT_SLA_POLICY, canTransitionSupportStatus, isSupportTicketStatus, normalizeSupportPriority, supportStatusRequiresReason } from "./support.types.js";
+import type { SupportSlaPolicy, SupportTicketPriority } from "./support.types.js";
 import type { RuntimeConfig } from "../../config/runtime-config.js";
 
 type TicketRow = {
@@ -33,6 +34,7 @@ export class SupportService {
 
   async create(userId: string, input: Readonly<{ subject: string; category: string; subcategory?: string | null; orderId: string | null; priority: string; message: string; source?: string; requesterRole?: string; attachmentIds?: readonly string[]; merchantId?: string | null }>) {
     const category = this.normalizeCategory(input.category, input.subcategory ?? null);
+    const priority = this.normalizePriority(input.priority);
     const attachmentIds = this.normalizeAttachmentIds(input.attachmentIds);
     let merchantId: string | null = input.merchantId ?? null;
     let orderNumber: string | null = null;
@@ -64,21 +66,24 @@ export class SupportService {
         orderNumber = row.order_number;
       }
     }
+    const policy = await this.getSlaPolicy();
     const ticket = await this.database.withTransaction(async (client) => {
       const created = await client.query<{ id: string; ticket_number: string | number | null; created_at: Date }>(
         `INSERT INTO support_tickets (user_id, order_id, merchant_id, subject, description, category, subcategory, priority, requester_role, source, last_message_at, last_message_by, metadata)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now(), $1, $11::jsonb)
          RETURNING id, ticket_number, created_at`,
-        [userId, input.orderId, merchantId, input.subject.trim(), input.message.trim(), category.code, category.subcategory, input.priority, input.requesterRole ?? "customer", input.source ?? "app", JSON.stringify({ orderNumber, merchantId })]
+        [userId, input.orderId, merchantId, input.subject.trim(), input.message.trim(), category.code, category.subcategory, priority, input.requesterRole ?? "customer", input.source ?? "app", JSON.stringify({ orderNumber, merchantId })]
       );
       const row = created.rows[0];
       if (!row) throw new Error("Ticket creation failed.");
+      const sla = this.computeSlaDueDates(row.created_at, category.code, priority, policy);
+      await client.query(`UPDATE support_tickets SET first_response_due_at=$2, resolution_due_at=$3, sla_due_at=$3, sla_policy_snapshot=$4::jsonb, priority=$5 WHERE id=$1`, [row.id, sla.firstResponseDueAt.toISOString(), sla.resolutionDueAt.toISOString(), JSON.stringify(sla.snapshot), priority]);
       const message = await client.query<{ id: string }>("INSERT INTO support_messages (ticket_id, sender_user_id, body) VALUES ($1,$2,$3) RETURNING id", [row.id, userId, input.message.trim()]);
       const messageId = message.rows[0]?.id;
       if (!messageId) throw new Error("Ticket message creation failed.");
       await this.attachToMessage(client, row.id, messageId, userId, attachmentIds, false);
-      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, to_status, note, metadata) VALUES ($1,$2,'created','OPEN',$3,$4)", [row.id, userId, "Ticket created", JSON.stringify({ category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length, merchantId })]);
-      await this.audit.record({ actorUserId: userId, action: "support.ticket_created", entityType: "support_ticket", entityId: row.id, requestId: null, metadata: { category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length, merchantId, source: input.source ?? "app" } }, client);
+      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, to_status, note, metadata) VALUES ($1,$2,'created','OPEN',$3,$4)", [row.id, userId, "Ticket created", JSON.stringify({ category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length, merchantId, priority, firstResponseDueAt: sla.firstResponseDueAt.toISOString(), resolutionDueAt: sla.resolutionDueAt.toISOString() })]);
+      await this.audit.record({ actorUserId: userId, action: "support.ticket_created", entityType: "support_ticket", entityId: row.id, requestId: null, metadata: { category: category.code, subcategory: category.subcategory, orderId: input.orderId, attachmentCount: attachmentIds.length, merchantId, source: input.source ?? "app", priority, firstResponseDueAt: sla.firstResponseDueAt.toISOString(), resolutionDueAt: sla.resolutionDueAt.toISOString() } }, client);
       return row;
     });
     return { id: ticket.id, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id), status: "OPEN", createdAt: ticket.created_at.toISOString() };
@@ -195,7 +200,7 @@ export class SupportService {
       const messageId = message.rows[0]?.id;
       if (!messageId) throw new Error("Message creation failed.");
       await this.attachToMessage(client, ticketId, messageId, userId, ids, staff);
-      await client.query(`UPDATE support_tickets SET status = CASE WHEN status = 'OPEN' AND $2::boolean THEN 'IN_PROGRESS' WHEN status = 'RESOLVED' AND NOT $2::boolean THEN 'OPEN' ELSE status END, updated_at = now(), last_message_at = now(), last_message_by = $3 WHERE id = $1`, [ticketId, staff, userId]);
+      await client.query(`UPDATE support_tickets SET status = CASE WHEN status = 'OPEN' AND $2::boolean THEN 'IN_PROGRESS' WHEN status = 'RESOLVED' AND NOT $2::boolean THEN 'OPEN' ELSE status END, updated_at = now(), last_message_at = now(), last_message_by = $3, first_response_at = CASE WHEN $2::boolean AND NOT $4::boolean AND first_response_at IS NULL THEN now() ELSE first_response_at END WHERE id = $1`, [ticketId, staff, userId, internal]);
       await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,$3,$4,$5)", [ticketId, userId, staff && internal ? "internal_note" : "message", staff && internal ? "Internal note added" : "Message added", JSON.stringify({ internal: staff && internal, attachmentCount: ids.length, actorMerchantMember: merchantMember })]);
       if (staff && !internal) {
         await this.notifications.create({ userId: ticket.user_id, type: "support.reply", title: "Support replied", body: trimmed.slice(0, 160), data: { ticketId, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id) } }, client);
@@ -209,30 +214,43 @@ export class SupportService {
 
   async adminList(status: string | undefined, priority: string | undefined, assignedTo: string | undefined, query: string | undefined, limit: number, offset: number, category?: string, subcategory?: string, unassigned?: boolean) {
     if (status) this.normalizeStatus(status);
+    const priorityNorm = priority ? this.normalizePriority(priority) : null;
+    await this.runSlaAutomation(null).catch(() => undefined);
     const result = await this.database.query(
       `SELECT t.id, t.ticket_number, t.subject, t.category, t.subcategory, t.status, t.priority, t.created_at, t.updated_at, t.last_message_at,
-              t.assigned_to, u.phone_e164 AS requester_phone, u.display_name AS requester_name, o.order_number, au.display_name AS assignee_name,
+              t.assigned_to, t.first_response_at, t.first_response_due_at, t.resolution_due_at, t.sla_breached_at, t.escalated_at,
+              u.phone_e164 AS requester_phone, u.display_name AS requester_name, o.order_number, au.display_name AS assignee_name,
               t.requester_role
        FROM support_tickets t JOIN users u ON u.id = t.user_id LEFT JOIN users au ON au.id = t.assigned_to LEFT JOIN orders o ON o.id = t.order_id
        WHERE ($1::text IS NULL OR t.status = $1) AND ($2::text IS NULL OR t.priority = $2) AND ($3::uuid IS NULL OR t.assigned_to = $3::uuid)
          AND ($4::text IS NULL OR t.subject ILIKE '%' || $4 || '%' OR t.description ILIKE '%' || $4 || '%' OR u.phone_e164 ILIKE '%' || $4 || '%' OR o.order_number ILIKE '%' || $4 || '%' OR t.category ILIKE '%' || $4 || '%')
          AND ($5::text IS NULL OR t.category = $5) AND ($6::text IS NULL OR t.subcategory = $6)
          AND ($7::boolean IS NOT TRUE OR t.assigned_to IS NULL)
-       ORDER BY CASE t.priority WHEN 'URGENT' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
-                CASE t.status WHEN 'OPEN' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'RESOLVED' THEN 2 ELSE 3 END,
+       ORDER BY CASE WHEN t.status IN ('OPEN','REOPENED','ASSIGNED','IN_PROGRESS','ESCALATED','WAITING_CUSTOMER','WAITING_MERCHANT','WAITING_COURIER','WAITING_THIRD_PARTY') THEN 0 ELSE 1 END,
+                CASE t.priority WHEN 'CRITICAL' THEN 0 WHEN 'URGENT' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
                 COALESCE(t.last_message_at, t.updated_at) DESC LIMIT $8 OFFSET $9`,
-      [status ?? null, priority ?? null, assignedTo ?? null, query ?? null, category ?? null, subcategory ?? null, unassigned ?? null, limit, offset]
+      [status ?? null, priorityNorm, assignedTo ?? null, query ?? null, category ?? null, subcategory ?? null, unassigned ?? null, limit, offset]
     );
-    return { items: result.rows.map((row) => ({
+    return { items: result.rows.map((row) => {
+      const firstResponseDueAt = (row.first_response_due_at as Date | null)?.toISOString() ?? null;
+      const resolutionDueAt = (row.resolution_due_at as Date | null)?.toISOString() ?? null;
+      const firstResponseAt = (row.first_response_at as Date | null)?.toISOString() ?? null;
+      const st = row.status as string;
+      const overdue = !['RESOLVED','CLOSED','CANCELLED'].includes(st) && ((firstResponseAt == null && firstResponseDueAt != null && new Date(firstResponseDueAt) < new Date()) || (resolutionDueAt != null && new Date(resolutionDueAt) < new Date()));
+      return {
       id: row.id as string, ticketNumber: this.ticketNumber(row.ticket_number as string | number | null, row.id as string),
       subject: row.subject as string, category: row.category as string, subcategory: row.subcategory as string | null,
-      status: row.status as string, priority: row.priority as string, requesterPhone: row.requester_phone as string | null,
+      status: st, priority: row.priority as string, requesterPhone: row.requester_phone as string | null,
       requesterName: row.requester_name as string | null, orderNumber: row.order_number as string | null,
       assignedTo: row.assigned_to as string | null, assigneeName: row.assignee_name as string | null,
       requesterRole: row.requester_role as string | null,
+      firstResponseAt, firstResponseDueAt, resolutionDueAt,
+      slaBreachedAt: (row.sla_breached_at as Date | null)?.toISOString() ?? null,
+      escalatedAt: (row.escalated_at as Date | null)?.toISOString() ?? null,
+      overdue,
       lastMessageAt: (row.last_message_at as Date | null)?.toISOString() ?? null,
       createdAt: (row.created_at as Date).toISOString(), updatedAt: (row.updated_at as Date).toISOString()
-    })) };
+    }; }) };
   }
 
   private normalizeStatus(status: string) {
@@ -241,6 +259,125 @@ export class SupportService {
     return value;
   }
 
+  private normalizePriority(priority: string): SupportTicketPriority {
+    try { return normalizeSupportPriority(priority); } catch { throw new BadRequestException("Invalid ticket priority."); }
+  }
+
+  private normalizeSlaPolicy(raw: any): SupportSlaPolicy {
+    const d = DEFAULT_SUPPORT_SLA_POLICY;
+    const p = raw && typeof raw === 'object' ? raw : {};
+    const hhmm = (v: any, fallback: string) => typeof v === 'string' && /^([01]\d|2[0-3]):([0-5]\d)$/.test(v) ? v : fallback;
+    const tz = typeof p.timezone === 'string' && p.timezone.trim() ? p.timezone.trim() : d.timezone;
+    // validate timezone
+    try { new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date()); } catch { throw new BadRequestException('Invalid SLA timezone.'); }
+    const bh = p.businessHours && typeof p.businessHours === 'object' ? p.businessHours : d.businessHours;
+    const days: number[] = Array.isArray((bh as any).days) ? (bh as any).days.map((n: any) => Number(n)).filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6) : [...d.businessHours.days];
+    const start = hhmm((bh as any).start, d.businessHours.start); const end = hhmm((bh as any).end, d.businessHours.end);
+    if (start >= end) throw new BadRequestException('SLA businessHours.start must be before end.');
+    const num = (v: any, fb: number, min: number, max: number) => { const n = Number(v); return Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : fb; };
+    const mapMins = (obj: any, fb: Record<SupportTicketPriority, number>, min: number, max: number) => ({ LOW: num(obj?.LOW, fb.LOW, min, max), NORMAL: num(obj?.NORMAL, fb.NORMAL, min, max), HIGH: num(obj?.HIGH, fb.HIGH, min, max), CRITICAL: num(obj?.CRITICAL ?? obj?.URGENT, fb.CRITICAL, min, max) });
+    const overridesRaw = p.categoryOverrides && typeof p.categoryOverrides === 'object' ? p.categoryOverrides : {};
+    const categoryOverrides: SupportSlaPolicy['categoryOverrides'] = {};
+    for (const [cat, val] of Object.entries(overridesRaw)) {
+      if (!CATEGORIES.has(cat as any) || !val || typeof val !== 'object') continue;
+      const out: any = {};
+      for (const pr of ['LOW','NORMAL','HIGH','CRITICAL'] as const) {
+        const v = (val as any)[pr] ?? ((pr === 'CRITICAL') ? (val as any).URGENT : undefined);
+        if (!v || typeof v !== 'object') continue;
+        const fr = (v as any).firstResponseMinutes === undefined ? undefined : num((v as any).firstResponseMinutes, d.firstResponseMinutes[pr], 1, 10080);
+        const rr = (v as any).resolutionMinutes === undefined ? undefined : num((v as any).resolutionMinutes, d.resolutionMinutes[pr], 1, 43200);
+        out[pr] = { ...(fr !== undefined ? { firstResponseMinutes: fr } : {}), ...(rr !== undefined ? { resolutionMinutes: rr } : {}) };
+      }
+      if (Object.keys(out).length) categoryOverrides[cat] = out;
+    }
+    return {
+      enabled: p.enabled !== false,
+      timezone: tz,
+      businessHours: { days: (days.length ? Array.from(new Set(days)).sort((a,b)=>a-b) : [...d.businessHours.days]), start, end },
+      firstResponseMinutes: mapMins(p.firstResponseMinutes, d.firstResponseMinutes, 1, 10080),
+      resolutionMinutes: mapMins(p.resolutionMinutes, d.resolutionMinutes, 1, 43200),
+      categoryOverrides,
+      reopenWindowDays: num(p.reopenWindowDays, d.reopenWindowDays, 1, 30),
+      maxReopens: num(p.maxReopens, d.maxReopens, 0, 10),
+      autoEscalateOverdue: p.autoEscalateOverdue !== false,
+      autoEscalateCritical: p.autoEscalateCritical !== false,
+    };
+  }
+
+  private async getSlaPolicy(): Promise<SupportSlaPolicy> {
+    const result = await this.database.query(`SELECT value_json FROM support_settings WHERE key = 'sla_policy' LIMIT 1`).catch(() => ({ rows: [] as any[] }));
+    return this.normalizeSlaPolicy((result as any).rows?.[0]?.value_json ?? DEFAULT_SUPPORT_SLA_POLICY);
+  }
+
+  private zonedParts(date: Date, timeZone: string) {
+    const fmt = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, weekday: 'short' });
+    const parts = Object.fromEntries(fmt.formatToParts(date).filter(p=>p.type!=='literal').map(p=>[p.type,p.value])) as Record<string,string>;
+    const wd: Record<string, number> = { Sun:0, Mon:1, Tue:2, Wed:3, Thu:4, Fri:5, Sat:6 };
+    return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day), hour: Number(parts.hour === '24' ? '0' : parts.hour), minute: Number(parts.minute), second: Number(parts.second), weekday: wd[parts.weekday ?? 'Sun'] ?? 0 };
+  }
+  private zonedToUtcMs(y:number,m:number,d:number,hh:number,mm:number,ss:number,timeZone:string) {
+    let utc = Date.UTC(y,m-1,d,hh,mm,ss);
+    for (let i=0;i<4;i++) {
+      const p = this.zonedParts(new Date(utc), timeZone);
+      const want = Date.UTC(y,m-1,d,hh,mm,ss);
+      const got = Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,p.second);
+      const diff = want - got;
+      utc += diff;
+      if (Math.abs(diff) < 1000) break;
+    }
+    return utc;
+  }
+  private addBusinessMinutes(start: Date, minutes: number, policy: SupportSlaPolicy): Date {
+    if (!policy.enabled || minutes <= 0) return new Date(start.getTime() + Math.max(0, minutes) * 60000);
+    const tz = policy.timezone; const bh = policy.businessHours;
+    const [sh, sm] = bh.start.split(':').map((v) => Number(v)); const [eh, em] = bh.end.split(':').map((v) => Number(v));
+    const startH = sh ?? 8; const startM = sm ?? 0; const endH = eh ?? 20; const endM = em ?? 0;
+    let cursor = new Date(start);
+    let remaining = minutes;
+    // move cursor to next business opening if needed
+    for (let guard=0; guard<370 && remaining>0; guard++) {
+      const p = this.zonedParts(cursor, tz);
+      const dayStart = this.zonedToUtcMs(p.year,p.month,p.day,startH,startM,0,tz);
+      const dayEnd = this.zonedToUtcMs(p.year,p.month,p.day,endH,endM,0,tz);
+      const cur = cursor.getTime();
+      if (!bh.days.includes(p.weekday) || cur >= dayEnd) {
+        // advance to next day start
+        const next = new Date(Date.UTC(p.year,p.month-1,p.day,12,0,0) + 24*60*60*1000);
+        const np = this.zonedParts(next, tz);
+        cursor = new Date(this.zonedToUtcMs(np.year,np.month,np.day,startH,startM,0,tz));
+        continue;
+      }
+      if (cur < dayStart) { cursor = new Date(dayStart); continue; }
+      const avail = Math.floor((dayEnd - cursor.getTime())/60000);
+      if (remaining <= avail) { return new Date(cursor.getTime() + remaining*60000); }
+      remaining -= Math.max(0, avail);
+      const next = new Date(Date.UTC(p.year,p.month-1,p.day,12,0,0) + 24*60*60*1000);
+      const np = this.zonedParts(next, tz);
+      cursor = new Date(this.zonedToUtcMs(np.year,np.month,np.day,startH,startM,0,tz));
+    }
+    return new Date(start.getTime() + minutes*60000);
+  }
+
+  private slaMinutes(policy: SupportSlaPolicy, category: string, priority: SupportTicketPriority) {
+    const o = policy.categoryOverrides?.[category]?.[priority] ?? {};
+    return {
+      firstResponseMinutes: Number(o.firstResponseMinutes ?? policy.firstResponseMinutes[priority]),
+      resolutionMinutes: Number(o.resolutionMinutes ?? policy.resolutionMinutes[priority]),
+    };
+  }
+
+  private computeSlaDueDates(createdAt: Date, category: string, priorityRaw: string, policy: SupportSlaPolicy) {
+    const priority = this.normalizePriority(priorityRaw);
+    const mins = this.slaMinutes(policy, category, priority);
+    return {
+      priority,
+      firstResponseDueAt: this.addBusinessMinutes(createdAt, mins.firstResponseMinutes, policy),
+      resolutionDueAt: this.addBusinessMinutes(createdAt, mins.resolutionMinutes, policy),
+      snapshot: { policyEnabled: policy.enabled, timezone: policy.timezone, businessHours: policy.businessHours, category, priority, ...mins }
+    };
+  }
+
+
   private requireStatusReason(to: string, reason?: string | null) {
     const note = reason?.trim() || null;
     if (to === "RESOLVED" && !note) throw new BadRequestException("Resolution note is required.");
@@ -248,14 +385,14 @@ export class SupportService {
     return note;
   }
 
-  private async applyStatusChange(params: { ticketId: string; actorUserId: string; to: string; reason?: string | null; eventType?: string; notify?: boolean; allowSame?: boolean; client?: any; }) {
+  private async applyStatusChange(params: { ticketId: string; actorUserId: string | null; to: string; reason?: string | null; eventType?: string; notify?: boolean; allowSame?: boolean; client?: any; metadata?: Record<string, unknown>; }) {
     const db = params.client ?? this.database;
     const current = (await db.query(`SELECT id, user_id, ticket_number, status, resolution_note, assigned_to, reopen_count FROM support_tickets WHERE id = $1 FOR UPDATE`, [params.ticketId])).rows[0] as TicketRow | undefined;
     if (!current) throw new NotFoundException("Ticket not found.");
     const to = this.normalizeStatus(params.to);
     const from = this.normalizeStatus(current.status);
     if (from === to) {
-      if (params.allowSame) return { status: to, changed: false, ticket: current };
+      if (params.allowSame) return { status: to, changed: false, ticket: current, from, reason: params.reason ?? null };
       throw new BadRequestException(`Ticket is already ${to.toLowerCase().replace(/_/g, " ")}.`);
     }
     if (!canTransitionSupportStatus(from, to)) throw new BadRequestException(`Cannot change ticket status from ${from.toLowerCase().replace(/_/g, " ")} to ${to.toLowerCase().replace(/_/g, " ")}.`);
@@ -279,9 +416,9 @@ export class SupportService {
     const row = result.rows[0] as { id: string; user_id: string; ticket_number: string | number | null; status: string; assigned_to: string | null; reopen_count: number };
     await db.query(
       "INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, from_status, to_status, note, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)",
-      [params.ticketId, params.actorUserId, params.eventType ?? "status_changed", from, to, reason, JSON.stringify({ from, to, reason, actorUserId: params.actorUserId })]
+      [params.ticketId, params.actorUserId, params.eventType ?? "status_changed", from, to, reason, JSON.stringify({ from, to, reason, actorUserId: params.actorUserId, ...(params.metadata ?? {}) })]
     );
-    await this.audit.record({ actorUserId: params.actorUserId, action: "support.ticket_status_changed", entityType: "support_ticket", entityId: params.ticketId, requestId: null, metadata: { from, to, reason } }, params.client);
+    await this.audit.record({ actorUserId: params.actorUserId, action: "support.ticket_status_changed", entityType: "support_ticket", entityId: params.ticketId, requestId: null, metadata: { from, to, reason, ...(params.metadata ?? {}) } }, params.client);
     if (params.notify !== false) {
       await this.notifications.create({ userId: row.user_id, type: "support.status_changed", title: "Support ticket updated", body: `Your ticket ${this.ticketNumber(row.ticket_number, row.id)} is now ${to.toLowerCase().replace(/_/g, " ")}.${reason ? ` ${reason}` : ""}`.slice(0, 240), data: { ticketId: params.ticketId, status: to } }, params.client);
     }
@@ -320,12 +457,25 @@ export class SupportService {
 
   async setPriority(ticketId: string, actorUserId: string, priority: string, note: string | null) {
     const current = await this.lookup(ticketId);
-    const result = await this.database.query(`UPDATE support_tickets SET priority = $2, updated_at = now() WHERE id = $1 RETURNING id, user_id, ticket_number`, [ticketId, priority]);
+    const normalized = this.normalizePriority(priority);
+    const policy = await this.getSlaPolicy();
+    const base = (current as any).created_at ? new Date((current as any).created_at) : new Date();
+    const sla = this.computeSlaDueDates(base, current.category, normalized, policy);
+    const result = await this.database.query(
+      `UPDATE support_tickets
+          SET priority = $2, updated_at = now(),
+              first_response_due_at = COALESCE(first_response_due_at, $3),
+              resolution_due_at = CASE WHEN status IN ('RESOLVED','CLOSED','CANCELLED') THEN resolution_due_at ELSE $4 END,
+              sla_due_at = CASE WHEN status IN ('RESOLVED','CLOSED','CANCELLED') THEN sla_due_at ELSE $4 END,
+              sla_policy_snapshot = COALESCE(NULLIF(sla_policy_snapshot, '{}'::jsonb), $5::jsonb)
+        WHERE id = $1 RETURNING id, user_id, ticket_number`,
+      [ticketId, normalized, sla.firstResponseDueAt.toISOString(), sla.resolutionDueAt.toISOString(), JSON.stringify(sla.snapshot)]
+    );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Ticket not found.");
-    await this.database.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'priority_changed',$3,$4)", [ticketId, actorUserId, note ?? `Priority changed to ${priority}`, JSON.stringify({ from: current.priority, to: priority })]);
-    await this.audit.record({ actorUserId, action: "support.ticket_priority_changed", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { from: current.priority, to: priority } });
-    return { priority };
+    await this.database.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'priority_changed',$3,$4::jsonb)", [ticketId, actorUserId, note ?? `Priority changed to ${normalized}`, JSON.stringify({ from: this.normalizePriority(String(current.priority || 'NORMAL')), to: normalized, firstResponseDueAt: sla.firstResponseDueAt.toISOString(), resolutionDueAt: sla.resolutionDueAt.toISOString() })]);
+    await this.audit.record({ actorUserId, action: "support.ticket_priority_changed", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { from: current.priority, to: normalized } });
+    return { priority: normalized };
   }
 
   async setCategory(ticketId: string, actorUserId: string, category: string, subcategory: string | null, note: string | null) {
@@ -370,22 +520,22 @@ export class SupportService {
   }
 
   async escalate(ticketId: string, actorUserId: string, note: string | null) {
-    const reason = note?.trim() || "Escalated to urgent";
+    const reason = note?.trim() || "Escalated as critical";
     return this.database.withTransaction(async (client) => {
       const current = (await client.query(`SELECT * FROM support_tickets WHERE id = $1 FOR UPDATE`, [ticketId])).rows[0] as TicketRow | undefined;
       if (!current) throw new NotFoundException("Ticket not found.");
       const from = this.normalizeStatus(current.status);
       if (["RESOLVED","CLOSED","CANCELLED"].includes(from)) throw new BadRequestException("Cannot escalate a resolved or closed ticket. Reopen it first.");
-      await client.query(`UPDATE support_tickets SET priority = 'URGENT', updated_at = now() WHERE id = $1`, [ticketId]);
+      await client.query(`UPDATE support_tickets SET priority = 'CRITICAL', escalated_at = COALESCE(escalated_at, now()), updated_at = now() WHERE id = $1`, [ticketId]);
       if (note?.trim()) await client.query("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,true)", [ticketId, actorUserId, `[ESCALATED] ${note.trim()}`]);
-      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'escalated',$3,$4::jsonb)", [ticketId, actorUserId, reason, JSON.stringify({ fromPriority: current.priority, toPriority: 'URGENT', fromStatus: from })]);
+      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'escalated',$3,$4::jsonb)", [ticketId, actorUserId, reason, JSON.stringify({ fromPriority: current.priority, toPriority: 'CRITICAL', fromStatus: from })]);
       if (from !== "ESCALATED") {
         await this.applyStatusChange({ ticketId, actorUserId, to: "ESCALATED", reason, eventType: "status_changed", notify: true, client });
       } else {
         await this.notifications.create({ userId: current.user_id, type: "support.escalated", title: "Ticket escalated", body: "Your support ticket was escalated for faster handling.", data: { ticketId } }, client);
       }
-      await this.audit.record({ actorUserId, action: "support.ticket_escalated", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { note: reason } }, client);
-      return { escalated: true, status: "ESCALATED" };
+      await this.audit.record({ actorUserId, action: "support.ticket_escalated", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { note: reason, fromPriority: current.priority, toPriority: "CRITICAL" } }, client);
+      return { escalated: true, status: "ESCALATED", priority: "CRITICAL" };
     });
   }
 
@@ -470,44 +620,111 @@ export class SupportService {
 
   async adminStats() {
     const result = await this.database.query(`
-      SELECT count(*) FILTER (WHERE status = 'OPEN')::int AS open_count, count(*) FILTER (WHERE status = 'IN_PROGRESS')::int AS in_progress_count,
-        count(*) FILTER (WHERE status = 'RESOLVED')::int AS resolved_count, count(*) FILTER (WHERE status = 'CLOSED')::int AS closed_count,
-        count(*) FILTER (WHERE priority = 'URGENT' AND status NOT IN ('RESOLVED','CLOSED'))::int AS urgent_count,
+      SELECT count(*) FILTER (WHERE status = 'OPEN')::int AS open_count,
+        count(*) FILTER (WHERE status = 'ASSIGNED')::int AS assigned_count,
+        count(*) FILTER (WHERE status = 'IN_PROGRESS')::int AS in_progress_count,
+        count(*) FILTER (WHERE status = 'WAITING_CUSTOMER')::int AS waiting_customer_count,
+        count(*) FILTER (WHERE status = 'WAITING_MERCHANT')::int AS waiting_merchant_count,
+        count(*) FILTER (WHERE status = 'WAITING_COURIER')::int AS waiting_courier_count,
+        count(*) FILTER (WHERE status = 'WAITING_THIRD_PARTY')::int AS waiting_third_party_count,
+        count(*) FILTER (WHERE status = 'ESCALATED')::int AS escalated_count,
+        count(*) FILTER (WHERE status = 'RESOLVED')::int AS resolved_count,
+        count(*) FILTER (WHERE status = 'CLOSED')::int AS closed_count,
+        count(*) FILTER (WHERE status = 'REOPENED')::int AS reopened_count,
+        count(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled_count,
+        count(*) FILTER (WHERE priority IN ('CRITICAL','URGENT') AND status NOT IN ('RESOLVED','CLOSED','CANCELLED'))::int AS critical_count,
+        count(*) FILTER (WHERE status NOT IN ('RESOLVED','CLOSED','CANCELLED') AND ((first_response_at IS NULL AND first_response_due_at IS NOT NULL AND first_response_due_at < now()) OR (resolution_due_at IS NOT NULL AND resolution_due_at < now())))::int AS overdue_count,
         count(*) FILTER (WHERE created_at >= now() - interval '24 hours')::int AS opened_24h,
         count(*) FILTER (WHERE updated_at >= now() - interval '24 hours' AND status = 'RESOLVED')::int AS resolved_24h,
-        count(*) FILTER (WHERE assigned_to IS NULL AND status IN ('OPEN','IN_PROGRESS'))::int AS unassigned_count,
-        round(avg(extract(epoch from (COALESCE(resolved_at, updated_at) - created_at))/3600) FILTER (WHERE status IN ('RESOLVED','CLOSED'))::numeric, 1) AS avg_resolution_hours
+        count(*) FILTER (WHERE assigned_to IS NULL AND status IN ('OPEN','REOPENED'))::int AS unassigned_count,
+        round(avg(extract(epoch from (first_response_at - created_at))/60) FILTER (WHERE first_response_at IS NOT NULL))::numeric AS avg_first_response_minutes,
+        round(avg(extract(epoch from (COALESCE(resolved_at, updated_at) - created_at))/60) FILTER (WHERE status IN ('RESOLVED','CLOSED','CANCELLED')))::numeric AS avg_resolution_minutes
       FROM support_tickets`);
     const row = result.rows[0];
-    return { open: row?.open_count ?? 0, inProgress: row?.in_progress_count ?? 0, resolved: row?.resolved_count ?? 0, closed: row?.closed_count ?? 0, urgent: row?.urgent_count ?? 0, opened24h: row?.opened_24h ?? 0, resolved24h: row?.resolved_24h ?? 0, unassigned: row?.unassigned_count ?? 0, avgResolutionHours: Number(row?.avg_resolution_hours ?? 0) };
+    return { open: row?.open_count ?? 0, assigned: row?.assigned_count ?? 0, inProgress: row?.in_progress_count ?? 0, waitingCustomer: row?.waiting_customer_count ?? 0, waitingMerchant: row?.waiting_merchant_count ?? 0, waitingCourier: row?.waiting_courier_count ?? 0, waitingThirdParty: row?.waiting_third_party_count ?? 0, escalated: row?.escalated_count ?? 0, resolved: row?.resolved_count ?? 0, closed: row?.closed_count ?? 0, reopened: row?.reopened_count ?? 0, cancelled: row?.cancelled_count ?? 0, critical: row?.critical_count ?? 0, urgent: row?.critical_count ?? 0, overdue: row?.overdue_count ?? 0, opened24h: row?.opened_24h ?? 0, resolved24h: row?.resolved_24h ?? 0, unassigned: row?.unassigned_count ?? 0, avgFirstResponseMinutes: Number(row?.avg_first_response_minutes ?? 0), avgResolutionMinutes: Number(row?.avg_resolution_minutes ?? 0), avgResolutionHours: Number(((row?.avg_resolution_minutes ?? 0) / 60).toFixed(2)) };
   }
 
   async adminReport() {
-    const [byCategory, byStatus, byPriority, recent] = await Promise.all([
+    const [byCategory, byStatus, byPriority, recent, overdue, metrics] = await Promise.all([
       this.database.query(`SELECT category, count(*)::int AS count FROM support_tickets GROUP BY category ORDER BY count DESC`),
       this.database.query(`SELECT status, count(*)::int AS count FROM support_tickets GROUP BY status ORDER BY count DESC`),
       this.database.query(`SELECT priority, count(*)::int AS count FROM support_tickets GROUP BY priority ORDER BY count DESC`),
-      this.database.query(`SELECT id, ticket_number, subject, status, priority, category, created_at, updated_at FROM support_tickets ORDER BY updated_at DESC LIMIT 20`)
+      this.database.query(`SELECT id, ticket_number, subject, status, priority, category, created_at, updated_at FROM support_tickets ORDER BY updated_at DESC LIMIT 20`),
+      this.database.query(`SELECT id, ticket_number, subject, status, priority, category, assigned_to, created_at, first_response_due_at, resolution_due_at, first_response_at, escalated_at
+         FROM support_tickets
+        WHERE status NOT IN ('RESOLVED','CLOSED','CANCELLED')
+          AND ((first_response_at IS NULL AND first_response_due_at IS NOT NULL AND first_response_due_at < now())
+            OR (resolution_due_at IS NOT NULL AND resolution_due_at < now()))
+        ORDER BY COALESCE(resolution_due_at, first_response_due_at) ASC LIMIT 50`),
+      this.database.query(`SELECT
+          round(avg(extract(epoch from (first_response_at - created_at))/60) FILTER (WHERE first_response_at IS NOT NULL))::numeric AS avg_first_response_minutes,
+          round(avg(extract(epoch from (COALESCE(resolved_at, updated_at) - created_at))/60) FILTER (WHERE status IN ('RESOLVED','CLOSED','CANCELLED')))::numeric AS avg_resolution_minutes,
+          count(*) FILTER (WHERE status NOT IN ('RESOLVED','CLOSED','CANCELLED') AND ((first_response_at IS NULL AND first_response_due_at < now()) OR (resolution_due_at < now())))::int AS overdue_count
+        FROM support_tickets`)
     ]);
     return {
       byCategory: byCategory.rows.map((r) => ({ category: r.category as string, count: r.count as number })),
       byStatus: byStatus.rows.map((r) => ({ status: r.status as string, count: r.count as number })),
       byPriority: byPriority.rows.map((r) => ({ priority: r.priority as string, count: r.count as number })),
-      recent: recent.rows.map((r) => ({ id: r.id as string, ticketNumber: this.ticketNumber(r.ticket_number as string | number | null, r.id as string), subject: r.subject as string, status: r.status as string, priority: r.priority as string, category: r.category as string, createdAt: (r.created_at as Date).toISOString(), updatedAt: (r.updated_at as Date).toISOString() }))
+      recent: recent.rows.map((r) => ({ id: r.id as string, ticketNumber: this.ticketNumber(r.ticket_number as string | number | null, r.id as string), subject: r.subject as string, status: r.status as string, priority: r.priority as string, category: r.category as string, createdAt: (r.created_at as Date).toISOString(), updatedAt: (r.updated_at as Date).toISOString() })),
+      overdue: overdue.rows.map((r) => ({ id: r.id as string, ticketNumber: this.ticketNumber(r.ticket_number as string | number | null, r.id as string), subject: r.subject as string, status: r.status as string, priority: r.priority as string, category: r.category as string, assignedTo: (r.assigned_to as string | null) ?? null, createdAt: (r.created_at as Date).toISOString(), firstResponseDueAt: (r.first_response_due_at as Date | null)?.toISOString() ?? null, resolutionDueAt: (r.resolution_due_at as Date | null)?.toISOString() ?? null, firstResponseAt: (r.first_response_at as Date | null)?.toISOString() ?? null, escalatedAt: (r.escalated_at as Date | null)?.toISOString() ?? null })),
+      metrics: {
+        avgFirstResponseMinutes: Number(metrics.rows[0]?.avg_first_response_minutes ?? 0),
+        avgResolutionMinutes: Number(metrics.rows[0]?.avg_resolution_minutes ?? 0),
+        overdueCount: Number(metrics.rows[0]?.overdue_count ?? 0),
+      }
     };
   }
 
   async getSlaSettings() {
-    const result = await this.database.query(`SELECT value_json FROM support_settings WHERE key = 'sla_policy' LIMIT 1`).catch(() => ({ rows: [] as any[] }));
-    const row = (result as any).rows?.[0];
-    return row?.value_json ?? { enabled: true, firstResponseMinutes: { LOW: 1440, NORMAL: 480, HIGH: 120, URGENT: 30 }, resolutionMinutes: { LOW: 4320, NORMAL: 2880, HIGH: 1440, URGENT: 480 }, reopenWindowDays: 14, maxReopens: 3 };
+    return this.getSlaPolicy();
   }
 
-  async saveSlaSettings(actorUserId: string, input: Readonly<{ enabled: boolean; lowResponseMinutes: number; normalResponseMinutes: number; highResponseMinutes: number; urgentResponseMinutes: number; lowResolutionMinutes: number; normalResolutionMinutes: number; highResolutionMinutes: number; urgentResolutionMinutes: number; reopenWindowDays: number; maxReopens: number }>) {
-    const value = { enabled: input.enabled, firstResponseMinutes: { LOW: input.lowResponseMinutes, NORMAL: input.normalResponseMinutes, HIGH: input.highResponseMinutes, URGENT: input.urgentResponseMinutes }, resolutionMinutes: { LOW: input.lowResolutionMinutes, NORMAL: input.normalResolutionMinutes, HIGH: input.highResolutionMinutes, URGENT: input.urgentResolutionMinutes }, reopenWindowDays: input.reopenWindowDays, maxReopens: input.maxReopens };
+  async saveSlaSettings(actorUserId: string, input: any) {
+    const value = this.normalizeSlaPolicy(input);
     await this.database.query(`INSERT INTO support_settings (key, value_json, updated_by, updated_at) VALUES ('sla_policy', $1::jsonb, $2, now()) ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by, updated_at = now()`, [JSON.stringify(value), actorUserId]);
     await this.audit.record({ actorUserId, action: "support.sla_updated", entityType: "support_settings", entityId: null, requestId: null, metadata: { key: "sla_policy", ...value } });
     return value;
+  }
+
+  async runSlaAutomation(actorUserId: string | null = null) {
+    const policy = await this.getSlaPolicy();
+    if (!policy.enabled) return { scanned: 0, escalated: 0, breached: 0 };
+    const due = await this.database.query(
+      `SELECT id, user_id, ticket_number, status, priority, category, created_at, first_response_at, first_response_due_at, resolution_due_at, sla_breached_at, escalated_at
+         FROM support_tickets
+        WHERE status NOT IN ('RESOLVED','CLOSED','CANCELLED')
+          AND ((first_response_at IS NULL AND first_response_due_at IS NOT NULL AND first_response_due_at < now())
+            OR (resolution_due_at IS NOT NULL AND resolution_due_at < now()))`
+    );
+    let escalated = 0; let breached = 0;
+    for (const row of due.rows as any[]) {
+      const overdue = (row.first_response_at == null && row.first_response_due_at && new Date(row.first_response_due_at) < new Date()) || (row.resolution_due_at && new Date(row.resolution_due_at) < new Date());
+      if (!overdue) continue;
+      if (!row.sla_breached_at) {
+        await this.database.query(`UPDATE support_tickets SET sla_breached_at = now(), updated_at = now() WHERE id = $1 AND sla_breached_at IS NULL`, [row.id]);
+        await this.database.query(`INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'sla_breached',$3,$4::jsonb)`, [row.id, actorUserId, 'SLA breached', JSON.stringify({ firstResponseDueAt: row.first_response_due_at, resolutionDueAt: row.resolution_due_at, priority: row.priority, status: row.status })]);
+        await this.audit.record({ actorUserId, action: 'support.ticket_sla_breached', entityType: 'support_ticket', entityId: row.id, requestId: null, metadata: { priority: row.priority, status: row.status } });
+        breached++;
+      }
+      const priority = this.normalizePriority(String(row.priority || 'NORMAL'));
+      const shouldEscalate = policy.autoEscalateOverdue || (policy.autoEscalateCritical && priority === 'CRITICAL');
+      const status = this.normalizeStatus(String(row.status));
+      if (shouldEscalate && !['ESCALATED','RESOLVED','CLOSED','CANCELLED'].includes(status)) {
+        await this.database.withTransaction(async (client) => {
+          const current = (await client.query(`SELECT * FROM support_tickets WHERE id = $1 FOR UPDATE`, [row.id])).rows[0] as any;
+          if (!current) return;
+          const from = this.normalizeStatus(String(current.status));
+          if (['ESCALATED','RESOLVED','CLOSED','CANCELLED'].includes(from)) return;
+          await client.query(`UPDATE support_tickets SET priority = 'CRITICAL', escalated_at = COALESCE(escalated_at, now()), updated_at = now() WHERE id = $1`, [row.id]);
+          await client.query(`INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'escalated',$3,$4::jsonb)`, [row.id, actorUserId, 'Automatic SLA escalation', JSON.stringify({ reason: 'sla_overdue', fromPriority: current.priority, toPriority: 'CRITICAL' })]);
+          await this.applyStatusChange({ ticketId: row.id, actorUserId, to: 'ESCALATED', reason: 'Automatic escalation: SLA overdue', eventType: 'status_changed', notify: true, client, metadata: { automatic: true, sla: true } });
+          await this.audit.record({ actorUserId, action: 'support.ticket_auto_escalated', entityType: 'support_ticket', entityId: row.id, requestId: null, metadata: { fromPriority: current.priority, toPriority: 'CRITICAL' } }, client);
+        });
+        escalated++;
+      }
+    }
+    return { scanned: due.rowCount ?? 0, escalated, breached };
   }
 
   private async attachToMessage(client: any, ticketId: string, messageId: string, userId: string, attachmentIds: readonly string[], staff: boolean) {

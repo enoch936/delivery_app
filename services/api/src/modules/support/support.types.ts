@@ -19,6 +19,46 @@ export const SUPPORT_TICKET_STATUSES = [
 ] as const;
 export type SupportTicketStatus = (typeof SUPPORT_TICKET_STATUSES)[number];
 
+export const SUPPORT_TICKET_PRIORITIES = ["LOW","NORMAL","HIGH","CRITICAL"] as const;
+export type SupportTicketPriority = (typeof SUPPORT_TICKET_PRIORITIES)[number];
+export function normalizeSupportPriority(value: string): SupportTicketPriority {
+  const v = value.trim().toUpperCase();
+  if (v === "URGENT") return "CRITICAL";
+  if ((SUPPORT_TICKET_PRIORITIES as readonly string[]).includes(v)) return v as SupportTicketPriority;
+  throw new Error("Invalid ticket priority.");
+}
+export function isSupportTicketPriority(value: string): boolean {
+  const v = value.trim().toUpperCase();
+  return v === "URGENT" || (SUPPORT_TICKET_PRIORITIES as readonly string[]).includes(v);
+}
+
+export type SupportSlaPolicy = {
+  enabled: boolean;
+  timezone: string;
+  businessHours: { days: number[]; start: string; end: string };
+  firstResponseMinutes: Record<SupportTicketPriority, number>;
+  resolutionMinutes: Record<SupportTicketPriority, number>;
+  categoryOverrides: Record<string, Partial<Record<SupportTicketPriority, { firstResponseMinutes?: number; resolutionMinutes?: number }>>>;
+  reopenWindowDays: number;
+  maxReopens: number;
+  autoEscalateOverdue: boolean;
+  autoEscalateCritical: boolean;
+};
+
+export const DEFAULT_SUPPORT_SLA_POLICY: SupportSlaPolicy = {
+  enabled: true,
+  timezone: "Africa/Addis_Ababa",
+  businessHours: { days: [1,2,3,4,5,6], start: "08:00", end: "20:00" },
+  firstResponseMinutes: { LOW: 1440, NORMAL: 480, HIGH: 120, CRITICAL: 30 },
+  resolutionMinutes: { LOW: 4320, NORMAL: 2880, HIGH: 1440, CRITICAL: 480 },
+  categoryOverrides: {},
+  reopenWindowDays: 14,
+  maxReopens: 3,
+  autoEscalateOverdue: true,
+  autoEscalateCritical: true,
+};
+
+
 export const SUPPORT_STATUS_TRANSITIONS: Readonly<Record<SupportTicketStatus, readonly SupportTicketStatus[]>> = {
   OPEN: ["ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],
   ASSIGNED: ["OPEN","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],

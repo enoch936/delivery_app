@@ -1,7 +1,7 @@
 ﻿import { BadRequestException, Body, Controller, Get, Header, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Length, Max, Min, ValidateNested } from "class-validator";
 import type { FastifyReply } from "fastify";
 import { requireUser } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
@@ -14,7 +14,7 @@ class CreateTicketDto {
   @IsOptional() @IsString() @Length(1, 40) category?: string;
   @IsOptional() @IsString() @Length(1, 60) subcategory?: string;
   @IsOptional() @IsUUID() orderId?: string;
-  @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority?: string;
+  @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "CRITICAL", "URGENT"]) priority?: string;
   @IsString() @Length(1, 4000) message!: string;
   @IsOptional() @IsArray() @ArrayMaxSize(5) @IsUUID('4', { each: true }) attachmentIds?: string[];
 }
@@ -36,26 +36,52 @@ class StatusDto { @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAI
 class EscalateDto { @IsOptional() @IsString() @Length(0, 500) note?: string; }
 class ReopenDto { @IsOptional() @IsString() @Length(0, 1000) note?: string; }
 class RateDto { @Type(() => Number) @IsInt() @Min(1) @Max(5) rating!: number; @IsOptional() @IsString() @Length(0, 1000) comment?: string; }
-class PriorityDto { @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority!: string; @IsOptional() @IsString() @Length(0, 500) note?: string; }
+class PriorityDto { @IsIn(["LOW", "NORMAL", "HIGH", "CRITICAL", "URGENT"]) priority!: string; @IsOptional() @IsString() @Length(0, 500) note?: string; }
 class CategoryDto { @IsString() @Length(1, 40) category!: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsString() @Length(0, 500) note?: string; }
 class EvidenceRequestDto { @IsString() @Length(1, 2000) message!: string; }
+class SlaMinutesDto {
+  @Type(() => Number) @IsInt() @Min(1) @Max(10080) LOW!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(10080) NORMAL!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(10080) HIGH!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(10080) CRITICAL!: number;
+}
+class SlaResolutionMinutesDto {
+  @Type(() => Number) @IsInt() @Min(1) @Max(43200) LOW!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(43200) NORMAL!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(43200) HIGH!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(43200) CRITICAL!: number;
+}
+class SlaBusinessHoursDto {
+  @IsArray() @ArrayMaxSize(7) @IsInt({ each: true }) @Min(0, { each: true }) @Max(6, { each: true }) days!: number[];
+  @IsString() @Length(5,5) start!: string;
+  @IsString() @Length(5,5) end!: string;
+}
 class SlaSettingsDto {
   @IsBoolean() enabled!: boolean;
-  @Type(() => Number) @IsInt() @Min(1) @Max(10080) lowResponseMinutes!: number;
-  @Type(() => Number) @IsInt() @Min(1) @Max(10080) normalResponseMinutes!: number;
-  @Type(() => Number) @IsInt() @Min(1) @Max(10080) highResponseMinutes!: number;
-  @Type(() => Number) @IsInt() @Min(1) @Max(10080) urgentResponseMinutes!: number;
-  @Type(() => Number) @IsInt() @Min(1) @Max(43200) lowResolutionMinutes!: number;
-  @Type(() => Number) @IsInt() @Min(1) @Max(43200) normalResolutionMinutes!: number;
-  @Type(() => Number) @IsInt() @Min(1) @Max(43200) highResolutionMinutes!: number;
-  @Type(() => Number) @IsInt() @Min(1) @Max(43200) urgentResolutionMinutes!: number;
+  @IsOptional() @IsString() @Length(2, 64) timezone?: string;
+  @IsOptional() @ValidateNested() @Type(() => SlaBusinessHoursDto) businessHours?: SlaBusinessHoursDto;
+  @IsOptional() @ValidateNested() @Type(() => SlaMinutesDto) firstResponseMinutes?: SlaMinutesDto;
+  @IsOptional() @ValidateNested() @Type(() => SlaResolutionMinutesDto) resolutionMinutes?: SlaResolutionMinutesDto;
+  @IsOptional() @IsObject() categoryOverrides?: Record<string, any>;
   @Type(() => Number) @IsInt() @Min(1) @Max(30) reopenWindowDays!: number;
   @Type(() => Number) @IsInt() @Min(0) @Max(10) maxReopens!: number;
+  @IsOptional() @IsBoolean() autoEscalateOverdue?: boolean;
+  @IsOptional() @IsBoolean() autoEscalateCritical?: boolean;
+
+  // backward-compatible legacy flat fields
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(10080) lowResponseMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(10080) normalResponseMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(10080) highResponseMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(10080) urgentResponseMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(43200) lowResolutionMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(43200) normalResolutionMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(43200) highResolutionMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(43200) urgentResolutionMinutes?: number;
 }
 
 class PageQuery { @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number; @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number; }
 class MyTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status?: string; }
-class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status?: string; @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority?: string; @IsOptional() @IsUUID() assignedTo?: string; @IsOptional() @IsString() @Length(1, 120) q?: string; @IsOptional() @IsString() @Length(1, 40) category?: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsIn(["true","false","1","0"]) unassigned?: string; }
+class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status?: string; @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "CRITICAL", "URGENT"]) priority?: string; @IsOptional() @IsUUID() assignedTo?: string; @IsOptional() @IsString() @Length(1, 120) q?: string; @IsOptional() @IsString() @Length(1, 40) category?: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsIn(["true","false","1","0"]) unassigned?: string; }
 
 @ApiTags("support")
 @ApiBearerAuth()
@@ -180,7 +206,25 @@ export class SupportController {
 
   @Put("admin/support/sla")
   @Roles("admin")
-  saveSla(@Req() request: AuthenticatedRequest, @Body() body: SlaSettingsDto) { return this.service.saveSlaSettings(requireUser(request).id, body); }
+  saveSla(@Req() request: AuthenticatedRequest, @Body() body: SlaSettingsDto) {
+    const normalized = {
+      enabled: body.enabled,
+      timezone: body.timezone,
+      businessHours: body.businessHours,
+      firstResponseMinutes: body.firstResponseMinutes ?? (body.lowResponseMinutes !== undefined ? { LOW: body.lowResponseMinutes, NORMAL: body.normalResponseMinutes ?? 480, HIGH: body.highResponseMinutes ?? 120, CRITICAL: body.urgentResponseMinutes ?? 30 } : undefined),
+      resolutionMinutes: body.resolutionMinutes ?? (body.lowResolutionMinutes !== undefined ? { LOW: body.lowResolutionMinutes, NORMAL: body.normalResolutionMinutes ?? 2880, HIGH: body.highResolutionMinutes ?? 1440, CRITICAL: body.urgentResolutionMinutes ?? 480 } : undefined),
+      categoryOverrides: body.categoryOverrides ?? {},
+      reopenWindowDays: body.reopenWindowDays,
+      maxReopens: body.maxReopens,
+      autoEscalateOverdue: body.autoEscalateOverdue,
+      autoEscalateCritical: body.autoEscalateCritical,
+    };
+    return this.service.saveSlaSettings(requireUser(request).id, normalized);
+  }
+
+  @Post("admin/support/sla/run")
+  @Roles("admin", "support")
+  runSla(@Req() request: AuthenticatedRequest) { return this.service.runSlaAutomation(requireUser(request).id); }
 
   @Get("admin/support/categories/config")
   @Roles("admin", "support", "operations")
