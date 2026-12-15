@@ -8,6 +8,13 @@ import pg from "pg";
 
 const databaseUrl = process.env.DATABASE_URL;
 
+// This focused Nest app does not use the shared test app helper, so configure
+// its development-only OTP provider explicitly before importing AuthModule.
+process.env.NODE_ENV = "development";
+process.env.OTP_PROVIDER = "development";
+process.env.OTP_DEVELOPMENT_CODE = "123456";
+process.env.AUTH_TOKEN_SECRET = "integration-test-secret-value-at-least-32-chars";
+
 async function createApp(): Promise<NestFastifyApplication> {
   const { DatabaseModule } = await import("../src/database/database.module.js");
   const { CommonModule } = await import("../src/common/common.module.js");
@@ -71,7 +78,7 @@ test("support API: create/upload/reply/admin status/reopen/rate (live DB, suppor
     assert.equal(resolved.statusCode, 200, resolved.body);
     const rate = await api(app, "POST", `/api/v1/support/tickets/${ticket.id}/rating`, { token: session.accessToken, payload: { rating: 5, comment: "Great help" } });
     assert.equal(rate.statusCode, 201, rate.body);
-    const reopen = await api(app, "POST", `/api/v1/support/tickets/${ticket.id}/reopen`, { token: session.accessToken, payload: { reason: "Issue came back" } });
+    const reopen = await api(app, "POST", `/api/v1/support/tickets/${ticket.id}/reopen`, { token: session.accessToken, payload: { note: "Issue came back" } });
     assert.equal(reopen.statusCode, 201, reopen.body);
     const stranger = await createSession(app, randomPhone());
     const forbidden = await api(app, "GET", `/api/v1/support/tickets/${ticket.id}`, { token: stranger.accessToken });

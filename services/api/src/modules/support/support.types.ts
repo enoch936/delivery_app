@@ -14,6 +14,39 @@
 
 export type SupportCategory = (typeof SUPPORT_CATEGORIES)[number]["code"];
 
+export const SUPPORT_TICKET_STATUSES = [
+  "OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED",
+] as const;
+export type SupportTicketStatus = (typeof SUPPORT_TICKET_STATUSES)[number];
+
+export const SUPPORT_STATUS_TRANSITIONS: Readonly<Record<SupportTicketStatus, readonly SupportTicketStatus[]>> = {
+  OPEN: ["ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],
+  ASSIGNED: ["OPEN","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],
+  IN_PROGRESS: ["ASSIGNED","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],
+  WAITING_CUSTOMER: ["ASSIGNED","IN_PROGRESS","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],
+  WAITING_MERCHANT: ["ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],
+  WAITING_COURIER: ["ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],
+  WAITING_THIRD_PARTY: ["ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","ESCALATED","RESOLVED","CANCELLED"],
+  ESCALATED: ["ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","RESOLVED","CANCELLED"],
+  RESOLVED: ["CLOSED","REOPENED"],
+  CLOSED: ["REOPENED"],
+  REOPENED: ["ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CANCELLED"],
+  CANCELLED: ["REOPENED"],
+};
+
+export function isSupportTicketStatus(value: string): value is SupportTicketStatus {
+  return (SUPPORT_TICKET_STATUSES as readonly string[]).includes(value);
+}
+export function canTransitionSupportStatus(from: string, to: string): boolean {
+  if (!isSupportTicketStatus(from) || !isSupportTicketStatus(to)) return false;
+  if (from === to) return true;
+  return SUPPORT_STATUS_TRANSITIONS[from].includes(to);
+}
+export function supportStatusRequiresReason(to: string): boolean {
+  return ["WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","CANCELLED","REOPENED"].includes(to);
+}
+export function isTerminalSupportStatus(status: string): boolean { return status === "CLOSED" || status === "CANCELLED"; }
+export function isClosedSupportStatus(status: string): boolean { return status === "CLOSED" || status === "CANCELLED"; }
 export const SUPPORT_FAQS = [
   { id: "faq-order-late", category: "order", question: "My order is late. What should I do?", answer: "Open your order details and check live tracking first. If the courier is delayed beyond the estimate, create a support ticket from that order so we can investigate with full context." },
   { id: "faq-missing-item", category: "order", question: "An item was missing from my order", answer: "Report the issue from the order details screen and include a photo if possible. Support will review the order and arrange a refund or replacement when eligible." },

@@ -32,7 +32,7 @@ class UploadDto {
 }
 
 class AssignDto { @IsOptional() @IsUUID() assignedTo?: string | null; }
-class StatusDto { @IsIn(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"]) status!: string; @IsOptional() @IsString() @Length(0, 1000) resolutionNote?: string; }
+class StatusDto { @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status!: string; @IsOptional() @IsString() @Length(0, 1000) resolutionNote?: string; }
 class EscalateDto { @IsOptional() @IsString() @Length(0, 500) note?: string; }
 class ReopenDto { @IsOptional() @IsString() @Length(0, 1000) note?: string; }
 class RateDto { @Type(() => Number) @IsInt() @Min(1) @Max(5) rating!: number; @IsOptional() @IsString() @Length(0, 1000) comment?: string; }
@@ -54,8 +54,8 @@ class SlaSettingsDto {
 }
 
 class PageQuery { @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number; @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number; }
-class MyTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"]) status?: string; }
-class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"]) status?: string; @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority?: string; @IsOptional() @IsUUID() assignedTo?: string; @IsOptional() @IsString() @Length(1, 120) q?: string; @IsOptional() @IsString() @Length(1, 40) category?: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsIn(["true","false","1","0"]) unassigned?: string; }
+class MyTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status?: string; }
+class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"]) status?: string; @IsOptional() @IsIn(["LOW", "NORMAL", "HIGH", "URGENT"]) priority?: string; @IsOptional() @IsUUID() assignedTo?: string; @IsOptional() @IsString() @Length(1, 120) q?: string; @IsOptional() @IsString() @Length(1, 40) category?: string; @IsOptional() @IsString() @Length(1, 60) subcategory?: string; @IsOptional() @IsIn(["true","false","1","0"]) unassigned?: string; }
 
 @ApiTags("support")
 @ApiBearerAuth()

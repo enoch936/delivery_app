@@ -866,9 +866,26 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   const [supportTickets, setSupportTickets] = useState<TicketRow[]>([]);
   const [supportStats, setSupportStats] = useState<SupportStats | null>(null);
   const [ticketDetail, setTicketDetail] = useState<TicketDetail | null>(null);
+  const [ticketContext, setTicketContext] = useState<any | null>(null);
   const [ticketReply, setTicketReply] = useState("");
-  const [ticketStatus, setTicketStatus] = useState("IN_PROGRESS");
+  const [ticketInternal, setTicketInternal] = useState(false);
+  const TICKET_STATUSES = ["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"];
+  const [ticketStatus, setTicketStatus] = useState("OPEN");
+  const [ticketStatusReason, setTicketStatusReason] = useState("");
+  const [ticketPriority, setTicketPriority] = useState("NORMAL");
+  const [ticketCategory, setTicketCategory] = useState("general");
+  const [ticketSubcategory, setTicketSubcategory] = useState("");
+  const [ticketAssignee, setTicketAssignee] = useState("");
   const [ticketResolution, setTicketResolution] = useState("");
+  const [ticketEvidenceRequest, setTicketEvidenceRequest] = useState("");
+  const [supportQuery, setSupportQuery] = useState("");
+  const [supportStatus, setSupportStatus] = useState("");
+  const [supportPriority, setSupportPriority] = useState("");
+  const [supportCategory, setSupportCategory] = useState("");
+  const [supportCategories, setSupportCategories] = useState<Array<{code:string;label:string;subcategories:string[]}>>([]);
+  const [supportReport, setSupportReport] = useState<any | null>(null);
+  const [slaDraft, setSlaDraft] = useState<any | null>(null);
+  const isAdmin = session?.user.roles.includes("admin") ?? false;
 
   function notify(message: string) {
     setToast(message);
@@ -1131,6 +1148,49 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not cancel order."); }
   }
 
+  async function loadSupportTickets() {
+    try {
+      const ticketsResult = await api<{ items: TicketRow[] }>(`/v1/admin/support/tickets?limit=100${supportStatus ? `&status=${encodeURIComponent(supportStatus)}` : ''}${supportPriority ? `&priority=${encodeURIComponent(supportPriority)}` : ''}${supportCategory ? `&category=${encodeURIComponent(supportCategory)}` : ''}${supportQuery ? `&q=${encodeURIComponent(supportQuery)}` : ''}`);
+      setSupportTickets(ticketsResult.items);
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not load support tickets."); }
+  }
+  async function updateTicketPriority() {
+    if (!ticketDetail) return;
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/priority`, { method: "PATCH", body: JSON.stringify({ priority: ticketPriority, note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Priority updated."); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update priority."); }
+  }
+  async function updateTicketCategory() {
+    if (!ticketDetail) return;
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/category`, { method: "PATCH", body: JSON.stringify({ category: ticketCategory, subcategory: ticketSubcategory || undefined, note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Category updated."); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update category."); }
+  }
+  async function assignTicket() {
+    if (!ticketDetail) return;
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/assignment`, { method: "PATCH", body: JSON.stringify({ assignedTo: ticketAssignee.trim() || null }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Assignment updated."); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not assign ticket."); }
+  }
+  async function escalateTicket() {
+    if (!ticketDetail) return;
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/escalate`, { method: "POST", body: JSON.stringify({ note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Ticket escalated."); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not escalate ticket."); }
+  }
+  async function adminReopenTicket() {
+    if (!ticketDetail) return;
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/reopen`, { method: "POST", body: JSON.stringify({ note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id); await loadSupportTickets(); notify("Ticket reopened."); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not reopen ticket."); }
+  }
+  async function requestEvidence() {
+    if (!ticketDetail || !ticketEvidenceRequest.trim()) return;
+    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/request-evidence`, { method: "POST", body: JSON.stringify({ message: ticketEvidenceRequest.trim() }) }); setTicketEvidenceRequest(""); await openTicket(ticketDetail.id); notify("Evidence request sent."); }
+    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not request evidence."); }
+  }
+  async function saveSlaPolicy() {
+    if (!slaDraft) return;
+    try {
+      const payload = { enabled: !!slaDraft.enabled, lowResponseMinutes: Number(slaDraft.firstResponseMinutes?.LOW ?? 1440), normalResponseMinutes: Number(slaDraft.firstResponseMinutes?.NORMAL ?? 480), highResponseMinutes: Number(slaDraft.firstResponseMinutes?.HIGH ?? 120), urgentResponseMinutes: Number(slaDraft.firstResponseMinutes?.URGENT ?? 30), lowResolutionMinutes: Number(slaDraft.resolutionMinutes?.LOW ?? 4320), normalResolutionMinutes: Number(slaDraft.resolutionMinutes?.NORMAL ?? 2880), highResolutionMinutes: Number(slaDraft.resolutionMinutes?.HIGH ?? 1440), urgentResolutionMinutes: Number(slaDraft.resolutionMinutes?.URGENT ?? 480), reopenWindowDays: Number(slaDraft.reopenWindowDays ?? 14), maxReopens: Number(slaDraft.maxReopens ?? 3) };
+      const saved = await api<any>("/v1/admin/support/sla", { method: "PUT", body: JSON.stringify(payload) }); setSlaDraft(saved); notify("SLA policy saved.");
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not save SLA policy."); }
+  }
   async function openTicket(ticketId: string) {
     try {
       const detail = await api<TicketDetail>(`/v1/admin/support/tickets/${ticketId}`);
@@ -1167,7 +1227,8 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   async function updateTicketStatus() {
     if (!ticketDetail) return;
     try {
-      await api(`/v1/admin/support/tickets/${ticketDetail.id}/status`, { method: "POST", body: JSON.stringify({ status: ticketStatus, resolutionNote: ticketResolution.trim() || undefined }) });
+      await api(`/v1/admin/support/tickets/${ticketDetail.id}/status`, { method: "PATCH", body: JSON.stringify({ status: ticketStatus, resolutionNote: (ticketStatusReason || ticketResolution).trim() || undefined }) });
+      setTicketStatusReason("");
       await openTicket(ticketDetail.id);
       await load();
       notify("Ticket updated.");

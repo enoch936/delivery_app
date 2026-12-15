@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
-import { SUPPORT_CATEGORIES, SUPPORT_FAQS, RUNTIME_CONFIG } from "./support.types.js";
+import { SUPPORT_CATEGORIES, SUPPORT_FAQS, RUNTIME_CONFIG, SUPPORT_STATUS_TRANSITIONS, SUPPORT_TICKET_STATUSES, canTransitionSupportStatus, isSupportTicketStatus, supportStatusRequiresReason } from "./support.types.js";
 import type { RuntimeConfig } from "../../config/runtime-config.js";
 
 type TicketRow = {
@@ -171,8 +171,9 @@ export class SupportService {
       orderId: ticket.order_id, orderNumber: ticket.order_number, requesterName: ticket.requester_name, requesterPhone: ticket.requester_phone,
       assignedTo: ticket.assigned_to, assigneeName: ticket.assigned_name, resolutionNote: ticket.resolution_note,
       rating: ticket.rating, ratingComment: ticket.rating_comment, ratedAt: ticket.rated_at?.toISOString() ?? null,
-      canReopen: ticket.user_id === userId && ["RESOLVED", "CLOSED"].includes(ticket.status) && ticket.reopen_count < 3 && (Date.now() - ticket.updated_at.getTime()) <= 14 * 24 * 60 * 60 * 1000,
+      canReopen: ticket.user_id === userId && ["RESOLVED", "CLOSED", "CANCELLED"].includes(ticket.status) && ticket.reopen_count < 3 && (Date.now() - ticket.updated_at.getTime()) <= 14 * 24 * 60 * 60 * 1000,
       canRate: ticket.user_id === userId && ["RESOLVED", "CLOSED"].includes(ticket.status) && !ticket.rating,
+      allowedTransitions: staff ? (SUPPORT_STATUS_TRANSITIONS[ticket.status as keyof typeof SUPPORT_STATUS_TRANSITIONS] ?? []) : [],
       reopenCount: ticket.reopen_count, createdAt: ticket.created_at.toISOString(), updatedAt: ticket.updated_at.toISOString(),
       lastMessageAt: ticket.last_message_at?.toISOString() ?? ticket.updated_at.toISOString(),
       messages: messages.rows.map((message) => ({ id: message.id as string, senderUserId: message.sender_user_id as string, body: message.body as string, isInternal: message.is_internal as boolean, attachments: byMessage.get(message.id as string) ?? [], createdAt: (message.created_at as Date).toISOString() })),
@@ -185,7 +186,7 @@ export class SupportService {
     const ticket = await this.lookup(ticketId);
     const merchantMember = !staff && ticket.user_id !== userId ? await this.isMerchantMember(userId, ticket.merchant_id) : false;
     if (!staff && ticket.user_id !== userId && !merchantMember) throw new ForbiddenException("Ticket not found.");
-    if (ticket.status === "CLOSED") throw new ForbiddenException("This ticket is closed.");
+    if (["CLOSED","CANCELLED"].includes(ticket.status)) throw new ForbiddenException("This ticket is closed.");
     const trimmed = body.trim();
     if (!trimmed) throw new BadRequestException("Message body cannot be empty.");
     const ids = this.normalizeAttachmentIds(attachmentIds);
@@ -207,6 +208,7 @@ export class SupportService {
   }
 
   async adminList(status: string | undefined, priority: string | undefined, assignedTo: string | undefined, query: string | undefined, limit: number, offset: number, category?: string, subcategory?: string, unassigned?: boolean) {
+    if (status) this.normalizeStatus(status);
     const result = await this.database.query(
       `SELECT t.id, t.ticket_number, t.subject, t.category, t.subcategory, t.status, t.priority, t.created_at, t.updated_at, t.last_message_at,
               t.assigned_to, u.phone_e164 AS requester_phone, u.display_name AS requester_name, o.order_number, au.display_name AS assignee_name,
@@ -233,26 +235,87 @@ export class SupportService {
     })) };
   }
 
+  private normalizeStatus(status: string) {
+    const value = status.trim().toUpperCase();
+    if (!isSupportTicketStatus(value)) throw new BadRequestException("Invalid ticket status.");
+    return value;
+  }
+
+  private requireStatusReason(to: string, reason?: string | null) {
+    const note = reason?.trim() || null;
+    if (to === "RESOLVED" && !note) throw new BadRequestException("Resolution note is required.");
+    if (supportStatusRequiresReason(to) && !note) throw new BadRequestException(`Reason is required when moving ticket to ${to.toLowerCase().replace(/_/g, " ")}.`);
+    return note;
+  }
+
+  private async applyStatusChange(params: { ticketId: string; actorUserId: string; to: string; reason?: string | null; eventType?: string; notify?: boolean; allowSame?: boolean; client?: any; }) {
+    const db = params.client ?? this.database;
+    const current = (await db.query(`SELECT id, user_id, ticket_number, status, resolution_note, assigned_to, reopen_count FROM support_tickets WHERE id = $1 FOR UPDATE`, [params.ticketId])).rows[0] as TicketRow | undefined;
+    if (!current) throw new NotFoundException("Ticket not found.");
+    const to = this.normalizeStatus(params.to);
+    const from = this.normalizeStatus(current.status);
+    if (from === to) {
+      if (params.allowSame) return { status: to, changed: false, ticket: current };
+      throw new BadRequestException(`Ticket is already ${to.toLowerCase().replace(/_/g, " ")}.`);
+    }
+    if (!canTransitionSupportStatus(from, to)) throw new BadRequestException(`Cannot change ticket status from ${from.toLowerCase().replace(/_/g, " ")} to ${to.toLowerCase().replace(/_/g, " ")}.`);
+    const reason = this.requireStatusReason(to, params.reason ?? null);
+    const result = await db.query(
+      `UPDATE support_tickets
+          SET status = $2,
+              resolution_note = CASE WHEN $2 IN ('RESOLVED','CLOSED','CANCELLED') THEN COALESCE($3, resolution_note) ELSE resolution_note END,
+              status_reason = $3,
+              status_changed_at = now(),
+              status_changed_by = $4,
+              resolved_at = CASE WHEN $2 = 'RESOLVED' THEN now() WHEN $2 IN ('OPEN','REOPENED','ASSIGNED','IN_PROGRESS','WAITING_CUSTOMER','WAITING_MERCHANT','WAITING_COURIER','WAITING_THIRD_PARTY','ESCALATED') THEN NULL ELSE resolved_at END,
+              closed_at = CASE WHEN $2 IN ('CLOSED','CANCELLED') THEN now() WHEN $2 IN ('OPEN','REOPENED','ASSIGNED','IN_PROGRESS','WAITING_CUSTOMER','WAITING_MERCHANT','WAITING_COURIER','WAITING_THIRD_PARTY','ESCALATED','RESOLVED') THEN NULL ELSE closed_at END,
+              reopened_at = CASE WHEN $2 = 'REOPENED' THEN now() ELSE reopened_at END,
+              reopen_count = CASE WHEN $2 = 'REOPENED' THEN reopen_count + 1 ELSE reopen_count END,
+              updated_at = now()
+        WHERE id = $1
+        RETURNING id, user_id, ticket_number, status, assigned_to, reopen_count`,
+      [params.ticketId, to, reason, params.actorUserId]
+    );
+    const row = result.rows[0] as { id: string; user_id: string; ticket_number: string | number | null; status: string; assigned_to: string | null; reopen_count: number };
+    await db.query(
+      "INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, from_status, to_status, note, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)",
+      [params.ticketId, params.actorUserId, params.eventType ?? "status_changed", from, to, reason, JSON.stringify({ from, to, reason, actorUserId: params.actorUserId })]
+    );
+    await this.audit.record({ actorUserId: params.actorUserId, action: "support.ticket_status_changed", entityType: "support_ticket", entityId: params.ticketId, requestId: null, metadata: { from, to, reason } }, params.client);
+    if (params.notify !== false) {
+      await this.notifications.create({ userId: row.user_id, type: "support.status_changed", title: "Support ticket updated", body: `Your ticket ${this.ticketNumber(row.ticket_number, row.id)} is now ${to.toLowerCase().replace(/_/g, " ")}.${reason ? ` ${reason}` : ""}`.slice(0, 240), data: { ticketId: params.ticketId, status: to } }, params.client);
+    }
+    return { status: to, changed: true, ticket: row, from, reason };
+  }
+
   async assign(ticketId: string, actorUserId: string, assignedTo: string | null) {
-    const result = await this.database.query(`UPDATE support_tickets SET assigned_to = $2, status = CASE WHEN $2::uuid IS NULL THEN status ELSE 'IN_PROGRESS' END, updated_at = now() WHERE id = $1 RETURNING id, ticket_number, user_id`, [ticketId, assignedTo]);
-    const row = result.rows[0];
-    if (!row) throw new NotFoundException("Ticket not found.");
-    await this.database.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'assigned',$3,$4)", [ticketId, actorUserId, assignedTo ? "Ticket assigned" : "Ticket unassigned", JSON.stringify({ assignedTo })]);
-    if (assignedTo) await this.notifications.create({ userId: assignedTo, type: "support.assigned", title: "Ticket assigned", body: `Ticket ${this.ticketNumber(row.ticket_number, row.id as string)} was assigned to you.`, data: { ticketId } });
-    await this.audit.record({ actorUserId, action: "support.ticket_assigned", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { assignedTo } });
-    return { assignedTo };
+    return this.database.withTransaction(async (client) => {
+      const current = (await client.query(`SELECT id, user_id, ticket_number, status, assigned_to FROM support_tickets WHERE id = $1 FOR UPDATE`, [ticketId])).rows[0] as TicketRow | undefined;
+      if (!current) throw new NotFoundException("Ticket not found.");
+      const fromStatus = this.normalizeStatus(current.status);
+      if (["CLOSED", "CANCELLED", "RESOLVED"].includes(fromStatus)) throw new BadRequestException("Cannot assign a resolved or closed ticket. Reopen it first.");
+      await client.query(`UPDATE support_tickets SET assigned_to = $2, updated_at = now() WHERE id = $1`, [ticketId, assignedTo]);
+      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'assigned',$3,$4::jsonb)", [ticketId, actorUserId, assignedTo ? "Ticket assigned" : "Ticket unassigned", JSON.stringify({ assignedTo, fromStatus })]);
+      await this.audit.record({ actorUserId, action: "support.ticket_assigned", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { assignedTo, fromStatus } }, client);
+
+      let status = fromStatus;
+      if (assignedTo && ["OPEN", "REOPENED"].includes(fromStatus)) {
+        const changed = await this.applyStatusChange({ ticketId, actorUserId, to: "ASSIGNED", reason: "Assigned to support agent", eventType: "status_changed", notify: true, client });
+        status = changed.status as any;
+      } else if (!assignedTo && fromStatus === "ASSIGNED") {
+        const changed = await this.applyStatusChange({ ticketId, actorUserId, to: "OPEN", reason: "Ticket unassigned", eventType: "status_changed", notify: true, client });
+        status = changed.status as any;
+      }
+      if (assignedTo) await this.notifications.create({ userId: assignedTo, type: "support.assigned", title: "Ticket assigned", body: `Ticket ${this.ticketNumber(current.ticket_number, current.id)} was assigned to you.`, data: { ticketId } }, client);
+      return { assignedTo, status };
+    });
   }
 
   async setStatus(ticketId: string, actorUserId: string, status: string, resolutionNote?: string | null) {
-    const current = await this.lookup(ticketId);
-    if (status === "RESOLVED" && !(resolutionNote ?? current.resolution_note)?.trim()) throw new BadRequestException("Resolution note is required.");
-    const result = await this.database.query(`UPDATE support_tickets SET status = $2, resolution_note = CASE WHEN $2 IN ('RESOLVED','CLOSED') THEN COALESCE($3, resolution_note) ELSE resolution_note END, resolved_at = CASE WHEN $2 = 'RESOLVED' THEN now() WHEN $2 = 'OPEN' THEN NULL ELSE resolved_at END, closed_at = CASE WHEN $2 = 'CLOSED' THEN now() WHEN $2 = 'OPEN' THEN NULL ELSE closed_at END, updated_at = now() WHERE id = $1 RETURNING id, user_id, ticket_number`, [ticketId, status, resolutionNote ?? null]);
-    const row = result.rows[0];
-    if (!row) throw new NotFoundException("Ticket not found.");
-    await this.database.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, from_status, to_status, note) VALUES ($1,$2,'status_changed',$3,$4,$5)", [ticketId, actorUserId, current.status, status, resolutionNote ?? null]);
-    await this.notifications.create({ userId: row.user_id as string, type: "support.status_changed", title: "Support ticket updated", body: `Your ticket ${this.ticketNumber(row.ticket_number as string | number | null, row.id as string)} is now ${status.toLowerCase().replace(/_/g, " ")}.`, data: { ticketId, status } });
-    await this.audit.record({ actorUserId, action: "support.ticket_status_changed", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { from: current.status, to: status } });
-    return { status };
+    return this.database.withTransaction(async (client) => {
+      const result = await this.applyStatusChange({ ticketId, actorUserId, to: status, reason: resolutionNote ?? null, eventType: "status_changed", notify: true, client });
+      return { status: result.status };
+    });
   }
 
   async setPriority(ticketId: string, actorUserId: string, priority: string, note: string | null) {
@@ -282,7 +345,11 @@ export class SupportService {
     await this.database.withTransaction(async (client) => {
       const msg = await client.query<{ id: string }>("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,false) RETURNING id", [ticketId, actorUserId, body]);
       if (!msg.rows[0]?.id) throw new Error("Message creation failed.");
-      await client.query(`UPDATE support_tickets SET status = CASE WHEN status = 'OPEN' THEN 'IN_PROGRESS' ELSE status END, updated_at = now(), last_message_at = now(), last_message_by = $2 WHERE id = $1`, [ticketId, actorUserId]);
+      const current = this.normalizeStatus(ticket.status);
+      if (["OPEN","REOPENED","ASSIGNED","IN_PROGRESS"].includes(current)) {
+        await this.applyStatusChange({ ticketId, actorUserId, to: "WAITING_CUSTOMER", reason: "Evidence requested from customer", eventType: "status_changed", notify: false, client });
+      }
+      await client.query(`UPDATE support_tickets SET updated_at = now(), last_message_at = now(), last_message_by = $2 WHERE id = $1`, [ticketId, actorUserId]);
       await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'evidence_requested',$3,'{}'::jsonb)", [ticketId, actorUserId, body.slice(0, 500)]);
       await this.notifications.create({ userId: ticket.user_id, type: "support.evidence_requested", title: "More information needed", body: body.slice(0, 160), data: { ticketId, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id) } }, client);
       await this.audit.record({ actorUserId, action: "support.evidence_requested", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { length: body.length } }, client);
@@ -292,41 +359,49 @@ export class SupportService {
 
   async adminReopen(ticketId: string, actorUserId: string, note: string | null) {
     const ticket = await this.lookup(ticketId);
-    if (!["RESOLVED", "CLOSED"].includes(ticket.status)) throw new BadRequestException("Only resolved or closed tickets can be reopened.");
+    if (!["RESOLVED", "CLOSED", "CANCELLED"].includes(ticket.status)) throw new BadRequestException("Only resolved, closed, or cancelled tickets can be reopened.");
+    const reason = note?.trim() || "Reopened by support staff";
     await this.database.withTransaction(async (client) => {
-      await client.query("UPDATE support_tickets SET status = 'OPEN', reopened_at = now(), reopen_count = reopen_count + 1, closed_at = NULL, resolved_at = NULL, updated_at = now(), last_message_at = now(), last_message_by = $2 WHERE id = $1", [ticketId, actorUserId]);
       if (note?.trim()) await client.query("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,true)", [ticketId, actorUserId, `[REOPENED BY STAFF] ${note.trim()}`]);
-      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, from_status, to_status, note) VALUES ($1,$2,'reopened_by_staff',$3,'OPEN',$4)", [ticketId, actorUserId, ticket.status, note ?? "Reopened by support staff"]);
-      await this.notifications.create({ userId: ticket.user_id, type: "support.status_changed", title: "Support ticket reopened", body: "A support agent reopened your ticket.", data: { ticketId, status: "OPEN" } }, client);
-      await this.audit.record({ actorUserId, action: "support.ticket_reopened_by_staff", entityType: "support_ticket", entityId: ticketId, requestId: null }, client);
+      await this.applyStatusChange({ ticketId, actorUserId, to: "REOPENED", reason, eventType: "reopened_by_staff", notify: true, client });
+      await client.query(`UPDATE support_tickets SET last_message_at = now(), last_message_by = $2, updated_at = now() WHERE id = $1`, [ticketId, actorUserId]);
     });
-    return { reopened: true };
+    return { reopened: true, status: "REOPENED" };
   }
 
   async escalate(ticketId: string, actorUserId: string, note: string | null) {
-    const result = await this.database.query("UPDATE support_tickets SET priority = 'URGENT', status = 'IN_PROGRESS', updated_at = now() WHERE id = $1 RETURNING id, user_id, ticket_number", [ticketId]);
-    const row = result.rows[0];
-    if (!row) throw new NotFoundException("Ticket not found.");
-    if (note?.trim()) await this.database.query("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,true)", [ticketId, actorUserId, `[ESCALATED] ${note.trim()}`]);
-    await this.database.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'escalated',$3,'{}'::jsonb)", [ticketId, actorUserId, note ?? "Escalated to urgent"]);
-    await this.notifications.create({ userId: row.user_id as string, type: "support.escalated", title: "Ticket escalated", body: "Your support ticket was escalated for faster handling.", data: { ticketId } });
-    await this.audit.record({ actorUserId, action: "support.ticket_escalated", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { note } });
-    return { escalated: true };
+    const reason = note?.trim() || "Escalated to urgent";
+    return this.database.withTransaction(async (client) => {
+      const current = (await client.query(`SELECT * FROM support_tickets WHERE id = $1 FOR UPDATE`, [ticketId])).rows[0] as TicketRow | undefined;
+      if (!current) throw new NotFoundException("Ticket not found.");
+      const from = this.normalizeStatus(current.status);
+      if (["RESOLVED","CLOSED","CANCELLED"].includes(from)) throw new BadRequestException("Cannot escalate a resolved or closed ticket. Reopen it first.");
+      await client.query(`UPDATE support_tickets SET priority = 'URGENT', updated_at = now() WHERE id = $1`, [ticketId]);
+      if (note?.trim()) await client.query("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,true)", [ticketId, actorUserId, `[ESCALATED] ${note.trim()}`]);
+      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'escalated',$3,$4::jsonb)", [ticketId, actorUserId, reason, JSON.stringify({ fromPriority: current.priority, toPriority: 'URGENT', fromStatus: from })]);
+      if (from !== "ESCALATED") {
+        await this.applyStatusChange({ ticketId, actorUserId, to: "ESCALATED", reason, eventType: "status_changed", notify: true, client });
+      } else {
+        await this.notifications.create({ userId: current.user_id, type: "support.escalated", title: "Ticket escalated", body: "Your support ticket was escalated for faster handling.", data: { ticketId } }, client);
+      }
+      await this.audit.record({ actorUserId, action: "support.ticket_escalated", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { note: reason } }, client);
+      return { escalated: true, status: "ESCALATED" };
+    });
   }
 
   async reopen(userId: string, ticketId: string, note: string | null) {
     const ticket = await this.lookup(ticketId);
     if (ticket.user_id !== userId) throw new ForbiddenException("Ticket not found.");
-    if (!["RESOLVED", "CLOSED"].includes(ticket.status)) throw new BadRequestException("Only resolved or closed tickets can be reopened.");
+    if (!["RESOLVED", "CLOSED", "CANCELLED"].includes(ticket.status)) throw new BadRequestException("Only resolved, closed, or cancelled tickets can be reopened.");
     if (ticket.reopen_count >= 3) throw new BadRequestException("This ticket cannot be reopened again. Please create a new ticket.");
     if ((Date.now() - ticket.updated_at.getTime()) > 14 * 24 * 60 * 60 * 1000) throw new BadRequestException("This ticket can no longer be reopened. Please create a new ticket.");
+    const reason = note?.trim() || "Ticket reopened by requester";
     await this.database.withTransaction(async (client) => {
-      await client.query("UPDATE support_tickets SET status = 'OPEN', reopened_at = now(), reopen_count = reopen_count + 1, closed_at = NULL, resolved_at = NULL, updated_at = now(), last_message_at = now(), last_message_by = $2 WHERE id = $1", [ticketId, userId]);
       if (note?.trim()) await client.query("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,false)", [ticketId, userId, note.trim()]);
-      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, from_status, to_status, note) VALUES ($1,$2,'reopened',$3,'OPEN',$4)", [ticketId, userId, ticket.status, note ?? "Ticket reopened by requester"]);
-      await this.audit.record({ actorUserId: userId, action: "support.ticket_reopened", entityType: "support_ticket", entityId: ticketId, requestId: null }, client);
+      await this.applyStatusChange({ ticketId, actorUserId: userId, to: "REOPENED", reason, eventType: "reopened", notify: true, client });
+      await client.query(`UPDATE support_tickets SET last_message_at = now(), last_message_by = $2, updated_at = now() WHERE id = $1`, [ticketId, userId]);
     });
-    return { reopened: true };
+    return { reopened: true, status: "REOPENED" };
   }
 
   async rate(userId: string, ticketId: string, rating: number, comment: string | null) {
@@ -378,9 +453,9 @@ export class SupportService {
       ticket.order_id ? this.database.query(`SELECT o.id, o.order_number, o.status, o.payment_status, o.total_minor, o.currency, o.created_at, o.delivered_at, o.merchant_id, m.display_name AS merchant_name, u.display_name AS customer_name, u.phone_e164 AS customer_phone FROM orders o LEFT JOIN merchants m ON m.id = o.merchant_id LEFT JOIN users u ON u.id = o.user_id WHERE o.id = $1`, [ticket.order_id]).then(r=>r.rows[0] ?? null) : Promise.resolve(null),
       ticket.order_id ? this.database.query(`SELECT id, provider, status, amount_minor, currency, created_at, updated_at, failure_reason FROM payments WHERE order_id = $1 ORDER BY created_at DESC LIMIT 10`, [ticket.order_id]).then(r=>r.rows) : Promise.resolve([]),
       ticket.order_id ? this.database.query(`SELECT id, amount_minor, currency, status, reason, created_at, processed_at FROM refunds WHERE order_id = $1 ORDER BY created_at DESC LIMIT 10`, [ticket.order_id]).then(r=>r.rows) : Promise.resolve([]),
-      ticket.order_id ? this.database.query(`SELECT da.id, da.status, da.courier_user_id, da.assigned_at, da.picked_up_at, da.delivered_at, da.cancelled_at, u.display_name AS courier_name, u.phone_e164 AS courier_phone FROM delivery_assignments da LEFT JOIN users u ON u.id = da.courier_user_id WHERE da.order_id = $1 ORDER BY da.assigned_at DESC NULLS LAST LIMIT 10`, [ticket.order_id]).then(r=>r.rows).catch(()=>[]) : Promise.resolve([]),
+      ticket.order_id ? this.database.query(`SELECT da.id, da.status, da.courier_user_id, da.assigned_at, da.accepted_at, da.picked_up_at, da.delivered_at, da.cancelled_at, u.display_name AS courier_name, u.phone_e164 AS courier_phone FROM delivery_assignments da LEFT JOIN users u ON u.id = da.courier_user_id WHERE da.order_id = $1 ORDER BY da.assigned_at DESC NULLS LAST LIMIT 10`, [ticket.order_id]).then(r=>r.rows).catch(()=>[]) : Promise.resolve([]),
       this.database.query(`SELECT id, ticket_number, subject, status, priority, category, created_at FROM support_tickets WHERE id <> $1 AND (user_id = $2 OR ($3::uuid IS NOT NULL AND order_id = $3::uuid)) ORDER BY created_at DESC LIMIT 10`, [ticketId, ticket.user_id, ticket.order_id]).then(r=>r.rows),
-      this.database.query(`SELECT id, phone_e164, display_name, status, created_at FROM users WHERE id = $1`, [ticket.user_id]).then(r=>r.rows[0] ?? null)
+      this.database.query(`SELECT id, phone_e164, display_name, created_at FROM users WHERE id = $1`, [ticket.user_id]).then(r=>r.rows[0] ?? null)
     ]);
     return {
       ticket: { id: ticket.id, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id), status: ticket.status, priority: ticket.priority, category: ticket.category, subcategory: ticket.subcategory, requesterRole: ticket.requester_role },
@@ -388,7 +463,7 @@ export class SupportService {
       order,
       payments: (payments as any[]).map((p) => ({ id: p.id, provider: p.provider, status: p.status, amountMinor: Number(p.amount_minor ?? 0), currency: p.currency, failureReason: p.failure_reason ?? null, createdAt: p.created_at?.toISOString?.() ?? p.created_at, updatedAt: p.updated_at?.toISOString?.() ?? p.updated_at })),
       refunds: (refunds as any[]).map((r) => ({ id: r.id, amountMinor: Number(r.amount_minor ?? 0), currency: r.currency, status: r.status, reason: r.reason ?? null, createdAt: r.created_at?.toISOString?.() ?? r.created_at, processedAt: r.processed_at?.toISOString?.() ?? r.processed_at ?? null })),
-      deliveries: (deliveries as any[]).map((d) => ({ id: d.id, status: d.status, courierUserId: d.courier_user_id, courierName: d.courier_name ?? null, courierPhone: d.courier_phone ?? null, assignedAt: d.assigned_at?.toISOString?.() ?? d.assigned_at ?? null, pickedUpAt: d.picked_up_at?.toISOString?.() ?? d.picked_up_at ?? null, deliveredAt: d.delivered_at?.toISOString?.() ?? d.delivered_at ?? null, cancelledAt: d.cancelled_at?.toISOString?.() ?? d.cancelled_at ?? null })),
+      deliveries: (deliveries as any[]).map((d) => ({ id: d.id, status: d.status, courierUserId: d.courier_user_id, courierName: d.courier_name ?? null, courierPhone: d.courier_phone ?? null, assignedAt: d.assigned_at?.toISOString?.() ?? d.assigned_at ?? null, acceptedAt: d.accepted_at?.toISOString?.() ?? d.accepted_at ?? null, pickedUpAt: d.picked_up_at?.toISOString?.() ?? d.picked_up_at ?? null, deliveredAt: d.delivered_at?.toISOString?.() ?? d.delivered_at ?? null, cancelledAt: d.cancelled_at?.toISOString?.() ?? d.cancelled_at ?? null })),
       relatedTickets: (relatedTickets as any[]).map((t) => ({ id: t.id, ticketNumber: this.ticketNumber(t.ticket_number, t.id), subject: t.subject, status: t.status, priority: t.priority, category: t.category, createdAt: t.created_at?.toISOString?.() ?? t.created_at }))
     };
   }
@@ -431,7 +506,7 @@ export class SupportService {
   async saveSlaSettings(actorUserId: string, input: Readonly<{ enabled: boolean; lowResponseMinutes: number; normalResponseMinutes: number; highResponseMinutes: number; urgentResponseMinutes: number; lowResolutionMinutes: number; normalResolutionMinutes: number; highResolutionMinutes: number; urgentResolutionMinutes: number; reopenWindowDays: number; maxReopens: number }>) {
     const value = { enabled: input.enabled, firstResponseMinutes: { LOW: input.lowResponseMinutes, NORMAL: input.normalResponseMinutes, HIGH: input.highResponseMinutes, URGENT: input.urgentResponseMinutes }, resolutionMinutes: { LOW: input.lowResolutionMinutes, NORMAL: input.normalResolutionMinutes, HIGH: input.highResolutionMinutes, URGENT: input.urgentResolutionMinutes }, reopenWindowDays: input.reopenWindowDays, maxReopens: input.maxReopens };
     await this.database.query(`INSERT INTO support_settings (key, value_json, updated_by, updated_at) VALUES ('sla_policy', $1::jsonb, $2, now()) ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by, updated_at = now()`, [JSON.stringify(value), actorUserId]);
-    await this.audit.record({ actorUserId, action: "support.sla_updated", entityType: "support_settings", entityId: "sla_policy", requestId: null, metadata: value });
+    await this.audit.record({ actorUserId, action: "support.sla_updated", entityType: "support_settings", entityId: null, requestId: null, metadata: { key: "sla_policy", ...value } });
     return value;
   }
 
