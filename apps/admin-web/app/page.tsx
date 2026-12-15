@@ -1693,10 +1693,15 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
           </div>
           <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">SUPPORT PERFORMANCE</p><h2>Analytics</h2></div></div>
             {supportReport ? <div className="stack">
-              <small className="block">Avg first response: {supportReport.metrics?.avgFirstResponseMinutes ?? 0} min · Avg resolution: {supportReport.metrics?.avgResolutionMinutes ?? 0} min · Overdue: {supportReport.metrics?.overdueCount ?? 0}</small>
+              <small className="block">Avg first response: {supportReport.metrics?.avgFirstResponseMinutes ?? 0} min · Avg resolution: {supportReport.metrics?.avgResolutionMinutes ?? 0} min · Overdue: {supportReport.metrics?.overdueCount ?? 0} · Reopened: {supportReport.metrics?.reopenedCount ?? 0} ({supportReport.metrics?.reopenedRatePct ?? 0}%) · Rating: {supportReport.metrics?.avgRating ?? 0} ({supportReport.metrics?.ratedCount ?? 0})</small>
               <small className="block">By status: {(supportReport.byStatus ?? []).map((r:any)=>`${r.status}:${r.count}`).join(" · ") || "—"}</small>
               <small className="block">By priority: {(supportReport.byPriority ?? []).map((r:any)=>`${r.priority}:${r.count}`).join(" · ") || "—"}</small>
+              <small className="block">By role: {(supportReport.byRole ?? []).map((r:any)=>`${r.role}:${r.count}`).join(" · ") || "—"}</small>
               <small className="block">Top categories: {(supportReport.byCategory ?? []).slice(0,6).map((r:any)=>`${r.category}:${r.count}`).join(" · ") || "—"}</small>
+              <div className="two-column">
+                <div className="table-wrap"><table><thead><tr><th>Agent workload</th><th>Active</th><th>Resolved</th></tr></thead><tbody>{(supportReport.agentWorkload ?? []).slice(0,6).map((r:any)=><tr key={r.userId}><td>{r.name}</td><td>{r.activeCount}</td><td>{r.resolvedCount}</td></tr>)}</tbody></table>{!(supportReport.agentWorkload ?? []).length && <p className="empty">No assignments yet.</p>}</div>
+                <div className="table-wrap"><table><thead><tr><th>Day</th><th>Created</th><th>Resolved</th></tr></thead><tbody>{(supportReport.byDay ?? []).slice(-7).map((r:any)=><tr key={r.day}><td>{r.day}</td><td>{r.created}</td><td>{r.resolved}</td></tr>)}</tbody></table>{!(supportReport.byDay ?? []).length && <p className="empty">No recent volume.</p>}</div>
+              </div>
               <div className="table-wrap"><table><thead><tr><th>Overdue case</th><th>Priority</th><th>Status</th><th>Due</th></tr></thead><tbody>{(supportReport.overdue ?? []).slice(0,6).map((t:any)=><tr key={t.id} className="clickable-row" onClick={()=>void openTicket(t.id)}><td>{t.ticketNumber ?? t.id.slice(0,8)} · {t.subject}</td><td>{t.priority}</td><td>{String(t.status).replaceAll('_',' ')}</td><td>{shortDate(t.resolutionDueAt ?? t.firstResponseDueAt ?? t.createdAt)}</td></tr>)}</tbody></table>{!(supportReport.overdue ?? []).length && <p className="empty">No overdue cases.</p>}</div>
             </div> : <p className="muted">No report yet.</p>}
           </div>

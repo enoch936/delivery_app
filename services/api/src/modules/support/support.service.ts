@@ -708,10 +708,13 @@ export class SupportService {
   }
 
   async adminReport() {
-    const [byCategory, byStatus, byPriority, recent, overdue, metrics] = await Promise.all([
+    const [byCategory, byStatus, byPriority, byRole, byDay, agentLoad, recent, overdue, metrics] = await Promise.all([
       this.database.query(`SELECT category, count(*)::int AS count FROM support_tickets GROUP BY category ORDER BY count DESC`),
       this.database.query(`SELECT status, count(*)::int AS count FROM support_tickets GROUP BY status ORDER BY count DESC`),
       this.database.query(`SELECT priority, count(*)::int AS count FROM support_tickets GROUP BY priority ORDER BY count DESC`),
+      this.database.query(`SELECT COALESCE(requester_role,'unknown') AS role, count(*)::int AS count FROM support_tickets GROUP BY COALESCE(requester_role,'unknown') ORDER BY count DESC`),
+      this.database.query(`SELECT date_trunc('day', created_at)::date::text AS day, count(*)::int AS created, count(*) FILTER (WHERE status IN ('RESOLVED','CLOSED'))::int AS resolved FROM support_tickets WHERE created_at >= now() - interval '14 days' GROUP BY 1 ORDER BY 1 ASC`),
+      this.database.query(`SELECT t.assigned_to AS user_id, COALESCE(u.display_name, u.phone_e164, left(t.assigned_to::text,8)) AS name, count(*) FILTER (WHERE t.status NOT IN ('RESOLVED','CLOSED','CANCELLED'))::int AS active_count, count(*) FILTER (WHERE t.status IN ('RESOLVED','CLOSED'))::int AS resolved_count FROM support_tickets t LEFT JOIN users u ON u.id = t.assigned_to WHERE t.assigned_to IS NOT NULL GROUP BY t.assigned_to, u.display_name, u.phone_e164 ORDER BY active_count DESC, resolved_count DESC LIMIT 10`),
       this.database.query(`SELECT id, ticket_number, subject, status, priority, category, created_at, updated_at FROM support_tickets ORDER BY updated_at DESC LIMIT 20`),
       this.database.query(`SELECT id, ticket_number, subject, status, priority, category, assigned_to, created_at, first_response_due_at, resolution_due_at, first_response_at, escalated_at
          FROM support_tickets
@@ -722,19 +725,33 @@ export class SupportService {
       this.database.query(`SELECT
           round(avg(extract(epoch from (first_response_at - created_at))/60) FILTER (WHERE first_response_at IS NOT NULL))::numeric AS avg_first_response_minutes,
           round(avg(extract(epoch from (COALESCE(resolved_at, updated_at) - created_at))/60) FILTER (WHERE status IN ('RESOLVED','CLOSED','CANCELLED')))::numeric AS avg_resolution_minutes,
-          count(*) FILTER (WHERE status NOT IN ('RESOLVED','CLOSED','CANCELLED') AND ((first_response_at IS NULL AND first_response_due_at < now()) OR (resolution_due_at < now())))::int AS overdue_count
+          count(*) FILTER (WHERE status NOT IN ('RESOLVED','CLOSED','CANCELLED') AND ((first_response_at IS NULL AND first_response_due_at < now()) OR (resolution_due_at < now())))::int AS overdue_count,
+          count(*)::int AS total_count,
+          count(*) FILTER (WHERE reopen_count > 0)::int AS reopened_count,
+          count(*) FILTER (WHERE rating IS NOT NULL)::int AS rated_count,
+          round(avg(rating) FILTER (WHERE rating IS NOT NULL), 2)::numeric AS avg_rating
         FROM support_tickets`)
     ]);
+    const m = metrics.rows[0] as any;
+    const total = Number(m?.total_count ?? 0);
+    const reopened = Number(m?.reopened_count ?? 0);
     return {
       byCategory: byCategory.rows.map((r) => ({ category: r.category as string, count: r.count as number })),
       byStatus: byStatus.rows.map((r) => ({ status: r.status as string, count: r.count as number })),
       byPriority: byPriority.rows.map((r) => ({ priority: r.priority as string, count: r.count as number })),
+      byRole: byRole.rows.map((r) => ({ role: String((r as any).role), count: Number((r as any).count ?? 0) })),
+      byDay: byDay.rows.map((r) => ({ day: String((r as any).day), created: Number((r as any).created ?? 0), resolved: Number((r as any).resolved ?? 0) })),
+      agentWorkload: agentLoad.rows.map((r) => ({ userId: String((r as any).user_id), name: String((r as any).name ?? "Agent"), activeCount: Number((r as any).active_count ?? 0), resolvedCount: Number((r as any).resolved_count ?? 0) })),
       recent: recent.rows.map((r) => ({ id: r.id as string, ticketNumber: this.ticketNumber(r.ticket_number as string | number | null, r.id as string), subject: r.subject as string, status: r.status as string, priority: r.priority as string, category: r.category as string, createdAt: (r.created_at as Date).toISOString(), updatedAt: (r.updated_at as Date).toISOString() })),
       overdue: overdue.rows.map((r) => ({ id: r.id as string, ticketNumber: this.ticketNumber(r.ticket_number as string | number | null, r.id as string), subject: r.subject as string, status: r.status as string, priority: r.priority as string, category: r.category as string, assignedTo: (r.assigned_to as string | null) ?? null, createdAt: (r.created_at as Date).toISOString(), firstResponseDueAt: (r.first_response_due_at as Date | null)?.toISOString() ?? null, resolutionDueAt: (r.resolution_due_at as Date | null)?.toISOString() ?? null, firstResponseAt: (r.first_response_at as Date | null)?.toISOString() ?? null, escalatedAt: (r.escalated_at as Date | null)?.toISOString() ?? null })),
       metrics: {
-        avgFirstResponseMinutes: Number(metrics.rows[0]?.avg_first_response_minutes ?? 0),
-        avgResolutionMinutes: Number(metrics.rows[0]?.avg_resolution_minutes ?? 0),
-        overdueCount: Number(metrics.rows[0]?.overdue_count ?? 0),
+        avgFirstResponseMinutes: Number(m?.avg_first_response_minutes ?? 0),
+        avgResolutionMinutes: Number(m?.avg_resolution_minutes ?? 0),
+        overdueCount: Number(m?.overdue_count ?? 0),
+        reopenedCount: reopened,
+        reopenedRatePct: total > 0 ? Number(((reopened / total) * 100).toFixed(1)) : 0,
+        avgRating: Number(m?.avg_rating ?? 0),
+        ratedCount: Number(m?.rated_count ?? 0),
       }
     };
   }
