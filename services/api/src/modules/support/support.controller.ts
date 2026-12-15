@@ -138,6 +138,19 @@ export class SupportController {
     return this.service.reply(user.id, ticketId, body.body, roles.some((role: string) => ["admin", "support", "operations"].includes(role)), body.internal ?? false, body.attachmentIds ?? []);
   }
 
+  @Post("support/tickets/:ticketId/read")
+  markRead(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string) {
+    const user = requireUser(request);
+    const roles = Array.isArray((user as any).roles) ? (user as any).roles : [];
+    return this.service.markRead(user.id, ticketId, roles.some((role: string) => ["admin", "support", "operations"].includes(role)));
+  }
+
+  @Post("admin/support/tickets/:ticketId/read")
+  @Roles("admin", "support", "operations")
+  adminMarkRead(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string) {
+    return this.service.markRead(requireUser(request).id, ticketId, true);
+  }
+
   @Post("support/tickets/:ticketId/reopen")
   reopen(@Req() request: AuthenticatedRequest, @Param("ticketId", ParseUUIDPipe) ticketId: string, @Body() body: ReopenDto) {
     return this.service.reopen(requireUser(request).id, ticketId, body.note ?? null);

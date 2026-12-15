@@ -13,9 +13,9 @@ type TicketRow = {
   id: string; ticket_number: string | number | null; user_id: string; order_id: string | null; merchant_id: string | null;
   subject: string; description: string | null; category: string; subcategory: string | null; status: string; priority: string;
   requester_role: string; source: string; assigned_to: string | null; resolution_note: string | null; rating: number | null;
-  rating_comment: string | null; rated_at: Date | null; created_at: Date; updated_at: Date; last_message_at: Date | null;
+  rating_comment: string | null; rated_at: Date | null; created_at: Date; updated_at: Date; last_message_at: Date | null; last_message_by: string | null;
   reopened_at: Date | null; reopen_count: number; order_number: string | null; requester_name: string | null; requester_phone: string | null;
-  assigned_name: string | null;
+  assigned_name: string | null; requester_last_read_at: Date | null; staff_last_read_at: Date | null; requester_last_read_message_id: string | null; staff_last_read_message_id: string | null;
 };
 
 const CATEGORIES = new Map(SUPPORT_CATEGORIES.map((category) => [category.code, category]));
@@ -118,14 +118,20 @@ export class SupportService {
   }
 
   async downloadAttachment(userId: string, attachmentId: string, staff: boolean) {
-    const result = await this.database.query<{ id: string; ticket_id: string | null; uploaded_by: string; storage_key: string; file_name: string; content_type: string; ticket_user_id: string | null; merchant_id: string | null }>(
-      `SELECT a.id, a.ticket_id, a.uploaded_by, a.storage_key, a.file_name, a.content_type, t.user_id AS ticket_user_id, t.merchant_id
-       FROM support_message_attachments a LEFT JOIN support_tickets t ON t.id = a.ticket_id WHERE a.id = $1`,
+    const result = await this.database.query<{ id: string; ticket_id: string | null; message_id: string | null; uploaded_by: string; storage_key: string; file_name: string; content_type: string; ticket_user_id: string | null; merchant_id: string | null; message_is_internal: boolean | null }>(
+      `SELECT a.id, a.ticket_id, a.message_id, a.uploaded_by, a.storage_key, a.file_name, a.content_type,
+              t.user_id AS ticket_user_id, t.merchant_id, m.is_internal AS message_is_internal
+       FROM support_message_attachments a
+       LEFT JOIN support_tickets t ON t.id = a.ticket_id
+       LEFT JOIN support_messages m ON m.id = a.message_id
+       WHERE a.id = $1`,
       [attachmentId]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Attachment not found.");
-    const canRead = staff || row.uploaded_by === userId || row.ticket_user_id === userId || await this.isMerchantMember(userId, row.merchant_id);
+    const staffAccess = staff || row.uploaded_by === userId && await this.isStaffUser(userId) || await this.isStaffUser(userId);
+    if (row.message_is_internal && !staffAccess) throw new ForbiddenException("Attachment not found.");
+    const canRead = staffAccess || row.uploaded_by === userId || row.ticket_user_id === userId || await this.isMerchantMember(userId, row.merchant_id);
     if (!canRead) throw new ForbiddenException("Attachment not found.");
     const normalized = row.storage_key.replace(/\\/g, "/");
     if (normalized.includes("..") || normalized.startsWith("/") || normalized.includes(":")) throw new ForbiddenException("Attachment not found.");
@@ -156,12 +162,20 @@ export class SupportService {
     const ticket = await this.lookup(ticketId);
     const merchantMember = !staff && ticket.user_id !== userId ? await this.isMerchantMember(userId, ticket.merchant_id) : false;
     if (!staff && ticket.user_id !== userId && !merchantMember) throw new ForbiddenException("Ticket not found.");
-    const participant = staff || ticket.user_id === userId || merchantMember;
-    const [messages, attachments, events] = await Promise.all([
-      this.database.query(`SELECT id, sender_user_id, body, is_internal, created_at FROM support_messages WHERE ticket_id = $1 AND ($2::boolean OR is_internal = false) ORDER BY created_at ASC`, [ticketId, staff]),
-      this.database.query(`SELECT id, message_id, uploaded_by, storage_key, file_name, content_type, size_bytes, created_at FROM support_message_attachments WHERE ticket_id = $1 ORDER BY created_at ASC`, [ticketId]),
-      this.database.query(`SELECT id, actor_user_id, event_type, from_status, to_status, note, metadata, created_at FROM support_ticket_events WHERE ticket_id = $1 ORDER BY created_at ASC`, [ticketId])
+    const [messages, attachments, events, users] = await Promise.all([
+      this.database.query(`SELECT m.id, m.sender_user_id, m.body, m.is_internal, m.created_at, u.display_name AS sender_name
+         FROM support_messages m LEFT JOIN users u ON u.id = m.sender_user_id
+         WHERE m.ticket_id = $1 AND ($2::boolean OR m.is_internal = false)
+         ORDER BY m.created_at ASC`, [ticketId, staff]),
+      this.database.query(`SELECT a.id, a.message_id, a.uploaded_by, a.storage_key, a.file_name, a.content_type, a.size_bytes, a.created_at, m.is_internal
+         FROM support_message_attachments a LEFT JOIN support_messages m ON m.id = a.message_id
+         WHERE a.ticket_id = $1 ORDER BY a.created_at ASC`, [ticketId]),
+      this.database.query(`SELECT e.id, e.actor_user_id, e.event_type, e.from_status, e.to_status, e.note, e.metadata, e.created_at, u.display_name AS actor_name
+         FROM support_ticket_events e LEFT JOIN users u ON u.id = e.actor_user_id
+         WHERE e.ticket_id = $1 ORDER BY e.created_at ASC`, [ticketId]),
+      this.database.query(`SELECT id, display_name FROM users WHERE id = ANY($1::uuid[])`, [[ticket.user_id, ticket.assigned_to, ticket.last_message_by].filter(Boolean)])
     ]);
+    const names = new Map((users.rows as any[]).map((r) => [r.id as string, (r.display_name as string | null) ?? null]));
     const byMessage = new Map<string, any[]>();
     for (const row of attachments.rows as any[]) {
       if (!staff && row.is_internal) continue;
@@ -169,24 +183,62 @@ export class SupportService {
       list.push(this.mapAttachment(row));
       byMessage.set(row.message_id as string, list);
     }
+    const requesterLastReadAt = (ticket as any).requester_last_read_at as Date | null;
+    const staffLastReadAt = (ticket as any).staff_last_read_at as Date | null;
+    const lastPublicMessage = [...(messages.rows as any[])].reverse().find((m) => !m.is_internal);
     return {
       id: ticket.id, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id), subject: ticket.subject,
       description: ticket.description ?? ticket.subject, category: ticket.category, subcategory: ticket.subcategory,
       status: ticket.status, priority: ticket.priority, source: ticket.source, requesterRole: ticket.requester_role,
       orderId: ticket.order_id, orderNumber: ticket.order_number, requesterName: ticket.requester_name, requesterPhone: ticket.requester_phone,
-      assignedTo: ticket.assigned_to, assigneeName: ticket.assigned_name, resolutionNote: ticket.resolution_note,
+      assignedTo: ticket.assigned_to, assigneeName: ticket.assigned_name ?? (ticket.assigned_to ? names.get(ticket.assigned_to) ?? null : null),
+      resolutionNote: ticket.resolution_note,
       rating: ticket.rating, ratingComment: ticket.rating_comment, ratedAt: ticket.rated_at?.toISOString() ?? null,
       canReopen: ticket.user_id === userId && ["RESOLVED", "CLOSED", "CANCELLED"].includes(ticket.status) && ticket.reopen_count < 3 && (Date.now() - ticket.updated_at.getTime()) <= 14 * 24 * 60 * 60 * 1000,
       canRate: ticket.user_id === userId && ["RESOLVED", "CLOSED"].includes(ticket.status) && !ticket.rating,
       allowedTransitions: staff ? (SUPPORT_STATUS_TRANSITIONS[ticket.status as keyof typeof SUPPORT_STATUS_TRANSITIONS] ?? []) : [],
       reopenCount: ticket.reopen_count, createdAt: ticket.created_at.toISOString(), updatedAt: ticket.updated_at.toISOString(),
       lastMessageAt: ticket.last_message_at?.toISOString() ?? ticket.updated_at.toISOString(),
-      messages: messages.rows.map((message) => ({ id: message.id as string, senderUserId: message.sender_user_id as string, body: message.body as string, isInternal: message.is_internal as boolean, attachments: byMessage.get(message.id as string) ?? [], createdAt: (message.created_at as Date).toISOString() })),
-      events: events.rows.map((event) => ({ id: event.id as string, actorUserId: event.actor_user_id as string | null, type: event.event_type as string, fromStatus: event.from_status as string | null, toStatus: event.to_status as string | null, note: event.note as string | null, metadata: event.metadata ?? {}, createdAt: (event.created_at as Date).toISOString() })),
+      readState: {
+        requesterLastReadAt: requesterLastReadAt?.toISOString?.() ?? null,
+        staffLastReadAt: staffLastReadAt?.toISOString?.() ?? null,
+        lastPublicMessageAt: (lastPublicMessage?.created_at as Date | undefined)?.toISOString?.() ?? null,
+      },
+      messages: (messages.rows as any[]).map((message) => {
+        const isRequester = message.sender_user_id === ticket.user_id;
+        const isInternal = message.is_internal as boolean;
+        const createdAt = (message.created_at as Date).toISOString();
+        return {
+          id: message.id as string,
+          senderUserId: message.sender_user_id as string,
+          senderName: (message.sender_name as string | null) ?? (isRequester ? (ticket.requester_name ?? null) : null),
+          senderRole: isRequester ? "requester" : (isInternal ? "staff_internal" : "staff"),
+          body: message.body as string,
+          isInternal,
+          attachments: byMessage.get(message.id as string) ?? [],
+          createdAt,
+          readByRequester: !isRequester && !isInternal && requesterLastReadAt ? requesterLastReadAt >= (message.created_at as Date) : false,
+          readByStaff: isRequester && staffLastReadAt ? staffLastReadAt >= (message.created_at as Date) : false,
+        };
+      }),
+      events: (events.rows as any[]).map((event) => ({ id: event.id as string, actorUserId: event.actor_user_id as string | null, actorName: (event.actor_name as string | null) ?? null, type: event.event_type as string, fromStatus: event.from_status as string | null, toStatus: event.to_status as string | null, note: event.note as string | null, metadata: event.metadata ?? {}, createdAt: (event.created_at as Date).toISOString(), system: true })),
       faq: SUPPORT_FAQS.filter((item) => item.category === ticket.category).slice(0, 3)
     };
   }
 
+
+  async markRead(userId: string, ticketId: string, staff: boolean) {
+    const ticket = await this.lookup(ticketId);
+    const merchantMember = !staff && ticket.user_id !== userId ? await this.isMerchantMember(userId, ticket.merchant_id) : false;
+    if (!staff && ticket.user_id !== userId && !merchantMember) throw new ForbiddenException("Ticket not found.");
+    const column = staff ? 'staff_last_read_at' : 'requester_last_read_at';
+    const idColumn = staff ? 'staff_last_read_message_id' : 'requester_last_read_message_id';
+    const msg = await this.database.query(`SELECT id, created_at FROM support_messages WHERE ticket_id = $1 AND ($2::boolean OR is_internal = false) ORDER BY created_at DESC LIMIT 1`, [ticketId, staff]);
+    const last = msg.rows[0] as { id: string; created_at: Date } | undefined;
+    await this.database.query(`UPDATE support_tickets SET ${column} = now(), ${idColumn} = COALESCE($2::uuid, ${idColumn}), updated_at = now() WHERE id = $1`, [ticketId, last?.id ?? null]);
+    await this.audit.record({ actorUserId: userId, action: "support.ticket_read", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { staff, lastMessageId: last?.id ?? null } });
+    return { ok: true, readAt: new Date().toISOString(), lastMessageId: last?.id ?? null };
+  }
   async reply(userId: string, ticketId: string, body: string, staff: boolean, internal: boolean, attachmentIds: readonly string[] = []) {
     const ticket = await this.lookup(ticketId);
     const merchantMember = !staff && ticket.user_id !== userId ? await this.isMerchantMember(userId, ticket.merchant_id) : false;
@@ -788,6 +840,14 @@ export class SupportService {
     const result = await this.database.query(
       `SELECT 1 FROM merchant_members WHERE user_id = $1 AND merchant_id = $2 AND is_active = true AND ('support:manage' = ANY(permissions) OR role IN ('owner','manager')) LIMIT 1`,
       [userId, merchantId]
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  private async isStaffUser(userId: string) {
+    const result = await this.database.query(
+      `SELECT 1 FROM user_role_assignments WHERE user_id = $1 AND role IN ('admin','support','operations') LIMIT 1`,
+      [userId]
     );
     return (result.rowCount ?? 0) > 0;
   }
