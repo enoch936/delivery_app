@@ -99,21 +99,9 @@ export class MerchantService {
     ]);
     const row = merchant.rows[0];
     if (!row) throw new NotFoundException("Merchant not found.");
-    const ownerResult = await this.database.query<{ display_name: string | null; avatar_url: string | null }>(
-      `SELECT u.display_name, COALESCE(u.avatar_url, cp.avatar_url) AS avatar_url
-       FROM merchant_members mm JOIN users u ON u.id = mm.user_id
-       LEFT JOIN courier_profiles cp ON cp.user_id = u.id
-       WHERE mm.merchant_id = $1 AND mm.role = 'owner'
-       ORDER BY mm.created_at LIMIT 1`,
-      [membership.merchantId]
-    );
     return {
       merchant: {
         id: row.id, slug: row.slug, displayName: row.display_name, description: row.description, logoUrl: row.logo_url, coverImageUrl: row.cover_image_url,
-        owner: {
-          name: ownerResult.rows[0]?.display_name ?? row.owner_display_name ?? null,
-          avatarUrl: ownerResult.rows[0]?.avatar_url ?? row.logo_url ?? null
-        },
         legalName: row.legal_name, businessPhone: row.business_phone, businessEmail: row.business_email, websiteUrl: row.website_url,
         taxId: row.tax_id, registrationNumber: row.registration_number,
         establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),

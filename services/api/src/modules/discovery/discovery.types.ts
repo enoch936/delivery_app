@@ -91,10 +91,6 @@ export type MerchantDetailRecord = MerchantSummaryRecord &
     websiteUrl: string | null;
     establishedAt: string | null;
     ownerDisplayName: string | null;
-    /** Resolved organization owner (from the merchant's owner membership), with name and profile photo. */
-    owner: Readonly<{ name: string | null; avatarUrl: string | null }>;
-    /** Merchant operating status (pending/active/suspended/closed). */
-    status: string | null;
     verificationStatus: string;
     /** True when an operator has approved at least one business document. */
     isVerified: boolean;
