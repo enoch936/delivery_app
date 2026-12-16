@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put, 
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsLatitude, IsLongitude, IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ValidateNested } from "class-validator";
+import { BUSINESS_KINDS } from "@delivery-app/domain";
 import { requireUser } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -15,6 +16,7 @@ class RegisterBusinessDto {
   @IsOptional() @IsString() @Length(0, 60) taxIdentifier?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) monthlySpendLimitMinor?: number;
   @IsOptional() @IsString() @Matches(/^[A-Z]{3}$/) currency?: string;
+  @IsOptional() @IsString() @IsIn([...BUSINESS_KINDS]) businessKind?: string;
 }
 
 class AddMemberDto {
@@ -134,7 +136,8 @@ export class BusinessController {
   register(@Req() request: AuthenticatedRequest, @Body() body: RegisterBusinessDto) {
     return this.service.register(requireUser(request).id, {
       name: body.name, billingEmail: body.billingEmail ?? null, billingPhone: body.billingPhone ?? null,
-      taxIdentifier: body.taxIdentifier ?? null, monthlySpendLimitMinor: body.monthlySpendLimitMinor ?? null, currency: body.currency ?? "ETB"
+      taxIdentifier: body.taxIdentifier ?? null, monthlySpendLimitMinor: body.monthlySpendLimitMinor ?? null, currency: body.currency ?? "ETB",
+      businessKind: body.businessKind ?? "other"
     });
   }
 

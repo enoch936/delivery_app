@@ -312,6 +312,7 @@ export type SearchSuggestionResultRecord = Readonly<{
 
 export interface DiscoveryRepository {
   listActiveServiceCategories(): Promise<readonly ServiceCategoryRecord[]>;
+  listCatalogCategories(businessKind?: BusinessKind | null): Promise<readonly ServiceCategoryRecord[]>;
   listMerchants(input: MerchantListInput): Promise<{ items: readonly MerchantSummaryRecord[]; total: number }>;
   getMerchantById(merchantId: string, citySlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null>;
   getMerchantByStorefrontSlug(storefrontSlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null>;

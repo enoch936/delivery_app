@@ -90,6 +90,24 @@ export class CheckoutService {
     this.config = readRuntimeConfig();
   }
 
+  private async resolveVariant(productId: string, signature: string): Promise<{ priceMinor: number; quantityAvailable: number; isAvailable: boolean } | null> {
+    const exists = await this.database.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'product_variants') AS exists`
+    ).catch(() => ({ rows: [{ exists: false }] }));
+    if (!exists.rows[0]?.exists) return null;
+    const result = await this.database.query<{ price_minor: string; quantity_available: number; is_available: boolean }>(
+      `SELECT price_minor, quantity_available, is_available FROM product_variants WHERE product_id = $1 AND option_signature = $2 LIMIT 1`,
+      [productId, signature]
+    );
+    const row = result.rows[0];
+    if (!row) {
+      const any = await this.database.query<{ exists: boolean }>("SELECT EXISTS (SELECT 1 FROM product_variants WHERE product_id = $1) AS exists", [productId]);
+      if (any.rows[0]?.exists) throw new ConflictException("This product configuration is not currently available.");
+      return null;
+    }
+    return { priceMinor: Number(row.price_minor), quantityAvailable: Number(row.quantity_available), isAvailable: row.is_available };
+  }
+
   async createQuote(input: CreateQuoteInput): Promise<CheckoutQuoteRecord> {
     const fulfillmentType = input.fulfillmentType ?? "delivery";
     if (fulfillmentType === "delivery" && !input.deliveryAddressId) {
@@ -222,7 +240,7 @@ export class CheckoutService {
     if (itemsResult.rows.some((item) => item.unavailable_options > 0 || item.missing_required_options)) {
       throw new ConflictException("Some item options are no longer available. Refresh your cart and choose again.");
     }
-    const unavailable = itemsResult.rows.filter((item) => !item.is_available || (item.quantity_available !== null && item.quantity > item.quantity_available));
+    const unavailable = itemsResult.rows.filter((item) => !item.is_available);
     if (unavailable.length > 0) {
       throw new ConflictException({
         message: "Some items are no longer available. Update your cart and try again.",
@@ -231,28 +249,39 @@ export class CheckoutService {
     }
 
     const currency = itemsResult.rows[0]?.currency ?? this.config.defaultCurrency;
-    const lines: QuoteLine[] = itemsResult.rows.map((item) => {
+    const lines: QuoteLine[] = [];
+    for (const item of itemsResult.rows) {
       const options = (item.options ?? []).map((option) => ({
         optionId: option.optionId,
         displayName: option.displayName,
         priceDeltaMinor: Number(option.priceDeltaMinor)
       }));
-      const expectedUnitPriceMinor = Number(item.base_price_minor) + options.reduce((sum, option) => sum + option.priceDeltaMinor, 0);
-      if (Number(item.unit_price_minor) !== expectedUnitPriceMinor) {
-        throw new ConflictException(`The price of ${item.display_name} has changed. Refresh your cart to continue.`);
+      const optionDelta = options.reduce((sum, option) => sum + option.priceDeltaMinor, 0);
+      const signature = options.map((option) => option.optionId).sort().join(",");
+      const variant = await this.resolveVariant(item.product_id, signature);
+      if (variant) {
+        if (!variant.isAvailable) throw new ConflictException(`${item.display_name} is no longer available for the selected options.`);
+        if (variant.quantityAvailable < item.quantity) throw new ConflictException(`There is not enough stock for ${item.display_name}.`);
+        if (variant.priceMinor !== Number(item.unit_price_minor)) throw new ConflictException(`The price of ${item.display_name} has changed. Refresh your cart to continue.`);
+      } else {
+        const expectedUnitPriceMinor = Number(item.base_price_minor) + optionDelta;
+        if (Number(item.unit_price_minor) !== expectedUnitPriceMinor) {
+          throw new ConflictException(`The price of ${item.display_name} has changed. Refresh your cart to continue.`);
+        }
       }
       if (item.currency !== currency) throw new ConflictException("Cart items use different currencies.");
-      return {
+      const unitPriceMinor = variant?.priceMinor ?? (Number(item.base_price_minor) + optionDelta);
+      lines.push({
         productId: item.product_id,
         displayName: item.display_name,
         quantity: item.quantity,
-        unitPriceMinor: expectedUnitPriceMinor,
-        lineTotalMinor: expectedUnitPriceMinor * item.quantity,
+        unitPriceMinor,
+        lineTotalMinor: unitPriceMinor * item.quantity,
         currency,
         options,
         optionsLabel: options.map((option) => option.displayName).join(" · ")
-      };
-    });
+      });
+    }
     const itemsSubtotalMinor = lines.reduce((sum, line) => sum + line.lineTotalMinor, 0);
 
     const routeEta = fulfillmentType === "delivery" ? await this.resolveRouteEta(merchant) : null;

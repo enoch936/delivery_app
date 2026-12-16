@@ -54,6 +54,10 @@ export class DiscoveryService {
     return this.repository.listActiveServiceCategories();
   }
 
+  listCatalogCategories(businessKind?: string | undefined) {
+    return this.repository.listCatalogCategories(parseBusinessKind(businessKind));
+  }
+
   async listMerchants(input: MerchantQueryInput) {
     validateLocation(input.latitude, input.longitude);
     if (input.favoritesOnly && !input.userId) throw new UnauthorizedException("Sign in to view favorites.");

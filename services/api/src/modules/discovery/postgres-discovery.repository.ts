@@ -1,5 +1,6 @@
 import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { Pool } from "pg";
+import type { BusinessKind } from "@delivery-app/domain";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 import type {
   CategoryAttributeDefinitionRecord,
@@ -65,6 +66,28 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
         ORDER BY sc.sort_order ASC, sc.display_name ASC`
     );
     return result.rows.map(mapCategory);
+  }
+
+  async listCatalogCategories(businessKind?: BusinessKind | null): Promise<readonly ServiceCategoryRecord[]> {
+    const params: unknown[] = [];
+    const kindFilter = businessKind ? (params.push(businessKind), `AND ($1 = ANY(cc.business_kinds) OR cardinality(cc.business_kinds) = 0)`) : "";
+    try {
+      const result = await this.getPool().query<CategoryRow>(
+        `SELECT cc.id, cc.slug, cc.display_name, cc.description, cc.sort_order,
+                (SELECT count(DISTINCT p.merchant_id)
+                   FROM product_categories pc
+                   JOIN products p ON p.category_id = pc.id AND p.is_available = true AND p.archived_at IS NULL
+                   JOIN merchants m ON m.id = p.merchant_id AND ${publicMerchantEligibility("m")}
+                  WHERE pc.catalog_category_id = cc.id)::int AS merchant_count
+           FROM catalog_categories cc
+          WHERE cc.is_active = true ${kindFilter}
+          ORDER BY cc.sort_order ASC, cc.display_name ASC`,
+        params
+      );
+      return result.rows.map(mapCategory);
+    } catch {
+      return this.listActiveServiceCategories();
+    }
   }
 
   async listMerchants(input: MerchantListInput): Promise<{ items: readonly MerchantSummaryRecord[]; total: number }> {

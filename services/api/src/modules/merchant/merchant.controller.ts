@@ -61,6 +61,7 @@ class CategoryDto {
   @IsString() @Length(1, 80) displayName!: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsUUID() parentId?: string;
+  @IsOptional() @IsUUID() catalogCategoryId?: string;
   @IsOptional() @IsString() @Length(0, 500) description?: string;
   @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string;
   @IsOptional() @IsString() @Length(0, 60) icon?: string;
@@ -71,6 +72,7 @@ class CategoryUpdateDto {
   @IsOptional() @IsString() @Length(1, 80) displayName?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsUUID() parentId?: string | null;
+  @IsOptional() @IsUUID() catalogCategoryId?: string | null;
   @IsOptional() @IsString() @Length(0, 500) description?: string | null;
   @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string | null;
   @IsOptional() @IsString() @Length(0, 60) icon?: string | null;
@@ -185,6 +187,27 @@ class ProductOptionDto {
 class UpdateProductOptionDto {
   @IsOptional() @IsString() @Length(1, 120) displayName?: string;
   @IsOptional() @IsInt() @Min(0) priceDeltaMinor?: number;
+  @IsOptional() @IsBoolean() isAvailable?: boolean;
+  @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+
+class ProductVariantDto {
+  @IsOptional() @IsString() @Length(0, 80) sku?: string;
+  @IsString() @Length(1, 160) displayName!: string;
+  @IsArray() @ArrayUnique() @ArrayMaxSize(40) @IsUUID("4", { each: true }) optionIds!: string[];
+  @Type(() => Number) @IsInt() @Min(0) @Max(1000000000) priceMinor!: number;
+  @IsString() @Matches(/^[A-Z]{3}$/) currency!: string;
+  @Type(() => Number) @IsInt() @Min(0) @Max(100000) quantityAvailable!: number;
+  @IsOptional() @IsBoolean() isAvailable?: boolean;
+  @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+
+class UpdateProductVariantDto {
+  @IsOptional() @IsString() @Length(0, 80) sku?: string | null;
+  @IsOptional() @IsString() @Length(1, 160) displayName?: string;
+  @IsOptional() @IsArray() @ArrayUnique() @ArrayMaxSize(40) @IsUUID("4", { each: true }) optionIds?: string[];
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000000000) priceMinor?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100000) quantityAvailable?: number;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
   @IsOptional() @IsBoolean() isDefault?: boolean;
 }
@@ -487,13 +510,13 @@ export class MerchantController {
   @Post("categories")
   @Roles("merchant_staff")
   createCategory(@Req() request: AuthenticatedRequest, @Body() body: CategoryDto) {
-    return this.service.createCategory(requireUser(request).id, { slug: body.slug, displayName: body.displayName, sortOrder: body.sortOrder ?? 0, parentId: body.parentId, description: body.description, imageUrl: body.imageUrl, icon: body.icon, isActive: body.isActive });
+    return this.service.createCategory(requireUser(request).id, { slug: body.slug, displayName: body.displayName, sortOrder: body.sortOrder ?? 0, parentId: body.parentId, catalogCategoryId: body.catalogCategoryId, description: body.description, imageUrl: body.imageUrl, icon: body.icon, isActive: body.isActive });
   }
 
   @Patch("categories/:categoryId")
   @Roles("merchant_staff")
   updateCategory(@Req() request: AuthenticatedRequest, @Param("categoryId", ParseUUIDPipe) categoryId: string, @Body() body: CategoryUpdateDto) {
-    return this.service.updateCategory(requireUser(request).id, categoryId, { displayName: body.displayName, sortOrder: body.sortOrder, parentId: body.parentId ?? undefined, description: body.description, imageUrl: body.imageUrl, icon: body.icon, isActive: body.isActive }, requestId(request));
+    return this.service.updateCategory(requireUser(request).id, categoryId, { displayName: body.displayName, sortOrder: body.sortOrder, parentId: body.parentId ?? undefined, catalogCategoryId: body.catalogCategoryId, description: body.description, imageUrl: body.imageUrl, icon: body.icon, isActive: body.isActive }, requestId(request));
   }
 
   @Post("categories/:categoryId/archive")
@@ -603,6 +626,30 @@ export class MerchantController {
   @Roles("merchant_staff")
   deleteOption(@Req() request: AuthenticatedRequest, @Param("optionId", ParseUUIDPipe) optionId: string) {
     return this.service.deleteOption(requireUser(request).id, optionId, requestId(request));
+  }
+
+  @Get("products/:productId/variants")
+  @Roles("merchant_staff", "admin")
+  listVariants(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string) {
+    return this.service.listVariants(requireUser(request).id, productId);
+  }
+
+  @Post("products/:productId/variants")
+  @Roles("merchant_staff")
+  createVariant(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string, @Body() body: ProductVariantDto) {
+    return this.service.createVariant(requireUser(request).id, productId, { ...body }, requestId(request));
+  }
+
+  @Patch("products/variants/:variantId")
+  @Roles("merchant_staff")
+  updateVariant(@Req() request: AuthenticatedRequest, @Param("variantId", ParseUUIDPipe) variantId: string, @Body() body: UpdateProductVariantDto) {
+    return this.service.updateVariant(requireUser(request).id, variantId, { ...body }, requestId(request));
+  }
+
+  @Delete("products/variants/:variantId")
+  @Roles("merchant_staff")
+  deleteVariant(@Req() request: AuthenticatedRequest, @Param("variantId", ParseUUIDPipe) variantId: string) {
+    return this.service.deleteVariant(requireUser(request).id, variantId, requestId(request));
   }
 
   @Post("products/bulk")

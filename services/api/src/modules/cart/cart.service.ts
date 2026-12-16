@@ -33,6 +33,10 @@ type CartItemRow = {
   quantity_available: number | null;
   stock_state: "in_stock" | "low_stock" | "out_of_stock";
   options_json: readonly CartItemOptionRecord[] | null;
+  variant_price_minor: string | null;
+  variant_quantity_available: number | null;
+  variant_is_available: boolean | null;
+  has_product_variants: boolean;
 };
 
 type ProductRow = {
@@ -96,11 +100,13 @@ export class CartService {
       const row = product.rows[0];
       if (!row) throw new NotFoundException("Product not found.");
       if (row.merchant_status !== "active" || !row.is_available) throw new ConflictException("This product is not currently available.");
-      if (row.quantity_available !== null && row.quantity_available <= 0) throw new ConflictException("This product is out of stock.");
 
       const resolved = await this.resolveOptions(client, row.id, input.optionIds);
-      const unitPriceMinor = Number(row.base_price_minor) + resolved.priceDeltaTotalMinor;
-      const available = row.quantity_available === null ? 99 : Math.min(99, row.quantity_available);
+      const variant = await this.resolveVariant(client, row, resolved);
+      if (!variant && row.quantity_available !== null && row.quantity_available <= 0) throw new ConflictException("This product is out of stock.");
+      const unitPriceMinor = variant?.priceMinor ?? (Number(row.base_price_minor) + resolved.priceDeltaTotalMinor);
+      const available = variant?.quantityAvailable ?? (row.quantity_available === null ? 99 : Math.min(99, row.quantity_available));
+      if (available <= 0) throw new ConflictException("This product is out of stock.");
 
       const cart = await this.ensureCart(client, owner, row.merchant_id);
       const inserted = await client.query<{ id: string; quantity: number }>(
@@ -141,8 +147,9 @@ export class CartService {
         is_available: boolean;
         unavailable_options: number;
         required_group_missing: number;
+        option_signature: string;
       }>(
-        `SELECT ci.cart_id, ci.product_id, ci.quantity, i.quantity_available, p.is_available,
+        `SELECT ci.cart_id, ci.product_id, ci.quantity, ci.option_signature, i.quantity_available, p.is_available,
                 (SELECT count(*)::int FROM cart_item_options cio
                   JOIN product_options o ON o.id = cio.option_id
                   WHERE cio.cart_item_id = ci.id AND o.is_available = false) AS unavailable_options,
@@ -169,7 +176,9 @@ export class CartService {
       if (!row.is_available) throw new ConflictException("This product is not currently available.");
       if (row.unavailable_options > 0) throw new ConflictException("An option on this item is no longer available. Remove the item and choose again.");
       if (row.required_group_missing > 0) throw new ConflictException("This item is missing a required option. Remove the item and choose again.");
-      if (row.quantity_available !== null && next > row.quantity_available) throw new ConflictException(`Only ${row.quantity_available} unit${row.quantity_available === 1 ? "" : "s"} of this item are available right now.`);
+      const variant = await this.resolveVariant(client, { id: row.product_id } as ProductRow, { signature: row.option_signature });
+      const available = variant?.quantityAvailable ?? row.quantity_available;
+      if (available !== null && next > available) throw new ConflictException(`Only ${available} unit${available === 1 ? "" : "s"} of this item are available right now.`);
       await client.query("UPDATE cart_items SET quantity = $2 WHERE id = $1", [itemId, next]);
       await client.query("UPDATE carts SET updated_at = now() WHERE id = $1", [row.cart_id]);
       return this.loadCart(client, row.cart_id, owner);
@@ -244,9 +253,10 @@ export class CartService {
       base_price_minor: string;
       unit_price_minor: string;
       option_delta_minor: string;
+      option_signature: string;
     }>(
       `SELECT ci.id, ci.product_id, p.display_name, ci.quantity, p.is_available, (m.status = 'active') AS merchant_active,
-              i.quantity_available, p.base_price_minor, ci.unit_price_minor,
+              i.quantity_available, p.base_price_minor, ci.unit_price_minor, ci.option_signature,
               (SELECT COALESCE(sum(cio.price_delta_minor), 0)::text FROM cart_item_options cio WHERE cio.cart_item_id = ci.id) AS option_delta_minor,
               (SELECT count(*)::int FROM cart_item_options cio
                 JOIN product_options o ON o.id = cio.option_id
@@ -261,9 +271,18 @@ export class CartService {
     );
     const issues: CartIssueRecord[] = [];
     for (const line of lines.rows) {
-      const removedReason = !line.is_available || !line.merchant_active || line.unavailable_options > 0
+      let variant: { priceMinor: number; quantityAvailable: number | null } | null = null;
+      let variantUnavailable = false;
+      try {
+        variant = await this.resolveVariant(client, { id: line.product_id } as ProductRow, { signature: line.option_signature ?? "" });
+      } catch (error) {
+        if (error instanceof ConflictException) variantUnavailable = true;
+        else throw error;
+      }
+      const variantAvailable = variant?.quantityAvailable ?? null;
+      const removedReason = !line.is_available || !line.merchant_active || line.unavailable_options > 0 || variantUnavailable
         ? line.unavailable_options > 0 ? "option_unavailable" : "removed_out_of_stock"
-        : line.quantity_available !== null && line.quantity_available <= 0
+        : (variantAvailable !== null ? variantAvailable <= 0 : (line.quantity_available !== null && line.quantity_available <= 0))
           ? "removed_out_of_stock"
           : null;
       if (removedReason) {
@@ -280,7 +299,7 @@ export class CartService {
         });
         continue;
       }
-      const expectedUnitPrice = Number(line.base_price_minor) + Number(line.option_delta_minor);
+      const expectedUnitPrice = variant?.priceMinor ?? (Number(line.base_price_minor) + Number(line.option_delta_minor));
       if (expectedUnitPrice !== Number(line.unit_price_minor)) {
         await client.query("UPDATE cart_items SET unit_price_minor = $2 WHERE id = $1", [line.id, expectedUnitPrice]);
         issues.push({
@@ -292,15 +311,16 @@ export class CartService {
           quantity: line.quantity
         });
       }
-      if (line.quantity_available !== null && line.quantity > line.quantity_available) {
-        await client.query("UPDATE cart_items SET quantity = $2 WHERE id = $1", [line.id, line.quantity_available]);
+      const available = variant?.quantityAvailable ?? line.quantity_available;
+      if (available !== null && line.quantity > available) {
+        await client.query("UPDATE cart_items SET quantity = $2 WHERE id = $1", [line.id, available]);
         issues.push({
           code: "quantity_reduced",
           productId: line.product_id,
           displayName: line.display_name,
-          message: `${line.display_name} was reduced to ${line.quantity_available} because only that many are left.`,
+          message: `${line.display_name} was reduced to ${available} because only that many are left.`,
           previousQuantity: line.quantity,
-          quantity: line.quantity_available
+          quantity: available
         });
       }
     }
@@ -378,6 +398,26 @@ export class CartService {
    * is supplied at all (quick add), required groups fall back to their default
    * option so the line is still complete and priced correctly.
    */
+  private async resolveVariant(client: QueryClient, product: ProductRow, resolved: { signature: string }): Promise<{ priceMinor: number; quantityAvailable: number | null } | null> {
+    const exists = await client.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'product_variants') AS exists`
+    ).catch(() => ({ rows: [{ exists: false }] }));
+    if (!exists.rows[0]?.exists) return null;
+    const variant = await client.query<{ price_minor: string; quantity_available: number; is_available: boolean }>(
+      `SELECT price_minor, quantity_available, is_available FROM product_variants
+       WHERE product_id = $1 AND option_signature = $2 LIMIT 1`,
+      [product.id, resolved.signature]
+    );
+    const row = variant.rows[0];
+    if (!row) {
+      const any = await client.query<{ exists: boolean }>("SELECT EXISTS (SELECT 1 FROM product_variants WHERE product_id = $1) AS exists", [product.id]);
+      if (any.rows[0]?.exists) throw new ConflictException("This product configuration is not currently available.");
+      return null;
+    }
+    if (!row.is_available) throw new ConflictException("This product configuration is not currently available.");
+    return { priceMinor: Number(row.price_minor), quantityAvailable: Number(row.quantity_available) };
+  }
+
   private async resolveOptions(client: QueryClient, productId: string, optionIds: readonly string[] | undefined): Promise<{
     options: CartItemOptionRecord[];
     signature: string;
@@ -518,36 +558,69 @@ export class CartService {
     );
     const cart = cartResult.rows[0];
     if (!cart) return emptyCart(owner);
-    const items = await client.query<CartItemRow>(
-      `SELECT ci.id, ci.product_id, p.display_name, p.image_url, ci.quantity, ci.unit_price_minor, ci.currency,
+    const baseSelect = `SELECT ci.id, ci.product_id, p.display_name, p.image_url, ci.quantity, ci.unit_price_minor, ci.currency,
               p.base_price_minor, p.is_available, i.quantity_available,
               catalog_stock_state(p.is_available, i.quantity_available) AS stock_state,
               COALESCE((
                 SELECT json_agg(json_build_object('optionId', cio.option_id, 'displayName', cio.display_name, 'priceDeltaMinor', cio.price_delta_minor) ORDER BY cio.display_name)
                 FROM cart_item_options cio WHERE cio.cart_item_id = ci.id
-              ), '[]'::json) AS options_json
+              ), '[]'::json) AS options_json`;
+    let items;
+    try {
+      items = await client.query<CartItemRow>(
+        `${baseSelect},
+              pv.price_minor::text AS variant_price_minor,
+              pv.quantity_available AS variant_quantity_available,
+              pv.is_available AS variant_is_available,
+              EXISTS (SELECT 1 FROM product_variants pvx WHERE pvx.product_id = p.id) AS has_product_variants
        FROM cart_items ci JOIN products p ON p.id = ci.product_id
-       LEFT JOIN inventory i ON i.product_id = p.id WHERE ci.cart_id = $1 ORDER BY ci.created_at ASC`,
-      [cartId]
-    );
+       LEFT JOIN inventory i ON i.product_id = p.id
+       LEFT JOIN LATERAL (
+         SELECT price_minor, quantity_available, is_available
+         FROM product_variants pv
+         WHERE pv.product_id = p.id AND pv.option_signature = ci.option_signature
+         LIMIT 1
+       ) pv ON true
+       WHERE ci.cart_id = $1 ORDER BY ci.created_at ASC`,
+        [cartId]
+      );
+    } catch {
+      items = await client.query<CartItemRow>(
+        `${baseSelect},
+              NULL::text AS variant_price_minor,
+              NULL::int AS variant_quantity_available,
+              NULL::boolean AS variant_is_available,
+              false AS has_product_variants
+       FROM cart_items ci JOIN products p ON p.id = ci.product_id
+       LEFT JOIN inventory i ON i.product_id = p.id
+       WHERE ci.cart_id = $1 ORDER BY ci.created_at ASC`,
+        [cartId]
+      );
+    }
     return mapCart(cart, items.rows, owner);
   }
 }
 
 function mapCart(cart: CartRow, items: readonly CartItemRow[], owner: CartOwner): CartRecord {
   const mapped: CartItemRecord[] = items.map((item) => {
-    const unitPriceMinor = Number(item.unit_price_minor);
     const options = (item.options_json ?? []).map((option) => ({
       optionId: option.optionId,
       displayName: option.displayName,
       priceDeltaMinor: Number(option.priceDeltaMinor)
     }));
-    const maxQuantity = item.quantity_available === null ? 99 : Math.max(0, Math.min(99, item.quantity_available));
-    const stockIssue = !item.is_available
+    const variantExists = item.variant_price_minor !== null;
+    const effectiveUnitPriceMinor = variantExists ? Number(item.variant_price_minor) : Number(item.unit_price_minor);
+    const availableQty = variantExists ? item.variant_quantity_available : item.quantity_available;
+    const variantMissing = item.has_product_variants && !variantExists && options.length > 0;
+    const maxQuantity = availableQty === null ? 99 : Math.max(0, Math.min(99, availableQty));
+    const stockIssue = !item.is_available || variantMissing || item.variant_is_available === false
       ? "Unavailable"
-      : item.quantity_available !== null && item.quantity > item.quantity_available
+      : availableQty !== null && item.quantity > availableQty
         ? "Insufficient stock"
         : null;
+    const stockState = variantExists
+      ? (item.variant_is_available === false || (availableQty ?? 0) <= 0 ? "out_of_stock" : (availableQty ?? 0) <= 5 ? "low_stock" : "in_stock")
+      : (item.stock_state ?? (item.is_available ? "in_stock" : "out_of_stock"));
     return {
       id: item.id,
       productId: item.product_id,
@@ -555,15 +628,15 @@ function mapCart(cart: CartRow, items: readonly CartItemRow[], owner: CartOwner)
       imageUrl: item.image_url,
       quantity: item.quantity,
       basePriceMinor: Number(item.base_price_minor),
-      unitPriceMinor,
-      lineTotalMinor: unitPriceMinor * item.quantity,
+      unitPriceMinor: effectiveUnitPriceMinor,
+      lineTotalMinor: effectiveUnitPriceMinor * item.quantity,
       currency: item.currency,
       options,
       optionsLabel: options.map((option) => option.displayName).join(" · "),
-      isAvailable: item.is_available && maxQuantity > 0,
-      quantityAvailable: item.quantity_available,
+      isAvailable: item.is_available && !variantMissing && item.variant_is_available !== false && maxQuantity > 0,
+      quantityAvailable: availableQty,
       maxQuantity,
-      stockState: item.stock_state ?? (item.is_available ? "in_stock" : "out_of_stock"),
+      stockState,
       stockIssue
     };
   });

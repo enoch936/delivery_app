@@ -1,7 +1,8 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
+import { BUSINESS_KINDS } from "@delivery-app/domain";
 import { Type } from "class-transformer";
-import { ArrayUnique, IsArray, IsDateString, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
+import { ArrayUnique, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsOptional, IsString, IsUrl, IsUUID, Length, Matches, Max, Min } from "class-validator";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -58,6 +59,35 @@ class MerchantStatusDto {
 class CourierDecisionDto {
   @IsIn(["approve", "reject", "suspend", "reactivate"]) decision!: "approve" | "reject" | "suspend" | "reactivate";
   @IsOptional() @IsString() @Length(0, 500) reason?: string;
+}
+
+class ApplicationReviewDto {
+  @IsIn(["under_review", "approved", "rejected"]) status!: "under_review" | "approved" | "rejected";
+  @IsOptional() @IsString() @Length(0, 1000) notes?: string;
+  @IsOptional() @IsString() @Length(0, 500) rejectionReason?: string;
+}
+
+class CatalogCategoryDto {
+  @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) slug!: string;
+  @IsString() @Length(1, 120) displayName!: string;
+  @IsOptional() @IsUUID() parentId?: string;
+  @IsOptional() @IsString() @Length(0, 1000) description?: string;
+  @IsOptional() @IsString() @Length(0, 60) icon?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string;
+  @IsOptional() @IsArray() @ArrayUnique() @IsIn([...BUSINESS_KINDS], { each: true }) businessKinds?: string[];
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10000) sortOrder?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
+class CatalogCategoryUpdateDto {
+  @IsOptional() @IsString() @Length(1, 120) displayName?: string;
+  @IsOptional() @IsUUID() parentId?: string | null;
+  @IsOptional() @IsString() @Length(0, 1000) description?: string | null;
+  @IsOptional() @IsString() @Length(0, 60) icon?: string | null;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 2000) imageUrl?: string | null;
+  @IsOptional() @IsArray() @ArrayUnique() @IsIn([...BUSINESS_KINDS], { each: true }) businessKinds?: string[];
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10000) sortOrder?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
 }
 
 @ApiTags("admin")
@@ -174,5 +204,35 @@ export class AdminController {
   @Roles("admin", "operations", "support")
   orders(@Query() query: PageQuery) {
     return this.service.orders(query.status, query.limit ?? 50, query.offset ?? 0);
+  }
+
+  @Get("business-applications")
+  @Roles("admin", "operations", "support")
+  businessApplications(@Query() query: PageQuery) {
+    return this.service.businessApplications(query.status, query.limit ?? 50, query.offset ?? 0);
+  }
+
+  @Patch("business-applications/:applicationId/review")
+  @Roles("admin", "operations")
+  reviewBusinessApplication(@Req() request: AuthenticatedRequest, @Param("applicationId", ParseUUIDPipe) applicationId: string, @Body() body: ApplicationReviewDto) {
+    return this.service.reviewBusinessApplication(requireUser(request).id, applicationId, body.status, body.notes ?? null, body.rejectionReason ?? null, requestId(request));
+  }
+
+  @Get("catalog-categories")
+  @Roles("admin", "operations", "support")
+  catalogCategories(@Query() query: PageQuery) {
+    return this.service.catalogCategories(query.status, query.limit ?? 50, query.offset ?? 0);
+  }
+
+  @Post("catalog-categories")
+  @Roles("admin", "operations")
+  createCatalogCategory(@Req() request: AuthenticatedRequest, @Body() body: CatalogCategoryDto) {
+    return this.service.createCatalogCategory(requireUser(request).id, { ...body }, requestId(request));
+  }
+
+  @Patch("catalog-categories/:categoryId")
+  @Roles("admin", "operations")
+  updateCatalogCategory(@Req() request: AuthenticatedRequest, @Param("categoryId", ParseUUIDPipe) categoryId: string, @Body() body: CatalogCategoryUpdateDto) {
+    return this.service.updateCatalogCategory(requireUser(request).id, categoryId, { ...body }, requestId(request));
   }
 }

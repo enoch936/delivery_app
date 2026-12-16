@@ -237,11 +237,26 @@ export class AdminService {
               rejection_reason = CASE WHEN $2 = 'closed' THEN COALESCE($3, 'Application rejected by operator.') ELSE NULL END,
               suspension_reason = CASE WHEN $2 = 'suspended' THEN $3 ELSE NULL END,
               updated_at = now()
-       WHERE id = $1 RETURNING id`,
+       WHERE id = $1 RETURNING id, business_kind`,
       [merchantId, status, reason]
     );
-    const row = result.rows[0];
+    const row = result.rows[0] as { id: string; business_kind: string } | undefined;
     if (!row) throw new NotFoundException("Merchant not found.");
+    const appStatus = status === "active" ? "approved" : status === "closed" ? "rejected" : "under_review";
+    await this.database.query(
+      `UPDATE business_applications SET status = $2, review_notes = CASE WHEN $2='under_review' THEN COALESCE($3, review_notes) ELSE review_notes END,
+              rejection_reason = CASE WHEN $2='rejected' THEN COALESCE($3, rejection_reason) ELSE rejection_reason END,
+              reviewed_by = $4, reviewed_at = now(), updated_at = now()
+       WHERE merchant_id = $1 AND status IN ('submitted','under_review','approved')`,
+      [merchantId, appStatus, reason, actorUserId]
+    ).catch(() => undefined);
+    await this.database.query(
+      `INSERT INTO business_applications (applicant_user_id, application_type, merchant_id, requested_business_kind, status, rejection_reason, review_notes, reviewed_by, submitted_at, reviewed_at)
+       SELECT COALESCE((SELECT user_id FROM merchant_members WHERE merchant_id = $1 ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END, created_at LIMIT 1), $4),
+              'merchant', $1, $2, $3, $5, $6, $4, now(), now()
+       WHERE NOT EXISTS (SELECT 1 FROM business_applications WHERE merchant_id = $1)`,
+      [merchantId, row.business_kind, appStatus, actorUserId, status === "closed" ? reason ?? "Application rejected by operator." : null, status === "suspended" ? reason : null]
+    ).catch(() => undefined);
     await this.audit.record({ actorUserId, action: `admin.merchant_${status}`, entityType: "merchant", entityId: merchantId, requestId, metadata: { reason } });
     return { merchantId, status, rejectionReason: status === "closed" ? reason ?? "Application rejected by operator." : null, suspensionReason: status === "suspended" ? reason : null };
   }
@@ -441,5 +456,138 @@ export class AdminService {
         entityId: row.entity_id, requestId: row.request_id, metadata: row.metadata, createdAt: (row.created_at as Date).toISOString()
       }))
     };
+  }
+
+  async businessApplications(status: string | undefined, limit: number, offset: number) {
+    const result = await this.database.query(
+      `SELECT ba.id, ba.application_type, ba.status, ba.requested_business_kind, ba.submitted_data, ba.review_notes,
+              ba.rejection_reason, ba.submitted_at, ba.reviewed_at, ba.created_at,
+              COALESCE(m.display_name, business_account.display_name) AS subject_name,
+              COALESCE(applicant.phone_e164, account_owner.phone_e164) AS applicant_phone
+       FROM business_applications ba
+       LEFT JOIN merchants m ON m.id = ba.merchant_id
+       LEFT JOIN business_accounts business_account ON business_account.id = ba.business_account_id
+       LEFT JOIN users applicant ON applicant.id = ba.applicant_user_id
+       LEFT JOIN users account_owner ON account_owner.id = business_account.created_by
+       WHERE ($1::text IS NULL OR ba.status = $1)
+       ORDER BY ba.created_at DESC LIMIT $2 OFFSET $3`,
+      [status ?? null, limit, offset]
+    );
+    return {
+      items: result.rows.map((row) => ({
+        id: row.id as string, applicationType: row.application_type as string, status: row.status as string,
+        requestedBusinessKind: row.requested_business_kind as string, subjectName: row.subject_name as string | null,
+        applicantPhone: row.applicant_phone as string | null, submittedData: row.submitted_data, reviewNotes: row.review_notes as string | null,
+        rejectionReason: row.rejection_reason as string | null, submittedAt: (row.submitted_at as Date | null)?.toISOString() ?? null,
+        reviewedAt: (row.reviewed_at as Date | null)?.toISOString() ?? null, createdAt: (row.created_at as Date).toISOString()
+      }))
+    };
+  }
+
+  async reviewBusinessApplication(
+    actorUserId: string,
+    applicationId: string,
+    status: "under_review" | "approved" | "rejected",
+    notes: string | null,
+    rejectionReason: string | null,
+    requestId: string | null
+  ) {
+    const existing = await this.database.query<{
+      application_type: string; merchant_id: string | null; business_account_id: string | null; status: string;
+    }>(
+      `SELECT application_type, merchant_id, business_account_id, status FROM business_applications WHERE id = $1 FOR UPDATE`,
+      [applicationId]
+    );
+    const application = existing.rows[0];
+    if (!application) throw new NotFoundException("Business application not found.");
+    const reason = status === "rejected" ? rejectionReason ?? "Application rejected by operator." : null;
+    const updated = await this.database.query(
+      `UPDATE business_applications SET status = $2, review_notes = CASE WHEN $3::boolean THEN $4 ELSE review_notes END,
+              rejection_reason = $5, reviewed_by = $6, reviewed_at = now(), updated_at = now()
+       WHERE id = $1 RETURNING id`,
+      [applicationId, status, notes !== null, notes, reason, actorUserId]
+    );
+    if (!updated.rows[0]) throw new NotFoundException("Business application not found.");
+    if (application.application_type === "merchant" && application.merchant_id) {
+      const merchantStatus = status === "approved" ? "active" : status === "rejected" ? "closed" : "pending";
+      await this.database.query(
+        `UPDATE merchants SET status = $2, rejection_reason = $3,
+                verification_note = CASE WHEN $4::boolean THEN $5 ELSE verification_note END, updated_at = now()
+         WHERE id = $1`,
+        [application.merchant_id, merchantStatus, reason, notes !== null, notes]
+      );
+    } else if (application.application_type === "business_account" && application.business_account_id) {
+      const accountStatus = status === "approved" ? "active" : status === "rejected" ? "closed" : "pending";
+      await this.database.query(
+        `UPDATE business_accounts SET status = $2, approved_by = CASE WHEN $2 = 'active' THEN $3 ELSE approved_by END,
+                approved_at = CASE WHEN $2 = 'active' THEN now() ELSE approved_at END, updated_at = now()
+         WHERE id = $1`,
+        [application.business_account_id, accountStatus, actorUserId]
+      );
+    }
+    await this.audit.record({ actorUserId, action: `admin.business_application_${status}`, entityType: "business_application", entityId: applicationId, requestId, metadata: { from: application.status, rejectionReason: reason } });
+    return { applicationId, status, rejectionReason: reason };
+  }
+
+  async catalogCategories(status: string | undefined, limit: number, offset: number) {
+    const result = await this.database.query(
+      `SELECT id, parent_id, slug, display_name, description, icon, image_url, business_kinds, is_active, sort_order, created_at, updated_at
+       FROM catalog_categories
+       WHERE ($1::text IS NULL OR (CASE WHEN is_active THEN 'active' ELSE 'inactive' END) = $1)
+       ORDER BY sort_order, display_name LIMIT $2 OFFSET $3`,
+      [status ?? null, limit, offset]
+    );
+    return {
+      items: result.rows.map((row) => ({
+        id: row.id as string, parentId: row.parent_id as string | null, slug: row.slug as string,
+        displayName: row.display_name as string, description: row.description as string | null,
+        icon: row.icon as string | null, imageUrl: row.image_url as string | null,
+        businessKinds: (row.business_kinds as string[] | null) ?? [], isActive: row.is_active as boolean,
+        sortOrder: row.sort_order as number, createdAt: (row.created_at as Date).toISOString(), updatedAt: (row.updated_at as Date).toISOString()
+      }))
+    };
+  }
+
+  async createCatalogCategory(
+    actorUserId: string,
+    input: Readonly<{ slug: string; displayName: string; parentId?: string; description?: string; icon?: string; imageUrl?: string; businessKinds?: string[]; sortOrder?: number; isActive?: boolean }>,
+    requestId: string | null
+  ) {
+    const result = await this.database.query<{ id: string }>(
+      `INSERT INTO catalog_categories (slug, display_name, parent_id, description, icon, image_url, business_kinds, sort_order, is_active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+      [input.slug, input.displayName, input.parentId ?? null, input.description ?? null, input.icon ?? null, input.imageUrl ?? null,
+        input.businessKinds ?? [], input.sortOrder ?? 0, input.isActive ?? true]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Catalog category create failed.");
+    await this.audit.record({ actorUserId, action: "admin.catalog_category_create", entityType: "catalog_category", entityId: row.id, requestId, metadata: { slug: input.slug } });
+    return { id: row.id, slug: input.slug };
+  }
+
+  async updateCatalogCategory(
+    actorUserId: string,
+    categoryId: string,
+    input: Readonly<{ displayName?: string; parentId?: string | null; description?: string | null; icon?: string | null; imageUrl?: string | null; businessKinds?: string[]; sortOrder?: number; isActive?: boolean }>,
+    requestId: string | null
+  ) {
+    const result = await this.database.query<{ id: string }>(
+      `UPDATE catalog_categories SET display_name = COALESCE($2, display_name),
+              parent_id = CASE WHEN $3::boolean THEN $4::uuid ELSE parent_id END,
+              description = CASE WHEN $5::boolean THEN $6 ELSE description END,
+              icon = CASE WHEN $7::boolean THEN $8 ELSE icon END,
+              image_url = CASE WHEN $9::boolean THEN $10 ELSE image_url END,
+              business_kinds = CASE WHEN $11::boolean THEN $12::text[] ELSE business_kinds END,
+              sort_order = COALESCE($13, sort_order), is_active = COALESCE($14, is_active), updated_at = now()
+       WHERE id = $1 RETURNING id`,
+      [categoryId, input.displayName ?? null, input.parentId !== undefined, input.parentId ?? null,
+        input.description !== undefined, input.description ?? null, input.icon !== undefined, input.icon ?? null,
+        input.imageUrl !== undefined, input.imageUrl ?? null, input.businessKinds !== undefined, input.businessKinds ?? [],
+        input.sortOrder ?? null, input.isActive ?? null]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Catalog category not found.");
+    await this.audit.record({ actorUserId, action: "admin.catalog_category_update", entityType: "catalog_category", entityId: categoryId, requestId, metadata: { fields: Object.keys(input) } });
+    return { id: categoryId, updated: true };
   }
 }

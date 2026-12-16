@@ -122,6 +122,13 @@ export class DiscoveryController {
     return { items };
   }
 
+  @Get("catalog-categories")
+  @ApiOkResponse({ description: "Global catalog categories for cross-business discovery." })
+  async catalogCategories(@Query() query: DiscoveryQuery) {
+    const items = await this.discoveryService.listCatalogCategories(query.businessKind);
+    return { items };
+  }
+
   @RateLimit({ points: 120, durationSeconds: 60 })
   @Get("discovery/home")
   @UseGuards(OptionalSessionGuard)

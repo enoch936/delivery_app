@@ -115,6 +115,7 @@ class MemoryDiscoveryRepository implements DiscoveryRepository {
   lastBusinessKind: string | null = null;
 
   async listActiveServiceCategories(): Promise<readonly ServiceCategoryRecord[]> { return [category]; }
+  async listCatalogCategories(): Promise<readonly ServiceCategoryRecord[]> { return [category]; }
   async listMerchants(input: MerchantListInput): Promise<{ items: readonly MerchantSummaryRecord[]; total: number }> {
     this.lastBusinessKind = input.businessKind;
     if (input.favoritesUserId && this.favorites.size === 0) return { items: [], total: 0 };

@@ -736,8 +736,11 @@ export class MerchantService {
     const membership = await this.membership(userId);
     const [categories, products, attributes, images] = await Promise.all([
       this.database.query(
-        `SELECT id, parent_id, slug, display_name, description, image_url, icon, sort_order, COALESCE(is_active, true) AS is_active
-         FROM product_categories WHERE merchant_id = $1 AND archived_at IS NULL ORDER BY sort_order, display_name`,
+        `SELECT c.id, c.parent_id, c.catalog_category_id, c.slug, c.display_name, c.description, c.image_url, c.icon, c.sort_order, COALESCE(c.is_active, true) AS is_active,
+                cc.slug AS catalog_category_slug, cc.display_name AS catalog_category_name
+         FROM product_categories c
+         LEFT JOIN catalog_categories cc ON cc.id = c.catalog_category_id
+         WHERE c.merchant_id = $1 AND c.archived_at IS NULL ORDER BY c.sort_order, c.display_name`,
         [membership.merchantId]
       ),
       this.database.query(
@@ -777,7 +780,9 @@ export class MerchantService {
     }
     return {
       categories: categories.rows.map((row) => ({
-        id: row.id, parentId: row.parent_id ?? null, slug: row.slug, displayName: row.display_name,
+        id: row.id, parentId: row.parent_id ?? null, catalogCategoryId: row.catalog_category_id ?? null,
+        catalogCategorySlug: row.catalog_category_slug ?? null, catalogCategoryName: row.catalog_category_name ?? null,
+        slug: row.slug, displayName: row.display_name,
         description: row.description ?? null, imageUrl: row.image_url ?? null, icon: row.icon ?? null,
         sortOrder: Number(row.sort_order ?? 0), isActive: Boolean(row.is_active), attributeDefinitions: attrsByCategory.get(row.id) ?? []
       })),
@@ -794,21 +799,25 @@ export class MerchantService {
     };
   }
 
-  async createCategory(userId: string, input: Readonly<{ slug: string; displayName: string; sortOrder: number; parentId?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; icon?: string | undefined; isActive?: boolean | undefined }>) {
+  async createCategory(userId: string, input: Readonly<{ slug: string; displayName: string; sortOrder: number; parentId?: string | undefined; catalogCategoryId?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; icon?: string | undefined; isActive?: boolean | undefined }>) {
     const membership = await this.requireManager(userId);
     if (input.parentId) await this.assertCategoryOwned(membership.merchantId, input.parentId);
+    if (input.catalogCategoryId) {
+      const global = await this.database.query("SELECT 1 FROM catalog_categories WHERE id = $1 AND is_active = true", [input.catalogCategoryId]);
+      if ((global.rowCount ?? 0) === 0) throw new NotFoundException("Catalog category not found.");
+    }
     const result = await this.database.query<{ id: string }>(
-      `INSERT INTO product_categories (merchant_id, parent_id, slug, display_name, description, image_url, icon, sort_order, is_active)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      `INSERT INTO product_categories (merchant_id, parent_id, catalog_category_id, slug, display_name, description, image_url, icon, sort_order, is_active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
        ON CONFLICT (merchant_id, slug) DO UPDATE SET
-         parent_id = EXCLUDED.parent_id, display_name = EXCLUDED.display_name, description = EXCLUDED.description,
+         parent_id = EXCLUDED.parent_id, catalog_category_id = EXCLUDED.catalog_category_id, display_name = EXCLUDED.display_name, description = EXCLUDED.description,
          image_url = EXCLUDED.image_url, icon = EXCLUDED.icon, sort_order = EXCLUDED.sort_order, is_active = EXCLUDED.is_active
        RETURNING id`,
-      [membership.merchantId, input.parentId ?? null, input.slug, input.displayName, input.description ?? null, input.imageUrl ?? null, input.icon ?? null, input.sortOrder, input.isActive ?? true]
+      [membership.merchantId, input.parentId ?? null, input.catalogCategoryId ?? null, input.slug, input.displayName, input.description ?? null, input.imageUrl ?? null, input.icon ?? null, input.sortOrder, input.isActive ?? true]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Category create failed.");
-    await this.recordAudit(userId, "merchant.category_create", "product_category", row.id, null, { slug: input.slug, parentId: input.parentId ?? null });
+    await this.recordAudit(userId, "merchant.category_create", "product_category", row.id, null, { slug: input.slug, parentId: input.parentId ?? null, catalogCategoryId: input.catalogCategoryId ?? null });
     return { id: row.id };
   }
 
@@ -950,7 +959,7 @@ export class MerchantService {
     if ((result.rowCount ?? 0) === 0) throw new NotFoundException("Product not found.");
   }
 
-  async updateCategory(userId: string, categoryId: string, input: Readonly<{ displayName?: string | undefined; sortOrder?: number | undefined; parentId?: string | null | undefined; description?: string | null | undefined; imageUrl?: string | null | undefined; icon?: string | null | undefined; isActive?: boolean | undefined }>, requestId: string | null) {
+  async updateCategory(userId: string, categoryId: string, input: Readonly<{ displayName?: string | undefined; sortOrder?: number | undefined; parentId?: string | null | undefined; catalogCategoryId?: string | null | undefined; description?: string | null | undefined; imageUrl?: string | null | undefined; icon?: string | null | undefined; isActive?: boolean | undefined }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
     if (input.parentId) {
       if (input.parentId === categoryId) throw new BadRequestException("Category cannot be its own parent.");
@@ -972,6 +981,10 @@ export class MerchantService {
       );
       if ((ancestry.rowCount ?? 0) > 0) throw new BadRequestException("Category cannot be nested under one of its descendants.");
     }
+    if (input.catalogCategoryId) {
+      const global = await this.database.query("SELECT 1 FROM catalog_categories WHERE id = $1 AND is_active = true", [input.catalogCategoryId]);
+      if ((global.rowCount ?? 0) === 0) throw new NotFoundException("Catalog category not found.");
+    }
     const result = await this.database.query(
       `UPDATE product_categories SET
          display_name = COALESCE($2, display_name),
@@ -980,17 +993,19 @@ export class MerchantService {
          description = CASE WHEN $6::boolean THEN $7::text ELSE description END,
          image_url = CASE WHEN $8::boolean THEN $9::text ELSE image_url END,
          icon = CASE WHEN $10::boolean THEN $11::text ELSE icon END,
-         is_active = COALESCE($12, is_active)
+         is_active = COALESCE($12, is_active),
+         catalog_category_id = CASE WHEN $14::boolean THEN $15::uuid ELSE catalog_category_id END
        WHERE id = $1 AND merchant_id = $13 RETURNING id`,
       [categoryId, input.displayName ?? null, input.sortOrder ?? null,
        input.parentId !== undefined, input.parentId ?? null,
        input.description !== undefined, input.description ?? null,
        input.imageUrl !== undefined, input.imageUrl ?? null,
        input.icon !== undefined, input.icon ?? null,
-       input.isActive ?? null, membership.merchantId]
+       input.isActive ?? null, membership.merchantId,
+       input.catalogCategoryId !== undefined, input.catalogCategoryId ?? null]
     );
     if (result.rowCount === 0) throw new NotFoundException("Category not found.");
-    await this.recordAudit(userId, "merchant.category_update", "product_category", categoryId, requestId, { updated: true });
+    await this.recordAudit(userId, "merchant.category_update", "product_category", categoryId, requestId, { updated: true, catalogCategoryId: input.catalogCategoryId ?? null });
     return { updated: true };
   }
 
@@ -1460,6 +1475,130 @@ export class MerchantService {
     return { id: optionId, deleted: true };
   }
 
+  async listVariants(userId: string, productId: string) {
+    const membership = await this.membership(userId);
+    const product = await this.database.query("SELECT id FROM products WHERE id = $1 AND merchant_id = $2", [productId, membership.merchantId]);
+    if ((product.rowCount ?? 0) === 0) throw new NotFoundException("Product not found.");
+    const result = await this.database.query(
+      `SELECT v.id, v.sku, v.display_name, v.option_signature, v.price_minor, v.currency, v.quantity_available, v.is_available, v.is_default,
+              COALESCE(json_agg(json_build_object('id', o.id, 'groupId', o.group_id, 'displayName', o.display_name, 'priceDeltaMinor', o.price_delta_minor) ORDER BY o.display_name) FILTER (WHERE o.id IS NOT NULL), '[]') AS options
+       FROM product_variants v
+       LEFT JOIN product_variant_options vo ON vo.variant_id = v.id
+       LEFT JOIN product_options o ON o.id = vo.option_id
+       WHERE v.product_id = $1
+       GROUP BY v.id
+       ORDER BY v.is_default DESC, v.display_name`,
+      [productId]
+    );
+    return {
+      items: result.rows.map((row) => ({
+        id: row.id as string, sku: row.sku as string | null, displayName: row.display_name as string,
+        optionSignature: row.option_signature as string, priceMinor: Number(row.price_minor), currency: row.currency as string,
+        quantityAvailable: row.quantity_available as number, isAvailable: row.is_available as boolean, isDefault: row.is_default as boolean,
+        options: (row.options as Array<Record<string, unknown>>) ?? []
+      }))
+    };
+  }
+
+  async createVariant(
+    userId: string,
+    productId: string,
+    input: Readonly<{ sku?: string; displayName: string; optionIds: readonly string[]; priceMinor: number; currency: string; quantityAvailable: number; isAvailable?: boolean; isDefault?: boolean }>,
+    requestId: string | null
+  ) {
+    const membership = await this.requireManager(userId);
+    return this.database.withTransaction(async (client) => {
+      const product = await client.query<{ currency: string }>("SELECT currency FROM products WHERE id = $1 AND merchant_id = $2", [productId, membership.merchantId]);
+      const productRow = product.rows[0];
+      if (!productRow) throw new NotFoundException("Product not found.");
+      if (productRow.currency !== input.currency) throw new BadRequestException("Variant currency must match the product currency.");
+      const resolved = await this.validateVariantOptions(client, productId, input.optionIds);
+      let inserted;
+      try {
+        inserted = await client.query<{ id: string }>(
+          `INSERT INTO product_variants (product_id, sku, display_name, option_signature, price_minor, currency, quantity_available, is_available, is_default)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+          [productId, input.sku ?? null, input.displayName, resolved.signature, input.priceMinor, input.currency,
+            input.quantityAvailable, input.isAvailable ?? true, input.isDefault ?? false]
+        );
+      } catch {
+        throw new ConflictException("A variant with this SKU or option combination already exists.");
+      }
+      const variantId = inserted.rows[0]?.id;
+      if (!variantId) throw new Error("Variant create failed.");
+      for (const option of resolved.options) {
+        await client.query(
+          "INSERT INTO product_variant_options (variant_id, option_id, group_id) VALUES ($1,$2,$3)",
+          [variantId, option.id, option.group_id]
+        );
+      }
+      await this.recordAudit(userId, "merchant.variant_create", "product_variant", variantId, requestId, { productId, optionIds: [...input.optionIds] });
+      return { id: variantId, productId, optionSignature: resolved.signature };
+    });
+  }
+
+  async updateVariant(
+    userId: string,
+    variantId: string,
+    input: Readonly<{ sku?: string | null; displayName?: string; optionIds?: readonly string[]; priceMinor?: number; quantityAvailable?: number; isAvailable?: boolean; isDefault?: boolean }>,
+    requestId: string | null
+  ) {
+    const membership = await this.requireManager(userId);
+    return this.database.withTransaction(async (client) => {
+      const current = await client.query<{ product_id: string }>(
+        `SELECT v.product_id FROM product_variants v JOIN products p ON p.id = v.product_id WHERE v.id = $1 AND p.merchant_id = $2 FOR UPDATE OF v`,
+        [variantId, membership.merchantId]
+      );
+      const currentRow = current.rows[0];
+      if (!currentRow) throw new NotFoundException("Variant not found.");
+      const resolved = input.optionIds ? await this.validateVariantOptions(client, currentRow.product_id, input.optionIds) : null;
+      let updated;
+      try {
+        updated = await client.query<{ id: string; product_id: string }>(
+          `UPDATE product_variants SET sku = CASE WHEN $2::boolean THEN $3 ELSE sku END,
+                  display_name = COALESCE($4, display_name),
+                  option_signature = CASE WHEN $5::boolean THEN $6 ELSE option_signature END,
+                  price_minor = COALESCE($7, price_minor),
+                  quantity_available = COALESCE($8, quantity_available),
+                  is_available = COALESCE($9, is_available),
+                  is_default = COALESCE($10, is_default), updated_at = now()
+           WHERE id = $1 RETURNING id, product_id`,
+          [variantId, input.sku !== undefined, input.sku ?? null, input.displayName ?? null,
+            resolved !== null, resolved?.signature ?? null, input.priceMinor ?? null, input.quantityAvailable ?? null,
+            input.isAvailable ?? null, input.isDefault ?? null]
+        );
+      } catch {
+        throw new ConflictException("A variant with this SKU or option combination already exists.");
+      }
+      if (!updated.rows[0]) throw new NotFoundException("Variant not found.");
+      if (resolved) {
+        await client.query("DELETE FROM product_variant_options WHERE variant_id = $1", [variantId]);
+        for (const option of resolved.options) {
+          await client.query(
+            "INSERT INTO product_variant_options (variant_id, option_id, group_id) VALUES ($1,$2,$3)",
+            [variantId, option.id, option.group_id]
+          );
+        }
+      }
+      await this.recordAudit(userId, "merchant.variant_update", "product_variant", variantId, requestId, { productId: currentRow.product_id });
+      return { id: variantId, productId: currentRow.product_id, updated: true };
+    });
+  }
+
+  async deleteVariant(userId: string, variantId: string, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    const current = await this.database.query<{ product_id: string }>(
+      `SELECT v.product_id FROM product_variants v JOIN products p ON p.id = v.product_id WHERE v.id = $1 AND p.merchant_id = $2`,
+      [variantId, membership.merchantId]
+    );
+    const currentRow = current.rows[0];
+    if (!currentRow) throw new NotFoundException("Variant not found.");
+    const result = await this.database.query("DELETE FROM product_variants WHERE id = $1", [variantId]);
+    if ((result.rowCount ?? 0) === 0) throw new NotFoundException("Variant not found.");
+    await this.recordAudit(userId, "merchant.variant_delete", "product_variant", variantId, requestId, { productId: currentRow.product_id });
+    return { id: variantId, deleted: true };
+  }
+
   async bulkImport(userId: string, items: ReadonlyArray<{ displayName: string; categoryId?: string | undefined; sku?: string | undefined; description?: string | undefined; imageUrl?: string | undefined; basePriceMinor: number; initialStock?: number | undefined; currency: string }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
     let created = 0;
@@ -1500,6 +1639,21 @@ export class MerchantService {
     const result = await this.database.query(`UPDATE products SET archived_at = now() WHERE merchant_id = $1 AND id = ANY($2::uuid[]) AND archived_at IS NULL`, [membership.merchantId, ids]);
     await this.recordAudit(userId, "merchant.products_bulk_archive", "merchant", membership.merchantId, requestId, { requested: ids.length, archived: result.rowCount ?? 0 });
     return { archived: result.rowCount ?? 0 };
+  }
+
+  private async validateVariantOptions(client: Pick<DatabaseService, "query">, productId: string, optionIds: readonly string[]): Promise<{ signature: string; options: Array<{ id: string; group_id: string }> }> {
+    const result = await client.query<{ id: string; group_id: string }>(
+      `SELECT o.id, o.group_id FROM product_options o JOIN product_option_groups g ON g.id = o.group_id
+       WHERE g.product_id = $1 AND o.id = ANY($2::uuid[])`,
+      [productId, [...optionIds]]
+    );
+    if (result.rows.length !== optionIds.length) throw new BadRequestException("One of the selected options does not belong to this product.");
+    const groups = new Set<string>();
+    for (const option of result.rows) {
+      if (groups.has(option.group_id)) throw new ConflictException("A variant can select only one option from each option group.");
+      groups.add(option.group_id);
+    }
+    return { signature: [...optionIds].sort().join(","), options: result.rows };
   }
 
   private async recordAudit(userId: string, action: string, entityType: string, entityId: string | null, requestId: string | null, metadata: Record<string, unknown> = {}) {

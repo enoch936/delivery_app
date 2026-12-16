@@ -141,6 +141,13 @@ type QuoteLineRow = {
   options?: readonly { optionId: string; displayName: string; priceDeltaMinor: number }[];
 };
 
+type VariantRow = {
+  id: string;
+  price_minor: string;
+  quantity_available: number;
+  is_available: boolean;
+};
+
 type AddressSnapshot = {
   label: string;
   recipientName: string;
@@ -162,6 +169,39 @@ export class OrdersService {
     private readonly ledger: LedgerService
   ) {
     this.config = readRuntimeConfig();
+  }
+
+  private variantSignature(options: readonly { optionId: string }[] | undefined): string {
+    return (options ?? []).map((option) => option.optionId).sort().join(",");
+  }
+
+  private async findVariant(client: Queryable, productId: string, signature: string): Promise<VariantRow | null> {
+    const exists = await client.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'product_variants') AS exists`
+    ).catch(() => ({ rows: [{ exists: false }] }));
+    if (!exists.rows[0]?.exists) return null;
+    const result = await client.query<VariantRow>(
+      `SELECT id, price_minor, quantity_available, is_available FROM product_variants
+       WHERE product_id = $1 AND option_signature = $2 LIMIT 1 FOR UPDATE`,
+      [productId, signature]
+    );
+    const row = result.rows[0] ?? null;
+    if (!row) {
+      const any = await client.query<{ exists: boolean }>("SELECT EXISTS (SELECT 1 FROM product_variants WHERE product_id = $1) AS exists", [productId]);
+      if (any.rows[0]?.exists) throw new ConflictException("This product configuration is not currently available.");
+    }
+    return row;
+  }
+
+  private async restockLine(client: Queryable, productId: string, quantity: number, options: unknown): Promise<void> {
+    const parsed = Array.isArray(options) ? options as { optionId?: unknown }[] : [];
+    const optionIds = parsed.map((option) => option.optionId).filter((id): id is string => typeof id === "string");
+    const variant = await this.findVariant(client, productId, optionIds.sort().join(","));
+    if (variant) {
+      await client.query("UPDATE product_variants SET quantity_available = quantity_available + $2 WHERE id = $1", [variant.id, quantity]);
+      return;
+    }
+    await client.query("UPDATE inventory SET quantity_available = quantity_available + $2 WHERE product_id = $1", [productId, quantity]);
   }
 
   async create(input: Readonly<{ userId: string; quoteId: string; idempotencyKey: string; requestId: string | null; ipHash: string | null; businessPurchaseOrderId?: string | null }>): Promise<OrderDetailRecord> {
@@ -308,6 +348,7 @@ export class OrdersService {
         );
         const current = product.rows[0];
         if (!current || !current.is_available) throw new ConflictException(`${line.displayName} is no longer available.`);
+        const variant = await this.findVariant(client, line.productId, this.variantSignature(line.options));
         if (quote.business_purchase_order_id) {
           if (line.options?.length || !Number.isSafeInteger(line.unitPriceMinor) || !Number.isSafeInteger(line.lineTotalMinor)
             || BigInt(line.lineTotalMinor) !== BigInt(line.unitPriceMinor) * BigInt(line.quantity)) {
@@ -326,11 +367,18 @@ export class OrdersService {
             || agreed.currency !== line.currency || current.merchant_id !== quote.merchant_id) {
             throw new ConflictException("A business purchase line no longer matches the supplier's quote.");
           }
+        } else if (variant) {
+          if (Number(variant.price_minor) !== line.unitPriceMinor) throw new ConflictException(`The price of ${line.displayName} has changed. Please request a new quote.`);
         } else {
           const optionDelta = (line.options ?? []).reduce((sum, option) => sum + Number(option.priceDeltaMinor), 0);
           if (Number(current.base_price_minor) + optionDelta !== line.unitPriceMinor) throw new ConflictException(`The price of ${line.displayName} has changed. Please request a new quote.`);
         }
-        if (current.quantity_available !== null && current.quantity_available < line.quantity) throw new ConflictException(`There is not enough stock for ${line.displayName}.`);
+        if (variant) {
+          if (!variant.is_available) throw new ConflictException(`${line.displayName} is no longer available for the selected options.`);
+          if (variant.quantity_available < line.quantity) throw new ConflictException(`There is not enough stock for ${line.displayName}.`);
+        } else if (current.quantity_available !== null && current.quantity_available < line.quantity) {
+          throw new ConflictException(`There is not enough stock for ${line.displayName}.`);
+        }
       }
       if (quote.business_purchase_order_id) {
         if (businessItemsTotal !== BigInt(quote.items_subtotal_minor)) throw new ConflictException("The business checkout subtotal does not match its accepted lines.");
@@ -419,11 +467,20 @@ export class OrdersService {
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
           [order.id, line.productId, line.displayName, line.quantity, line.unitPriceMinor, line.lineTotalMinor, line.currency, JSON.stringify(line.options ?? [])]
         );
-        const inventory = await client.query(
-          "UPDATE inventory SET quantity_available = quantity_available - $2 WHERE product_id = $1 AND quantity_available >= $2",
-          [line.productId, line.quantity]
-        );
-        if (inventory.rowCount === 0) throw new ConflictException(`${line.displayName} just went out of stock.`);
+        const variant = await this.findVariant(client, line.productId, this.variantSignature(line.options));
+        if (variant) {
+          const updatedVariant = await client.query(
+            "UPDATE product_variants SET quantity_available = quantity_available - $2 WHERE id = $1 AND quantity_available >= $2 AND is_available = true",
+            [variant.id, line.quantity]
+          );
+          if (updatedVariant.rowCount === 0) throw new ConflictException(`${line.displayName} just went out of stock.`);
+        } else {
+          const inventory = await client.query(
+            "UPDATE inventory SET quantity_available = quantity_available - $2 WHERE product_id = $1 AND quantity_available >= $2",
+            [line.productId, line.quantity]
+          );
+          if (inventory.rowCount === 0) throw new ConflictException(`${line.displayName} just went out of stock.`);
+        }
       }
       if (quote.business_purchase_order_id && quote.business_account_id) {
         await client.query(
@@ -709,9 +766,9 @@ export class OrdersService {
       if (!canTransition("MERCHANT_DELIVERY", order.status as OrderStatus, "CANCELLED")) throw new ConflictException("This order cannot be cancelled in its current state.");
       await client.query("UPDATE orders SET status = 'CANCELLED', cancellation_reason = $2, cancelled_at = now(), version = version + 1 WHERE id = $1", [order.id, input.reason]);
       await client.query("UPDATE business_purchase_orders SET status = 'cancelled', delivery_assignment_id = NULL WHERE delivery_order_id = $1 AND status IN ('accepted','dispatching','shipping')", [order.id]);
-      const items = await client.query<{ product_id: string | null; quantity: number }>("SELECT product_id, quantity FROM order_items WHERE order_id = $1", [order.id]);
+      const items = await client.query<{ product_id: string | null; quantity: number; options: unknown }>("SELECT product_id, quantity, options FROM order_items WHERE order_id = $1", [order.id]);
       for (const item of items.rows) {
-        if (item.product_id) await client.query("UPDATE inventory SET quantity_available = quantity_available + $2 WHERE product_id = $1", [item.product_id, item.quantity]);
+        if (item.product_id) await this.restockLine(client, item.product_id, item.quantity, item.options);
       }
       await client.query("UPDATE delivery_assignments SET status = 'cancelled', cancelled_at = now(), cancellation_reason = $2 WHERE order_id = $1 AND status IN ('offered','accepted','arrived_pickup')", [order.id, "Customer cancelled"]);
       await client.query("UPDATE dispatch_offers SET status = 'cancelled', responded_at = now() WHERE order_id = $1 AND status = 'pending'", [order.id]);

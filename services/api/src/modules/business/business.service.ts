@@ -12,16 +12,21 @@ export class BusinessService {
     private readonly notifications: NotificationsService
   ) {}
 
-  async register(userId: string, input: Readonly<{ name: string; billingEmail: string | null; billingPhone: string | null; taxIdentifier: string | null; monthlySpendLimitMinor: number | null; currency: string }>) {
+  async register(userId: string, input: Readonly<{ name: string; billingEmail: string | null; billingPhone: string | null; taxIdentifier: string | null; monthlySpendLimitMinor: number | null; currency: string; businessKind: string }>) {
     return this.database.withTransaction(async (client) => {
       const account = await client.query<{ id: string; created_at: Date }>(
-        `INSERT INTO business_accounts (display_name, billing_email, billing_phone_e164, tax_identifier, monthly_spend_limit_minor, currency, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, created_at`,
-        [input.name, input.billingEmail, input.billingPhone, input.taxIdentifier, input.monthlySpendLimitMinor, input.currency, userId]
+        `INSERT INTO business_accounts (display_name, billing_email, billing_phone_e164, tax_identifier, monthly_spend_limit_minor, currency, created_by, business_kind)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at`,
+        [input.name, input.billingEmail, input.billingPhone, input.taxIdentifier, input.monthlySpendLimitMinor, input.currency, userId, input.businessKind]
       );
       const id = account.rows[0]?.id;
       if (!id) throw new Error("Business account creation failed.");
       await client.query("INSERT INTO business_members (business_account_id, user_id, member_role) VALUES ($1,$2,'owner')", [id, userId]);
+      await client.query(
+        `INSERT INTO business_applications (applicant_user_id, application_type, business_account_id, requested_business_kind, status, submitted_data, submitted_at)
+         VALUES ($1,'business_account',$2,$3,'submitted',$4::jsonb, now())`,
+        [userId, id, input.businessKind, JSON.stringify({ displayName: input.name, currency: input.currency })]
+      ).catch(() => undefined);
       return { id, status: "pending", createdAt: account.rows[0]?.created_at.toISOString() };
     });
   }
@@ -736,7 +741,7 @@ export class BusinessService {
   }
 
   async review(accountId: string, actorUserId: string, decision: "approve" | "reject", input: Readonly<{ verificationNotes?: string | null | undefined; rejectionReason?: string | null | undefined }> = {}) {
-    const result = await this.database.query(
+    const result = await this.database.query<{ id: string; business_kind: string; created_by: string }>(
       `UPDATE business_accounts SET
          status = $2,
          verification_notes = COALESCE($4, verification_notes),
@@ -744,11 +749,24 @@ export class BusinessService {
          approved_by = CASE WHEN $2 = 'active' THEN $3 ELSE approved_by END,
          approved_at = CASE WHEN $2 = 'active' THEN now() ELSE approved_at END,
          updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1 RETURNING id, business_kind, created_by`,
       [accountId, decision === "approve" ? "active" : "closed", actorUserId,
         input.verificationNotes ?? null, input.rejectionReason ?? null]
     );
-    if (result.rowCount === 0) throw new NotFoundException("Business account not found.");
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Business account not found.");
+    await this.database.query(
+      `UPDATE business_applications SET status = $2, review_notes = $3, rejection_reason = $4, reviewed_by = $5, reviewed_at = now(), updated_at = now()
+       WHERE business_account_id = $1 AND status IN ('submitted','under_review')`,
+      [accountId, decision === "approve" ? "approved" : "rejected", input.verificationNotes ?? null, input.rejectionReason ?? null, actorUserId]
+    ).catch(() => undefined);
+    await this.database.query(
+      `INSERT INTO business_applications (applicant_user_id, application_type, business_account_id, requested_business_kind, status, review_notes, rejection_reason, reviewed_by, submitted_at, reviewed_at)
+       SELECT $2, 'business_account', $1, $3, $4, $5, $6, $7, now(), now()
+       WHERE NOT EXISTS (SELECT 1 FROM business_applications WHERE business_account_id = $1)`,
+      [accountId, row.created_by, row.business_kind, decision === "approve" ? "approved" : "rejected", input.verificationNotes ?? null, input.rejectionReason ?? null, actorUserId]
+    ).catch(() => undefined);
+    await this.audit.record({ actorUserId, action: `admin.business_${decision}`, entityType: "business_account", entityId: accountId, requestId: null, metadata: { ...input } });
     return { status: decision === "approve" ? "active" : "closed" };
   }
 
