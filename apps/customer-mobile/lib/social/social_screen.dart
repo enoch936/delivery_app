@@ -667,10 +667,12 @@ class _SocialScreenState extends State<SocialScreen> {
     final name = selected.isEmpty
         ? 'Community'
         : selected.first['name']?.toString() ?? 'Community';
-    return Card(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
       child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
         leading: const Icon(Icons.groups_rounded),
-        title: Text(name),
+        title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
         subtitle: const Text('Community discussion'),
         trailing: IconButton(
           tooltip: 'Back to your feed',
@@ -684,42 +686,44 @@ class _SocialScreenState extends State<SocialScreen> {
     );
   }
 
-  Widget _followRequestsCard() => Card(
-    color: const Color(0xFFFFF1E8),
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Follow requests · ${followRequests.length}',
-            style: const TextStyle(fontWeight: FontWeight.w800),
+  Widget _followRequestsCard() => Container(
+    margin: const EdgeInsets.only(bottom: 8),
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: const Color(0xFFF7F1EA),
+      borderRadius: BorderRadius.circular(16),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Follow requests · ${followRequests.length}',
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 6),
+        ...followRequests.map(
+          (request) => Row(
+            children: [
+              Expanded(
+                child: Text(
+                  request['displayName']?.toString() ??
+                      '@${request['handle'] ?? 'member'}',
+                ),
+              ),
+              TextButton(
+                onPressed: () =>
+                    _decideFollow(request['userId'].toString(), 'decline'),
+                child: const Text('Decline'),
+              ),
+              FilledButton.tonal(
+                onPressed: () =>
+                    _decideFollow(request['userId'].toString(), 'accept'),
+                child: const Text('Approve'),
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
-          ...followRequests.map(
-            (request) => Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    request['displayName']?.toString() ??
-                        '@${request['handle'] ?? 'member'}',
-                  ),
-                ),
-                TextButton(
-                  onPressed: () =>
-                      _decideFollow(request['userId'].toString(), 'decline'),
-                  child: const Text('Decline'),
-                ),
-                FilledButton.tonal(
-                  onPressed: () =>
-                      _decideFollow(request['userId'].toString(), 'accept'),
-                  child: const Text('Approve'),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     ),
   );
 
@@ -744,10 +748,11 @@ class _SocialScreenState extends State<SocialScreen> {
             final product = trending[index];
             return SizedBox(
               width: 218,
-              child: Card(
+              child: Material(
                 color: const Color(0xFF20261F),
+                borderRadius: BorderRadius.circular(18),
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(18),
                   onTap: () => _openMerchant(product['merchantId']?.toString()),
                   child: Padding(
                     padding: const EdgeInsets.all(12),
@@ -854,46 +859,51 @@ class _SocialScreenState extends State<SocialScreen> {
         ),
       ),
       ...items.map(
-        (account) => Card(
-          child: ListTile(
-            leading: CircleAvatar(
-              backgroundColor: const Color(0xFFE8E5DB),
-              child: Icon(icon, color: const Color(0xFF20261F)),
-            ),
-            title: Text(
-              account['name']?.toString() ?? 'Account',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              '@${account['handle'] ?? title.toLowerCase()} · ${account['followerCount'] ?? 0} followers',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: Wrap(
-              spacing: 0,
-              children: [
-                IconButton(
-                  tooltip: 'Message',
-                  onPressed: () => _startMessage(account),
-                  icon: const Icon(Icons.chat_bubble_outline_rounded),
-                ),
-                TextButton(
-                  onPressed: account['followStatus'] == 'pending'
-                      ? null
-                      : () => _follow(account),
-                  child: Text(
-                    account['followStatus'] == 'pending'
-                        ? 'Requested'
-                        : account['isFollowing'] == true
-                        ? 'Following'
-                        : 'Follow',
+        (account) => Column(
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(
+                backgroundColor: const Color(0xFFE8E5DB),
+                child: Icon(icon, color: const Color(0xFF20261F)),
+              ),
+              title: Text(
+                account['name']?.toString() ?? 'Account',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                '@${account['handle'] ?? title.toLowerCase()} · ${account['followerCount'] ?? 0} followers',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: Wrap(
+                spacing: 0,
+                children: [
+                  IconButton(
+                    tooltip: 'Message',
+                    onPressed: () => _startMessage(account),
+                    icon: const Icon(Icons.chat_bubble_outline_rounded),
                   ),
-                ),
-              ],
+                  TextButton(
+                    onPressed: account['followStatus'] == 'pending'
+                        ? null
+                        : () => _follow(account),
+                    child: Text(
+                      account['followStatus'] == 'pending'
+                          ? 'Requested'
+                          : account['isFollowing'] == true
+                          ? 'Following'
+                          : 'Follow',
+                    ),
+                  ),
+                ],
+              ),
+              onTap: () => _openSocialProfile(account),
             ),
-            onTap: () => _openSocialProfile(account),
-          ),
+            const Divider(height: 1),
+          ],
         ),
       ),
       const SizedBox(height: 12),
@@ -950,73 +960,89 @@ class _SocialScreenState extends State<SocialScreen> {
               managedBusinessIds.contains(
                 community['ownerBusinessAccountId']?.toString(),
               );
-          return Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.groups_rounded),
-                      const SizedBox(width: 9),
-                      Expanded(
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.groups_rounded, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        community['name']?.toString() ?? '',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      community['visibility'] == 'private'
+                          ? Icons.lock_outline
+                          : Icons.public,
+                      size: 18,
+                      color: const Color(0xFF7A8379),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  community['description']?.toString() ?? '',
+                  style: const TextStyle(
+                    color: Color(0xFF5F6A62),
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Text(
+                      '${community['memberCount'] ?? 0} members',
+                      style: const TextStyle(
+                        color: Color(0xFF68716B),
+                        fontSize: 13,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (canManage)
+                      TextButton.icon(
+                        onPressed: () => _manageCommunityRequests(community),
+                        icon: const Icon(Icons.how_to_reg_outlined),
+                        label: const Text('Requests'),
+                      ),
+                    if (joined)
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          setState(() {
+                            selectedCommunityId = community['id']?.toString();
+                            section = _SocialSection.feed;
+                          });
+                          unawaited(_load());
+                        },
+                        icon: const Icon(Icons.forum_outlined),
+                        label: const Text('Open'),
+                      )
+                    else if (pending)
+                      const Text(
+                        'Request pending',
+                        style: TextStyle(color: Color(0xFF68716B)),
+                      )
+                    else
+                      FilledButton(
+                        onPressed: () => _joinCommunity(community),
                         child: Text(
-                          community['name']?.toString() ?? '',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 16,
-                          ),
-                        ),
-                      ),
-                      Chip(
-                        label: Text(
                           community['visibility'] == 'private'
-                              ? 'Private'
-                              : 'Public',
+                              ? 'Request to join'
+                              : 'Join',
                         ),
                       ),
-                    ],
-                  ),
-                  Text(community['description']?.toString() ?? ''),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Text('${community['memberCount'] ?? 0} members'),
-                      const Spacer(),
-                      if (canManage)
-                        TextButton.icon(
-                          onPressed: () => _manageCommunityRequests(community),
-                          icon: const Icon(Icons.how_to_reg_outlined),
-                          label: const Text('Requests'),
-                        ),
-                      if (joined)
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            setState(() {
-                              selectedCommunityId = community['id']?.toString();
-                              section = _SocialSection.feed;
-                            });
-                            unawaited(_load());
-                          },
-                          icon: const Icon(Icons.forum_outlined),
-                          label: const Text('Open'),
-                        )
-                      else if (pending)
-                        const Text('Request pending')
-                      else
-                        FilledButton(
-                          onPressed: () => _joinCommunity(community),
-                          child: Text(
-                            community['visibility'] == 'private'
-                                ? 'Request to join'
-                                : 'Join',
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Divider(height: 1),
+              ],
             ),
           );
         }),
@@ -1042,28 +1068,33 @@ class _SocialScreenState extends State<SocialScreen> {
             Icons.mark_unread_chat_alt_outlined,
           ),
         ...conversations.map(
-          (conversation) => Card(
-            child: ListTile(
-              leading: CircleAvatar(
-                child: Icon(
-                  conversation['counterpartType'] == 'merchant'
-                      ? Icons.storefront_outlined
-                      : Icons.person_outline,
+          (conversation) => Column(
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: CircleAvatar(
+                  child: Icon(
+                    conversation['counterpartType'] == 'merchant'
+                        ? Icons.storefront_outlined
+                        : Icons.person_outline,
+                  ),
                 ),
+                title: Text(
+                  conversation['counterpartName']?.toString() ?? 'Conversation',
+                ),
+                subtitle: Text(
+                  conversation['latestMessage']?.toString() ??
+                      'No messages yet',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: conversation['status'] == 'pending'
+                    ? const Chip(label: Text('Request'))
+                    : const Icon(Icons.chevron_right_rounded),
+                onTap: () => _openConversation(conversation),
               ),
-              title: Text(
-                conversation['counterpartName']?.toString() ?? 'Conversation',
-              ),
-              subtitle: Text(
-                conversation['latestMessage']?.toString() ?? 'No messages yet',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: conversation['status'] == 'pending'
-                  ? const Chip(label: Text('Request'))
-                  : const Icon(Icons.chevron_right_rounded),
-              onTap: () => _openConversation(conversation),
-            ),
+              const Divider(height: 1),
+            ],
           ),
         ),
       ],
@@ -1504,11 +1535,10 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen> {
             ),
             const SizedBox(height: 14),
             if (error != null)
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.error_outline),
-                  title: Text(error!),
-                ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.error_outline),
+                title: Text(error!),
               ),
             if (loading && posts.isEmpty)
               const Padding(
@@ -1516,13 +1546,12 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen> {
                 child: Center(child: CircularProgressIndicator()),
               ),
             if (!canView)
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.lock_outline),
-                  title: const Text('This profile is private'),
-                  subtitle: Text(
-                    waiting ? 'Your follow request is waiting for approval.' : 'Follow this account and wait for approval to see posts.',
-                  ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.lock_outline),
+                title: const Text('This profile is private'),
+                subtitle: Text(
+                  waiting ? 'Your follow request is waiting for approval.' : 'Follow this account and wait for approval to see posts.',
                 ),
               ),
             if (canView && posts.isEmpty && !loading)
@@ -2006,13 +2035,13 @@ class _SocialPostCard extends StatelessWidget {
             post['authorType'] == 'user');
     final authorName = post['authorName']?.toString() ?? 'delivery_app member';
     final date = DateTime.tryParse(post['createdAt']?.toString() ?? '');
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      clipBehavior: Clip.antiAlias,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ListTile(
+            contentPadding: EdgeInsets.zero,
             leading: CircleAvatar(
               backgroundColor: const Color(0xFFE8613D),
               child: Text(
