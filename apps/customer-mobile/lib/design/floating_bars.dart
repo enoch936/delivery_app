@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
-/// Shared visual tokens for the delivery platform's floating navigation system.
 class FloatingBarTokens {
   const FloatingBarTokens._();
 
@@ -20,11 +19,10 @@ class FloatingBarTokens {
   static const Color onLightMuted = Color(0xFF2F3A32);
   static const Color disabled = Color(0xFF8C948D);
 
-  static const Duration motion = Duration(milliseconds: 220);
+  static const Duration motion = Duration(milliseconds: 280);
   static const Curve motionCurve = Curves.easeOutCubic;
 }
 
-/// One button rendered inside a floating navigation, category, or action bar.
 class FloatingBarItem {
   const FloatingBarItem({
     required this.icon,
@@ -41,7 +39,6 @@ class FloatingBarItem {
   final bool enabled;
 }
 
-/// Primary role navigation integrated with the page canvas.
 class FloatingNavigationBar extends StatelessWidget {
   const FloatingNavigationBar({
     super.key,
@@ -49,7 +46,7 @@ class FloatingNavigationBar extends StatelessWidget {
     required this.selectedIndex,
     required this.onSelected,
     this.semanticsLabel = 'Primary navigation',
-    this.minItemWidth = 84,
+    this.minItemWidth = 72,
   });
 
   final List<FloatingBarItem> items;
@@ -62,6 +59,7 @@ class FloatingNavigationBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     return Semantics(
       container: true,
       label: semanticsLabel,
@@ -69,31 +67,36 @@ class FloatingNavigationBar extends StatelessWidget {
         items: items,
         selectedIndex: selectedIndex,
         onSelected: onSelected,
-        height: 64,
+        height: 68,
         minItemWidth: minItemWidth,
         style: _PillBarStyle(
-          background: theme.scaffoldBackgroundColor,
-          borderColor: Colors.transparent,
-          shadowColor: Colors.transparent,
-          selectedBackground: scheme.primaryContainer,
-          selectedForeground: scheme.onPrimaryContainer,
-          unselectedForeground: scheme.onSurfaceVariant,
+          background: isDark ? const Color(0xFF1B2420) : Colors.white,
+          borderColor: isDark
+              ? const Color(0xFF2C3832)
+              : const Color(0xFFEAE8E1),
+          shadowColor: isDark
+              ? const Color(0x44000000)
+              : const Color(0x1A1F2A1F),
+          selectedBackground: scheme.primary.withValues(
+            alpha: isDark ? 0.22 : 0.10,
+          ),
+          selectedForeground: scheme.primary,
+          unselectedForeground: scheme.onSurfaceVariant.withValues(alpha: 0.88),
           disabledForeground: theme.disabledColor,
-          hoverOverlay: scheme.primary.withValues(alpha: 0.08),
-          badgeBackground: scheme.primaryContainer,
+          hoverOverlay: scheme.primary.withValues(alpha: 0.06),
+          badgeBackground: scheme.primary.withValues(alpha: 0.12),
           accent: scheme.primary,
-          iconSize: 21,
-          labelSize: 11.5,
+          iconSize: 24,
+          labelSize: 11,
           dense: false,
-          innerPadding: 2,
+          innerPadding: 6,
+          floating: true,
         ),
       ),
     );
   }
 }
 
-/// Contextual category, filter, or quick-action bar. Light pill that sits above
-/// the primary navigation without covering page content.
 class FloatingCategoryBar extends StatelessWidget {
   const FloatingCategoryBar({
     super.key,
@@ -116,6 +119,7 @@ class FloatingCategoryBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     return Semantics(
       container: true,
       label: semanticsLabel,
@@ -130,7 +134,7 @@ class FloatingCategoryBar extends StatelessWidget {
                 background: FloatingBarTokens.inkElevated,
                 borderColor: FloatingBarTokens.inkBorder,
                 shadowColor: Color(0x33000000),
-                selectedBackground: FloatingBarTokens.accent,
+                selectedBackground: Color(0x33E8613D),
                 selectedForeground: Colors.white,
                 unselectedForeground: FloatingBarTokens.onDarkMuted,
                 disabledForeground: FloatingBarTokens.disabled,
@@ -141,36 +145,43 @@ class FloatingCategoryBar extends StatelessWidget {
                 labelSize: 11.5,
                 dense: true,
                 innerPadding: 5,
+                floating: false,
               )
             : _PillBarStyle(
-                background: theme.scaffoldBackgroundColor,
-                borderColor: Colors.transparent,
-                shadowColor: Colors.transparent,
-                selectedBackground: scheme.secondaryContainer,
+                background: isDark ? const Color(0xFF1B2420) : Colors.white,
+                borderColor: isDark
+                    ? const Color(0xFF2C3832)
+                    : const Color(0xFFEAE8E1),
+                shadowColor: isDark
+                    ? const Color(0x33000000)
+                    : const Color(0x141F2A1F),
+                selectedBackground: scheme.secondaryContainer.withValues(
+                  alpha: 0.85,
+                ),
                 selectedForeground: scheme.onSecondaryContainer,
                 unselectedForeground: scheme.onSurfaceVariant,
                 disabledForeground: theme.disabledColor,
-                hoverOverlay: scheme.primary.withValues(alpha: 0.08),
+                hoverOverlay: scheme.primary.withValues(alpha: 0.06),
                 badgeBackground: scheme.secondaryContainer,
                 accent: scheme.primary,
                 iconSize: 17,
                 labelSize: 11.5,
                 dense: true,
-                innerPadding: 2,
+                innerPadding: 4,
+                floating: false,
               ),
       ),
     );
   }
 }
 
-/// Stacks a contextual bar above the primary bar, keeping both safely inset.
 class FloatingBarDock extends StatelessWidget {
   const FloatingBarDock({
     super.key,
     required this.primary,
     this.contextual,
-    this.horizontalPadding = 0,
-    this.bottomPadding = 0,
+    this.horizontalPadding = 16,
+    this.bottomPadding = 10,
   });
 
   final Widget primary;
@@ -180,19 +191,24 @@ class FloatingBarDock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          horizontalPadding,
-          0,
-          horizontalPadding,
-          bottomPadding,
-        ),
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        horizontalPadding,
+        0,
+        horizontalPadding,
+        bottomInset > 0 ? 6 : bottomPadding,
+      ),
+      child: SafeArea(
+        top: false,
+        minimum: EdgeInsets.only(bottom: bottomInset > 0 ? 4 : 0),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (contextual != null) ...[contextual!, const SizedBox(height: 8)],
+            if (contextual != null) ...[
+              contextual!,
+              const SizedBox(height: 10),
+            ],
             primary,
           ],
         ),
@@ -217,6 +233,7 @@ class _PillBarStyle {
     required this.labelSize,
     required this.dense,
     required this.innerPadding,
+    required this.floating,
   });
 
   final Color background;
@@ -233,6 +250,7 @@ class _PillBarStyle {
   final double labelSize;
   final bool dense;
   final double innerPadding;
+  final bool floating;
 }
 
 class _ScrollablePillBar extends StatefulWidget {
@@ -286,8 +304,7 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
     if (!_controller.hasClients || _widths.isEmpty || _viewportWidth <= 0) {
       return;
     }
-    final index = widget.selectedIndex;
-    if (index < 0 || index >= _widths.length) return;
+    final index = widget.selectedIndex.clamp(0, _widths.length - 1);
     final max = _controller.position.maxScrollExtent;
     if (max <= 0) return;
     var leading = 0.0;
@@ -331,7 +348,7 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
         text: item.label,
         style: TextStyle(
           fontSize: style.labelSize,
-          fontWeight: FontWeight.w800,
+          fontWeight: FontWeight.w700,
           letterSpacing: 0,
         ),
       ),
@@ -352,12 +369,11 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
       )..layout();
       badgeWidth = badge.width + 14;
     }
-    final itemPadding = (style.dense ? 8.0 : 6.0) * 2;
-    final iconAndBadge = style.iconSize + badgeWidth;
+    final itemPadding = (style.dense ? 10.0 : 8.0) * 2;
     final contentWidth = style.dense
         ? style.iconSize + 5 + label.width + badgeWidth + itemPadding
-        : math.max(iconAndBadge, label.width) + itemPadding;
-    return math.max(minimumWidth, contentWidth + 6);
+        : math.max(style.iconSize + badgeWidth, label.width) + itemPadding;
+    return math.max(minimumWidth, contentWidth + 4);
   }
 
   @override
@@ -367,31 +383,44 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
     return LayoutBuilder(
       builder: (context, constraints) {
         _viewportWidth = constraints.maxWidth;
+        final maxBarWidth = style.floating
+            ? math.min(constraints.maxWidth, 560.0)
+            : constraints.maxWidth;
         final minimumWidth = math.max(
           widget.minItemWidth,
-          (constraints.maxWidth - style.innerPadding * 2) / widget.items.length,
+          (maxBarWidth - style.innerPadding * 2) / widget.items.length,
         );
         _widths = [
-          for (var index = 0; index < widget.items.length; index++)
-            _measureItem(context, index, minimumWidth: minimumWidth),
+          for (var i = 0; i < widget.items.length; i++)
+            _measureItem(context, i, minimumWidth: minimumWidth),
         ];
-        return Container(
+        final selected = widget.selectedIndex.clamp(0, widget.items.length - 1);
+        var selectedLeft = style.innerPadding;
+        for (var i = 0; i < selected; i++) {
+          selectedLeft += _widths[i];
+        }
+        final selectedWidth = _widths[selected];
+        final radius = BorderRadius.circular(widget.height / 2);
+        final bar = Container(
           height: widget.height,
+          constraints: BoxConstraints(maxWidth: maxBarWidth),
           decoration: BoxDecoration(
             color: style.background,
-            borderRadius: BorderRadius.circular(widget.height / 2),
-            border: style.borderColor == Colors.transparent
-                ? null
-                : Border.all(color: style.borderColor),
-            boxShadow: style.shadowColor == Colors.transparent
-                ? const []
-                : [
-                    BoxShadow(
-                      color: style.shadowColor,
-                      blurRadius: 24,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
+            borderRadius: radius,
+            border: Border.all(color: style.borderColor, width: 1),
+            boxShadow: [
+              BoxShadow(
+                color: style.shadowColor,
+                blurRadius: style.floating ? 24 : 14,
+                offset: Offset(0, style.floating ? 10 : 6),
+              ),
+              if (style.floating)
+                BoxShadow(
+                  color: style.shadowColor.withValues(alpha: 0.35),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+            ],
           ),
           clipBehavior: Clip.antiAlias,
           child: Listener(
@@ -403,20 +432,43 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
                 parent: AlwaysScrollableScrollPhysics(),
               ),
               padding: EdgeInsets.all(style.innerPadding),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+              child: Stack(
                 children: [
-                  for (var index = 0; index < widget.items.length; index++)
-                    SizedBox(
-                      width: _widths[index],
-                      height: widget.height - style.innerPadding * 2,
-                      child: _buildItem(index),
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 320),
+                    curve: Curves.easeOutCubic,
+                    left: selectedLeft + 2,
+                    top: 0,
+                    bottom: 0,
+                    width: math.max(0, selectedWidth - 4),
+                    child: AnimatedContainer(
+                      duration: FloatingBarTokens.motion,
+                      curve: FloatingBarTokens.motionCurve,
+                      decoration: BoxDecoration(
+                        color: style.selectedBackground,
+                        borderRadius: BorderRadius.circular(
+                          (widget.height - style.innerPadding * 2) / 2,
+                        ),
+                      ),
                     ),
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var index = 0; index < widget.items.length; index++)
+                        SizedBox(
+                          width: _widths[index],
+                          height: widget.height - style.innerPadding * 2,
+                          child: _buildItem(index),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
           ),
         );
+        return Align(alignment: Alignment.center, child: bar);
       },
     );
   }
@@ -430,7 +482,9 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
         : selected
         ? style.selectedForeground
         : style.unselectedForeground;
-    final radius = BorderRadius.circular(style.dense ? widget.height / 2 : 14);
+    final radius = BorderRadius.circular(
+      (widget.height - style.innerPadding * 2) / 2,
+    );
     return Semantics(
       button: true,
       selected: selected,
@@ -447,85 +501,14 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
             focusColor: style.hoverOverlay,
             splashColor: style.hoverOverlay,
             highlightColor: style.hoverOverlay,
-            child: AnimatedContainer(
-              duration: FloatingBarTokens.motion,
-              curve: FloatingBarTokens.motionCurve,
-              decoration: BoxDecoration(
-                color: selected ? style.selectedBackground : Colors.transparent,
-                borderRadius: radius,
-              ),
+            child: Padding(
               padding: EdgeInsets.symmetric(
                 horizontal: style.dense ? 8 : 6,
                 vertical: 4,
               ),
               child: style.dense
-                  ? Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          selected
-                              ? (item.selectedIcon ?? item.icon)
-                              : item.icon,
-                          size: style.iconSize,
-                          color: foreground,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          item.label,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: TextStyle(
-                            fontSize: style.labelSize,
-                            fontWeight: selected
-                                ? FontWeight.w800
-                                : FontWeight.w700,
-                            color: foreground,
-                            letterSpacing: 0,
-                          ),
-                        ),
-                        if (item.badge != null && item.badge!.isNotEmpty) ...[
-                          const SizedBox(width: 4),
-                          _badge(item.badge!, selected, style),
-                        ],
-                      ],
-                    )
-                  : Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              selected
-                                  ? (item.selectedIcon ?? item.icon)
-                                  : item.icon,
-                              size: style.iconSize,
-                              color: foreground,
-                            ),
-                            if (item.badge != null &&
-                                item.badge!.isNotEmpty) ...[
-                              const SizedBox(width: 4),
-                              _badge(item.badge!, selected, style),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          item.label,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: TextStyle(
-                            fontSize: style.labelSize,
-                            fontWeight: selected
-                                ? FontWeight.w800
-                                : FontWeight.w700,
-                            color: foreground,
-                            letterSpacing: 0,
-                          ),
-                        ),
-                      ],
-                    ),
+                  ? _denseContent(item, selected, foreground, style)
+                  : _stackedContent(item, selected, foreground, style),
             ),
           ),
         ),
@@ -533,12 +516,116 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
     );
   }
 
+  Widget _denseContent(
+    FloatingBarItem item,
+    bool selected,
+    Color foreground,
+    _PillBarStyle style,
+  ) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        _icon(item, selected, foreground, style),
+        const SizedBox(width: 5),
+        Flexible(child: _label(item, selected, foreground, style)),
+        if (item.badge != null && item.badge!.isNotEmpty) ...[
+          const SizedBox(width: 4),
+          _badge(item.badge!, selected, style),
+        ],
+      ],
+    );
+  }
+
+  Widget _stackedContent(
+    FloatingBarItem item,
+    bool selected,
+    Color foreground,
+    _PillBarStyle style,
+  ) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _icon(item, selected, foreground, style),
+            if (item.badge != null && item.badge!.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              _badge(item.badge!, selected, style),
+            ],
+          ],
+        ),
+        const SizedBox(height: 3),
+        _label(item, selected, foreground, style),
+      ],
+    );
+  }
+
+  Widget _icon(
+    FloatingBarItem item,
+    bool selected,
+    Color foreground,
+    _PillBarStyle style,
+  ) {
+    return AnimatedScale(
+      duration: FloatingBarTokens.motion,
+      curve: FloatingBarTokens.motionCurve,
+      scale: selected ? 1.0 : 0.92,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeOut,
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.86, end: 1.0).animate(animation),
+            child: child,
+          ),
+        ),
+        child: Icon(
+          selected ? (item.selectedIcon ?? item.icon) : item.icon,
+          key: ValueKey<bool>(selected),
+          size: style.iconSize,
+          color: foreground,
+        ),
+      ),
+    );
+  }
+
+  Widget _label(
+    FloatingBarItem item,
+    bool selected,
+    Color foreground,
+    _PillBarStyle style,
+  ) {
+    return AnimatedDefaultTextStyle(
+      duration: FloatingBarTokens.motion,
+      curve: FloatingBarTokens.motionCurve,
+      style: TextStyle(
+        fontSize: style.labelSize,
+        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+        color: foreground,
+        letterSpacing: 0,
+        height: 1.1,
+      ),
+      child: Text(
+        item.label,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+  }
+
   Widget _badge(String value, bool selected, _PillBarStyle style) {
-    return Container(
+    return AnimatedContainer(
+      duration: FloatingBarTokens.motion,
+      curve: FloatingBarTokens.motionCurve,
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
         color: selected
-            ? Colors.white.withValues(alpha: 0.24)
+            ? style.selectedForeground.withValues(alpha: 0.14)
             : style.badgeBackground,
         borderRadius: BorderRadius.circular(8),
       ),
