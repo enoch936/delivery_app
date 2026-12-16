@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
+
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -60,17 +62,47 @@ class CourierApp extends StatefulWidget {
 
 class _CourierAppState extends State<CourierApp> {
   Locale? _locale;
+  ThemeMode _themeMode = ThemeMode.light;
 
   @override
   void initState() {
     super.initState();
     final code = widget.storage.localeCode;
     if (code != null && code.isNotEmpty) _locale = Locale(code);
+    _themeMode = _themeModeFromCode(widget.storage.themeModeCode);
   }
 
   void _changeLocale(String code) {
     setState(() => _locale = Locale(code));
     unawaited(widget.storage.setLocaleCode(code));
+  }
+
+  void _changeThemeMode(ThemeMode mode) {
+    setState(() => _themeMode = mode);
+    unawaited(widget.storage.setThemeModeCode(_themeModeToCode(mode)));
+  }
+
+  static ThemeMode _themeModeFromCode(String? code) {
+    switch (code) {
+      case 'dark':
+        return ThemeMode.dark;
+      case 'system':
+        return ThemeMode.system;
+      case 'light':
+      default:
+        return ThemeMode.light;
+    }
+  }
+
+  static String _themeModeToCode(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.light:
+        return 'light';
+      case ThemeMode.dark:
+        return 'dark';
+      case ThemeMode.system:
+        return 'system';
+    }
   }
 
   @override
@@ -92,7 +124,7 @@ class _CourierAppState extends State<CourierApp> {
       locale: _locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      themeMode: ThemeMode.system,
+      themeMode: _themeMode,
       darkTheme: ThemeData(
         useMaterial3: true,
         colorScheme: darkScheme,
@@ -195,6 +227,8 @@ class _CourierAppState extends State<CourierApp> {
         client: widget.client,
         push: widget.push,
         onLocaleChanged: _changeLocale,
+        themeMode: _themeMode,
+        onThemeModeChanged: _changeThemeMode,
       ),
     );
   }
@@ -604,11 +638,15 @@ class CourierGate extends StatefulWidget {
     required this.client,
     required this.push,
     required this.onLocaleChanged,
+    required this.themeMode,
+    required this.onThemeModeChanged,
   });
 
   final ApiClient client;
   final PushService push;
   final ValueChanged<String> onLocaleChanged;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
 
   @override
   State<CourierGate> createState() => _CourierGateState();
@@ -645,6 +683,8 @@ class _CourierGateState extends State<CourierGate> {
       client: widget.client,
       onSignedOut: _signedOut,
       onLocaleChanged: widget.onLocaleChanged,
+      themeMode: widget.themeMode,
+      onThemeModeChanged: widget.onThemeModeChanged,
     );
   }
 }
@@ -852,11 +892,15 @@ class CourierHome extends StatefulWidget {
     required this.client,
     required this.onSignedOut,
     required this.onLocaleChanged,
+    required this.themeMode,
+    required this.onThemeModeChanged,
   });
 
   final ApiClient client;
   final Future<void> Function() onSignedOut;
   final ValueChanged<String> onLocaleChanged;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
 
   @override
   State<CourierHome> createState() => _CourierHomeState();
@@ -1071,7 +1115,13 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       final active = asMap(responses[1]);
       List<Map<String, dynamic>> history = [];
       try {
-        history = asList(asMap(await widget.client.get('/v1/parcel-requests/courier/history?limit=30&offset=0'))['items']);
+        history = asList(
+          asMap(
+            await widget.client.get(
+              '/v1/parcel-requests/courier/history?limit=30&offset=0',
+            ),
+          )['items'],
+        );
       } catch (_) {
         // Older APIs can still serve available and active parcel work.
       }
@@ -1771,7 +1821,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               ? null
               : '${(data['recentDeliveries'] as List).length}',
         ),
-        FloatingBarItem(icon: Icons.local_shipping_outlined, label: 'Parcels', badge: parcelHistory.isEmpty ? null : '${parcelHistory.length}'),
+        FloatingBarItem(
+          icon: Icons.local_shipping_outlined,
+          label: 'Parcels',
+          badge: parcelHistory.isEmpty ? null : '${parcelHistory.length}',
+        ),
         FloatingBarItem(
           icon: Icons.account_balance_wallet_outlined,
           label: 'Payouts',
@@ -2575,7 +2629,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 children: [
                   Expanded(
                     child: FilledButton(
-                      onPressed: canAccept ? () => _acceptParcel(request) : null,
+                      onPressed: canAccept
+                          ? () => _acceptParcel(request)
+                          : null,
                       child: Text(
                         !approved
                             ? 'Courier approval required'
@@ -3130,20 +3186,55 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   const SizedBox(height: 20),
                 ],
                 if (showParcels) ...[
-                  Text('Parcel history', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                  Text(
+                    'Parcel history',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
                   const SizedBox(height: 8),
-                  const Text('Completed parcel earnings appear after confirmed delivery; other amounts are estimates.', style: TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
+                  const Text(
+                    'Completed parcel earnings appear after confirmed delivery; other amounts are estimates.',
+                    style: TextStyle(color: Color(0xFF6B7468), fontSize: 12),
+                  ),
                   const SizedBox(height: 8),
-                  if (parcelHistory.isEmpty) const Text('Completed or cancelled parcel requests will appear here.', style: TextStyle(color: Color(0xFF6B7468))),
+                  if (parcelHistory.isEmpty)
+                    const Text(
+                      'Completed or cancelled parcel requests will appear here.',
+                      style: TextStyle(color: Color(0xFF6B7468)),
+                    ),
                   ...parcelHistory.map((parcel) {
                     final earning = parcel['courierEarningMinor'] as num?;
-                    final isEarned = parcel['feeStatus'] == 'earned' && earning != null;
+                    final isEarned =
+                        parcel['feeStatus'] == 'earned' && earning != null;
                     return Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
-                        title: Text('${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text('${label(parcel['status']?.toString())} · ${isEarned ? 'Courier earning' : 'Estimate · no earning recorded'} · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}'),
-                        trailing: Text(money(isEarned ? earning : parcel['quotedFeeMinor'] as num?, parcel['currency']?.toString()), style: TextStyle(fontSize: 12, color: isEarned ? Theme.of(context).colorScheme.primary : const Color(0xFF6B7468), fontWeight: isEarned ? FontWeight.w700 : FontWeight.normal)),
+                        title: Text(
+                          '${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${label(parcel['status']?.toString())} · ${isEarned ? 'Courier earning' : 'Estimate · no earning recorded'} · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}',
+                        ),
+                        trailing: Text(
+                          money(
+                            isEarned
+                                ? earning
+                                : parcel['quotedFeeMinor'] as num?,
+                            parcel['currency']?.toString(),
+                          ),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isEarned
+                                ? Theme.of(context).colorScheme.primary
+                                : const Color(0xFF6B7468),
+                            fontWeight: isEarned
+                                ? FontWeight.w700
+                                : FontWeight.normal,
+                          ),
+                        ),
                       ),
                     );
                   }),
@@ -3582,6 +3673,72 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     }
   }
 
+  String _themeModeLabel(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.light:
+        return 'Light (day)';
+      case ThemeMode.dark:
+        return 'Dark';
+      case ThemeMode.system:
+        return 'System default';
+    }
+  }
+
+  IconData _themeModeIcon(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.light:
+        return Icons.light_mode_outlined;
+      case ThemeMode.dark:
+        return Icons.dark_mode_outlined;
+      case ThemeMode.system:
+        return Icons.brightness_auto_outlined;
+    }
+  }
+
+  Future<void> _changeThemeMode() async {
+    final selected = await showModalBottomSheet<ThemeMode>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) {
+        final current = widget.themeMode;
+        Widget option(ThemeMode mode, String label, IconData icon) {
+          final isSelected = mode == current;
+          return ListTile(
+            leading: Icon(icon),
+            title: Text(label),
+            trailing: Icon(
+              isSelected ? Icons.radio_button_checked : Icons.radio_button_off,
+              color: isSelected ? Theme.of(context).colorScheme.primary : null,
+            ),
+            onTap: () => Navigator.pop(context, mode),
+            selected: isSelected,
+          );
+        }
+
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const ListTile(
+                title: Text('Appearance'),
+                subtitle: Text('Choose day, dark, or system theme'),
+              ),
+              option(ThemeMode.light, 'Light (day)', Icons.light_mode_outlined),
+              option(ThemeMode.dark, 'Dark', Icons.dark_mode_outlined),
+              option(
+                ThemeMode.system,
+                'System default',
+                Icons.brightness_auto_outlined,
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (selected != null) widget.onThemeModeChanged(selected);
+  }
+
   Widget _profileView(String roles) {
     final theme = Theme.of(context);
     final documents = asList(profile?['documents']);
@@ -3693,15 +3850,37 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Help & safety', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+                Text(
+                  'Help & safety',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
                 const SizedBox(height: 8),
-                const Text('For accidents, threats, or medical emergencies contact local emergency services first. Support tickets are not an emergency response.', style: TextStyle(color: Color(0xFF8A4B2A), fontSize: 12)),
+                const Text(
+                  'For accidents, threats, or medical emergencies contact local emergency services first. Support tickets are not an emergency response.',
+                  style: TextStyle(color: Color(0xFF8A4B2A), fontSize: 12),
+                ),
                 const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(child: FilledButton.icon(onPressed: () => _openEmergencyDialer(), icon: const Icon(Icons.emergency_share_outlined), label: const Text('Emergency call'))),
-                  const SizedBox(width: 10),
-                  Expanded(child: OutlinedButton.icon(onPressed: () => _openCourierSupport(), icon: const Icon(Icons.support_agent_outlined), label: const Text('Support tickets'))),
-                ]),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () => _openEmergencyDialer(),
+                        icon: const Icon(Icons.emergency_share_outlined),
+                        label: const Text('Emergency call'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _openCourierSupport(),
+                        icon: const Icon(Icons.support_agent_outlined),
+                        label: const Text('Support tickets'),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -3922,6 +4101,16 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         const SizedBox(height: 14),
         Card(
           child: ListTile(
+            leading: Icon(_themeModeIcon(widget.themeMode)),
+            title: const Text('Appearance'),
+            subtitle: Text(_themeModeLabel(widget.themeMode)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _changeThemeMode,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: ListTile(
             leading: const Icon(Icons.logout),
             title: Text(AppLocalizations.of(context).signOut),
             onTap: _signOut,
@@ -3964,12 +4153,25 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final uri = Uri(scheme: 'tel', path: '991');
     final ok = await launchUrl(uri);
     if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open the emergency dialer. Call your local emergency number directly.')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not open the emergency dialer. Call your local emergency number directly.',
+          ),
+        ),
+      );
     }
   }
 
   Future<void> _openCourierSupport() async {
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => CourierSupportScreen(client: widget.client, profile: profile ?? const {})));
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => CourierSupportScreen(
+          client: widget.client,
+          profile: profile ?? const {},
+        ),
+      ),
+    );
   }
 }
 
@@ -4166,9 +4368,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 }
 
-
 class CourierSupportScreen extends StatefulWidget {
-  const CourierSupportScreen({super.key, required this.client, required this.profile});
+  const CourierSupportScreen({
+    super.key,
+    required this.client,
+    required this.profile,
+  });
   final ApiClient client;
   final Map<String, dynamic> profile;
   @override
@@ -4203,21 +4408,101 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
   int rating = 5;
   final List<XFile> files = [];
   final List<XFile> replyFiles = [];
-  String get _draftKey => 'courier_support_draft_${widget.profile['id'] ?? 'me'}';
+  String get _draftKey =>
+      'courier_support_draft_${widget.profile['id'] ?? 'me'}';
 
   static const categories = <Map<String, dynamic>>[
-    {'code': 'delivery', 'label': 'Pickup / delivery problem', 'subs': ['failed_pickup','failed_delivery','incorrect_address','customer_unavailable','courier_delay','pickup_issue','other']},
-    {'code': 'order', 'label': 'Customer / order dispute', 'subs': ['wrong_order','missing_items','damaged_order','cancelation','other']},
-    {'code': 'safety', 'label': 'Safety / accident / breakdown', 'subs': ['accident','safety_incident','harassment_threat','medical_emergency','vehicle_breakdown','other']},
-    {'code': 'earnings', 'label': 'Payment / cash collection', 'subs': ['cash_collection','payout_discrepancy','missing_payment','commission_discrepancy','other']},
-    {'code': 'assignment', 'label': 'Assignment / app issue', 'subs': ['assignment_problem','app_issue','navigation_issue','account_access','other']},
-    {'code': 'general', 'label': 'General', 'subs': ['question','feedback','other']},
+    {
+      'code': 'delivery',
+      'label': 'Pickup / delivery problem',
+      'subs': [
+        'failed_pickup',
+        'failed_delivery',
+        'incorrect_address',
+        'customer_unavailable',
+        'courier_delay',
+        'pickup_issue',
+        'other',
+      ],
+    },
+    {
+      'code': 'order',
+      'label': 'Customer / order dispute',
+      'subs': [
+        'wrong_order',
+        'missing_items',
+        'damaged_order',
+        'cancelation',
+        'other',
+      ],
+    },
+    {
+      'code': 'safety',
+      'label': 'Safety / accident / breakdown',
+      'subs': [
+        'accident',
+        'safety_incident',
+        'harassment_threat',
+        'medical_emergency',
+        'vehicle_breakdown',
+        'other',
+      ],
+    },
+    {
+      'code': 'earnings',
+      'label': 'Payment / cash collection',
+      'subs': [
+        'cash_collection',
+        'payout_discrepancy',
+        'missing_payment',
+        'commission_discrepancy',
+        'other',
+      ],
+    },
+    {
+      'code': 'assignment',
+      'label': 'Assignment / app issue',
+      'subs': [
+        'assignment_problem',
+        'app_issue',
+        'navigation_issue',
+        'account_access',
+        'other',
+      ],
+    },
+    {
+      'code': 'general',
+      'label': 'General',
+      'subs': ['question', 'feedback', 'other'],
+    },
   ];
 
   @override
-  void initState() { super.initState(); _restoreDraft(); subject.addListener(_scheduleDraftSave); message.addListener(_scheduleDraftSave); orderId.addListener(_scheduleDraftSave); _load(); }
+  void initState() {
+    super.initState();
+    _restoreDraft();
+    subject.addListener(_scheduleDraftSave);
+    message.addListener(_scheduleDraftSave);
+    orderId.addListener(_scheduleDraftSave);
+    _load();
+  }
+
   @override
-  void dispose() { _searchDebounce?.cancel(); _draftDebounce?.cancel(); subject.removeListener(_scheduleDraftSave); message.removeListener(_scheduleDraftSave); orderId.removeListener(_scheduleDraftSave); _saveDraftNow(); search.dispose(); subject.dispose(); message.dispose(); reply.dispose(); orderId.dispose(); ratingComment.dispose(); super.dispose(); }
+  void dispose() {
+    _searchDebounce?.cancel();
+    _draftDebounce?.cancel();
+    subject.removeListener(_scheduleDraftSave);
+    message.removeListener(_scheduleDraftSave);
+    orderId.removeListener(_scheduleDraftSave);
+    _saveDraftNow();
+    search.dispose();
+    subject.dispose();
+    message.dispose();
+    reply.dispose();
+    orderId.dispose();
+    ratingComment.dispose();
+    super.dispose();
+  }
 
   Future<void> _restoreDraft() async {
     try {
@@ -4236,65 +4521,146 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
       setState(() {});
     } catch (_) {}
   }
-  void _scheduleDraftSave() { _draftDebounce?.cancel(); _draftDebounce = Timer(const Duration(milliseconds: 400), _saveDraftNow); }
+
+  void _scheduleDraftSave() {
+    _draftDebounce?.cancel();
+    _draftDebounce = Timer(const Duration(milliseconds: 400), _saveDraftNow);
+  }
+
   Future<void> _saveDraftNow() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final payload = {'subject': subject.text, 'message': message.text, 'orderId': orderId.text, 'category': category, 'subcategory': subcategory, 'priority': priority};
-      final hasAny = subject.text.trim().isNotEmpty || message.text.trim().isNotEmpty || orderId.text.trim().isNotEmpty;
-      if (!hasAny) { await prefs.remove(_draftKey); } else { await prefs.setString(_draftKey, jsonEncode(payload)); }
+      final payload = {
+        'subject': subject.text,
+        'message': message.text,
+        'orderId': orderId.text,
+        'category': category,
+        'subcategory': subcategory,
+        'priority': priority,
+      };
+      final hasAny =
+          subject.text.trim().isNotEmpty ||
+          message.text.trim().isNotEmpty ||
+          orderId.text.trim().isNotEmpty;
+      if (!hasAny) {
+        await prefs.remove(_draftKey);
+      } else {
+        await prefs.setString(_draftKey, jsonEncode(payload));
+      }
     } catch (_) {}
   }
 
-  List<String> get subs => List<String>.from((categories.firstWhere((c) => c['code'] == category, orElse: () => categories.first)['subs'] as List));
+  List<String> get subs => List<String>.from(
+    (categories.firstWhere(
+          (c) => c['code'] == category,
+          orElse: () => categories.first,
+        )['subs']
+        as List),
+  );
 
   Future<void> _load({String? openId, bool reset = true}) async {
-    if (reset) { setState(() { loading = true; error = null; offset = 0; hasMore = true; }); }
-    else { setState(() { loadingMore = true; error = null; }); }
+    if (reset) {
+      setState(() {
+        loading = true;
+        error = null;
+        offset = 0;
+        hasMore = true;
+      });
+    } else {
+      setState(() {
+        loadingMore = true;
+        error = null;
+      });
+    }
     try {
-      final result = asMap(await widget.client.get('/v1/courier/support/tickets?limit=$pageSize&offset=${reset ? 0 : offset}'));
+      final result = asMap(
+        await widget.client.get(
+          '/v1/courier/support/tickets?limit=$pageSize&offset=${reset ? 0 : offset}',
+        ),
+      );
       final items = asList(result['items']).map(asMap).toList();
       Map<String, dynamic>? nextDetail = detail;
       final target = openId ?? detail?['id']?.toString();
       if (target != null && target.isNotEmpty) {
         final lim = fullHistory ? '' : '?messageLimit=60';
-        nextDetail = asMap(await widget.client.get('/v1/courier/support/tickets/$target$lim'));
-        unawaited(widget.client.post('/v1/support/tickets/$target/read', const {}).catchError((_) => <String, dynamic>{}));
+        nextDetail = asMap(
+          await widget.client.get('/v1/courier/support/tickets/$target$lim'),
+        );
+        unawaited(
+          widget.client
+              .post('/v1/support/tickets/$target/read', const {})
+              .catchError((_) => <String, dynamic>{}),
+        );
       } else {
         nextDetail = null;
       }
       if (!mounted) return;
       setState(() {
-        if (reset) { tickets = items; } else { final seen = tickets.map((t) => t['id']?.toString()).toSet(); tickets = [...tickets, ...items.where((t) => !seen.contains(t['id']?.toString()))]; }
+        if (reset) {
+          tickets = items;
+        } else {
+          final seen = tickets.map((t) => t['id']?.toString()).toSet();
+          tickets = [
+            ...tickets,
+            ...items.where((t) => !seen.contains(t['id']?.toString())),
+          ];
+        }
         offset = tickets.length;
         hasMore = items.length >= pageSize;
-        detail = nextDetail; loading = false; loadingMore = false;
+        detail = nextDetail;
+        loading = false;
+        loadingMore = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() { error = e.toString(); loading = false; loadingMore = false; });
+      setState(() {
+        error = e.toString();
+        loading = false;
+        loadingMore = false;
+      });
     }
   }
 
-  Future<void> _loadMore() async { if (loading || loadingMore || !hasMore) return; await _load(reset: false); }
-  Future<void> _loadFullHistory() async { if (detail == null) return; setState(() { fullHistory = true; loadingFullHistory = true; }); await _load(openId: detail?['id']?.toString()); if (mounted) setState(() => loadingFullHistory = false); }
+  Future<void> _loadMore() async {
+    if (loading || loadingMore || !hasMore) return;
+    await _load(reset: false);
+  }
+
+  Future<void> _loadFullHistory() async {
+    if (detail == null) return;
+    setState(() {
+      fullHistory = true;
+      loadingFullHistory = true;
+    });
+    await _load(openId: detail?['id']?.toString());
+    if (mounted) setState(() => loadingFullHistory = false);
+  }
 
   Future<List<String>> _upload(List<XFile> selected) async {
     final ids = <String>[];
     for (final file in selected.take(5)) {
       final bytes = await file.readAsBytes();
-      if (bytes.length > 5 * 1024 * 1024) throw Exception('${file.name} is larger than 5 MB. Please choose a smaller image.');
+      if (bytes.length > 5 * 1024 * 1024)
+        throw Exception(
+          '${file.name} is larger than 5 MB. Please choose a smaller image.',
+        );
       final lower = file.name.toLowerCase();
-      final contentType = lower.endsWith('.png') ? 'image/png'
-          : lower.endsWith('.webp') ? 'image/webp'
-          : lower.endsWith('.pdf') ? 'application/pdf'
-          : lower.endsWith('.txt') ? 'text/plain'
+      final contentType = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+          ? 'image/webp'
+          : lower.endsWith('.pdf')
+          ? 'application/pdf'
+          : lower.endsWith('.txt')
+          ? 'text/plain'
           : 'image/jpeg';
-      final res = asMap(await widget.client.post('/v1/support/attachments', {
-        'fileName': file.name,
-        'contentType': contentType,
-        'dataBase64': base64Encode(bytes),
-      }));
+      final res = asMap(
+        await widget.client.post('/v1/support/attachments', {
+          'fileName': file.name,
+          'contentType': contentType,
+          'dataBase64': base64Encode(bytes),
+        }),
+      );
       ids.add(res['id'].toString());
     }
     return ids;
@@ -4305,21 +4671,34 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
     setState(() => submitting = true);
     try {
       final attachmentIds = await _upload(files);
-      final created = asMap(await widget.client.post('/v1/courier/support/tickets', {
-        'subject': subject.text.trim(),
-        'category': category,
-        'subcategory': subcategory,
-        'orderId': orderId.text.trim().isEmpty ? null : orderId.text.trim(),
-        'priority': priority,
-        'message': message.text.trim(),
-        'attachmentIds': attachmentIds,
-      }));
-      subject.clear(); message.clear(); orderId.clear(); files.clear(); priority = 'NORMAL';
+      final created = asMap(
+        await widget.client.post('/v1/courier/support/tickets', {
+          'subject': subject.text.trim(),
+          'category': category,
+          'subcategory': subcategory,
+          'orderId': orderId.text.trim().isEmpty ? null : orderId.text.trim(),
+          'priority': priority,
+          'message': message.text.trim(),
+          'attachmentIds': attachmentIds,
+        }),
+      );
+      subject.clear();
+      message.clear();
+      orderId.clear();
+      files.clear();
+      priority = 'NORMAL';
       await _load(openId: created['id']?.toString());
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Support ticket submitted.')));
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Support ticket submitted.')),
+        );
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-    } finally { if (mounted) setState(() => submitting = false); }
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
   }
 
   Future<void> _reply() async {
@@ -4328,37 +4707,77 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
     setState(() => submitting = true);
     try {
       final attachmentIds = await _upload(replyFiles);
-      await widget.client.post('/v1/courier/support/tickets/$id/messages', {'body': reply.text.trim(), 'attachmentIds': attachmentIds});
-      reply.clear(); replyFiles.clear();
+      await widget.client.post('/v1/courier/support/tickets/$id/messages', {
+        'body': reply.text.trim(),
+        'attachmentIds': attachmentIds,
+      });
+      reply.clear();
+      replyFiles.clear();
       await _load(openId: id);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-    } finally { if (mounted) setState(() => submitting = false); }
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
   }
 
   Future<void> _reopen() async {
-    final id = detail?['id']?.toString(); if (id == null) return;
+    final id = detail?['id']?.toString();
+    if (id == null) return;
     setState(() => submitting = true);
-    try { await widget.client.post('/v1/courier/support/tickets/$id/reopen', {'reason': 'Issue still not resolved'}); await _load(openId: id); }
-    catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
-    finally { if (mounted) setState(() => submitting = false); }
+    try {
+      await widget.client.post('/v1/courier/support/tickets/$id/reopen', {
+        'reason': 'Issue still not resolved',
+      });
+      await _load(openId: id);
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
   }
 
   Future<void> _rate() async {
-    final id = detail?['id']?.toString(); if (id == null) return;
+    final id = detail?['id']?.toString();
+    if (id == null) return;
     setState(() => submitting = true);
     try {
-      await widget.client.post('/v1/courier/support/tickets/$id/rating', {'rating': rating, 'comment': ratingComment.text.trim().isEmpty ? null : ratingComment.text.trim()});
-      ratingComment.clear(); await _load(openId: id);
-    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
-    finally { if (mounted) setState(() => submitting = false); }
+      await widget.client.post('/v1/courier/support/tickets/$id/rating', {
+        'rating': rating,
+        'comment': ratingComment.text.trim().isEmpty
+            ? null
+            : ratingComment.text.trim(),
+      });
+      ratingComment.clear();
+      await _load(openId: id);
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
   }
 
   Future<void> _pickFiles({required bool forReply}) async {
     final picker = ImagePicker();
     final picked = await picker.pickMultiImage(imageQuality: 85);
     if (!mounted) return;
-    setState(() { if (forReply) { replyFiles..clear()..addAll(picked.take(5)); } else { files..clear()..addAll(picked.take(5)); } });
+    setState(() {
+      if (forReply) {
+        replyFiles
+          ..clear()
+          ..addAll(picked.take(5));
+      } else {
+        files
+          ..clear()
+          ..addAll(picked.take(5));
+      }
+    });
   }
 
   @override
@@ -4366,65 +4785,409 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
     final d = detail;
     return Scaffold(
       appBar: AppBar(title: const Text('Courier support')),
-      body: loading ? const Center(child: CircularProgressIndicator()) : ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (error != null) Padding(padding: const EdgeInsets.only(bottom: 12), child: ErrorBanner(message: error!)),
-          Card(color: const Color(0xFFFFF6EF), child: const Padding(padding: EdgeInsets.all(14), child: Text('Emergency? Call local emergency services first. This ticket is for support follow-up, not emergency dispatch.', style: TextStyle(color: Color(0xFF8A4B2A))))),
-          const SizedBox(height: 12),
-          Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Report an issue', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<String>(key: ValueKey(category), initialValue: category, decoration: const InputDecoration(labelText: 'Category'), items: categories.map((c) => DropdownMenuItem(value: c['code'] as String, child: Text(c['label'] as String))).toList(), onChanged: (v) => setState(() { category = v ?? category; subcategory = subs.first; })),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<String>(key: ValueKey('$category:${subs.contains(subcategory) ? subcategory : subs.first}'), initialValue: subs.contains(subcategory) ? subcategory : subs.first, decoration: const InputDecoration(labelText: 'Subcategory'), items: subs.map((s) => DropdownMenuItem(value: s, child: Text(label(s)))).toList(), onChanged: (v) => setState(() => subcategory = v ?? subcategory)),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<String>(key: ValueKey(priority), initialValue: priority, decoration: const InputDecoration(labelText: 'Priority'), items: const ['LOW','NORMAL','HIGH','URGENT'].map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(), onChanged: (v) => setState(() => priority = v ?? priority)),
-            const SizedBox(height: 8),
-            TextField(controller: orderId, decoration: const InputDecoration(labelText: 'Related order ID (optional)')),
-            const SizedBox(height: 8),
-            TextField(controller: subject, decoration: const InputDecoration(labelText: 'Subject'), maxLength: 160),
-            TextField(controller: message, decoration: const InputDecoration(labelText: 'Details'), minLines: 3, maxLines: 6, maxLength: 4000),
-            const SizedBox(height: 6),
-            Row(children: [OutlinedButton.icon(onPressed: submitting ? null : () => _pickFiles(forReply: false), icon: const Icon(Icons.attach_file), label: const Text('Add photos')), const SizedBox(width: 8), Expanded(child: Text(files.isEmpty ? 'No photos selected' : files.map((f)=>f.name).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis))]),
-            const SizedBox(height: 10),
-            FilledButton(onPressed: submitting ? null : _create, child: Text(submitting ? 'Submitting...' : 'Submit ticket')),
-          ]))),
-          const SizedBox(height: 14),
-          const Text('Your tickets', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          TextField(controller: search, decoration: const InputDecoration(prefixIcon: Icon(Icons.search), labelText: 'Search tickets', border: OutlineInputBorder()), onChanged: (v){ _searchDebounce?.cancel(); _searchDebounce = Timer(const Duration(milliseconds: 300), (){ if(!mounted) return; setState(()=>query=v.trim().toLowerCase()); }); }),
-          const SizedBox(height: 8),
-          ...((){ final q=query; final visible = q.isEmpty ? tickets : tickets.where((t)=>'${t['ticketNumber']??''} ${t['subject']??''} ${t['category']??''} ${t['status']??''}'.toLowerCase().contains(q)).toList();
-            if (visible.isEmpty) return [const Card(child: ListTile(title: Text('No matching support tickets')))];
-            return [
-              ...visible.take(20).map((t) => Card(child: ListTile(onTap: () => _load(openId: t['id']?.toString()), title: Text('${t['ticketNumber'] ?? t['id'].toString().substring(0,8)} · ${t['subject'] ?? ''}'), subtitle: Text('${label(t['category']?.toString())} · ${label(t['status']?.toString())}${t['orderNumber'] != null ? ' · ${t['orderNumber']}' : ''}'), trailing: const Icon(Icons.chevron_right)))),
-              if (hasMore) Padding(padding: const EdgeInsets.only(bottom: 8), child: Center(child: loadingMore ? const CircularProgressIndicator() : OutlinedButton(onPressed: _loadMore, child: const Text('Load more')))),
-            ];
-          }()),
-          if (d != null) ...[
-            const SizedBox(height: 14),
-            Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${d['ticketNumber'] ?? ''} · ${d['subject'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w800)),
-              const SizedBox(height: 4),
-              Text('${label(d['category']?.toString())} / ${label(d['subcategory']?.toString())} · ${label(d['status']?.toString())}'),
-              if ((d['resolutionNote']?.toString() ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Resolution: ${d['resolutionNote']}', style: const TextStyle(color: Color(0xFF2F6B4F)))),
-              const Divider(height: 20),
-              if (!fullHistory && asList(d['messages']).length >= 60) Align(alignment: Alignment.centerLeft, child: TextButton(onPressed: loadingFullHistory ? null : _loadFullHistory, child: Text(loadingFullHistory ? 'Loading...' : 'Load earlier messages'))),
-              ...asList(d['messages']).map(asMap).map((m) => Padding(padding: const EdgeInsets.only(bottom: 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(m['body']?.toString() ?? ''), if (asList(m['attachments']).isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text('Attachments: ${asList(m['attachments']).map((a)=>asMap(a)['fileName']).join(', ')}', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468)))), Text(m['createdAt']?.toString() ?? '', style: const TextStyle(fontSize: 11, color: Color(0xFF6B7468)))]))),
-              if (d['canReopen'] == true) Align(alignment: Alignment.centerLeft, child: OutlinedButton(onPressed: submitting ? null : _reopen, child: const Text('Reopen ticket'))),
-              TextField(controller: reply, decoration: const InputDecoration(labelText: 'Reply to support'), minLines: 2, maxLines: 5),
-              const SizedBox(height: 8),
-              Row(children: [OutlinedButton.icon(onPressed: submitting ? null : () => _pickFiles(forReply: true), icon: const Icon(Icons.attach_file), label: const Text('Reply photos')), const SizedBox(width: 8), Expanded(child: Text(replyFiles.isEmpty ? 'No photos' : replyFiles.map((f)=>f.name).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis))]),
-              const SizedBox(height: 8),
-              if (actionError != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(actionError!, style: const TextStyle(color: Colors.red, fontSize: 12))),
-              FilledButton(onPressed: submitting ? null : _reply, child: const Text('Send reply')),
-              if (d['canRate'] == true) ...[const Divider(height: 20), const Text('Rate support', style: TextStyle(fontWeight: FontWeight.w700)), DropdownButtonFormField<int>(key: ValueKey(rating), initialValue: rating, items: [5,4,3,2,1].map((v)=>DropdownMenuItem(value:v, child: Text('$v star${v==1?'':'s'}'))).toList(), onChanged: (v)=>setState(()=>rating=v??5)), TextField(controller: ratingComment, decoration: const InputDecoration(labelText: 'Feedback (optional)')), const SizedBox(height: 8), OutlinedButton(onPressed: submitting ? null : _rate, child: const Text('Submit rating'))],
-              if (d['rating'] != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Rated: ${d['rating']}/5')),
-            ]))),
-          ],
-        ],
-      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: ErrorBanner(message: error!),
+                  ),
+                Card(
+                  color: const Color(0xFFFFF6EF),
+                  child: const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: Text(
+                      'Emergency? Call local emergency services first. This ticket is for support follow-up, not emergency dispatch.',
+                      style: TextStyle(color: Color(0xFF8A4B2A)),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Report an issue',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        DropdownButtonFormField<String>(
+                          key: ValueKey(category),
+                          initialValue: category,
+                          decoration: const InputDecoration(
+                            labelText: 'Category',
+                          ),
+                          items: categories
+                              .map(
+                                (c) => DropdownMenuItem(
+                                  value: c['code'] as String,
+                                  child: Text(c['label'] as String),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) => setState(() {
+                            category = v ?? category;
+                            subcategory = subs.first;
+                          }),
+                        ),
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<String>(
+                          key: ValueKey(
+                            '$category:${subs.contains(subcategory) ? subcategory : subs.first}',
+                          ),
+                          initialValue: subs.contains(subcategory)
+                              ? subcategory
+                              : subs.first,
+                          decoration: const InputDecoration(
+                            labelText: 'Subcategory',
+                          ),
+                          items: subs
+                              .map(
+                                (s) => DropdownMenuItem(
+                                  value: s,
+                                  child: Text(label(s)),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) =>
+                              setState(() => subcategory = v ?? subcategory),
+                        ),
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<String>(
+                          key: ValueKey(priority),
+                          initialValue: priority,
+                          decoration: const InputDecoration(
+                            labelText: 'Priority',
+                          ),
+                          items: const ['LOW', 'NORMAL', 'HIGH', 'URGENT']
+                              .map(
+                                (p) =>
+                                    DropdownMenuItem(value: p, child: Text(p)),
+                              )
+                              .toList(),
+                          onChanged: (v) =>
+                              setState(() => priority = v ?? priority),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: orderId,
+                          decoration: const InputDecoration(
+                            labelText: 'Related order ID (optional)',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: subject,
+                          decoration: const InputDecoration(
+                            labelText: 'Subject',
+                          ),
+                          maxLength: 160,
+                        ),
+                        TextField(
+                          controller: message,
+                          decoration: const InputDecoration(
+                            labelText: 'Details',
+                          ),
+                          minLines: 3,
+                          maxLines: 6,
+                          maxLength: 4000,
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: submitting
+                                  ? null
+                                  : () => _pickFiles(forReply: false),
+                              icon: const Icon(Icons.attach_file),
+                              label: const Text('Add photos'),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                files.isEmpty
+                                    ? 'No photos selected'
+                                    : files.map((f) => f.name).join(', '),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        FilledButton(
+                          onPressed: submitting ? null : _create,
+                          child: Text(
+                            submitting ? 'Submitting...' : 'Submit ticket',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Your tickets',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: search,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    labelText: 'Search tickets',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) {
+                    _searchDebounce?.cancel();
+                    _searchDebounce = Timer(
+                      const Duration(milliseconds: 300),
+                      () {
+                        if (!mounted) return;
+                        setState(() => query = v.trim().toLowerCase());
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
+                ...(() {
+                  final q = query;
+                  final visible = q.isEmpty
+                      ? tickets
+                      : tickets
+                            .where(
+                              (t) =>
+                                  '${t['ticketNumber'] ?? ''} ${t['subject'] ?? ''} ${t['category'] ?? ''} ${t['status'] ?? ''}'
+                                      .toLowerCase()
+                                      .contains(q),
+                            )
+                            .toList();
+                  if (visible.isEmpty)
+                    return [
+                      const Card(
+                        child: ListTile(
+                          title: Text('No matching support tickets'),
+                        ),
+                      ),
+                    ];
+                  return [
+                    ...visible
+                        .take(20)
+                        .map(
+                          (t) => Card(
+                            child: ListTile(
+                              onTap: () => _load(openId: t['id']?.toString()),
+                              title: Text(
+                                '${t['ticketNumber'] ?? t['id'].toString().substring(0, 8)} · ${t['subject'] ?? ''}',
+                              ),
+                              subtitle: Text(
+                                '${label(t['category']?.toString())} · ${label(t['status']?.toString())}${t['orderNumber'] != null ? ' · ${t['orderNumber']}' : ''}',
+                              ),
+                              trailing: const Icon(Icons.chevron_right),
+                            ),
+                          ),
+                        ),
+                    if (hasMore)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Center(
+                          child: loadingMore
+                              ? const CircularProgressIndicator()
+                              : OutlinedButton(
+                                  onPressed: _loadMore,
+                                  child: const Text('Load more'),
+                                ),
+                        ),
+                      ),
+                  ];
+                }()),
+                if (d != null) ...[
+                  const SizedBox(height: 14),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${d['ticketNumber'] ?? ''} · ${d['subject'] ?? ''}',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${label(d['category']?.toString())} / ${label(d['subcategory']?.toString())} · ${label(d['status']?.toString())}',
+                          ),
+                          if ((d['resolutionNote']?.toString() ?? '')
+                              .isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text(
+                                'Resolution: ${d['resolutionNote']}',
+                                style: const TextStyle(
+                                  color: Color(0xFF2F6B4F),
+                                ),
+                              ),
+                            ),
+                          const Divider(height: 20),
+                          if (!fullHistory &&
+                              asList(d['messages']).length >= 60)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                onPressed: loadingFullHistory
+                                    ? null
+                                    : _loadFullHistory,
+                                child: Text(
+                                  loadingFullHistory
+                                      ? 'Loading...'
+                                      : 'Load earlier messages',
+                                ),
+                              ),
+                            ),
+                          ...asList(d['messages'])
+                              .map(asMap)
+                              .map(
+                                (m) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(m['body']?.toString() ?? ''),
+                                      if (asList(m['attachments']).isNotEmpty)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 4,
+                                          ),
+                                          child: Text(
+                                            'Attachments: ${asList(m['attachments']).map((a) => asMap(a)['fileName']).join(', ')}',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              color: Color(0xFF6B7468),
+                                            ),
+                                          ),
+                                        ),
+                                      Text(
+                                        m['createdAt']?.toString() ?? '',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFF6B7468),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          if (d['canReopen'] == true)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: OutlinedButton(
+                                onPressed: submitting ? null : _reopen,
+                                child: const Text('Reopen ticket'),
+                              ),
+                            ),
+                          TextField(
+                            controller: reply,
+                            decoration: const InputDecoration(
+                              labelText: 'Reply to support',
+                            ),
+                            minLines: 2,
+                            maxLines: 5,
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: submitting
+                                    ? null
+                                    : () => _pickFiles(forReply: true),
+                                icon: const Icon(Icons.attach_file),
+                                label: const Text('Reply photos'),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  replyFiles.isEmpty
+                                      ? 'No photos'
+                                      : replyFiles
+                                            .map((f) => f.name)
+                                            .join(', '),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          if (actionError != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                actionError!,
+                                style: const TextStyle(
+                                  color: Colors.red,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          FilledButton(
+                            onPressed: submitting ? null : _reply,
+                            child: const Text('Send reply'),
+                          ),
+                          if (d['canRate'] == true) ...[
+                            const Divider(height: 20),
+                            const Text(
+                              'Rate support',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            DropdownButtonFormField<int>(
+                              key: ValueKey(rating),
+                              initialValue: rating,
+                              items: [5, 4, 3, 2, 1]
+                                  .map(
+                                    (v) => DropdownMenuItem(
+                                      value: v,
+                                      child: Text(
+                                        '$v star${v == 1 ? '' : 's'}',
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) => setState(() => rating = v ?? 5),
+                            ),
+                            TextField(
+                              controller: ratingComment,
+                              decoration: const InputDecoration(
+                                labelText: 'Feedback (optional)',
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton(
+                              onPressed: submitting ? null : _rate,
+                              child: const Text('Submit rating'),
+                            ),
+                          ],
+                          if (d['rating'] != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text('Rated: ${d['rating']}/5'),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
     );
   }
 }

@@ -73,18 +73,48 @@ class DeliveryApp extends StatefulWidget {
 
 class _DeliveryAppState extends State<DeliveryApp> {
   Locale? _locale;
+  ThemeMode _themeMode = ThemeMode.light;
 
   @override
   void initState() {
     super.initState();
     final code = widget.storage.localeCode;
     if (code != null && code.isNotEmpty) _locale = Locale(code);
+    _themeMode = _themeModeFromCode(widget.storage.themeModeCode);
     unawaited(accessibilityController.load(widget.storage));
   }
 
   void _changeLocale(String code) {
     setState(() => _locale = Locale(code));
     unawaited(widget.storage.setLocaleCode(code));
+  }
+
+  void _changeThemeMode(ThemeMode mode) {
+    setState(() => _themeMode = mode);
+    unawaited(widget.storage.setThemeModeCode(_themeModeToCode(mode)));
+  }
+
+  static ThemeMode _themeModeFromCode(String? code) {
+    switch (code) {
+      case 'dark':
+        return ThemeMode.dark;
+      case 'system':
+        return ThemeMode.system;
+      case 'light':
+      default:
+        return ThemeMode.light;
+    }
+  }
+
+  static String _themeModeToCode(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.light:
+        return 'light';
+      case ThemeMode.dark:
+        return 'dark';
+      case ThemeMode.system:
+        return 'system';
+    }
   }
 
   @override
@@ -106,7 +136,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
       locale: _locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      themeMode: ThemeMode.system,
+      themeMode: _themeMode,
       darkTheme: ThemeData(
         useMaterial3: true,
         colorScheme: darkScheme,
@@ -335,6 +365,8 @@ class _DeliveryAppState extends State<DeliveryApp> {
         storage: widget.storage,
         push: widget.push,
         onLocaleChanged: _changeLocale,
+        themeMode: _themeMode,
+        onThemeModeChanged: _changeThemeMode,
       ),
     );
   }
@@ -576,12 +608,17 @@ class ApiClient {
     final token = accessToken;
     if (token == null) throw ApiException('Please sign in again.');
     final base = Uri.parse(apiBaseUrl);
-    final basePath = base.path.endsWith('/') ? base.path.substring(0, base.path.length - 1) : base.path;
+    final basePath = base.path.endsWith('/')
+        ? base.path.substring(0, base.path.length - 1)
+        : base.path;
     final uri = base.replace(
       scheme: base.scheme == 'https' ? 'wss' : 'ws',
       path: '$basePath/v1/parcel-requests/$parcelRequestId/tracking/ws',
     );
-    return WebSocket.connect(uri.toString(), headers: {'authorization': 'Bearer $token'});
+    return WebSocket.connect(
+      uri.toString(),
+      headers: {'authorization': 'Bearer $token'},
+    );
   }
 
   Future<dynamic> _send(
@@ -794,7 +831,11 @@ class ApiClient {
   }
 
   Future<List<Map<String, dynamic>>> listParcelDeliveryTypes() async {
-    final result = await _send('GET', '/v1/parcel-requests/delivery-types', cacheResponse: false);
+    final result = await _send(
+      'GET',
+      '/v1/parcel-requests/delivery-types',
+      cacheResponse: false,
+    );
     return asList(asMap(result)['items']);
   }
 
@@ -906,12 +947,16 @@ class AuthGate extends StatefulWidget {
     required this.storage,
     required this.push,
     required this.onLocaleChanged,
+    required this.themeMode,
+    required this.onThemeModeChanged,
   });
 
   final ApiClient client;
   final AppStorage storage;
   final PushService push;
   final ValueChanged<String> onLocaleChanged;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -954,6 +999,8 @@ class _AuthGateState extends State<AuthGate> {
       client: widget.client,
       onSignedOut: _signedOut,
       onLocaleChanged: widget.onLocaleChanged,
+      themeMode: widget.themeMode,
+      onThemeModeChanged: widget.onThemeModeChanged,
     );
   }
 }
@@ -1344,11 +1391,15 @@ class CustomerHome extends StatefulWidget {
     required this.client,
     required this.onSignedOut,
     required this.onLocaleChanged,
+    required this.themeMode,
+    required this.onThemeModeChanged,
   });
 
   final ApiClient client;
   final VoidCallback onSignedOut;
   final ValueChanged<String> onLocaleChanged;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
 
   @override
   State<CustomerHome> createState() => _CustomerHomeState();
@@ -1512,6 +1563,8 @@ class _CustomerHomeState extends State<CustomerHome> {
             onSignOut: signOut,
             onLocaleChanged: widget.onLocaleChanged,
             onOpenCart: openCart,
+            themeMode: widget.themeMode,
+            onThemeModeChanged: widget.onThemeModeChanged,
           ),
         ],
       ),
@@ -3646,14 +3699,14 @@ class _MerchantScreenState extends State<MerchantScreen> {
                                 fit: BoxFit.cover,
                                 errorBuilder: (context, error, stackTrace) =>
                                     const CircleAvatar(
-                                  radius: 15,
-                                  backgroundColor: Color(0xFFE7E2D7),
-                                  child: Icon(
-                                    Icons.person,
-                                    size: 16,
-                                    color: Color(0xFF6B7468),
-                                  ),
-                                ),
+                                      radius: 15,
+                                      backgroundColor: Color(0xFFE7E2D7),
+                                      child: Icon(
+                                        Icons.person,
+                                        size: 16,
+                                        color: Color(0xFF6B7468),
+                                      ),
+                                    ),
                               ),
                             ),
                           if (owner.isNotEmpty ||

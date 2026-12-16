@@ -24,12 +24,16 @@ class AccountScreen extends StatefulWidget {
     required this.onSignOut,
     required this.onLocaleChanged,
     required this.onOpenCart,
+    required this.themeMode,
+    required this.onThemeModeChanged,
   });
 
   final ApiClient client;
   final Map<String, dynamic> user;
   final Future<void> Function() onSignOut;
   final ValueChanged<String> onLocaleChanged;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
   final Future<void> Function() onOpenCart;
 
   @override
@@ -82,6 +86,72 @@ class _AccountScreenState extends State<AccountScreen> {
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => screen));
     if (mounted) await _load();
+  }
+
+  String _themeModeLabel(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.light:
+        return 'Light';
+      case ThemeMode.dark:
+        return 'Dark';
+      case ThemeMode.system:
+        return 'System';
+    }
+  }
+
+  IconData _themeModeIcon(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.light:
+        return Icons.light_mode_outlined;
+      case ThemeMode.dark:
+        return Icons.dark_mode_outlined;
+      case ThemeMode.system:
+        return Icons.brightness_auto_outlined;
+    }
+  }
+
+  Future<void> _changeThemeMode() async {
+    final selected = await showModalBottomSheet<ThemeMode>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) {
+        final current = widget.themeMode;
+        Widget option(ThemeMode mode, String label, IconData icon) {
+          final isSelected = mode == current;
+          return ListTile(
+            leading: Icon(icon),
+            title: Text(label),
+            trailing: Icon(
+              isSelected ? Icons.radio_button_checked : Icons.radio_button_off,
+              color: isSelected ? Theme.of(context).colorScheme.primary : null,
+            ),
+            onTap: () => Navigator.pop(context, mode),
+            selected: isSelected,
+          );
+        }
+
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const ListTile(
+                title: Text('Appearance'),
+                subtitle: Text('Choose day, dark, or system theme'),
+              ),
+              option(ThemeMode.light, 'Light (day)', Icons.light_mode_outlined),
+              option(ThemeMode.dark, 'Dark', Icons.dark_mode_outlined),
+              option(
+                ThemeMode.system,
+                'System default',
+                Icons.brightness_auto_outlined,
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (selected != null) widget.onThemeModeChanged(selected);
   }
 
   Future<void> _changeLanguage() async {
@@ -477,6 +547,12 @@ class _AccountScreenState extends State<AccountScreen> {
                 title: l10n.language,
                 subtitle: localeCode == 'am' ? l10n.amharic : l10n.english,
                 onTap: _changeLanguage,
+              ),
+              AccountTile(
+                icon: _themeModeIcon(widget.themeMode),
+                title: 'Appearance',
+                subtitle: _themeModeLabel(widget.themeMode),
+                onTap: _changeThemeMode,
               ),
               AccountTile(
                 icon: Icons.accessibility_new,

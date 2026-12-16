@@ -52,6 +52,7 @@ class AppStorage {
   static const _queueKey = 'delivery.offline_queue.v1';
   static const _cachePrefix = 'delivery.cache.';
   static const _localeKey = 'delivery.locale.v1';
+  static const _themeModeKey = 'delivery.themeMode.v1';
   static const _welcomeKey = 'delivery.welcome.completed.v1';
   static const _favoritesKey = 'delivery.favorites.v1';
   static const _recentSearchesKey = 'delivery.recent_searches.v1';
@@ -175,6 +176,16 @@ class AppStorage {
       await _preferences.remove(_localeKey);
     } else {
       await _preferences.setString(_localeKey, code);
+    }
+  }
+
+  String? get themeModeCode => _preferences.getString(_themeModeKey);
+
+  Future<void> setThemeModeCode(String? code) async {
+    if (code == null || code.isEmpty) {
+      await _preferences.remove(_themeModeKey);
+    } else {
+      await _preferences.setString(_themeModeKey, code);
     }
   }
 
