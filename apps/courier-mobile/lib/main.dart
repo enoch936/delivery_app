@@ -81,12 +81,45 @@ class _CourierAppState extends State<CourierApp> {
       brightness: Brightness.light,
       surface: canvas,
     );
+    final darkScheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF2F6B4F),
+      brightness: Brightness.dark,
+      surface: const Color(0xFF141A16),
+    );
     return MaterialApp(
       title: 'delivery_app courier',
       debugShowCheckedModeBanner: false,
       locale: _locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
+      themeMode: ThemeMode.system,
+      darkTheme: ThemeData(
+        useMaterial3: true,
+        colorScheme: darkScheme,
+        scaffoldBackgroundColor: const Color(0xFF101613),
+        cardTheme: CardThemeData(
+          color: const Color(0xFF171E19),
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          margin: EdgeInsets.zero,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(12)),
+            side: BorderSide(color: Color(0xFF2A332D)),
+          ),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: const Color(0xFF171E19),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFF33403A)),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFF33403A)),
+          ),
+        ),
+      ),
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: scheme,
