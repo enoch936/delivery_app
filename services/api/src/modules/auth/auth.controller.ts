@@ -110,6 +110,8 @@ export class AuthController {
   }
 
   @Post("refresh")
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "auth-refresh" })
   @ApiCreatedResponse({ description: "Rotated access and refresh tokens." })
   async refresh(@Body() body: RefreshTokenDto, @Headers("x-request-id") requestId: string | undefined, @Req() request: FastifyRequest) {
     return this.authService.refresh(body.refreshToken, { requestId: requestId ?? null, ipAddress: request.ip ?? null, userAgent: request.headers["user-agent"] ?? null });

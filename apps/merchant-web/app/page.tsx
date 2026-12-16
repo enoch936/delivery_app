@@ -406,6 +406,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
             <small>{me?.membership.role ?? "staff"}</small>
           </div>
           <a className="ghost" href="/supplier">Supplier portal</a>
+          <a className="ghost" href="/ai-reviews">AI reviews</a>
           <button className="ghost" onClick={onSignOut}>Sign out</button>
         </div>
       </header>

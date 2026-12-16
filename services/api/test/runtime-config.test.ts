@@ -61,6 +61,22 @@ test("rejects the Telebirr test gateway outside development and test", () => {
   }));
 });
 
+test("derives optional AI gateway configuration and rejects unsafe endpoints", () => {
+  const disabled = readRuntimeConfig({ NODE_ENV: "test" });
+  assert.equal(disabled.aiProvider, "disabled");
+  const configured = readRuntimeConfig({
+    NODE_ENV: "test",
+    NEON_AI_GATEWAY_BASE_URL: "https://ai.example.test/",
+    NEON_AI_GATEWAY_TOKEN: "gateway-token",
+    AI_MODEL: "gpt-5-mini"
+  });
+  assert.equal(configured.aiProvider, "configured");
+  assert.equal(configured.aiBaseUrl, "https://ai.example.test");
+  assert.equal(configured.aiModel, "gpt-5-mini");
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", AI_BASE_URL: "http://ai.example.test", AI_API_KEY: "token" }));
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", AI_BASE_URL: "https://ai.example.test", AI_API_KEY: "token", AI_MODEL: "bad model!" }));
+});
+
 test("derives self-hosted map endpoints and validates map configuration", () => {
   const config = readRuntimeConfig({
     NODE_ENV: "test",

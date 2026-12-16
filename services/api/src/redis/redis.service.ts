@@ -25,6 +25,25 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  async getManyJson<T>(keys: readonly string[]): Promise<Map<string, T> | null> {
+    const client = await this.getClient();
+    if (!client) return null;
+    if (keys.length === 0) return new Map<string, T>();
+    try {
+      const values = await client.mGet([...keys]);
+      const result = new Map<string, T>();
+      for (let index = 0; index < keys.length; index += 1) {
+        const value = values[index];
+        if (value === null || value === undefined) continue;
+        result.set(keys[index]!, JSON.parse(value) as T);
+      }
+      return result;
+    } catch (error) {
+      this.warnOnce(`Redis batch read failed: ${messageOf(error)}`);
+      return null;
+    }
+  }
+
   async setJson(key: string, value: unknown, ttlSeconds: number): Promise<void> {
     const client = await this.getClient();
     if (!client) return;
@@ -32,6 +51,19 @@ export class RedisService implements OnModuleDestroy {
       await client.set(key, JSON.stringify(value), { EX: Math.max(1, Math.round(ttlSeconds)) });
     } catch (error) {
       this.warnOnce(`Redis write failed: ${messageOf(error)}`);
+    }
+  }
+
+  async increment(key: string, windowSeconds: number): Promise<number | null> {
+    const client = await this.getClient();
+    if (!client) return null;
+    try {
+      const count = await client.incr(key);
+      if (count === 1) await client.expire(key, Math.max(1, Math.round(windowSeconds)));
+      return count;
+    } catch (error) {
+      this.warnOnce(`Redis increment failed: ${messageOf(error)}`);
+      return null;
     }
   }
 

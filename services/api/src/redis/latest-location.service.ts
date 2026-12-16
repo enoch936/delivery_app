@@ -29,6 +29,16 @@ export class LatestLocationService {
 
   async getMany(courierUserIds: readonly string[]): Promise<Map<string, LatestCourierLocation>> {
     const unique = [...new Set(courierUserIds)];
+    if (unique.length === 0) return new Map();
+    const cached = await this.redis.getManyJson<LatestCourierLocation>(unique.map(key));
+    if (cached) {
+      const result = new Map<string, LatestCourierLocation>();
+      for (const id of unique) {
+        const location = cached.get(key(id));
+        if (location) result.set(id, location);
+      }
+      return result;
+    }
     const entries = await Promise.all(unique.map(async (id) => [id, await this.get(id)] as const));
     const result = new Map<string, LatestCourierLocation>();
     for (const [id, location] of entries) {

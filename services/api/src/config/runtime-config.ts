@@ -62,6 +62,11 @@ export type RuntimeConfig = Readonly<{
   nominatimUserAgent: string;
   titilerUrl: string;
   redisUrl: string | undefined;
+  aiProvider?: "disabled" | "configured" | undefined;
+  aiBaseUrl?: string | undefined;
+  aiApiKey?: string | undefined;
+  aiModel?: string | undefined;
+  aiTimeoutMs?: number | undefined;
   trackingActiveIntervalSeconds: number;
   trackingIdleIntervalSeconds: number;
   trackingLocationTtlSeconds: number;
@@ -170,6 +175,17 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
   }
   const mapsProvider = environment.MAPS_PROVIDER === "configured" ? "configured" : "disabled";
   const pushProvider = environment.PUSH_PROVIDER === "fcm" ? "fcm" : "disabled";
+  const aiBaseUrl = (environment.AI_BASE_URL?.trim() || environment.NEON_AI_GATEWAY_BASE_URL?.trim() || "").replace(/\/$/, "") || undefined;
+  const aiApiKey = environment.AI_API_KEY?.trim() || environment.NEON_AI_GATEWAY_TOKEN?.trim() || undefined;
+  const aiProvider = aiBaseUrl && aiApiKey ? "configured" : "disabled";
+  const aiModel = environment.AI_MODEL?.trim() || "gpt-5-mini";
+  const aiTimeoutMs = positiveInteger(environment.AI_TIMEOUT_MS, 15_000);
+  if (aiBaseUrl && !/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/.test(aiBaseUrl)) {
+    throw new Error("AI_BASE_URL must be an absolute HTTPS URL.");
+  }
+  if (aiProvider === "configured" && !/^[A-Za-z0-9._:-]{1,120}$/.test(aiModel)) {
+    throw new Error("AI_MODEL must be a simple model identifier.");
+  }
   const firebaseServiceAccountJson = environment.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || undefined;
   if (pushProvider === "fcm" && !firebaseServiceAccountJson && !environment.GOOGLE_APPLICATION_CREDENTIALS) {
     throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON or GOOGLE_APPLICATION_CREDENTIALS is required when PUSH_PROVIDER=fcm.");
@@ -256,6 +272,11 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     nominatimUserAgent: environment.NOMINATIM_USER_AGENT?.trim() || "delivery-app/1.0 (geospatial)",
     titilerUrl,
     redisUrl: environment.REDIS_URL?.trim() || undefined,
+    aiProvider,
+    aiBaseUrl,
+    aiApiKey,
+    aiModel,
+    aiTimeoutMs,
     trackingActiveIntervalSeconds: positiveInteger(environment.TRACKING_ACTIVE_INTERVAL_SECONDS, 5),
     trackingIdleIntervalSeconds: positiveInteger(environment.TRACKING_IDLE_INTERVAL_SECONDS, 20),
     trackingLocationTtlSeconds: positiveInteger(environment.TRACKING_LOCATION_TTL_SECONDS, 120),

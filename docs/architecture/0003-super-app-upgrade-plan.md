@@ -1,7 +1,7 @@
 # Super App Upgrade Plan (Incremental, Non-Breaking)
 
 Date: 2026-12-15
-Status: audit complete; additive QR, parcel, social, and B2B procurement slices implemented; database-backed release verification remains open
+Status: audit complete; additive QR, parcel, social, B2B procurement, AI review, shared rate limiting, and unified finance overview slices implemented; database-backed release verification remains open
 Scope: upgrade the existing delivery platform into a universal marketplace, logistics, and social ecosystem without rebuilding.
 
 ## Audit snapshot
@@ -155,6 +155,16 @@ The detailed verified baseline and shared in-progress features are recorded in t
 - The migration ledger is `app_schema_migrations`. Never infer a legacy baseline from a deployment note or highest migration filename; verify a restored clone first. Failed/running entries require manual schema inspection before retry.
 - Roll out new modules behind feature flags; monitor error rate, latency, queue depth, payment reconciliation, and support volume; keep a rollback path that does not discard user data.
 
+## Later additive verification on 2026-12-16
+
+- API unit suite: 150 tests pass, including AI draft RBAC/redaction/fallback, high-risk route rate-limit configuration, Redis rate-limit primitive, and Redis batch-read fallback tests.
+- API build and test TypeScript compilation pass; both web portal TypeScript checks and workspace lint/typecheck pass.
+- Redis-backed rate limiting is now shared across API instances when `REDIS_URL` is configured, with a bounded in-memory fallback for local/unconfigured deployments. OTP, refresh, integration, and AI draft endpoints are covered.
+- AI suggestions are review-only, opt-in through provider configuration, permission checked, audit logged, identifier-redacted, and validated with deterministic local fallback when no provider is configured.
+- Web portals now set baseline browser security headers in addition to the API response headers.
+- Admin portal adds a read-only unified finance overview composed from existing dashboard, finance report, reconciliation, payout, and refund endpoints. It does not duplicate finance domain logic or add state-changing actions.
+- Latest courier location fan-out uses a single Redis batch read with per-key fallback, reducing N Redis round-trips to one on multi-courier views.
+
 ## Next implementation boundary
 
-Next, validate migrations 0035–0049 and QR, parcel, social, and B2B lifecycle tests against isolated fresh and restored upgrade databases. Then complete parcel payments/proof; B2B credit terms and supplier-specific settlement rules remain future scope. Configure durable shared media storage and shared rate limiting before horizontally scaling social endpoints. Do not add top-level apps or duplicate auth, catalog, courier, payment, or messaging modules.
+Next, validate migrations 0035–0049 and QR, parcel, social, and B2B lifecycle tests against isolated fresh and restored upgrade databases then reconcile the production migration ledger gaps. Complete parcel proof, B2B credit terms, supplier-specific settlement rules, durable shared media storage, provider settlement-file matching, and reviewed server-side web sessions. Configure Neon AI Gateway credentials to replace deterministic local drafts with validated model output. Do not add top-level apps or duplicate auth, catalog, courier, payment, or messaging modules.

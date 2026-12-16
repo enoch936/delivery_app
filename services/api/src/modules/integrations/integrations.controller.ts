@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiSecurity, ApiTags } from "@nestjs/swagger";
 import { IsArray, IsInt, IsOptional, IsString, Length, Max, Min } from "class-validator";
 import { Type } from "class-transformer";
 import { requireUser } from "../../common/auth-context.js";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
@@ -76,15 +77,18 @@ export class IntegrationsController {
   @Post("admin/integrations/webhooks/relay")
   relay() { return this.service.relayPendingEvents(); }
 
-  @UseGuards(IntegrationApiKeyGuard)
+  @UseGuards(IntegrationApiKeyGuard, RateLimitGuard)
+  @RateLimit({ points: 120, durationSeconds: 60, keyPrefix: "integration-status" })
   @Get("integrations/status")
   status(@Req() request: IntegrationRequest) { return { ok: true, integration: request.integration ?? null, version: "v1" }; }
 
-  @UseGuards(IntegrationApiKeyGuard)
+  @UseGuards(IntegrationApiKeyGuard, RateLimitGuard)
+  @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "integration-storefront" })
   @Get("integrations/storefronts/:storefrontSlug")
   storefront(@Req() request: IntegrationRequest, @Param("storefrontSlug") storefrontSlug: string) { this.requireScope(request, "storefronts:read"); return this.discovery.getStorefront(storefrontSlug); }
 
-  @UseGuards(IntegrationApiKeyGuard)
+  @UseGuards(IntegrationApiKeyGuard, RateLimitGuard)
+  @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "integration-orders" })
   @Get("integrations/orders")
   async orders(@Req() request: IntegrationRequest, @Query() query: LimitQuery) {
     this.requireScope(request, "orders:read");
@@ -93,7 +97,8 @@ export class IntegrationsController {
     return { items: result.rows.map((r: any) => ({ id: r.id, orderNumber: r.order_number, status: r.status, paymentStatus: r.payment_status, totalMinor: Number(r.total_minor ?? 0), currency: r.currency, createdAt: r.created_at?.toISOString?.() ?? null, updatedAt: r.updated_at?.toISOString?.() ?? null })) };
   }
 
-  @UseGuards(IntegrationApiKeyGuard)
+  @UseGuards(IntegrationApiKeyGuard, RateLimitGuard)
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "integration-reports" })
   @Get("integrations/reports/summary")
   summary(@Req() request: IntegrationRequest) {
     this.requireScope(request, "analytics:read");

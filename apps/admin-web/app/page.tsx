@@ -1366,6 +1366,8 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
           </div>
           {session.user.roles.some((role) => role === "admin" || role === "operations") ? <a className="ghost" href="/operator">Operator</a> : null}
           {session.user.roles.includes("admin") ? <a className="ghost" href="/integrations">Integrations</a> : null}
+          {session.user.roles.some((role) => role === "admin" || role === "finance") ? <a className="ghost" href="/finance-overview">Finance overview</a> : null}
+          {session.user.roles.some((role) => role === "admin" || role === "support" || role === "operations") ? <a className="ghost" href="/ai-reviews">AI reviews</a> : null}
           <button className="ghost" onClick={() => void signOut()}>Sign out</button>
         </div>
       </header>

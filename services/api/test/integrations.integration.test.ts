@@ -15,7 +15,7 @@ function contextFor(request: any) {
 test("integrations API: key auth, webhook subscription and outbox relay (live DB)", { skip: !databaseUrl }, async () => {
   const database = new DatabaseService();
   const service = new IntegrationsService(database, new AuditService(database));
-  const guard = new IntegrationApiKeyGuard(database);
+  const guard = new IntegrationApiKeyGuard(database, new AuditService(database));
   const phone = `+2517${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`;
   let userId: string | null = null;
   let keyId: string | null = null;
