@@ -15,6 +15,8 @@ coverage/
 postgres-data/
 redis-data/
 .local/
+tmp/
+var/
 infrastructure/geo/osm/*.pbf
 infrastructure/geo/osm/*.tar
 infrastructure/geo/osm/*.sqlite
