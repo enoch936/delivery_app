@@ -1,6 +1,4 @@
-﻿@import "../../../packages/design-tokens/tokens.css";
-
-:root {
+﻿:root {
   --bg: radial-gradient(1200px 800px at 10% 10%, #f7f4ea 0%, #f4f1e7 55%, #efe9d6 100%);
   --surface: rgba(255, 253, 247, 0.92);
   --surface-strong: #fffdf7;
@@ -12,6 +10,13 @@
   --warning: #b78a1e;
   --danger: #a63a32;
   --success: #2f8a56;
+  --delivery-color-ink: #263127;
+  --delivery-color-paper: #f5f2e8;
+  --delivery-color-action: #ed6947;
+  --delivery-color-ops: #dcff77;
+  --delivery-radius-md: 0.5rem;
+  --delivery-space-4: 1rem;
+  --delivery-space-8: 2rem;
 }
 
 * {
