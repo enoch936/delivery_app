@@ -1,4 +1,4 @@
-﻿BEGIN;
+BEGIN;
 
 -- 1) Unify business kind source: keep merchants/business_accounts values aligned with shared domain.
 ALTER TABLE business_accounts DROP CONSTRAINT IF EXISTS business_accounts_business_kind_chk;
