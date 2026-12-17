@@ -1981,9 +1981,8 @@ class _OxLiveMapState extends State<_OxLiveMap> {
         _fitted = true;
         await _fit(map, points);
       } else if (courier != null && points.isNotEmpty) {
-        // Smoothly follow courier updates without refitting the whole route.
         try {
-          await map.animateCamera(CameraUpdate.newLatLng(courier), duration: const Duration(milliseconds: 650));
+          await map.animateCamera(CameraUpdate.newLatLng(courier), duration: const Duration(milliseconds: 700));
         } catch (_) {}
       }
     } catch (_) {

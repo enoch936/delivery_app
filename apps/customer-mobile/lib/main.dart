@@ -5216,7 +5216,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             duration: AppMotion.normal,
             switchInCurve: AppMotion.curve,
             switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: SizeTransition(sizeFactor: anim, axisAlignment: -1, child: child)),
+            transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: SizeTransition(sizeFactor: anim, alignment: Alignment.topCenter, child: child)),
             child: quote == null
                 ? SizedBox(
                     key: const ValueKey('quote-cta'),

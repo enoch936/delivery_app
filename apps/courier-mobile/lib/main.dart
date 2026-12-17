@@ -1166,7 +1166,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         await widget.client.post('/v1/parcel-requests/${request['id']}/accept');
       }
       await _refreshData();
-      if (mounted) setState(() => _todayFilter = 'parcels');
+      if (mounted) {
+        HapticFeedback.mediumImpact();
+        setState(() => _todayFilter = 'parcels');
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Parcel accepted'), behavior: SnackBarBehavior.floating, duration: Duration(seconds: 2)));
+      }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
@@ -1184,6 +1188,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     try {
       await widget.client.post('/v1/parcel-requests/$id/reject');
       await _refreshData();
+      if (mounted) HapticFeedback.selectionClick();
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
