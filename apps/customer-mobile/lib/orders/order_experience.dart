@@ -1456,41 +1456,25 @@ class _OxHero extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (etaMap != null)
-                  Container(
-                    margin: const EdgeInsets.only(left: 8),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surface,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: _oxEtaColor(etaMap['confidence']?.toString())
-                            .withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          _oxEtaLabel(etaMap),
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            color: _oxEtaColor(
-                              etaMap['confidence']?.toString(),
-                            ),
+                AnimatedSwitcher(
+                  duration: AppMotion.fast,
+                  child: etaMap == null
+                      ? const SizedBox.shrink()
+                      : Container(
+                          key: ValueKey(_oxEtaLabel(etaMap)),
+                          margin: const EdgeInsets.only(left: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surface,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: _oxEtaColor(etaMap['confidence']?.toString()).withValues(alpha: 0.35)),
                           ),
+                          child: Column(children: [
+                            Text(_oxEtaLabel(etaMap), style: TextStyle(fontWeight: FontWeight.w900, color: _oxEtaColor(etaMap['confidence']?.toString()))),
+                            Text(stale ? 'Stale' : 'Live ETA', style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                          ]),
                         ),
-                        Text(
-                          stale ? 'Stale' : 'Live ETA',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                ),
               ],
             ),
             if (!terminal && stage >= 0) ...[

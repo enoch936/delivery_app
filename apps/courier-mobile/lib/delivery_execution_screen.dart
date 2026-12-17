@@ -730,7 +730,9 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                 Expanded(
                   child: Column(
                     children: [
-                      Container(
+                      AnimatedContainer(
+                        duration: AppMotion.normal,
+                        curve: AppMotion.curve,
                         height: 4,
                         margin: EdgeInsets.only(
                           right: i == steps.length - 1 ? 0 : 4,

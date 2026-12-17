@@ -5093,13 +5093,18 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                       .toList(),
                 ),
               ),
-            if (_fulfillment['pickupInstructions'] != null)
-              Text(
-                _fulfillment['pickupInstructions'].toString(),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: const Color(0xFF6B7468),
-                ),
-              ),
+            AnimatedSwitcher(
+              duration: AppMotion.fast,
+              child: _fulfillment['pickupInstructions'] == null
+                  ? const SizedBox.shrink()
+                  : Text(
+                      _fulfillment['pickupInstructions'].toString(),
+                      key: ValueKey(_fulfillment['pickupInstructions'].toString()),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: const Color(0xFF6B7468),
+                      ),
+                    ),
+            ),
           ],
           if ((_fulfillment['maxScheduleDays'] as num? ?? 0) > 0) ...[
             const SizedBox(height: 16),
