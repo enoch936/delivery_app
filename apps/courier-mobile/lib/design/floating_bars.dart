@@ -89,8 +89,8 @@ class FloatingNavigationBar extends StatelessWidget {
           iconSize: 24,
           labelSize: 11,
           dense: false,
-          innerPadding: 6,
-          floating: true,
+          innerPadding: 4,
+          floating: false,
         ),
       ),
     );
@@ -180,8 +180,8 @@ class FloatingBarDock extends StatelessWidget {
     super.key,
     required this.primary,
     this.contextual,
-    this.horizontalPadding = 16,
-    this.bottomPadding = 10,
+    this.horizontalPadding = 0,
+    this.bottomPadding = 0,
   });
 
   final Widget primary;
@@ -407,20 +407,23 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
           decoration: BoxDecoration(
             color: style.background,
             borderRadius: radius,
-            border: Border.all(color: style.borderColor, width: 1),
-            boxShadow: [
-              BoxShadow(
-                color: style.shadowColor,
-                blurRadius: style.floating ? 24 : 14,
-                offset: Offset(0, style.floating ? 10 : 6),
-              ),
-              if (style.floating)
-                BoxShadow(
-                  color: style.shadowColor.withValues(alpha: 0.35),
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
-                ),
-            ],
+            border: style.borderColor == Colors.transparent
+                ? null
+                : Border.all(color: style.borderColor, width: 1),
+            boxShadow: style.floating
+                ? [
+                    BoxShadow(
+                      color: style.shadowColor,
+                      blurRadius: 24,
+                      offset: const Offset(0, 10),
+                    ),
+                    BoxShadow(
+                      color: style.shadowColor.withValues(alpha: 0.35),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : const [],
           ),
           clipBehavior: Clip.antiAlias,
           child: Listener(

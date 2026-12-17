@@ -317,6 +317,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
               previous != status) {
             _showMessage(
               '${order['orderNumber'] ?? 'Your order'} is now ${_oxStatusText(status).toLowerCase()}.',
+              status: status,
             );
           }
         }
@@ -340,10 +341,21 @@ class _OrdersScreenState extends State<OrdersScreen> {
     }
   }
 
-  void _showMessage(String message) {
+  void _showMessage(String message, {String? status}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    final isDelivered = status == 'DELIVERED';
+    final isProgress = status == 'ACCEPTED_BY_MERCHANT' || status == 'PREPARING' || status == 'COURIER_ASSIGNED' || status == 'PICKED_UP' || status == 'IN_TRANSIT' || status == 'READY_FOR_PICKUP';
+    if (isDelivered) {
+      showAppCelebration(context, title: 'Delivered!', message: message, icon: Icons.celebration_rounded, color: const Color(0xFF1F6A45));
+      return;
+    }
+    final color = isProgress ? const Color(0xFF1F6A45) : const Color(0xFF20261F);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: color,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      content: Row(children:[Icon(isProgress ? Icons.local_shipping_rounded : Icons.notifications_rounded, color: Colors.white, size: 18), const SizedBox(width: 10), Expanded(child: Text(message))]),
+    ));
   }
 
   int _count(String bucket) {
@@ -544,14 +556,13 @@ class _OxOrderCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  CircleAvatar(
-                    radius: 22,
-                    backgroundColor: color.withValues(alpha: 0.12),
-                    child: Icon(
-                      active
-                          ? Icons.delivery_dining_rounded
-                          : Icons.storefront_rounded,
-                      color: color,
+                  StatusPulse(
+                    color: color,
+                    size: 46,
+                    child: Container(
+                      width: 40, height: 40,
+                      decoration: BoxDecoration(color: color.withValues(alpha: 0.14), shape: BoxShape.circle),
+                      child: Icon(active ? Icons.delivery_dining_rounded : Icons.storefront_rounded, color: color, size: 20),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -1378,14 +1389,14 @@ class _OxHero extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(15),
+                StatusPulse(
+                  color: color,
+                  size: 54,
+                  child: Container(
+                    width: 46, height: 46,
+                    decoration: BoxDecoration(color: color.withValues(alpha: 0.16), shape: BoxShape.circle),
+                    child: Icon(_oxStatusIcon(status), color: color, size: 24),
                   ),
-                  child: Icon(_oxStatusIcon(status), color: color, size: 24),
                 ),
                 const SizedBox(width: 12),
                 Expanded(

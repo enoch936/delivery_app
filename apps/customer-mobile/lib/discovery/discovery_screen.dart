@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../account/address_book_screen.dart';
 import '../design/floating_bars.dart';
+import '../design/motion.dart';
 import '../main.dart';
 
 class DiscoveryScreen extends StatefulWidget {
@@ -1077,17 +1078,29 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                           merchants.isEmpty)
                                         _errorState()
                                       else ...[
-                                        if (nearbyView)
-                                          _nearbyIntro()
-                                        else ...[
-                                          _forYouIntro(),
-                                          _homeFeedSection(),
-                                          _communityPicksSection(),
-                                        ],
-                                        const SizedBox(height: 24),
-                                        _allMerchantsHeader(),
-                                        const SizedBox(height: 10),
-                                        _merchantsSection(),
+                                        AnimatedSwitcher(
+                                          duration: const Duration(milliseconds: 260),
+                                          switchInCurve: Curves.easeOutCubic,
+                                          switchOutCurve: Curves.easeInCubic,
+                                          layoutBuilder: (current, previous) => Stack(alignment: Alignment.topLeft, children: <Widget>[...previous, if (current != null) current]),
+                                          transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: SlideTransition(position: Tween(begin: const Offset(0, 0.012), end: Offset.zero).animate(anim), child: child)),
+                                          child: KeyedSubtree(
+                                            key: ValueKey(nearbyView ? 'nearby' : 'foryou'),
+                                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                              if (nearbyView)
+                                                Appear(child: _nearbyIntro())
+                                              else ...[
+                                                Appear(child: _forYouIntro()),
+                                                Appear(delay: 60, child: _homeFeedSection()),
+                                                Appear(delay: 120, child: _communityPicksSection()),
+                                              ],
+                                              const SizedBox(height: 24),
+                                              _allMerchantsHeader(),
+                                              const SizedBox(height: 10),
+                                              _merchantsSection(),
+                                            ]),
+                                          ),
+                                        ),
                                         if (merchants.length < merchantTotal &&
                                             !loadingList) ...[
                                           const SizedBox(height: 10),
@@ -1369,9 +1382,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 final item = communityTrending[index];
                 return SizedBox(
                   width: 218,
-                  child: Card(
+                  child: Material(
+                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withValues(alpha: 0.06) : Theme.of(context).colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(18),
                     clipBehavior: Clip.antiAlias,
-                    color: Theme.of(context).colorScheme.inverseSurface,
                     child: InkWell(
                       onTap: () =>
                           _openMerchant(item['merchantId']?.toString()),
@@ -1443,14 +1457,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           ...communityPosts.take(2).map((post) {
             final author = post['authorName']?.toString() ?? 'Community member';
             final body = post['body']?.toString().trim() ?? '';
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: _openSocial,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
+            return Column(children:[InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: _openSocial,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
+                child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       CircleAvatar(
@@ -1528,8 +1540,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     ],
                   ),
                 ),
-              ),
-            );
+              ), const Divider(height: 1)],);
           }),
         ],
         Align(
@@ -2215,9 +2226,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               productId.isNotEmpty && favoriteProducts.contains(productId);
           return SizedBox(
             width: wide ? 168 : 150,
-            child: Card(
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(16),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
+                borderRadius: BorderRadius.circular(16),
                 onTap: () => _openProductDetail(product),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2249,13 +2263,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                               tooltip: isFavorite
                                   ? 'Remove from favorites'
                                   : 'Add to favorites',
-                              icon: Icon(
-                                isFavorite
-                                    ? Icons.favorite_rounded
-                                    : Icons.favorite_border_rounded,
-                                color: isFavorite
-                                    ? const Color(0xFFE8613D)
-                                    : const Color(0xFF9E9E9E),
+                              icon: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 220),
+                                transitionBuilder: (child, anim) => ScaleTransition(scale: CurvedAnimation(parent: anim, curve: Curves.easeOutBack), child: child),
+                                child: Icon(
+                                  isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                                  key: ValueKey(isFavorite),
+                                  color: isFavorite ? const Color(0xFFE8613D) : const Color(0xFF9E9E9E),
+                                ),
                               ),
                               onPressed: () => _toggleFavoriteProduct(
                                 product['id']?.toString() ?? '',
@@ -2351,35 +2366,18 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           final merchant = asMap(entry['merchant'] ?? entry);
           return SizedBox(
             width: 230,
-            child: Card(
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: const Color(0xFFF0EAD9),
-                  child: Text(
-                    (merchant['displayName']?.toString() ?? 'S')
-                        .characters
-                        .first,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFFE8613D),
-                    ),
-                  ),
-                ),
-                title: Text(
-                  merchant['displayName']?.toString() ?? 'Merchant',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
-                ),
-                subtitle: Text(
-                  'Order again',
-                  style: const TextStyle(fontSize: 11),
-                ),
-                onTap: () => _openMerchant(merchant['id']?.toString()),
-              ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => _openMerchant(merchant['id']?.toString()),
+              child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10), child: Row(children:[
+                CircleAvatar(backgroundColor: const Color(0xFFF0EAD9), child: Text((merchant['displayName']?.toString() ?? 'S').characters.first, style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFE8613D)))),
+                const SizedBox(width: 12),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children:[
+                  Text(merchant['displayName']?.toString() ?? 'Merchant', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  const SizedBox(height: 2),
+                  const Text('Order again', style: TextStyle(fontSize: 11, color: Color(0xFF68716B))),
+                ])),
+              ])),
             ),
           );
         },
@@ -2423,8 +2421,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             : 1;
         Widget cardFor(Map<String, dynamic> merchant, int index) {
           if (skeleton) {
-            return const MerchantCardSkeleton(
-              key: ValueKey('merchant-skeleton'),
+            return const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: MerchantCardSkeleton(key: ValueKey('merchant-skeleton')),
             );
           }
           final id = merchant['id']?.toString() ?? 'merchant-$index';
@@ -2590,29 +2589,25 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           ),
           const SizedBox(height: 10),
           ...offers.map(
-            (offer) => Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Card(
-                child: ListTile(
-                  leading: const Icon(
-                    Icons.local_offer_outlined,
-                    color: Color(0xFFE8613D),
-                  ),
-                  title: Text(offer['displayName']?.toString() ?? 'Offer'),
-                  subtitle: Text(
-                    'Minimum ${money(offer['minimumOrderMinor'] as num?, offer['currency']?.toString())} · ${offer['code']}',
-                  ),
-                  trailing: const Icon(Icons.copy_rounded),
-                  onTap: () async {
-                    await Clipboard.setData(
-                      ClipboardData(text: offer['code'].toString()),
-                    );
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Offer code copied')),
-                    );
-                  },
-                ),
+            (offer) => InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () async {
+                await Clipboard.setData(ClipboardData(text: offer['code'].toString()));
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Offer code copied')));
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
+                child: Row(children:[
+                  Container(width: 40, height: 40, decoration: BoxDecoration(color: const Color(0xFFF0EAD9), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.local_offer_outlined, color: Color(0xFFE8613D))),
+                  const SizedBox(width: 12),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children:[
+                    Text(offer['displayName']?.toString() ?? 'Offer', style: const TextStyle(fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 2),
+                    Text('Minimum ${money(offer['minimumOrderMinor'] as num?, offer['currency']?.toString())} · ${offer['code']}', style: const TextStyle(fontSize: 12, color: Color(0xFF68716B))),
+                  ])),
+                  const Icon(Icons.copy_rounded, size: 18, color: Color(0xFF68716B)),
+                ]),
               ),
             ),
           ),
@@ -2838,52 +2833,22 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             ),
             const SizedBox(height: 8),
             ...productsResult.map(
-              (product) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Card(
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: const Color(0xFFF0EAD9),
-                      child: product['imageUrl'] != null
-                          ? ClipOval(
-                              child: Image.network(
-                                product['imageUrl'].toString(),
-                                width: 44,
-                                height: 44,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stack) =>
-                                    const Icon(
-                                      Icons.local_mall_rounded,
-                                      color: Color(0xFFE8613D),
-                                      size: 20,
-                                    ),
-                              ),
-                            )
-                          : const Icon(
-                              Icons.local_mall_rounded,
-                              color: Color(0xFFE8613D),
-                              size: 20,
-                            ),
-                    ),
-                    title: Text(
-                      product['displayName']?.toString() ?? 'Item',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    subtitle: Text(
-                      asMap(product['merchant'])['displayName']?.toString() ??
-                          'Merchant',
-                    ),
-                    trailing: Text(
-                      money(
-                        product['basePriceMinor'] as num?,
-                        product['currency']?.toString() ?? 'ETB',
-                      ),
-                      style: const TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                    onTap: () => _openMerchant(
-                      asMap(product['merchant'])['id']?.toString(),
-                    ),
-                  ),
+              (product) => InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => _openMerchant(asMap(product['merchant'])['id']?.toString()),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
+                  child: Row(children:[
+                    ClipRRect(borderRadius: BorderRadius.circular(12), child: Container(width: 48, height: 48, color: const Color(0xFFF0EAD9), child: product['imageUrl'] != null ? Image.network(product['imageUrl'].toString(), fit: BoxFit.cover, errorBuilder: (context, error, stack) => const Icon(Icons.local_mall_rounded, color: Color(0xFFE8613D), size: 20)) : const Icon(Icons.local_mall_rounded, color: Color(0xFFE8613D), size: 20))),
+                    const SizedBox(width: 12),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children:[
+                      Text(product['displayName']?.toString() ?? 'Item', style: const TextStyle(fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 2),
+                      Text(asMap(product['merchant'])['displayName']?.toString() ?? 'Merchant', style: const TextStyle(fontSize: 12, color: Color(0xFF68716B))),
+                    ])),
+                    const SizedBox(width: 8),
+                    Text(money(product['basePriceMinor'] as num?, product['currency']?.toString() ?? 'ETB'), style: const TextStyle(fontWeight: FontWeight.w800)),
+                  ]),
                 ),
               ),
             ),
@@ -2986,9 +2951,12 @@ class _FeaturedMerchantCard extends StatelessWidget {
         : '25-35 min';
     return SizedBox(
       width: width,
-      child: Card(
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          borderRadius: BorderRadius.circular(18),
           onTap: onTap,
           child: Stack(
             children: [

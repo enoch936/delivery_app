@@ -7,9 +7,11 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'delivery_execution_screen.dart';
 import 'design/floating_bars.dart';
+import 'design/motion.dart';
 
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
@@ -129,15 +131,12 @@ class _CourierAppState extends State<CourierApp> {
         useMaterial3: true,
         colorScheme: darkScheme,
         scaffoldBackgroundColor: const Color(0xFF101613),
-        cardTheme: CardThemeData(
-          color: const Color(0xFF171E19),
+        cardTheme: const CardThemeData(
+          color: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(12)),
-            side: BorderSide(color: Color(0xFF2A332D)),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)), side: BorderSide.none),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -178,14 +177,11 @@ class _CourierAppState extends State<CourierApp> {
           ),
         ),
         cardTheme: const CardThemeData(
-          color: canvas,
+          color: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(12)),
-            side: BorderSide.none,
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)), side: BorderSide.none),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -1243,6 +1239,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         deliveryCode == null ? null : {'deliveryCode': deliveryCode},
       );
       await _refreshData();
+      if (action == 'delivered' && mounted) {
+        HapticFeedback.heavyImpact();
+        await showAppCelebration(context, title: 'Delivered!', message: 'Parcel delivered successfully.', icon: Icons.celebration_rounded, color: const Color(0xFF1F6A45));
+      } else if (mounted) {
+        HapticFeedback.lightImpact();
+      }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
@@ -1625,13 +1627,8 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       await widget.client.post('/v1/courier/offers/${offer['offerId']}/accept');
       await _refreshData();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '${offer['orderNumber']} accepted. Head to the merchant.',
-            ),
-          ),
-        );
+        HapticFeedback.mediumImpact();
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(behavior: SnackBarBehavior.floating, backgroundColor: const Color(0xFF1F6A45), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)), content: Row(children:[const Icon(Icons.check_circle_rounded,color: Colors.white,size:18), const SizedBox(width:10), Expanded(child: Text('${offer['orderNumber']} accepted. Head to the merchant.'))])));
       }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());

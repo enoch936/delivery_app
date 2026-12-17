@@ -7,12 +7,14 @@ import 'dart:math' show min;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
 
 import 'parcel/parcel_screen.dart';
 
 import 'design/floating_bars.dart';
+import 'design/motion.dart';
 
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -141,15 +143,12 @@ class _DeliveryAppState extends State<DeliveryApp> {
         useMaterial3: true,
         colorScheme: darkScheme,
         scaffoldBackgroundColor: const Color(0xFF101613),
-        cardTheme: CardThemeData(
-          color: const Color(0xFF171E19),
+        cardTheme: const CardThemeData(
+          color: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(12)),
-            side: BorderSide(color: Color(0xFF2A332D)),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)), side: BorderSide.none),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -212,14 +211,11 @@ class _DeliveryAppState extends State<DeliveryApp> {
           ),
         ),
         cardTheme: const CardThemeData(
-          color: canvas,
+          color: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(12)),
-            side: BorderSide.none,
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)), side: BorderSide.none),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -2351,13 +2347,13 @@ class MerchantCard extends StatelessWidget {
         ? const Color(0xFFE8F5E9)
         : const Color(0xFFFFEBEE);
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
+    return Material(
+      color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(18),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2964,13 +2960,8 @@ class _MerchantScreenState extends State<MerchantScreen> {
                                       .toList(),
                                 });
                                 if (!mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      '${product['displayName']} added to cart',
-                                    ),
-                                  ),
-                                );
+                                HapticFeedback.lightImpact();
+                                showCartAddedMotion(context, product['displayName']?.toString() ?? 'Item');
                                 Navigator.of(context).pop(true);
                               } catch (cause) {
                                 if (!mounted) return;
@@ -4746,6 +4737,8 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         );
       } else {
         setState(() => order = result);
+        HapticFeedback.mediumImpact();
+        await showAppCelebration(context, title: 'Order placed!', message: result['status'] == 'AWAITING_PAYMENT' ? 'Your order is ready. Complete payment to confirm it.' : 'We got your order. You can track it live.', icon: Icons.shopping_bag_rounded, color: const Color(0xFF1F6A45));
         if (result['status'] == 'AWAITING_PAYMENT' && paymentMethod != null) {
           await _pay(paymentMethod!);
         }
@@ -4809,19 +4802,13 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       if (mounted) setState(() => order = asMap(refreshed));
       await _loadPayments(currentOrder['id'].toString());
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            method == 'cash'
-                ? widget.qrFulfillmentMode == 'table'
-                      ? 'Cash payment selected. Pay the merchant at your table.'
-                      : fulfillmentType == 'pickup'
-                      ? 'Cash payment selected. Pay at the pickup counter.'
-                      : 'Cash payment selected. Pay the courier on delivery.'
-                : 'Sandbox payment completed.',
-          ),
-        ),
-      );
+      if (method != 'cash') {
+        HapticFeedback.mediumImpact();
+        await showAppCelebration(context, title: 'Payment successful', message: 'Your order is confirmed and moving forward.', icon: Icons.verified_rounded, color: const Color(0xFF1F6A45));
+      } else {
+        HapticFeedback.lightImpact();
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(method == 'cash' ? (widget.qrFulfillmentMode == 'table' ? 'Cash payment selected. Pay the merchant at your table.' : fulfillmentType == 'pickup' ? 'Cash payment selected. Pay at the pickup counter.' : 'Cash payment selected. Pay the courier on delivery.') : 'Sandbox payment completed.')));
+      }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
@@ -5502,11 +5489,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
-                  Icons.check_circle_outline,
-                  color: Color(0xFF2F6B4F),
-                  size: 36,
-                ),
+                const Appear(y: 10, child: AnimatedSuccessIcon(size: 72, color: Color(0xFF1F6A45), icon: Icons.check_rounded)),
                 const SizedBox(height: 14),
                 Text(
                   current['orderNumber']?.toString() ?? 'Order',
