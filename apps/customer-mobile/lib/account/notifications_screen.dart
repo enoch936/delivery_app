@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../main.dart';
 import 'account_ui.dart';
+import '../design/motion.dart';
 
 class NotificationPreferencesScreen extends StatefulWidget {
   const NotificationPreferencesScreen({super.key, required this.client});
@@ -43,6 +45,7 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
 
   Future<void> _toggle(String key, bool value) async {
     final previous = Map<String, dynamic>.from(preferences);
+    HapticFeedback.selectionClick();
     setState(() {
       preferences[key] = value;
       saving = true;
@@ -79,7 +82,10 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
           if (error != null) {
             return AccountEmpty(icon: Icons.cloud_off_outlined, title: 'Could not load preferences', message: error!);
           }
-          return ListView(
+          return AnimatedSwitcher(
+            duration: AppMotion.normal,
+            child: ListView(
+            key: ValueKey(preferences.length),
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
               const Text(
@@ -123,6 +129,7 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
                 ),
               ),
             ],
+          ),
           );
         },
       ),

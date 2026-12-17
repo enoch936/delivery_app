@@ -1914,15 +1914,21 @@ class _OxLiveMapState extends State<_OxLiveMap> {
       if (tracking == null) return;
       final route = _routePoints();
       if (route.length > 1) {
-        await map.addLine(
-          LineOptions(
-            geometry: route,
-            lineColor: '#0B6E99',
-            lineWidth: 4,
-            lineOpacity: 0.55,
-            lineJoin: 'round',
-          ),
-        );
+        final reduce = mounted ? reduceMotionOf(context) : true;
+        if (reduce || route.length < 10) {
+          await map.addLine(LineOptions(geometry: route, lineColor: '#0B6E99', lineWidth: 4, lineOpacity: 0.55, lineJoin: 'round'));
+        } else {
+          final step = (route.length / 16).ceil().clamp(2, route.length);
+          for (var i = step; i < route.length; i += step) {
+            if (!mounted || _map != map) return;
+            await map.clearLines();
+            await map.addLine(LineOptions(geometry: route.sublist(0, i), lineColor: '#0B6E99', lineWidth: 4, lineOpacity: 0.60, lineJoin: 'round'));
+            await Future<void>.delayed(const Duration(milliseconds: 24));
+          }
+          if (!mounted || _map != map) return;
+          await map.clearLines();
+          await map.addLine(LineOptions(geometry: route, lineColor: '#0B6E99', lineWidth: 4, lineOpacity: 0.55, lineJoin: 'round'));
+        }
       }
       final pickup = _point(tracking['pickup']);
       if (pickup != null) {

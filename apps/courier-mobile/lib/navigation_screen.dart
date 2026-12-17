@@ -5,6 +5,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import 'main.dart';
+import 'design/motion.dart';
 
 class NavigationScreen extends StatefulWidget {
   const NavigationScreen({
@@ -199,15 +200,20 @@ class _NavigationScreenState extends State<NavigationScreen> {
         );
       }
       if (points.length > 1) {
-        await map.addLine(
-          LineOptions(
-            geometry: points,
-            lineColor: '#0B6E99',
-            lineWidth: 5,
-            lineOpacity: 0.8,
-            lineJoin: 'round',
-          ),
-        );
+        final reduce = mounted ? reduceMotionOf(context) : true;
+        if (reduce || points.length < 8) {
+          await map.addLine(LineOptions(geometry: points, lineColor: '#0B6E99', lineWidth: 5, lineOpacity: 0.8, lineJoin: 'round'));
+        } else {
+          final step = (points.length / 18).ceil().clamp(2, points.length);
+          for (var i = step; i < points.length; i += step) {
+            if (!mounted || _map != map) return;
+            await map.clearLines();
+            await map.addLine(LineOptions(geometry: points.sublist(0, i), lineColor: '#0B6E99', lineWidth: 5, lineOpacity: 0.82, lineJoin: 'round'));
+            await Future<void>.delayed(const Duration(milliseconds: 28));
+          }
+          await map.clearLines();
+          await map.addLine(LineOptions(geometry: points, lineColor: '#0B6E99', lineWidth: 5, lineOpacity: 0.8, lineJoin: 'round'));
+        }
       }
       final focus = points.isNotEmpty
           ? points

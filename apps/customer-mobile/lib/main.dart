@@ -4992,7 +4992,12 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                 showAddressForm ? 'Cancel new address' : 'Add a new address',
               ),
             ),
-            if (showAddressForm) ...[
+            AnimatedSize(
+              duration: AppMotion.normal,
+              curve: AppMotion.curve,
+              child: AnimatedSwitcher(
+                duration: AppMotion.normal,
+                child: !showAddressForm ? const SizedBox.shrink() : Column(key: const ValueKey('addr-form'), children: [
               const SizedBox(height: 6),
               TextField(
                 controller: labelController,
@@ -5026,7 +5031,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                 onPressed: busy ? null : _createAddress,
                 child: const Text('Save address'),
               ),
-            ],
+            ]),
+              ),
+            ),
           ] else ...[
             Text(
               widget.qrFulfillmentMode == 'table'

@@ -1067,8 +1067,12 @@ class _SocialScreenState extends State<SocialScreen> {
             'Start a conversation from a person or business profile.',
             Icons.mark_unread_chat_alt_outlined,
           ),
-        ...conversations.map(
-          (conversation) => Column(
+        ...conversations.asMap().entries.map((entry) {
+          final index = entry.key;
+          final conversation = asMap(entry.value);
+          return Appear(
+            delay: (index * 25).clamp(0, 180),
+            child: Column(
             children: [
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -1088,15 +1092,18 @@ class _SocialScreenState extends State<SocialScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                trailing: conversation['status'] == 'pending'
-                    ? const Chip(label: Text('Request'))
-                    : const Icon(Icons.chevron_right_rounded),
+                trailing: AnimatedSwitcher(
+                  duration: AppMotion.fast,
+                  child: conversation['status'] == 'pending'
+                      ? const Chip(key: ValueKey('req'), label: Text('Request'))
+                      : const Icon(Icons.chevron_right_rounded, key: ValueKey('chev')),
+                ),
                 onTap: () => _openConversation(conversation),
               ),
               const Divider(height: 1),
             ],
-          ),
-        ),
+          ));
+        }),
       ],
     ),
   );

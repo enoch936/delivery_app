@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../design/floating_bars.dart';
 import '../main.dart';
+import '../design/motion.dart';
 import 'account_ui.dart';
 
 class SupportScreen extends StatefulWidget {
@@ -181,7 +182,7 @@ class _SupportScreenState extends State<SupportScreen> {
                       return Center(child: loadingMore ? const Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()) : OutlinedButton(onPressed: _loadMore, child: const Text('Load more')));
                     }
                     final ticket = visible[index];
-                    return _SupportTicketCard(ticket: ticket, onOpen: () => _openTicket(ticket['id']?.toString() ?? ''));
+                    return Appear(delay: (index * 20).clamp(0, 160), child: _SupportTicketCard(ticket: ticket, onOpen: () => _openTicket(ticket['id']?.toString() ?? '')));
                   },
                 ))),
       ]),
