@@ -4933,58 +4933,38 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             const SizedBox(height: 10),
             SegmentedButton<String>(
               segments: const [
-                ButtonSegment(
-                  value: 'delivery',
-                  icon: Icon(Icons.delivery_dining_outlined),
-                  label: Text('Delivery'),
-                ),
-                ButtonSegment(
-                  value: 'pickup',
-                  icon: Icon(Icons.storefront_outlined),
-                  label: Text('Collect'),
-                ),
+                ButtonSegment(value: 'delivery', icon: Icon(Icons.delivery_dining_outlined), label: Text('Delivery')),
+                ButtonSegment(value: 'pickup', icon: Icon(Icons.storefront_outlined), label: Text('Collect')),
               ],
               selected: {fulfillmentType},
               onSelectionChanged: (selection) {
-                setState(() {
-                  fulfillmentType = selection.first;
-                  quote = null;
-                });
+                HapticFeedback.selectionClick();
+                setState(() { fulfillmentType = selection.first; quote = null; });
               },
             ),
             const SizedBox(height: 18),
           ],
           if (fulfillmentType == 'delivery') ...[
-            Text(
-              'Deliver to',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
+            Text('Deliver to', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
             const SizedBox(height: 10),
             RadioGroup<String>(
               groupValue: selectedAddress,
-              onChanged: (value) => setState(() {
-                selectedAddress = value;
-                quote = null;
-              }),
+              onChanged: (value) { HapticFeedback.selectionClick(); setState(() { selectedAddress = value; quote = null; }); },
               child: Column(
                 children: addresses
                     .map(
                       (address) => Padding(
                         padding: const EdgeInsets.only(bottom: 8),
-                        child: RadioListTile<String>(
-                          value: address['id'] as String,
-                          title: Text(
-                            '${address['label']} · ${address['recipientName']}',
-                          ),
-                          subtitle: Text(
-                            address['addressLine']?.toString() ?? '',
-                          ),
-                          tileColor: const Color(0xFFFFFDF7),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            side: const BorderSide(color: Color(0xFFD9D5C7)),
+                        child: AnimatedContainer(
+                          duration: AppMotion.fast,
+                          curve: AppMotion.curve,
+                          decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), color: selectedAddress == address['id'] ? const Color(0xFFF4FAF5) : const Color(0xFFFFFDF7)),
+                          child: RadioListTile<String>(
+                            value: address['id'] as String,
+                            title: Text('${address['label']} · ${address['recipientName']}'),
+                            subtitle: Text(address['addressLine']?.toString() ?? ''),
+                            tileColor: Colors.transparent,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: selectedAddress == address['id'] ? const Color(0xFF8FB79A) : const Color(0xFFD9D5C7))),
                           ),
                         ),
                       ),
@@ -5127,10 +5107,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                 ChoiceChip(
                   label: const Text('As soon as possible'),
                   selected: scheduledFor == null,
-                  onSelected: (_) => setState(() {
-                    scheduledFor = null;
-                    quote = null;
-                  }),
+                  onSelected: (_) { HapticFeedback.selectionClick(); setState(() { scheduledFor = null; quote = null; }); },
                 ),
                 ChoiceChip(
                   avatar: const Icon(Icons.schedule, size: 16),
@@ -5140,7 +5117,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                         : formatSchedule(scheduledFor!),
                   ),
                   selected: scheduledFor != null,
-                  onSelected: (_) => _pickSchedule(),
+                  onSelected: (_) { HapticFeedback.selectionClick(); _pickSchedule(); },
                 ),
               ],
             ),
@@ -5217,10 +5194,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                         amount == 0 ? 'No tip' : 'ETB ${amount ~/ 100}',
                       ),
                       selected: tipMinor == amount,
-                      onSelected: (_) => setState(() {
-                        tipMinor = amount;
-                        quote = null;
-                      }),
+                      onSelected: (_) { HapticFeedback.selectionClick(); setState(() { tipMinor = amount; quote = null; }); },
                     ),
                   )
                   .toList(),
@@ -5238,19 +5212,22 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             ),
           ],
           const SizedBox(height: 16),
-          if (quote == null)
-            FilledButton(
-              onPressed:
-                  busy ||
-                      (fulfillmentType == 'delivery'
-                          ? selectedAddress == null
-                          : pickupLocationId == null)
-                  ? null
-                  : _quoteOrder,
-              child: Text(busy ? 'Calculating…' : 'Review totals'),
-            )
-          else
-            _quoteView(theme),
+          AnimatedSwitcher(
+            duration: AppMotion.normal,
+            switchInCurve: AppMotion.curve,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: SizeTransition(sizeFactor: anim, axisAlignment: -1, child: child)),
+            child: quote == null
+                ? SizedBox(
+                    key: const ValueKey('quote-cta'),
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: busy || (fulfillmentType == 'delivery' ? selectedAddress == null : pickupLocationId == null) ? null : _quoteOrder,
+                      child: AnimatedSwitcher(duration: AppMotion.fast, child: Text(busy ? 'Calculating…' : 'Review totals', key: ValueKey(busy))),
+                    ),
+                  )
+                : KeyedSubtree(key: const ValueKey('quote-view'), child: _quoteView(theme)),
+          ),
         ],
       ),
     );
