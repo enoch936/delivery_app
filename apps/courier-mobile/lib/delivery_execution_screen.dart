@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
 import 'navigation_screen.dart';
+import 'design/motion.dart';
 
 /// Delivery execution surface for one assigned order.
 ///
@@ -247,6 +249,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
         )) {
           return;
         }
+        HapticFeedback.selectionClick();
         await _submit('arrived_pickup');
       case 'picked_up':
         if (!await _confirm(
@@ -256,6 +259,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
         )) {
           return;
         }
+        HapticFeedback.mediumImpact();
         await _submit(
           'picked_up',
           body: {'notes': 'Package handed over by merchant'},
@@ -268,6 +272,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
         )) {
           return;
         }
+        HapticFeedback.mediumImpact();
         await _submit('in_transit');
       case 'delivered':
         await _completeDelivery();
@@ -279,7 +284,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
         )) {
           return;
         }
-        if (await _submit('returned')) _close();
+        if (await _submit('returned')) { HapticFeedback.mediumImpact(); _close(); }
     }
   }
 
@@ -296,6 +301,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     if (result == null) return;
     final submitted = await _submit('delivered', body: result);
     if (submitted && mounted) {
+      HapticFeedback.heavyImpact();
+      await showAppCelebration(context, title: 'Delivered!', message: 'Delivery completed.', icon: Icons.celebration_rounded, color: const Color(0xFF1F6A45));
       await _openReviews();
       if (mounted) _close();
     }
@@ -313,7 +320,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     );
     if (result == null) return;
     final submitted = await _submit('failed', body: result);
-    if (submitted && mounted) _close();
+    if (submitted && mounted) { HapticFeedback.mediumImpact(); _close(); }
   }
 
   Future<void> _openReviews() async {

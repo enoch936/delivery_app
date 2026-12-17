@@ -4108,7 +4108,7 @@ class _CartScreenState extends State<CartScreen> {
         }),
       );
       if (!mounted) return;
-      HapticFeedback.selectionClick();
+      quantity <= 0 ? HapticFeedback.lightImpact() : HapticFeedback.selectionClick();
       _applyUpdatedCart(result, previousId);
     } catch (cause) {
       if (!mounted) return;
@@ -4128,6 +4128,7 @@ class _CartScreenState extends State<CartScreen> {
         '/v1/cart?cartId=${Uri.encodeQueryComponent(id)}',
       );
       if (!mounted) return;
+      HapticFeedback.lightImpact();
       setState(() {
         carts.removeWhere((entry) => entry['id']?.toString() == id);
         selected = _safeIndex(selected, carts.length);
@@ -4144,6 +4145,7 @@ class _CartScreenState extends State<CartScreen> {
     try {
       await widget.client.delete('/v1/cart');
       if (!mounted) return;
+      HapticFeedback.lightImpact();
       setState(() {
         carts = [];
         selected = 0;
@@ -4224,33 +4226,40 @@ class _CartScreenState extends State<CartScreen> {
             ),
         ],
       ),
-      body: loading
-          ? const Center(child: CircularProgressIndicator())
-          : error != null
-          ? Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+      body: AnimatedSwitcher(
+        duration: AppMotion.normal,
+        switchInCurve: AppMotion.curve,
+        switchOutCurve: Curves.easeInCubic,
+        child: loading
+            ? const Center(key: ValueKey('cart-loading'), child: CircularProgressIndicator())
+            : error != null
+            ? Padding(
+                key: const ValueKey('cart-error'),
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ErrorBanner(message: error!),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _load,
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              )
+            : empty
+            ? const EmptyState(
+                key: ValueKey('cart-empty'),
+                icon: Icons.shopping_bag_outlined,
+                title: 'Your carts are empty',
+                message: 'Add something from any store and it will start a separate cart you can switch between.',
+              )
+            : ListView(
+                key: ValueKey(cart?['id']?.toString() ?? 'cart'),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 140),
                 children: [
-                  ErrorBanner(message: error!),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded),
-                    label: const Text('Retry'),
-                  ),
-                ],
-              ),
-            )
-          : empty
-          ? const EmptyState(
-              icon: Icons.shopping_bag_outlined,
-              title: 'Your carts are empty',
-              message: 'Add something from any store and it will start a separate cart you can switch between.',
-            )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 140),
-              children: [
                 if (carts.length > 1) ...[
                   _cartSwitcher(),
                   const SizedBox(height: 14),
@@ -4445,6 +4454,7 @@ class _CartScreenState extends State<CartScreen> {
                 ],
               ],
             ),
+      ),
       bottomNavigationBar: empty
           ? null
           : SafeArea(

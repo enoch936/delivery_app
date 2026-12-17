@@ -49,3 +49,15 @@ textarea {
 ::selection {
   background: rgba(185, 160, 108, 0.22);
 }
+
+
+/* Motion - premium, subtle, event-driven feel */
+button, a, input, select, textarea, [role="button"] {
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 160ms ease, opacity 180ms ease;
+}
+button:active:not(:disabled), [role="button"]:active:not(:disabled) { transform: scale(0.985); }
+@keyframes surface-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+main, section, article { animation: surface-in 220ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
