@@ -4108,6 +4108,7 @@ class _CartScreenState extends State<CartScreen> {
         }),
       );
       if (!mounted) return;
+      HapticFeedback.selectionClick();
       _applyUpdatedCart(result, previousId);
     } catch (cause) {
       if (!mounted) return;
@@ -4359,10 +4360,13 @@ class _CartScreenState extends State<CartScreen> {
                                       : Icons.remove_circle_outline,
                                 ),
                               ),
-                              Text(
-                                '${item['quantity']}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
+                              AnimatedSwitcher(
+                                duration: AppMotion.fast,
+                                transitionBuilder: (child, anim) => ScaleTransition(scale: anim, child: child),
+                                child: Text(
+                                  '${item['quantity']}',
+                                  key: ValueKey('${item['id']}-${item['quantity']}'),
+                                  style: const TextStyle(fontWeight: FontWeight.w800),
                                 ),
                               ),
                               IconButton(
@@ -4394,12 +4398,14 @@ class _CartScreenState extends State<CartScreen> {
                       'Subtotal',
                       style: TextStyle(color: Color(0xFF6B7468)),
                     ),
-                    Text(
-                      money(
-                        cart!['itemsSubtotalMinor'] as num?,
-                        cart!['currency']?.toString(),
+                    AnimatedSwitcher(
+                      duration: AppMotion.fast,
+                      transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: SlideTransition(position: Tween(begin: const Offset(0,0.25), end: Offset.zero).animate(anim), child: child)),
+                      child: Text(
+                        money(cart!['itemsSubtotalMinor'] as num?, cart!['currency']?.toString()),
+                        key: ValueKey('${cart!['itemsSubtotalMinor']}-${cart!['currency']}'),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
-                      style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                   ],
                 ),

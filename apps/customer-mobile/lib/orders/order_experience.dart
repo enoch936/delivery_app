@@ -344,17 +344,39 @@ class _OrdersScreenState extends State<OrdersScreen> {
   void _showMessage(String message, {String? status}) {
     if (!mounted) return;
     final isDelivered = status == 'DELIVERED';
-    final isProgress = status == 'ACCEPTED_BY_MERCHANT' || status == 'PREPARING' || status == 'COURIER_ASSIGNED' || status == 'PICKED_UP' || status == 'IN_TRANSIT' || status == 'READY_FOR_PICKUP';
+    final isCancelled = status == 'CANCELLED' || status == 'FAILED';
+    final isRefund = status == 'REFUND_PENDING' || status == 'REFUNDED';
+    final isProgress = status == 'ACCEPTED_BY_MERCHANT' || status == 'PREPARING' || status == 'COURIER_ASSIGNED' || status == 'COURIER_ARRIVING_PICKUP' || status == 'PICKED_UP' || status == 'IN_TRANSIT' || status == 'READY_FOR_PICKUP' || status == 'CONFIRMED';
     if (isDelivered) {
+      HapticFeedback.mediumImpact();
       showAppCelebration(context, title: 'Delivered!', message: message, icon: Icons.celebration_rounded, color: const Color(0xFF1F6A45));
       return;
     }
+    if (isCancelled) {
+      HapticFeedback.mediumImpact();
+      showAppCelebration(context, title: status == 'FAILED' ? 'Delivery issue' : 'Order cancelled', message: message, icon: status == 'FAILED' ? Icons.error_outline_rounded : Icons.cancel_outlined, color: const Color(0xFF8B3A3A));
+      return;
+    }
+    if (isRefund) {
+      HapticFeedback.lightImpact();
+      showAppCelebration(context, title: 'Refund update', message: message, icon: Icons.account_balance_wallet_outlined, color: const Color(0xFF5C4A1E));
+      return;
+    }
     final color = isProgress ? const Color(0xFF1F6A45) : const Color(0xFF20261F);
+    final icon = switch (status) {
+      'ACCEPTED_BY_MERCHANT' || 'CONFIRMED' => Icons.storefront_rounded,
+      'PREPARING' => Icons.restaurant_rounded,
+      'READY_FOR_PICKUP' => Icons.shopping_bag_rounded,
+      'COURIER_ASSIGNED' => Icons.delivery_dining_rounded,
+      'PICKED_UP' || 'IN_TRANSIT' => Icons.local_shipping_rounded,
+      _ => Icons.notifications_rounded,
+    };
+    if (isProgress) HapticFeedback.lightImpact();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       behavior: SnackBarBehavior.floating,
       backgroundColor: color,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      content: Row(children:[Icon(isProgress ? Icons.local_shipping_rounded : Icons.notifications_rounded, color: Colors.white, size: 18), const SizedBox(width: 10), Expanded(child: Text(message))]),
+      content: Row(children:[Icon(icon, color: Colors.white, size: 18), const SizedBox(width: 10), Expanded(child: Text(message))]),
     ));
   }
 
@@ -1958,6 +1980,11 @@ class _OxLiveMapState extends State<_OxLiveMap> {
       if (!_fitted && points.isNotEmpty) {
         _fitted = true;
         await _fit(map, points);
+      } else if (courier != null && points.isNotEmpty) {
+        // Smoothly follow courier updates without refitting the whole route.
+        try {
+          await map.animateCamera(CameraUpdate.newLatLng(courier), duration: const Duration(milliseconds: 650));
+        } catch (_) {}
       }
     } catch (_) {
       // Keep the last usable map state when an annotation update fails.

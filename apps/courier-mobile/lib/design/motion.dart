@@ -2,6 +2,8 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
+bool reduceMotionOf(BuildContext context) => MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+
 class AppMotion {
   static const fast = Duration(milliseconds: 180);
   static const normal = Duration(milliseconds: 320);
@@ -19,12 +21,13 @@ Future<void> showAppCelebration(
   String actionLabel = 'Continue',
 }) async {
   final c = color ?? const Color(0xFF1F6A45);
+  final reduce = reduceMotionOf(context);
   await showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'celebration',
     barrierColor: Colors.black.withValues(alpha: 0.28),
-    transitionDuration: const Duration(milliseconds: 420),
+    transitionDuration: Duration(milliseconds: reduce ? 0 : 420),
     pageBuilder: (ctx, a1, a2) => const SizedBox.shrink(),
     transitionBuilder: (ctx, anim, secondary, _) {
       final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
@@ -83,6 +86,13 @@ class _CelebrationBurst extends StatelessWidget {
         animation: progress,
         builder: (context, _) {
           final t = progress.value;
+          final reduce = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+          if (reduce) {
+            return Stack(alignment: Alignment.center, children: [
+              Container(width: 96, height: 96, decoration: BoxDecoration(color: color.withValues(alpha: 0.10), shape: BoxShape.circle)),
+              Container(width: 58, height: 58, decoration: BoxDecoration(color: color, shape: BoxShape.circle), child: Icon(icon, color: Colors.white, size: 30)),
+            ]);
+          }
           return Stack(alignment: Alignment.center, children: [
             Transform.scale(scale: 0.6 + (t * 0.4), child: Container(width: 96, height: 96, decoration: BoxDecoration(color: color.withValues(alpha: 0.10), shape: BoxShape.circle))),
             Transform.scale(scale: 0.75 + (t * 0.25), child: Container(width: 72, height: 72, decoration: BoxDecoration(color: color.withValues(alpha: 0.16), shape: BoxShape.circle))),
@@ -127,6 +137,14 @@ class _CartAddedToastState extends State<_CartAddedToast> with SingleTickerProvi
   void initState() {
     super.initState();
     c.addStatusListener((s) { if (s == AnimationStatus.completed) widget.onDone(); });
+  }
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reduceMotionOf(context)) {
+      // Skip animation on reduced-motion devices.
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) widget.onDone(); });
+    }
   }
   @override
   void dispose() { c.dispose(); super.dispose(); }
@@ -174,6 +192,9 @@ class _AnimatedSuccessIconState extends State<AnimatedSuccessIcon> with SingleTi
   late final AnimationController c = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..forward();
   @override void dispose(){ c.dispose(); super.dispose(); }
   @override Widget build(BuildContext context){
+    if (reduceMotionOf(context)) {
+      return SizedBox(width: widget.size, height: widget.size, child: Center(child: Container(width: widget.size*0.72, height: widget.size*0.72, decoration: BoxDecoration(shape: BoxShape.circle, color: widget.color), child: Icon(widget.icon, color: Colors.white, size: widget.size*0.36))));
+    }
     return SizedBox(width: widget.size, height: widget.size, child: AnimatedBuilder(animation: c, builder: (context,_){
       final t = Curves.easeOutCubic.transform(c.value);
       final pop = Curves.elasticOut.transform(c.value.clamp(0.0,1.0));
@@ -200,6 +221,12 @@ class _StatusPulseState extends State<StatusPulse> with SingleTickerProviderStat
   void dispose() { c.dispose(); super.dispose(); }
   @override
   Widget build(BuildContext context) {
+    if (reduceMotionOf(context)) {
+      return SizedBox(width: widget.size, height: widget.size, child: Stack(alignment: Alignment.center, children: [
+        Container(width: widget.size*0.84, height: widget.size*0.84, decoration: BoxDecoration(shape: BoxShape.circle, color: widget.color.withValues(alpha: 0.12))),
+        widget.child,
+      ]));
+    }
     return SizedBox(width: widget.size, height: widget.size, child: AnimatedBuilder(animation: c, builder: (context, child){
       final t = c.value;
       return Stack(alignment: Alignment.center, children: [
@@ -220,6 +247,7 @@ class Appear extends StatelessWidget {
   final Duration duration;
   @override
   Widget build(BuildContext context) {
+    if (reduceMotionOf(context)) return child;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
       duration: Duration(milliseconds: duration.inMilliseconds + delay),
