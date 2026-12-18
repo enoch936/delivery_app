@@ -106,6 +106,8 @@ void main() {
           user: {},
           onSignOut: () async {},
           onLocaleChanged: (_) {},
+          themeMode: ThemeMode.light,
+          onThemeModeChanged: (_) {},
           onOpenCart: () async {},
         ),
       ),

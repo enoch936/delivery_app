@@ -45,7 +45,6 @@ Future<void> main() async {
   final storage = await AppStorage.open();
   final client = ApiClient(storage);
   await client.restoreSession();
-  await client.startSync();
   final push = PushService(
     app: 'customer',
     post: client.post,
@@ -53,8 +52,9 @@ Future<void> main() async {
     hasSession: () => client.session != null,
     messengerKey: scaffoldMessengerKey,
   );
-  await push.initialize();
   runApp(DeliveryApp(client: client, storage: storage, push: push));
+  unawaited(client.startSync());
+  unawaited(push.initialize());
 }
 
 class DeliveryApp extends StatefulWidget {
@@ -454,7 +454,7 @@ class ApiClient {
     if (session != null) {
       request.headers.set('authorization', 'Bearer ${session!.accessToken}');
     }
-    final response = await request.close();
+    final response = await request.close().timeout(const Duration(seconds: 20));
     final builder = BytesBuilder();
     await for (final chunk in response) {
       builder.add(chunk);
@@ -642,7 +642,7 @@ class ApiClient {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
-      final response = await request.close();
+      final response = await request.close().timeout(const Duration(seconds: 20));
       final text = await utf8.decoder.bind(response).join();
       dynamic decoded;
       if (text.isNotEmpty) {
@@ -658,7 +658,7 @@ class ApiClient {
             method == 'GET' &&
             path.startsWith('/v1/') &&
             !path.contains('/auth/')) {
-          await storage.cacheResponse(path, decoded);
+          unawaited(storage.cacheResponse(path, decoded));
         }
         return decoded;
       }
@@ -959,15 +959,6 @@ class AuthGate extends StatefulWidget {
 }
 
 class _AuthGateState extends State<AuthGate> {
-  @override
-  void initState() {
-    super.initState();
-    if (widget.client.session != null) {
-      unawaited(widget.push.registerForSession());
-      unawaited(widget.client.flushQueue());
-    }
-  }
-
   void _signedIn() {
     setState(() {});
     unawaited(widget.push.registerForSession());

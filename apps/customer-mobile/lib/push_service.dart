@@ -57,11 +57,19 @@ class PushService {
   StreamSubscription<RemoteMessage>? _foregroundMessages;
   bool _initialized = false;
   bool _permissionDenied = false;
+  Future<void>? _initializing;
 
   bool get available => _initialized && _token != null && !_permissionDenied;
 
-  Future<void> initialize() async {
-    if (_initialized || !firebaseConfigured) return;
+  Future<void> initialize() {
+    if (_initialized || !firebaseConfigured) return Future.value();
+    final pending = _initializing;
+    if (pending != null) return pending;
+    _initializing = _initialize();
+    return _initializing!.whenComplete(() => _initializing = null);
+  }
+
+  Future<void> _initialize() async {
     try {
       if (Firebase.apps.isEmpty) {
         await Firebase.initializeApp(options: firebaseOptions);
@@ -76,13 +84,13 @@ class PushService {
       _permissionDenied =
           settings.authorizationStatus == AuthorizationStatus.denied;
       if (_permissionDenied || !Platform.isAndroid && !Platform.isIOS) return;
-      _tokenRefresh = FirebaseMessaging.instance.onRegistered.listen((token) {
+      _tokenRefresh ??= FirebaseMessaging.instance.onRegistered.listen((token) {
         _token = token;
         unawaited(registerForSession());
       });
       _initialized = true;
       await FirebaseMessaging.instance.register();
-      _foregroundMessages = FirebaseMessaging.onMessage.listen(
+      _foregroundMessages ??= FirebaseMessaging.onMessage.listen(
         _showForegroundMessage,
       );
     } catch (error) {

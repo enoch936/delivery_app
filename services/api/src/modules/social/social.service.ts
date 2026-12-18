@@ -1,11 +1,13 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
 
 type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
+type SocialFeedResult = Readonly<{ items: readonly Record<string, unknown>[] }>;
 type Actor = Readonly<{ userId?: string; merchantId?: string; businessAccountId?: string }>;
 type PublishInput = Readonly<{
   body?: string | null; visibility?: "public" | "followers" | "private"; merchantId?: string | null;
@@ -17,13 +19,15 @@ type ConversationTarget = Readonly<{ userId?: string | null; merchantId?: string
 const asQuery = (executor: Pick<PoolClient, "query">): Query => executor.query.bind(executor) as Query;
 const clean = (value: string | null | undefined) => value?.trim() || null;
 const uniqueIds = (values: readonly string[] | undefined) => [...new Set(values ?? [])];
+const READ_CACHE_TTL_SECONDS = 15;
 
 @Injectable()
 export class SocialService {
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
-    private readonly notifications: NotificationsService
+    private readonly notifications: NotificationsService,
+    @Optional() private readonly redis: RedisService | null = null
   ) {}
 
   async upsertProfile(userId: string, input: Readonly<{
@@ -468,6 +472,13 @@ export class SocialService {
   async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false, authorUserId?: string) {
     const lim = Math.min(Math.max(limit, 1), 50); const off = Math.max(offset, 0);
     if (communityId) await this.requireCommunityReadable(userId, communityId);
+    const cacheKey = !communityId && !entity && !manageEntity && !authorUserId
+      ? `social:feed:${cacheKeyPart({ userId, lim, off })}`
+      : null;
+    if (cacheKey && this.redis) {
+      const cached = await this.redis.getJson<SocialFeedResult>(cacheKey);
+      if (cached !== null) return cached;
+    }
     const result = await this.database.query<{
       id: string; author_user_id: string; can_delete: boolean; body: string | null; visibility: string; created_at: Date; author_name: string | null;
       handle: string | null; author_type: string; author_entity_id: string; product_id: string | null; product_name: string | null;
@@ -524,7 +535,7 @@ export class SocialService {
          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id))
        ORDER BY p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, [userId, communityId ?? null, lim, off,entity?.merchantId ?? null,entity?.businessAccountId ?? null,manageEntity,authorUserId ?? null]
     );
-    return { items: result.rows.map((row) => ({
+    const value: SocialFeedResult = { items: result.rows.map((row) => ({
       id: row.id, authorUserId: row.author_user_id, canDelete: row.can_delete, authorType: row.author_type, authorEntityId: row.author_entity_id,
       authorName: row.author_name, authorHandle: row.handle, body: row.body, visibility: row.visibility,
       createdAt: row.created_at.toISOString(), likeCount: Number(row.like_count), commentCount: Number(row.comment_count),
@@ -533,6 +544,8 @@ export class SocialService {
       promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, merchantName: row.merchant_name } : null,
       community: row.community_id ? { id: row.community_id, name: row.community_name } : null
     })) };
+    if (cacheKey && this.redis) void this.redis.setJson(cacheKey, value, READ_CACHE_TTL_SECONDS);
+    return value;
   }
 
   async entityFeed(userId: string, entity: Readonly<{ merchantId?: string; businessAccountId?: string }>, limit: number, offset: number) {
@@ -661,6 +674,10 @@ export class SocialService {
   }
 
   async trending(userId: string, limit: number) {
+    const lim = Math.min(Math.max(limit, 1), 50);
+    const cacheKey = `social:trending:${cacheKeyPart({ userId, lim })}`;
+    const cached = this.redis ? await this.redis.getJson<{ items: readonly unknown[] }>(cacheKey) : null;
+    if (cached !== null) return cached;
     const result = await this.database.query<{ id: string; display_name: string; merchant_id: string; merchant_name: string; base_price_minor: string; currency: string; category_slug: string | null; engagement: number }>(
       `WITH public_posts AS (
          SELECT sp.id,sp.product_id FROM social_posts sp
@@ -691,9 +708,11 @@ export class SocialService {
        SELECT p.id,p.display_name,p.merchant_id,m.display_name AS merchant_name,p.base_price_minor::text,p.currency,c.slug AS category_slug,e.score AS engagement
        FROM engagement e JOIN products p ON p.id=e.product_id JOIN merchants m ON m.id=p.merchant_id LEFT JOIN product_categories c ON c.id=p.category_id
        WHERE p.is_available=true AND p.archived_at IS NULL AND m.status='active' AND m.storefront_enabled=true
-       ORDER BY e.score DESC,p.display_name LIMIT $2`, [userId, Math.min(Math.max(limit, 1), 50)]
+        ORDER BY e.score DESC,p.display_name LIMIT $2`, [userId, lim]
     );
-    return { items: result.rows.map((row) => ({ id: row.id, name: row.display_name, merchantId: row.merchant_id, merchantName: row.merchant_name, priceMinor: Number(row.base_price_minor), currency: row.currency, categorySlug: row.category_slug, engagement: row.engagement })) };
+    const value = { items: result.rows.map((row) => ({ id: row.id, name: row.display_name, merchantId: row.merchant_id, merchantName: row.merchant_name, priceMinor: Number(row.base_price_minor), currency: row.currency, categorySlug: row.category_slug, engagement: row.engagement })) };
+    if (this.redis) void this.redis.setJson(cacheKey, value, READ_CACHE_TTL_SECONDS);
+    return value;
   }
 
   async createCommunity(userId: string, input: Readonly<{
@@ -1080,4 +1099,8 @@ export class SocialService {
     const pair = [firstUserId,secondUserId].sort().join(":");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`social-pair:${pair}`]);
   }
+}
+
+function cacheKeyPart(value: unknown): string {
+  return encodeURIComponent(JSON.stringify(value ?? null));
 }

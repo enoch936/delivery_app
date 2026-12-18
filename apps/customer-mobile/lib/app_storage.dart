@@ -51,6 +51,9 @@ class AppStorage {
   static const _sessionKey = 'delivery.session.v1';
   static const _queueKey = 'delivery.offline_queue.v1';
   static const _cachePrefix = 'delivery.cache.';
+  static const _cacheIndexKey = 'delivery.cache.index.v1';
+  static const _cacheMaxEntries = 40;
+  static const _cacheMaxChars = 3000000;
   static const _localeKey = 'delivery.locale.v1';
   static const _themeModeKey = 'delivery.themeMode.v1';
   static const _welcomeKey = 'delivery.welcome.completed.v1';
@@ -94,6 +97,7 @@ class AppStorage {
   Future<void> clearSession() => _secureStorage.delete(key: _sessionKey);
 
   Future<void> clearDiscoveryData() async {
+    await _preferences.remove(_cacheIndexKey);
     for (final key in _preferences.getKeys().toList()) {
       if (key.startsWith(_cachePrefix) || key == _favoritesKey || key == _recentSearchesKey) {
         await _preferences.remove(key);
@@ -103,10 +107,33 @@ class AppStorage {
 
   Future<void> cacheResponse(String path, dynamic value) async {
     try {
-      await _preferences.setString('$_cachePrefix$path', jsonEncode(value));
+      final encoded = jsonEncode(value);
+      if (encoded.length > _cacheMaxChars) return;
+      final index = List<String>.from(
+        _preferences.getStringList(_cacheIndexKey) ?? const <String>[],
+      )..remove(path);
+      index.add(path);
+      while (index.isNotEmpty &&
+          (index.length > _cacheMaxEntries ||
+              _cacheSize(index, extraPath: path, extraValue: encoded) >
+                  _cacheMaxChars)) {
+        final oldest = index.removeAt(0);
+        await _preferences.remove('$_cachePrefix$oldest');
+      }
+      await _preferences.setString('$_cachePrefix$path', encoded);
+      await _preferences.setStringList(_cacheIndexKey, index);
     } catch (_) {
       // Cache writes are best effort and must never fail a live request.
     }
+  }
+
+  int _cacheSize(List<String> paths, {String? extraPath, String? extraValue}) {
+    var total = extraValue?.length ?? 0;
+    for (final path in paths) {
+      if (path == extraPath) continue;
+      total += _preferences.getString('$_cachePrefix$path')?.length ?? 0;
+    }
+    return total;
   }
 
   dynamic readCachedResponse(String path) {

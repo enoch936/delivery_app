@@ -1,18 +1,24 @@
-import { BadRequestException, Inject, Injectable, NotFoundException, UnauthorizedException } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable, NotFoundException, Optional, UnauthorizedException } from "@nestjs/common";
 import { isBusinessKind, type BusinessKind } from "@delivery-app/domain";
 import type { RuntimeConfig } from "../../config/runtime-config.js";
+import { RedisService } from "../../redis/redis.service.js";
 import {
   DISCOVERY_REPOSITORY,
   RUNTIME_CONFIG,
+  type DiscoveryHomeRecord,
   type DiscoveryRepository,
   type MerchantDetailRecord,
+  type MerchantListInput,
   type MerchantSort,
-  type SearchInput
+  type MerchantSummaryRecord,
+  type SearchInput,
+  type SearchSuggestionRecord
 } from "./discovery.types.js";
 
 const MAX_PAGE_SIZE = 50;
 const SORTS: readonly MerchantSort[] = ["recommended", "distance", "rating", "eta", "name"];
 const SEARCH_TYPES = ["all", "merchant", "product", "service"] as const;
+const READ_CACHE_TTL_SECONDS = 20;
 
 export type MerchantQueryInput = Readonly<{
   categorySlug?: string | undefined;
@@ -47,7 +53,8 @@ export type SearchQueryInput = Readonly<{
 export class DiscoveryService {
   constructor(
     @Inject(DISCOVERY_REPOSITORY) private readonly repository: DiscoveryRepository,
-    @Inject(RUNTIME_CONFIG) private readonly config: RuntimeConfig
+    @Inject(RUNTIME_CONFIG) private readonly config: RuntimeConfig,
+    @Optional() private readonly redis: RedisService | null = null
   ) {}
 
   listServiceCategories() {
@@ -61,7 +68,7 @@ export class DiscoveryService {
   async listMerchants(input: MerchantQueryInput) {
     validateLocation(input.latitude, input.longitude);
     if (input.favoritesOnly && !input.userId) throw new UnauthorizedException("Sign in to view favorites.");
-    return this.repository.listMerchants({
+    const params: MerchantListInput = {
       citySlug: this.config.launchCitySlug,
       categorySlug: normalizeSlug(input.categorySlug),
       businessKind: parseBusinessKind(input.businessKind),
@@ -75,7 +82,12 @@ export class DiscoveryService {
       recommendationUserId: input.userId ?? null,
       latitude: parseCoordinate(input.latitude, 90),
       longitude: parseCoordinate(input.longitude, 180)
-    });
+    };
+    if (params.favoritesUserId) return this.repository.listMerchants(params);
+    return this.cached(
+      `discovery:merchants:${cacheKeyPart(params)}`,
+      () => this.repository.listMerchants(params)
+    );
   }
 
   async getMerchant(merchantId: string, latitude?: number | undefined, longitude?: number | undefined) {
@@ -169,27 +181,35 @@ export class DiscoveryService {
         recent: recent.map((item) => item.term).slice(0, 5)
       };
     }
-    const items = await this.repository.searchSuggestions({
+    const suggestionParams = {
       citySlug: this.config.launchCitySlug,
       query,
       limit: clampLimit(input.limit ?? 8),
       latitude: parseCoordinate(input.latitude, 90),
       longitude: parseCoordinate(input.longitude, 180)
-    });
+    };
+    const items = await this.cached<readonly SearchSuggestionRecord[]>(
+      `discovery:suggestions:${cacheKeyPart(suggestionParams)}`,
+      () => this.repository.searchSuggestions(suggestionParams)
+    );
     const matchingRecent = recent
       .map((item) => item.term)
       .filter((term) => term.toLowerCase().includes(query.toLowerCase()));
     return { query, items, recent: [...new Set([...matchingRecent, ...recent.map((item) => item.term)])].slice(0, 5) };
   }
 
-  home(input: Readonly<{ userId: string | null; latitude?: number | undefined; longitude?: number | undefined }>) {
+  async home(input: Readonly<{ userId: string | null; latitude?: number | undefined; longitude?: number | undefined }>) {
     validateLocation(input.latitude, input.longitude);
-    return this.repository.getHome({
+    const params = {
       citySlug: this.config.launchCitySlug,
       userId: input.userId,
       latitude: parseCoordinate(input.latitude, 90),
       longitude: parseCoordinate(input.longitude, 180)
-    });
+    };
+    return this.cached<DiscoveryHomeRecord>(
+      `discovery:home:${cacheKeyPart(params)}`,
+      () => this.repository.getHome(params)
+    );
   }
 
   listFavorites(userId: string, latitude?: number | undefined, longitude?: number | undefined) {
@@ -239,6 +259,19 @@ export class DiscoveryService {
     const categories = await this.repository.listActiveServiceCategories();
     return categories.map((category) => category.slug);
   }
+
+  private async cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+    if (!this.redis) return load();
+    const hit = await this.redis.getJson<T>(key);
+    if (hit !== null) return hit;
+    const value = await load();
+    void this.redis.setJson(key, value, READ_CACHE_TTL_SECONDS);
+    return value;
+  }
+}
+
+function cacheKeyPart(value: unknown): string {
+  return encodeURIComponent(JSON.stringify(value ?? null));
 }
 
 function clampLimit(value: number | undefined): number {

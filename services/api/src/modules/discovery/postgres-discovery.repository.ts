@@ -570,48 +570,48 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
   }
 
   async getHome(input: Readonly<{ citySlug: string; userId: string | null; latitude: number | null; longitude: number | null }>): Promise<DiscoveryHomeRecord> {
-    const categories = (await this.availableCategories(input.citySlug, input.latitude, input.longitude))
-      .filter((category) => category.merchantCount > 0);
-    const banners = await this.listBanners();
-    const offers = await this.listOffers(input);
-    const featuredResult = await this.listMerchants({
-      citySlug: input.citySlug,
-      categorySlug: null,
-      businessKind: null,
-      query: null,
-      limit: 6,
-      offset: 0,
-      sort: "recommended",
-      openNow: false,
-      featuredOnly: true,
-      favoritesUserId: null,
-      recommendationUserId: null,
-      latitude: input.latitude,
-      longitude: input.longitude
-    });
-    const recommendationResult = await this.listMerchants({
-      citySlug: input.citySlug,
-      categorySlug: null,
-      businessKind: null,
-      query: null,
-      limit: 12,
-      offset: 0,
-      sort: "recommended",
-      openNow: false,
-      featuredOnly: false,
-      favoritesUserId: null,
-      recommendationUserId: input.userId,
-      latitude: input.latitude,
-      longitude: input.longitude
-    });
-    const featuredIds = new Set(featuredResult.items.map((merchant) => merchant.id));
-    const recommendations = recommendationResult.items.filter((merchant) => !featuredIds.has(merchant.id)).slice(0, 8);
-    const [popularProducts, recentlyOrdered, recentlyOrderedProducts, stats] = await Promise.all([
+    const [categoryRows, banners, offers, featuredResult, recommendationResult, popularProducts, recentlyOrdered, recentlyOrderedProducts, stats] = await Promise.all([
+      this.availableCategories(input.citySlug, input.latitude, input.longitude),
+      this.listBanners(),
+      this.listOffers(input),
+      this.listMerchants({
+        citySlug: input.citySlug,
+        categorySlug: null,
+        businessKind: null,
+        query: null,
+        limit: 6,
+        offset: 0,
+        sort: "recommended",
+        openNow: false,
+        featuredOnly: true,
+        favoritesUserId: null,
+        recommendationUserId: null,
+        latitude: input.latitude,
+        longitude: input.longitude
+      }),
+      this.listMerchants({
+        citySlug: input.citySlug,
+        categorySlug: null,
+        businessKind: null,
+        query: null,
+        limit: 12,
+        offset: 0,
+        sort: "recommended",
+        openNow: false,
+        featuredOnly: false,
+        favoritesUserId: null,
+        recommendationUserId: input.userId,
+        latitude: input.latitude,
+        longitude: input.longitude
+      }),
       this.listPopularProducts(input.citySlug, input.latitude, input.longitude),
       input.userId ? this.listRecentlyOrdered(input.userId, input.citySlug, input.latitude, input.longitude) : Promise.resolve([]),
       input.userId ? this.listRecentlyOrderedProducts(input.userId, input.citySlug, input.latitude, input.longitude) : Promise.resolve([]),
       this.homeStats(input.citySlug, input.latitude, input.longitude)
     ]);
+    const categories = categoryRows.filter((category) => category.merchantCount > 0);
+    const featuredIds = new Set(featuredResult.items.map((merchant) => merchant.id));
+    const recommendations = recommendationResult.items.filter((merchant) => !featuredIds.has(merchant.id)).slice(0, 8);
     return {
       banners,
       offers,

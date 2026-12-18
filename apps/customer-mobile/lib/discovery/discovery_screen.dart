@@ -114,7 +114,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     _longitude = widget.client.storage.selectedLongitude;
     _hydrateFromCache();
     _bootstrap();
-    unawaited(_loadCommunityPicks());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_loadCommunityPicks());
+    });
   }
 
   void _hydrateFromCache() {
@@ -174,6 +176,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       var merchantPayload = asMap(results[1]);
       var usedCitywide = false;
       if (_feedIsEmpty(feed) && _listIsEmpty(merchantPayload)) {
+        if (!mounted || generation != _feedGeneration) return;
         final cityResults = await Future.wait<dynamic>([
           safeGet('/v1/discovery/home'),
           safeGet('/v1/merchants?${_merchantQuery(withLocation: false)}'),
@@ -190,56 +193,30 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (_feedIsEmpty(feed) && _listIsEmpty(merchantPayload) && !hasContent) {
         throw StateError('Could not load the home feed.');
       }
-      final extras = await Future.wait<dynamic>([
-        if (widget.client.session != null)
-          safeGet('/v1/favorites?lat=$latitude&lng=$longitude'),
-        if (widget.client.session != null) safeGet('/v1/search/recent'),
-        if (widget.client.session != null)
-          safeGet('/v1/favorites/products?lat=$latitude&lng=$longitude'),
-      ]);
-      if (!mounted || generation != _feedGeneration) return;
-      setState(() {
-        if (!_feedIsEmpty(feed)) {
-          home = feed;
-          banners = asList(feed['banners']);
-          offers = asList(feed['offers']);
-          recommendations = asList(feed['recommendations']);
-          categories = asList(feed['categories']);
-          featured = asList(feed['featured']);
-          products = asList(feed['popularProducts']);
-          recentlyOrdered = asList(feed['recentlyOrdered']);
-          recentlyOrderedProducts = asList(feed['recentlyOrderedProducts']);
-        }
-        if (listGeneration == _listGeneration &&
-            !_listIsEmpty(merchantPayload)) {
-          merchants = asList(merchantPayload['items']);
-          merchantTotal =
-              (merchantPayload['total'] as num?)?.toInt() ?? merchants.length;
-          citywideMode = usedCitywide;
-        } else if (listGeneration == _listGeneration && !citywideMode) {
-          citywideMode = usedCitywide;
-        }
-        if (widget.client.session != null && extras.isNotEmpty) {
-          favorites = {};
-          for (final merchant in asList(asMap(extras[0])['items'])) {
-            final id = merchant['id']?.toString();
-            if (id != null) favorites.add(id);
+      if (!_feedIsEmpty(feed) || !_listIsEmpty(merchantPayload)) {
+        setState(() {
+          if (!_feedIsEmpty(feed)) {
+            home = feed;
+            banners = asList(feed['banners']);
+            offers = asList(feed['offers']);
+            recommendations = asList(feed['recommendations']);
+            categories = asList(feed['categories']);
+            featured = asList(feed['featured']);
+            products = asList(feed['popularProducts']);
+            recentlyOrdered = asList(feed['recentlyOrdered']);
+            recentlyOrderedProducts = asList(feed['recentlyOrderedProducts']);
           }
-        }
-        if (widget.client.session != null && extras.length > 1) {
-          final serverTerms = asList(asMap(extras[1])['items'])
-              .map((item) => item['term']?.toString())
-              .whereType<String>();
-          recentSearches = {...serverTerms, ...recentSearches}.take(8).toList();
-        }
-        if (widget.client.session != null && extras.length > 2) {
-          favoriteProducts = {};
-          for (final product in asList(asMap(extras[2])['items'])) {
-            final id = product['id']?.toString();
-            if (id != null) favoriteProducts.add(id);
+          if (listGeneration == _listGeneration &&
+              !_listIsEmpty(merchantPayload)) {
+            merchants = asList(merchantPayload['items']);
+            merchantTotal = (merchantPayload['total'] as num?)?.toInt() ??
+                merchants.length;
           }
-        }
-      });
+          if (listGeneration == _listGeneration) citywideMode = usedCitywide;
+          loading = false;
+        });
+      }
+      unawaited(_loadAccountExtras(generation));
     } catch (cause) {
       if (mounted && generation == _feedGeneration && !hasContent) {
         setState(() => error = cause.toString());
@@ -249,6 +226,34 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         setState(() => loading = false);
       }
     }
+  }
+
+  Future<void> _loadAccountExtras(int generation) async {
+    if (widget.client.session == null) return;
+    Future<dynamic> safeGet(String path) =>
+        widget.client.get(path).catchError((_) => <String, dynamic>{});
+    final extras = await Future.wait<dynamic>([
+      safeGet('/v1/favorites?lat=$latitude&lng=$longitude'),
+      safeGet('/v1/search/recent'),
+      safeGet('/v1/favorites/products?lat=$latitude&lng=$longitude'),
+    ]);
+    if (!mounted || generation != _feedGeneration) return;
+    setState(() {
+      favorites = {};
+      for (final merchant in asList(asMap(extras[0])['items'])) {
+        final id = merchant['id']?.toString();
+        if (id != null) favorites.add(id);
+      }
+      final serverTerms = asList(asMap(extras[1])['items'])
+          .map((item) => item['term']?.toString())
+          .whereType<String>();
+      recentSearches = {...serverTerms, ...recentSearches}.take(8).toList();
+      favoriteProducts = {};
+      for (final product in asList(asMap(extras[2])['items'])) {
+        final id = product['id']?.toString();
+        if (id != null) favoriteProducts.add(id);
+      }
+    });
   }
 
   bool _feedIsEmpty(Map<String, dynamic> feed) =>
