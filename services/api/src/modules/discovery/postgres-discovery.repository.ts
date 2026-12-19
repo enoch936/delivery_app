@@ -167,7 +167,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     const limitIndex = params.push(input.limit);
     const offsetIndex = params.push(input.offset);
     const result = await this.getPool().query<MerchantRow>(
-      `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url,
+      `SELECT m.id, m.slug, m.display_name, m.description, m.logo_url, m.cover_image_url, m.created_at,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
               m.is_featured, m.tags, m.business_kind, m.storefront_enabled, m.storefront_slug,
@@ -215,7 +215,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
               m.business_kind, m.storefront_enabled, m.storefront_slug,
               m.rating, m.rating_count, m.price_level, m.delivery_fee_minor, m.min_order_minor,
               m.delivery_radius_km, (${eta})[1] AS eta_min_minutes, (${eta})[2] AS eta_max_minutes,
-              m.is_featured, m.tags, m.supports_pickup, m.allows_scheduling, m.accepting_orders,
+              m.is_featured, m.tags, m.supports_pickup, m.allows_cash_at_pickup, m.allows_scheduling, m.accepting_orders,
               m.cancellation_policy, m.refund_policy, m.pickup_instructions,
               m.min_schedule_lead_minutes, m.max_schedule_days,
               ml.name AS location_name, ml.address_line, ml.opening_hours,
@@ -264,6 +264,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       },
       fulfillment: {
         supportsPickup: row.supports_pickup ?? false,
+        allowsCashAtPickup: row.allows_cash_at_pickup ?? true,
         pickupInstructions: row.pickup_instructions ?? null,
         allowsScheduling: row.allows_scheduling ?? false,
         minScheduleLeadMinutes: row.min_schedule_lead_minutes ?? 60,
@@ -1052,6 +1053,7 @@ type CategoryRow = {
 
 type MerchantRow = {
   id: string;
+  created_at?: Date | string;
   slug: string;
   display_name: string;
   description: string | null;
@@ -1079,6 +1081,7 @@ type MerchantRow = {
   is_featured: boolean;
   tags: string[] | null;
   supports_pickup: boolean;
+  allows_cash_at_pickup?: boolean;
   allows_scheduling: boolean;
   accepting_orders: boolean;
   cancellation_policy?: string | null;
@@ -1188,6 +1191,7 @@ function mapCategory(row: CategoryRow): ServiceCategoryRecord {
 function mapMerchant(row: MerchantRow, serviceCategorySlugs: readonly string[]): MerchantSummaryRecord {
   return {
     id: row.id,
+    ...(row.created_at ? { createdAt: new Date(row.created_at).toISOString() } : {}),
     slug: row.slug,
     displayName: row.display_name,
     description: row.description,

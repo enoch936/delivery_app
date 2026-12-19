@@ -15,11 +15,10 @@ export class MenuService {
     merchantId: string;
     merchantSlug: string;
     merchantName: string;
-    locationId: string | null;
-    locationName: string | null;
+    locationId: string;
+    locationName: string;
     fulfillmentMode: "pickup" | "table";
     tableLabel: string | null;
-    context: Record<string, unknown>;
   }> {
     const normalized = code.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(normalized)) {
@@ -30,17 +29,23 @@ export class MenuService {
       merchant_id: string;
       merchant_slug: string;
       merchant_name: string;
-      location_id: string | null;
-      location_name: string | null;
+      location_id: string;
+      location_name: string;
       context: unknown;
     }>(
       `SELECT q.code, q.merchant_id, m.slug AS merchant_slug, m.display_name AS merchant_name,
               q.location_id, ml.name AS location_name, q.context
        FROM menu_qr_codes q
-       JOIN merchants m ON m.id = q.merchant_id
+       JOIN merchants m ON m.id = q.merchant_id AND m.storefront_enabled = true
        LEFT JOIN merchant_locations ml ON ml.id = q.location_id AND ml.merchant_id = q.merchant_id AND ml.is_active = true
        WHERE q.code = $1 AND q.is_active = true AND m.status = 'active'
-         AND (q.location_id IS NULL OR ml.id IS NOT NULL)`,
+         AND (m.business_kind <> 'pharmacy' OR EXISTS (
+           SELECT 1 FROM merchant_documents approved_permit
+           WHERE approved_permit.merchant_id = m.id
+             AND approved_permit.document_type = 'operating_permit'
+             AND approved_permit.status = 'approved'
+         ))
+         AND q.location_id IS NOT NULL AND ml.id IS NOT NULL`,
       [normalized]
     );
     const row = result.rows[0];
@@ -55,7 +60,6 @@ export class MenuService {
       locationId: row.location_id,
       locationName: row.location_name,
       ...menuContext,
-      context
     };
   }
 
@@ -74,7 +78,27 @@ export class MenuService {
     if (fulfillmentMode === "table" && !input.locationId) {
       throw new BadRequestException("Choose an active location for this table menu QR code.");
     }
+    if (!input.locationId) {
+      throw new BadRequestException("Choose an active business location for this menu QR code.");
+    }
     return this.database.withTransaction(async (client) => {
+      const merchant = await client.query<{ storefront_enabled: boolean; status: string; public_eligible: boolean }>(
+        `SELECT m.storefront_enabled, m.status,
+                (m.business_kind <> 'pharmacy' OR EXISTS (
+                  SELECT 1 FROM merchant_documents permit
+                  WHERE permit.merchant_id = m.id
+                    AND permit.document_type = 'operating_permit'
+                    AND permit.status = 'approved'
+                )) AS public_eligible
+         FROM merchants m WHERE m.id = $1 FOR SHARE`,
+        [membership.merchantId]
+      );
+      if (merchant.rows[0]?.status !== "active" || merchant.rows[0]?.storefront_enabled !== true) {
+        throw new BadRequestException("Enable the public storefront before creating a menu QR code.");
+      }
+      if (merchant.rows[0].public_eligible !== true) {
+        throw new BadRequestException("An approved operating permit is required before creating a public pharmacy QR code.");
+      }
       if (input.locationId) {
         const location = await client.query(
           "SELECT 1 FROM merchant_locations WHERE id = $1 AND merchant_id = $2 AND is_active = true FOR SHARE",
@@ -129,6 +153,25 @@ export class MenuService {
 
   async setActive(userId: string, merchantId: string, id: string, isActive: boolean, requestId: string | null): Promise<{ id: string; isActive: boolean }> {
     return this.database.withTransaction(async (client) => {
+      if (isActive) {
+        const merchant = await client.query<{ storefront_enabled: boolean; status: string; public_eligible: boolean }>(
+          `SELECT m.storefront_enabled, m.status,
+                  (m.business_kind <> 'pharmacy' OR EXISTS (
+                    SELECT 1 FROM merchant_documents permit
+                    WHERE permit.merchant_id = m.id
+                      AND permit.document_type = 'operating_permit'
+                      AND permit.status = 'approved'
+                  )) AS public_eligible
+           FROM merchants m WHERE m.id = $1 FOR SHARE`,
+          [merchantId]
+        );
+        if (merchant.rows[0]?.status !== "active" || merchant.rows[0]?.storefront_enabled !== true) {
+          throw new BadRequestException("Enable the public storefront before activating a menu QR code.");
+        }
+        if (merchant.rows[0].public_eligible !== true) {
+          throw new BadRequestException("An approved operating permit is required before activating a public pharmacy QR code.");
+        }
+      }
       const result = await client.query<{ id: string; is_active: boolean }>(
         `UPDATE menu_qr_codes SET is_active = $3
          WHERE id = $1 AND merchant_id = $2

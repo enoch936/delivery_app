@@ -8,6 +8,7 @@ import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.j
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
 import { MerchantService } from "../merchant/merchant.service.js";
 import { MenuService } from "./menu.service.js";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class CreateMenuQrDto {
   @IsOptional() @IsString() @MaxLength(120) label?: string;
@@ -26,6 +27,8 @@ export class MenuController {
   constructor(private readonly menu: MenuService) {}
 
   @Get("qr/:code")
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "menu-qr-resolve" })
   resolve(@Param("code") code: string) {
     return this.menu.resolve(code);
   }

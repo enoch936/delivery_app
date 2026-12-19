@@ -26,6 +26,7 @@ export type MerchantWeeklyHours = Readonly<{
 
 export type MerchantSummaryRecord = Readonly<{
   id: string;
+  createdAt?: string;
   slug: string;
   displayName: string;
   description: string | null;
@@ -60,6 +61,7 @@ export type MerchantPolicyRecord = Readonly<{
 
 export type MerchantFulfillmentRecord = Readonly<{
   supportsPickup: boolean;
+  allowsCashAtPickup?: boolean;
   pickupInstructions: string | null;
   allowsScheduling: boolean;
   minScheduleLeadMinutes: number;

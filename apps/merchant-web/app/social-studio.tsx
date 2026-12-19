@@ -1,17 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../lib/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, apiBaseUrl, apiBlob } from "../lib/api";
+import { subscribeRealtime } from "../lib/realtime";
 
-type SocialProfile = { entityType: string; id: string; displayName: string; handle: string | null; bio: string | null; visibility: string; followerCount: number; postCount: number };
-type SocialPost = { id: string; authorName: string; authorType: string; body: string | null; createdAt: string; likeCount: number; commentCount: number; shareCount: number; media: Array<{ id: string; contentType: string; url: string }>; product: { id: string; name: string | null; priceMinor: number; currency: string; merchantName: string | null } | null; promotion: { name: string | null; code: string | null } | null };
-type Product = { id: string; displayName: string; basePriceMinor: number; currency: string; isAvailable: boolean };
+type SocialProfile = { entityType: string; id: string; displayName: string; handle: string | null; bio: string | null; avatarUrl?: string | null; visibility: string; followerCount: number; postCount: number };
+type SocialPost = { id: string; authorName: string; authorType: string; authorEntityId?: string | null; authorHandle?: string | null; body: string | null; visibility: string; createdAt: string; likeCount: number; commentCount: number; shareCount: number; repostCount: number; viewerLiked: boolean; viewerBookmarked: boolean; viewerReposted: boolean; canDelete?: boolean; media: Array<{ id: string; contentType: string; url: string }>; product: { id: string; name: string | null; imageUrl?: string | null; priceMinor: number; currency: string; merchantId?: string; merchantName: string | null } | null; promotion: { name: string | null; code: string | null; imageUrl?: string | null } | null };
+type Product = { id: string; displayName: string; basePriceMinor: number; currency: string; isAvailable: boolean; imageUrl?: string | null };
 type Promotion = { id: string; displayName: string; code: string; isActive: boolean };
 type FollowRequest = { userId: string; displayName: string | null; handle: string | null; createdAt: string };
 type Conversation = { id: string; status: string; latestMessage: string | null; counterpartName: string | null; counterpartType: string; lastMessageAt: string | null };
 type Message = { id: string; senderUserId: string; senderName: string | null; body: string; createdAt: string };
 
-type StudioTab = "publish" | "posts" | "requests" | "inbox";
+type StudioTab = "publish" | "feed" | "posts" | "requests" | "inbox";
 
 function encodeBase64(bytes: Uint8Array): string {
   const parts: string[] = [];
@@ -32,6 +33,7 @@ export function SocialStudio({ merchantId, merchantName, notify }: { merchantId:
   const [tab, setTab] = useState<StudioTab>("publish");
   const [profile, setProfile] = useState<SocialProfile | null>(null);
   const [posts, setPosts] = useState<SocialPost[]>([]);
+  const [feedPosts, setFeedPosts] = useState<SocialPost[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [requests, setRequests] = useState<FollowRequest[]>([]);
@@ -86,7 +88,40 @@ export function SocialStudio({ merchantId, merchantName, notify }: { merchantId:
     setLoading(false);
   }, [root]);
 
+  const loadFeed = useCallback(async () => {
+    try {
+      const result = await api<{ items: SocialPost[] }>("/v1/social/feed?limit=30");
+      setFeedPosts(result.items ?? []);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load the social feed.");
+    }
+  }, []);
+
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => subscribeRealtime((event) => {
+    if (event.type === "connection.open") {
+      void load();
+      void loadFeed();
+      return;
+    }
+    if (event.type !== "social.event") return;
+    const change = event.data as { type?: string; postId?: string; likeCount?: number; commentCount?: number; shareCount?: number; repostCount?: number };
+    if (change.type === "post.created" || change.type === "post.deleted" || change.type === "post.updated") {
+      void load();
+      void loadFeed();
+      return;
+    }
+    if (change.type !== "post.stats" || !change.postId) return;
+    const apply = (items: SocialPost[]) => items.map((post) => post.id !== change.postId ? post : {
+      ...post,
+      ...(typeof change.likeCount === "number" ? { likeCount: change.likeCount } : {}),
+      ...(typeof change.commentCount === "number" ? { commentCount: change.commentCount } : {}),
+      ...(typeof change.shareCount === "number" ? { shareCount: change.shareCount } : {}),
+      ...(typeof change.repostCount === "number" ? { repostCount: change.repostCount } : {})
+    });
+    setPosts(apply);
+    setFeedPosts(apply);
+  }), [load, loadFeed]);
 
   const activeProducts = useMemo(() => products.filter((product) => product.isAvailable), [products]);
   const activePromotions = useMemo(() => promotions.filter((promotion) => promotion.isActive), [promotions]);
@@ -149,8 +184,53 @@ export function SocialStudio({ merchantId, merchantName, notify }: { merchantId:
   }
 
   async function removePost(postId: string) {
-    try { await api(`${root}/posts/${postId}`, { method: "DELETE" }); notify("Post removed from the storefront feed."); await load(); }
+    try { await api(`${root}/posts/${postId}`, { method: "DELETE" }); notify("Post removed from the storefront feed."); await Promise.all([load(), loadFeed()]); }
     catch (cause) { notify(cause instanceof Error ? cause.message : "Could not remove the post."); }
+  }
+
+  async function editPost(post: SocialPost) {
+    const body = window.prompt("Edit post text", post.body ?? "");
+    if (body === null) return;
+    try {
+      await api(`/v1/social/posts/${post.id}`, { method: "PATCH", body: JSON.stringify({ body: body.trim() || null }) });
+      notify("Post updated."); await Promise.all([load(), loadFeed()]);
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not edit the post."); }
+  }
+
+  async function togglePostVisibility(post: SocialPost) {
+    const visibility = post.visibility === "private" ? "public" : "private";
+    try {
+      await api(`/v1/social/posts/${post.id}`, { method: "PATCH", body: JSON.stringify({ visibility }) });
+      notify(`Post is now ${visibility}.`); await Promise.all([load(), loadFeed()]);
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not change post visibility."); }
+  }
+
+  async function interact(post: SocialPost, action: "like" | "bookmark" | "repost" | "share" | "comment") {
+    try {
+      if (action === "like") await api(`/v1/social/posts/${post.id}/like`, { method: post.viewerLiked ? "DELETE" : "POST" });
+      if (action === "bookmark") await api(`/v1/social/posts/${post.id}/bookmark`, { method: post.viewerBookmarked ? "DELETE" : "POST" });
+      if (action === "repost") await api(`/v1/social/posts/${post.id}/repost`, { method: post.viewerReposted ? "DELETE" : "POST", ...(post.viewerReposted ? {} : { body: JSON.stringify({ caption: "" }) }) });
+      if (action === "comment") {
+        const body = window.prompt("Write a comment");
+        if (body === null || !body.trim()) return;
+        await api(`/v1/social/posts/${post.id}/comments`, { method: "POST", body: JSON.stringify({ body: body.trim() }) });
+      }
+      if (action === "share") {
+        await api(`/v1/social/posts/${post.id}/share`, { method: "POST", body: JSON.stringify({ channel: "copy_link" }) });
+        const target = post.authorType === "merchant" && post.authorEntityId ? post.authorEntityId : merchantId;
+        await navigator.clipboard.writeText(`${window.location.origin}/store/${encodeURIComponent(target)}?post=${encodeURIComponent(post.id)}`);
+        notify("Post link copied.");
+      }
+      await loadFeed();
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update the post."); }
+  }
+
+  async function copyPostLink(post: SocialPost) {
+    try {
+      await api(`/v1/social/posts/${post.id}/share`, { method: "POST", body: JSON.stringify({ channel: "copy_link" }) });
+      await navigator.clipboard.writeText(`${window.location.origin}/store/${encodeURIComponent(merchantId)}?post=${encodeURIComponent(post.id)}`);
+      notify("Post link copied.");
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not copy this post link."); }
   }
 
   async function openConversation(item: Conversation) {
@@ -195,7 +275,7 @@ export function SocialStudio({ merchantId, merchantName, notify }: { merchantId:
 
     <section className="panel stack">
       <div className="toolbar-inline">
-        {(["publish", "posts", "requests", "inbox"] as const).map((value) => <button key={value} className={tab === value ? "selected" : "ghost"} onClick={() => setTab(value)}>{({ publish: "Publish", posts: "Posts", requests: "Follow requests", inbox: "Inbox" })[value]}{value === "requests" && requests.length ? ` · ${requests.length}` : ""}</button>)}
+        {(["publish", "feed", "posts", "requests", "inbox"] as const).map((value) => <button key={value} className={tab === value ? "selected" : "ghost"} onClick={() => { setTab(value); if (value === "feed") void loadFeed(); }}>{({ publish: "Publish", feed: "Feed", posts: "My posts", requests: "Follow requests", inbox: "Inbox" })[value]}{value === "requests" && requests.length ? ` · ${requests.length}` : ""}</button>)}
       </div>
 
       {tab === "publish" ? <div className="two-column">
@@ -210,28 +290,50 @@ export function SocialStudio({ merchantId, merchantName, notify }: { merchantId:
           <div><p className="eyebrow">STOREFRONT UPDATE</p><h3>Create a post</h3></div>
           <label>Message<textarea value={body} onChange={(event) => setBody(event.target.value)} rows={4} maxLength={2000} placeholder="Share an update, new product, or special offer." /></label>
           <div className="form-grid">
-            <label>Link a product<select value={productId} onChange={(event) => { setProductId(event.target.value); if (event.target.value) setPromotionId(""); }}><option value="">No product</option>{activeProducts.map((product) => <option key={product.id} value={product.id}>{product.displayName}</option>)}</select></label>
-            <label>Link a campaign<select value={promotionId} onChange={(event) => { setPromotionId(event.target.value); if (event.target.value) setProductId(""); }}><option value="">No campaign</option>{activePromotions.map((promotion) => <option key={promotion.id} value={promotion.id}>{promotion.displayName} · {promotion.code}</option>)}</select></label>
+            <div className="stack"><strong>Link a product</strong><details className="social-picker"><summary>{activeProducts.find((item) => item.id === productId)?.displayName ?? "Choose product"}</summary><div className="social-picker-grid">
+              <button type="button" className="social-picker-clear" onClick={() => setProductId("")}>No product</button>
+              {activeProducts.map((product) => <button type="button" className={productId === product.id ? "social-picker-item selected" : "social-picker-item"} key={product.id} onClick={() => { setProductId(product.id); setPromotionId(""); }}>
+                {mediaAssetUrl(product.imageUrl) ? <img src={mediaAssetUrl(product.imageUrl) ?? undefined} alt="" loading="lazy" /> : <span className="linked-social-placeholder">▧</span>}
+                <span><strong>{product.displayName}</strong><small>{(product.basePriceMinor / 100).toFixed(2)} {product.currency}</small></span>
+              </button>)}
+            </div></details></div>
+            <div className="stack"><strong>Link a campaign</strong><details className="social-picker"><summary>{activePromotions.find((item) => item.id === promotionId)?.displayName ?? "Choose campaign"}</summary><div className="social-picker-grid">
+              <button type="button" className="social-picker-clear" onClick={() => setPromotionId("")}>No campaign</button>
+              {activePromotions.map((promotion) => <button type="button" className={promotionId === promotion.id ? "social-picker-item selected" : "social-picker-item"} key={promotion.id} onClick={() => { setPromotionId(promotion.id); setProductId(""); }}>
+                {mediaAssetUrl(profile?.avatarUrl) ? <img src={mediaAssetUrl(profile?.avatarUrl) ?? undefined} alt="" loading="lazy" /> : <span className="linked-social-placeholder">%</span>}
+                <span><strong>{promotion.displayName}</strong><small>{promotion.code}</small></span>
+              </button>)}
+            </div></details></div>
           </div>
           <label>Post visibility<select value={postVisibility} onChange={(event) => setPostVisibility(event.target.value)}><option value="public">Public</option><option value="followers">Followers</option><option value="private">Managers only</option></select></label>
-          <label>Photos or video<input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} /></label>
-          {files.length ? <p className="fine-print">{files.map((file) => `${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB)`).join(" · ")}</p> : null}
+          <label>Photos or video<input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" multiple onChange={(event) => { setFiles((current) => [...current, ...Array.from(event.target.files ?? [])]); event.currentTarget.value = ""; }} /></label>
+          {files.length ? <div className="selected-media-grid">{files.map((file, index) => <LocalFilePreview key={`${file.name}-${file.lastModified}-${index}`} file={file} onRemove={() => setFiles((current) => current.filter((_, currentIndex) => currentIndex !== index))} />)}</div> : null}
+          {productId ? <LinkedSocialCard title={activeProducts.find((item) => item.id === productId)?.displayName ?? "Linked product"} subtitle="Linked product preview" imageUrl={activeProducts.find((item) => item.id === productId)?.imageUrl} /> : null}
+          {promotionId ? <LinkedSocialCard title={activePromotions.find((item) => item.id === promotionId)?.displayName ?? "Linked campaign"} subtitle={`Code ${activePromotions.find((item) => item.id === promotionId)?.code ?? ""}`} imageUrl={null} /> : null}
           {progress ? <p className="fine-print">{progress}</p> : null}
           <button disabled={busy}>{busy ? "Publishing…" : "Publish update"}</button>
         </form>
       </div> : null}
 
+      {tab === "feed" ? <div className="stack">
+        <div className="panel-head"><div><p className="eyebrow">YOUR NETWORK</p><h3>Community feed</h3></div><button className="ghost" onClick={() => void loadFeed()}>Refresh</button></div>
+        {!feedPosts.length ? <p className="muted">No community posts are available yet.</p> : feedPosts.map((post) => <MerchantSocialPostCard key={post.id} post={post} notify={notify} onChanged={loadFeed} />)}
+      </div> : null}
+
       {tab === "posts" ? <div className="stack">
         <div className="panel-head"><div><p className="eyebrow">CONTENT</p><h3>Business updates</h3></div></div>
-        {!posts.length ? <p className="muted">Your business has not published a social update yet.</p> : posts.map((post) => <article className="flag-row" key={post.id}>
-          <div className="stack" style={{ gap: ".35rem", flex: 1 }}>
-            <strong>{post.body || post.product?.name || post.promotion?.name || "Media post"}</strong>
-            <p>{post.createdAt ? new Date(post.createdAt).toLocaleString() : ""} · {post.likeCount} likes · {post.commentCount} comments · {post.shareCount} shares</p>
-            {post.product ? <small>Product: {post.product.name ?? "Catalog item"}</small> : null}
-            {post.promotion ? <small>Campaign: {post.promotion.name ?? "Promotion"} · {post.promotion.code}</small> : null}
-            {post.media.length ? <small>{post.media.length} attached image/video item{post.media.length === 1 ? "" : "s"}</small> : null}
+        {!posts.length ? <p className="muted">Your business has not published a social update yet.</p> : posts.map((post) => <article className="merchant-own-post" key={post.id}>
+          <div className="panel-head"><div><strong>{post.body || post.product?.name || post.promotion?.name || "Media post"}</strong><p>{post.createdAt ? new Date(post.createdAt).toLocaleString() : ""} · {post.likeCount} likes · {post.commentCount} comments · {post.shareCount} shares · {post.repostCount} reposts</p></div>
+            <details className="social-post-menu"><summary aria-label="Post actions">•••</summary><div className="social-post-menu-items">
+              <button onClick={() => void editPost(post)}>Edit</button>
+              <button onClick={() => void togglePostVisibility(post)}>{post.visibility === "private" ? "Make public" : "Make private"}</button>
+              <button onClick={() => void copyPostLink(post)}>Copy link</button>
+              <button className="danger" onClick={() => void removePost(post.id)}>Delete</button>
+            </div></details>
           </div>
-          <button className="ghost danger" onClick={() => void removePost(post.id)}>Remove</button>
+          {post.media.length ? <div className="social-media-grid">{post.media.map((item) => <SecureSocialMedia key={item.id} media={item} />)}</div> : null}
+          {post.product ? <LinkedSocialCard title={post.product.name ?? "Catalog product"} subtitle={`${post.product.merchantName ?? merchantName} · ${(post.product.priceMinor / 100).toFixed(2)} ${post.product.currency}`} imageUrl={post.product.imageUrl} /> : null}
+          {post.promotion ? <LinkedSocialCard title={post.promotion.name ?? "Campaign"} subtitle={post.promotion.code ? `Code ${post.promotion.code}` : "Campaign"} imageUrl={post.promotion.imageUrl} /> : null}
         </article>)}
       </div> : null}
 
@@ -261,4 +363,108 @@ export function SocialStudio({ merchantId, merchantName, notify }: { merchantId:
       </div> : null}
     </section>
   </div>;
+}
+
+function mediaAssetUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url)) return url;
+  return `${apiBaseUrl()}${url.startsWith("/") ? url : `/${url}`}`;
+}
+
+function SecureSocialMedia({ media }: { media: { id: string; contentType: string; url: string } }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [error, setError] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    void apiBlob(media.url).then((blob) => {
+      objectUrl = URL.createObjectURL(blob);
+      if (active) setSrc(objectUrl);
+      else URL.revokeObjectURL(objectUrl);
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [media.url]);
+  const isVideo = media.contentType.startsWith("video/");
+  if (error) return <div className="social-media-placeholder">Media unavailable</div>;
+  if (!src) return <div className="social-media-placeholder">Loading media…</div>;
+  return <div className="social-media-frame">
+    {isVideo ? <video ref={(element) => { videoRef.current = element; }} src={src} controls playsInline preload="metadata" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} /> : <img src={src} alt="Post media" loading="lazy" />}
+    {isVideo && !playing ? <button className="social-play-button" aria-label="Play video" onClick={() => void videoRef.current?.play()}><span>▶</span></button> : null}
+  </div>;
+}
+
+function LocalFilePreview({ file, onRemove }: { file: File; onRemove: () => void }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setSrc(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  return <div className="selected-media-item">
+    {src ? file.type.startsWith("video/") ? <video src={src} muted playsInline preload="metadata" /> : <img src={src} alt={file.name} /> : null}
+    {file.type.startsWith("video/") ? <span className="media-play-mark">▶</span> : null}
+    <span className="selected-media-name">{file.name}</span>
+    <button type="button" className="remove-media" aria-label={`Remove ${file.name}`} onClick={onRemove}>×</button>
+  </div>;
+}
+
+function LinkedSocialCard({ title, subtitle, imageUrl }: { title: string; subtitle: string; imageUrl?: string | null | undefined }) {
+  const src = mediaAssetUrl(imageUrl);
+  return <div className="linked-social-card">
+    {src ? <img src={src} alt="" loading="lazy" /> : <span className="linked-social-placeholder">▧</span>}
+    <span><strong>{title}</strong><small>{subtitle}</small></span>
+    <span aria-hidden="true">›</span>
+  </div>;
+}
+
+function MerchantSocialPostCard({ post, notify, onChanged }: { post: SocialPost; notify: (message: string) => void; onChanged: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  async function action(kind: "like" | "bookmark" | "repost" | "share" | "comment") {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (kind === "like") await api(`/v1/social/posts/${post.id}/like`, { method: post.viewerLiked ? "DELETE" : "POST" });
+      if (kind === "bookmark") await api(`/v1/social/posts/${post.id}/bookmark`, { method: post.viewerBookmarked ? "DELETE" : "POST" });
+      if (kind === "repost") await api(`/v1/social/posts/${post.id}/repost`, { method: post.viewerReposted ? "DELETE" : "POST", ...(post.viewerReposted ? {} : { body: JSON.stringify({ caption: "" }) }) });
+      if (kind === "comment") {
+        const body = window.prompt("Write a comment");
+        if (body === null || !body.trim()) return;
+        await api(`/v1/social/posts/${post.id}/comments`, { method: "POST", body: JSON.stringify({ body: body.trim() }) });
+      }
+      if (kind === "share") {
+        const merchantPost = post.authorType === "merchant" && post.authorEntityId;
+        if (merchantPost) {
+          await api(`/v1/social/posts/${post.id}/share`, { method: "POST", body: JSON.stringify({ channel: "copy_link" }) });
+          await navigator.clipboard.writeText(`${window.location.origin}/store/${encodeURIComponent(post.authorEntityId!)}?post=${encodeURIComponent(post.id)}`);
+          notify("Post link copied.");
+        } else if (navigator.share) {
+          await api(`/v1/social/posts/${post.id}/share`, { method: "POST", body: JSON.stringify({ channel: "external" }) });
+          await navigator.share({ title: post.authorName || "Community post", text: post.body || "" });
+          notify("Post shared.");
+        } else {
+          notify("This community post has no public web link yet.");
+          return;
+        }
+      }
+      await onChanged();
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update the post."); }
+    finally { setBusy(false); }
+  }
+  return <article className="merchant-social-card">
+    <div className="merchant-social-author"><span className="social-author-avatar">{(post.authorName || "M").trim().slice(0, 1).toUpperCase()}</span><span><strong>{post.authorName || "Community member"}</strong><small>{post.authorHandle ? `@${post.authorHandle} · ` : ""}{new Date(post.createdAt).toLocaleString()}</small></span></div>
+    {post.body ? <p className="merchant-social-body">{post.body}</p> : null}
+    {post.media.length ? <div className="social-media-grid">{post.media.slice(0, 5).map((item) => <SecureSocialMedia key={item.id} media={item} />)}</div> : null}
+    {post.product ? <LinkedSocialCard title={post.product.name ?? "Product"} subtitle={`${post.product.merchantName ?? "Merchant"} · ${(post.product.priceMinor / 100).toFixed(2)} ${post.product.currency}`} imageUrl={post.product.imageUrl} /> : null}
+    {post.promotion ? <LinkedSocialCard title={post.promotion.name ?? "Campaign"} subtitle={post.promotion.code ? `Code ${post.promotion.code}` : "Campaign"} imageUrl={post.promotion.imageUrl} /> : null}
+    <div className="merchant-social-counts">{post.likeCount} likes · {post.commentCount} comments · {post.shareCount} shares · {post.repostCount} reposts</div>
+    <div className="merchant-social-actions">
+      <button disabled={busy} className={post.viewerLiked ? "selected" : "ghost"} onClick={() => void action("like")}>{post.viewerLiked ? "♥ Liked" : "♡ Like"}</button>
+      <button disabled={busy} className="ghost" onClick={() => void action("comment")}>Comment</button>
+      <button disabled={busy} className={post.viewerReposted ? "selected" : "ghost"} onClick={() => void action("repost")}>{post.viewerReposted ? "Reposted" : "Repost"}</button>
+      <button disabled={busy} className="ghost" onClick={() => void action("share")}>Share</button>
+      <button disabled={busy} className={post.viewerBookmarked ? "selected" : "ghost"} onClick={() => void action("bookmark")}>{post.viewerBookmarked ? "Saved" : "Save"}</button>
+    </div>
+  </article>;
 }

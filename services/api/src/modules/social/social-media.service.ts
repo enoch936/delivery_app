@@ -336,6 +336,34 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     return { body: body.subarray(start,end + 1), fileName: media.file_name, contentType: media.content_type, sizeBytes: end - start + 1, partial: true, contentRange: `bytes ${start}-${end}/${sizeBytes}`, rangeNotSatisfiable: false };
   }
 
+  async downloadPublicMerchantMedia(uploadId: string, range?: string) {
+    const result = await this.database.query<{ storage_key: string; content_type: string; file_name: string; size_bytes: number }>(
+      `SELECT u.storage_key,u.content_type,u.file_name,u.size_bytes
+       FROM social_media_uploads u
+       WHERE u.id=$1 AND u.status='attached' AND EXISTS (
+         SELECT 1 FROM social_post_media pm JOIN social_posts p ON p.id=pm.post_id
+         JOIN merchants m ON m.id=p.author_merchant_id
+         WHERE pm.upload_id=u.id AND p.visibility='public' AND p.is_hidden=false
+           AND m.status='active' AND m.storefront_enabled=true
+       )`, [uploadId]
+    );
+    const media = result.rows[0];
+    if (!media) throw new NotFoundException("Public media not found.");
+    const body = await this.readMedia(media.storage_key, "Public media not found.");
+    const sizeBytes = Number(media.size_bytes);
+    if (!range) return { body, fileName: media.file_name, contentType: media.content_type, sizeBytes, partial: false, contentRange: null, rangeNotSatisfiable: false };
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (!match || range.includes(",") || sizeBytes < 1) return { body: Buffer.alloc(0), fileName: media.file_name, contentType: media.content_type, sizeBytes, partial: false, contentRange: null, rangeNotSatisfiable: true };
+    const first = match[1] ?? "";
+    const last = match[2] ?? "";
+    let start = first ? Number(first) : Math.max(sizeBytes - Number(last), 0);
+    let end = last && first ? Number(last) : sizeBytes - 1;
+    if (!first && !last) return { body: Buffer.alloc(0), fileName: media.file_name, contentType: media.content_type, sizeBytes, partial: false, contentRange: null, rangeNotSatisfiable: true };
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= sizeBytes || end < start) return { body: Buffer.alloc(0), fileName: media.file_name, contentType: media.content_type, sizeBytes, partial: false, contentRange: null, rangeNotSatisfiable: true };
+    end = Math.min(end, sizeBytes - 1);
+    return { body: body.subarray(start, end + 1), fileName: media.file_name, contentType: media.content_type, sizeBytes: end - start + 1, partial: true, contentRange: `bytes ${start}-${end}/${sizeBytes}`, rangeNotSatisfiable: false };
+  }
+
   private detectContentType(buffer: Buffer, contentType: string) {
     if (contentType === "video/mp4") return buffer.length >= 12 && buffer.toString("ascii",4,8) === "ftyp";
     if (contentType === "video/webm") return buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;

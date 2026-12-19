@@ -1,18 +1,22 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../account/address_book_screen.dart';
 import '../design/floating_bars.dart';
-import '../design/motion.dart';
 import '../main.dart';
 
 class DiscoveryScreen extends StatefulWidget {
-  const DiscoveryScreen({super.key, required this.client, this.onOpenSocial});
+  const DiscoveryScreen({
+    super.key,
+    required this.client,
+    this.onOpenSocial,
+    this.initialCategorySlug,
+  });
 
   final ApiClient client;
   final VoidCallback? onOpenSocial;
+  final String? initialCategorySlug;
 
   @override
   State<DiscoveryScreen> createState() => _DiscoveryScreenState();
@@ -25,25 +29,19 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   Map<String, dynamic> home = <String, dynamic>{};
   List<Map<String, dynamic>> merchants = [];
   List<Map<String, dynamic>> categories = [];
-  List<Map<String, dynamic>> banners = [];
-  List<Map<String, dynamic>> offers = [];
-  List<Map<String, dynamic>> recommendations = [];
-  List<Map<String, dynamic>> featured = [];
-  List<Map<String, dynamic>> products = [];
   List<Map<String, dynamic>> recentlyOrdered = [];
-  List<Map<String, dynamic>> recentlyOrderedProducts = [];
   List<Map<String, dynamic>> communityPosts = [];
   List<Map<String, dynamic>> communityTrending = [];
   Map<String, dynamic> searchResult = <String, dynamic>{};
 
   Set<String> favorites = {};
-  Set<String> favoriteProducts = <String>{};
   List<String> recentSearches = [];
   List<Map<String, dynamic>> suggestions = [];
   String location = 'Bole, Addis Ababa';
   String? selectedCategory;
   String? selectedBusinessKind;
   String searchType = 'all';
+  String browseFilter = 'for_you';
   String sort = 'recommended';
   bool openNow = false;
   bool favoritesOnly = false;
@@ -107,6 +105,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   @override
   void initState() {
     super.initState();
+    selectedCategory = widget.initialCategorySlug;
     favorites = widget.client.storage.favoriteMerchantIds.toSet();
     recentSearches = widget.client.storage.recentSearches;
     location = widget.client.storage.selectedLocation;
@@ -132,14 +131,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
     if (cachedFeed.isEmpty && cachedMerchants.isEmpty) return;
     home = cachedFeed.isNotEmpty ? cachedFeed : home;
-    banners = asList(home['banners']);
-    offers = asList(home['offers']);
-    recommendations = asList(home['recommendations']);
     categories = asList(home['categories']);
-    featured = asList(home['featured']);
-    products = asList(home['popularProducts']);
     recentlyOrdered = asList(home['recentlyOrdered']);
-    recentlyOrderedProducts = asList(home['recentlyOrderedProducts']);
     final items = asList(cachedMerchants['items']);
     if (items.isNotEmpty) {
       merchants = items;
@@ -197,20 +190,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         setState(() {
           if (!_feedIsEmpty(feed)) {
             home = feed;
-            banners = asList(feed['banners']);
-            offers = asList(feed['offers']);
-            recommendations = asList(feed['recommendations']);
             categories = asList(feed['categories']);
-            featured = asList(feed['featured']);
-            products = asList(feed['popularProducts']);
             recentlyOrdered = asList(feed['recentlyOrdered']);
-            recentlyOrderedProducts = asList(feed['recentlyOrderedProducts']);
           }
           if (listGeneration == _listGeneration &&
               !_listIsEmpty(merchantPayload)) {
             merchants = asList(merchantPayload['items']);
-            merchantTotal = (merchantPayload['total'] as num?)?.toInt() ??
-                merchants.length;
+            merchantTotal =
+                (merchantPayload['total'] as num?)?.toInt() ?? merchants.length;
           }
           if (listGeneration == _listGeneration) citywideMode = usedCitywide;
           loading = false;
@@ -235,7 +222,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     final extras = await Future.wait<dynamic>([
       safeGet('/v1/favorites?lat=$latitude&lng=$longitude'),
       safeGet('/v1/search/recent'),
-      safeGet('/v1/favorites/products?lat=$latitude&lng=$longitude'),
     ]);
     if (!mounted || generation != _feedGeneration) return;
     setState(() {
@@ -248,11 +234,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           .map((item) => item['term']?.toString())
           .whereType<String>();
       recentSearches = {...serverTerms, ...recentSearches}.take(8).toList();
-      favoriteProducts = {};
-      for (final product in asList(asMap(extras[2])['items'])) {
-        final id = product['id']?.toString();
-        if (id != null) favoriteProducts.add(id);
-      }
     });
   }
 
@@ -527,37 +508,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     }
   }
 
-  Future<void> _toggleFavoriteProduct(String productId) async {
-    final added = !favoriteProducts.contains(productId);
-    setState(() {
-      if (added) {
-        favoriteProducts.add(productId);
-      } else {
-        favoriteProducts.remove(productId);
-      }
-    });
-    if (widget.client.session == null) return;
-    try {
-      if (added) {
-        await widget.client.post('/v1/favorites/products/$productId');
-      } else {
-        await widget.client.delete('/v1/favorites/products/$productId');
-      }
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        if (added) {
-          favoriteProducts.remove(productId);
-        } else {
-          favoriteProducts.add(productId);
-        }
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not sync favorites. Try again.')),
-      );
-    }
-  }
-
   Future<void> _changeLocation() async {
     List<Map<String, dynamic>> addresses = [];
     if (widget.client.session != null) {
@@ -676,6 +626,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     var nextSort = sort;
     var nextOpen = openNow;
     var nextFavorites = favoritesOnly;
+    var nextCategory = selectedCategory;
+    var nextBusinessKind = selectedBusinessKind;
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -724,6 +676,63 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 ],
               ),
               const SizedBox(height: 12),
+              Text(
+                'Business type',
+                style: Theme.of(context).textTheme.labelLarge
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('All businesses'),
+                    selected: nextBusinessKind == null,
+                    onSelected: (_) =>
+                        setSheetState(() => nextBusinessKind = null),
+                  ),
+                  for (final (kind, label, _) in _businessKinds)
+                    ChoiceChip(
+                      label: Text(label),
+                      selected: nextBusinessKind == kind,
+                      onSelected: (_) =>
+                          setSheetState(() => nextBusinessKind = kind),
+                    ),
+                ],
+              ),
+              if (categories.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Service category',
+                  style: Theme.of(context).textTheme.labelLarge
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('All categories'),
+                      selected: nextCategory == null,
+                      onSelected: (_) =>
+                          setSheetState(() => nextCategory = null),
+                    ),
+                    for (final category in categories)
+                      ChoiceChip(
+                        label: Text(
+                          category['displayName']?.toString() ?? 'Category',
+                        ),
+                        selected: nextCategory == category['slug']?.toString(),
+                        onSelected: (_) => setSheetState(
+                          () => nextCategory = category['slug']?.toString(),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Open now'),
@@ -751,6 +760,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           nextSort = 'recommended';
                           nextOpen = false;
                           nextFavorites = false;
+                          nextCategory = null;
+                          nextBusinessKind = null;
                         });
                       },
                       child: const Text('Reset'),
@@ -774,11 +785,15 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     final changed =
         nextSort != sort ||
         nextOpen != openNow ||
-        nextFavorites != favoritesOnly;
+        nextFavorites != favoritesOnly ||
+        nextCategory != selectedCategory ||
+        nextBusinessKind != selectedBusinessKind;
     setState(() {
       sort = nextSort;
       openNow = nextOpen;
       favoritesOnly = nextFavorites;
+      selectedCategory = nextCategory;
+      selectedBusinessKind = nextBusinessKind;
     });
     if (changed) {
       if (searchController.text.trim().isNotEmpty) {
@@ -791,16 +806,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
   void _selectCategory(String? slug) {
     setState(() => selectedCategory = slug);
-    if (searchController.text.trim().isNotEmpty) {
-      _runSearch(searchController.text.trim());
-    } else {
-      _loadMerchants();
-    }
-  }
-
-  void _selectBusinessKind(String? businessKind) {
-    if (selectedBusinessKind == businessKind) return;
-    setState(() => selectedBusinessKind = businessKind);
     if (searchController.text.trim().isNotEmpty) {
       _runSearch(searchController.text.trim());
     } else {
@@ -962,9 +967,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     _openMerchant(
                       merchant['id']?.toString() ??
                           product['merchantId']?.toString(),
+                      initialProductId: product['id']?.toString(),
                     );
                   },
-                  child: const Text('Open merchant'),
+                  child: const Text('View options & add'),
                 ),
               ],
             );
@@ -974,7 +980,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
-  void _openMerchant(String? id) {
+  void _openMerchant(String? id, {String? initialProductId}) {
     if (id == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -983,6 +989,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           merchantId: id,
           latitude: latitude,
           longitude: longitude,
+          initialProductId: initialProductId,
         ),
       ),
     );
@@ -1026,7 +1033,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                       )
                     : const SizedBox.shrink(key: ValueKey('search-type-none')),
               ),
-              _floatingCategoryBar(),
             ],
           ),
         ),
@@ -1047,8 +1053,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                         const SizedBox(height: 12),
                         _searchBar(),
                         const SizedBox(height: 8),
-                        _businessKindRail(),
-                        if (!searching) _discoveryViewSelector(),
                         if (citywideMode && !searching) ...[
                           const SizedBox(height: 10),
                           _citywideBanner(),
@@ -1083,29 +1087,19 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                           merchants.isEmpty)
                                         _errorState()
                                       else ...[
-                                        AnimatedSwitcher(
-                                          duration: const Duration(milliseconds: 260),
-                                          switchInCurve: Curves.easeOutCubic,
-                                          switchOutCurve: Curves.easeInCubic,
-                                          layoutBuilder: (current, previous) => Stack(alignment: Alignment.topLeft, children: <Widget>[...previous, if (current != null) current]),
-                                          transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: SlideTransition(position: Tween(begin: const Offset(0, 0.012), end: Offset.zero).animate(anim), child: child)),
-                                          child: KeyedSubtree(
-                                            key: ValueKey(nearbyView ? 'nearby' : 'foryou'),
-                                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                              if (nearbyView)
-                                                Appear(child: _nearbyIntro())
-                                              else ...[
-                                                Appear(child: _forYouIntro()),
-                                                Appear(delay: 60, child: _homeFeedSection()),
-                                                Appear(delay: 120, child: _communityPicksSection()),
-                                              ],
-                                              const SizedBox(height: 24),
-                                              _allMerchantsHeader(),
-                                              const SizedBox(height: 10),
-                                              _merchantsSection(),
-                                            ]),
-                                          ),
-                                        ),
+                                        if (!nearbyView) ...[
+                                          _browseFilterRail(),
+                                          if (recentlyOrdered.isNotEmpty) ...[
+                                            const SizedBox(height: 8),
+                                            _recentOrderRail(),
+                                          ],
+                                        ] else ...[
+                                          _nearbyIntro(),
+                                        ],
+                                        const SizedBox(height: 12),
+                                        _allMerchantsHeader(),
+                                        const SizedBox(height: 10),
+                                        _merchantsSection(),
                                         if (merchants.length < merchantTotal &&
                                             !loadingList) ...[
                                           const SizedBox(height: 10),
@@ -1171,174 +1165,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
-  Widget _discoveryViewSelector() {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(top: 12, bottom: 2),
-      child: Semantics(
-        label: 'Discovery view',
-        child: Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.58,
-            ),
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Row(
-            children: [
-              _discoveryViewChoice(
-                label: 'For you',
-                icon: Icons.auto_awesome_rounded,
-                selected: !nearbyView,
-                onTap: () => setState(() => nearbyView = false),
-              ),
-              _discoveryViewChoice(
-                label: 'Nearby',
-                icon: Icons.near_me_rounded,
-                selected: nearbyView,
-                onTap: () => setState(() => nearbyView = true),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _discoveryViewChoice({
-    required String label,
-    required IconData icon,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    final theme = Theme.of(context);
-    return Expanded(
-      child: Semantics(
-        button: true,
-        selected: selected,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(
-            color: selected ? theme.colorScheme.surface : Colors.transparent,
-            borderRadius: BorderRadius.circular(14),
-            boxShadow: selected
-                ? [
-                    BoxShadow(
-                      color: theme.colorScheme.shadow.withValues(alpha: 0.08),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: onTap,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      icon,
-                      size: 18,
-                      color: selected
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      label,
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: selected
-                            ? theme.colorScheme.onSurface
-                            : theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _forYouIntro() {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(top: 18, bottom: 2),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primaryContainer,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(
-              Icons.auto_awesome_rounded,
-              color: theme.colorScheme.onPrimaryContainer,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'For you',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -0.5,
-                  ),
-                ),
-                Text(
-                  'Good finds and community updates, together.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(99),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.location_on_outlined,
-                  size: 15,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  location.split(',').first,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _nearbyIntro() {
     return Padding(
       padding: const EdgeInsets.only(top: 18, bottom: 2),
@@ -1346,217 +1172,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         'Nearby businesses',
         'Explore what is serving ${location.split(',').first}',
       ),
-    );
-  }
-
-  Widget _communityPicksSection() {
-    if (communityPosts.isEmpty && communityTrending.isEmpty) {
-      if (loadingCommunityPicks) {
-        return const Padding(
-          padding: EdgeInsets.only(top: 22),
-          child: LinearProgressIndicator(minHeight: 2),
-        );
-      }
-      return Padding(
-        padding: const EdgeInsets.only(top: 18),
-        child: OutlinedButton.icon(
-          onPressed: _openSocial,
-          icon: const Icon(Icons.forum_outlined),
-          label: const Text('Discover community updates'),
-        ),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 24),
-        _sectionHeader(
-          'Community picks',
-          'Updates and popular products shared across the network',
-        ),
-        if (communityTrending.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 112,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: communityTrending.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (context, index) {
-                final item = communityTrending[index];
-                return SizedBox(
-                  width: 218,
-                  child: Material(
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withValues(alpha: 0.06) : Theme.of(context).colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(18),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: () =>
-                          _openMerchant(item['merchantId']?.toString()),
-                      child: Padding(
-                        padding: const EdgeInsets.all(13),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(
-                                  Icons.trending_up_rounded,
-                                  size: 16,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .inversePrimary,
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  'TRENDING',
-                                  style: Theme.of(context).textTheme.labelSmall
-                                      ?.copyWith(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .inversePrimary,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 0.6,
-                                      ),
-                                ),
-                              ],
-                            ),
-                            Text(
-                              item['name']?.toString() ?? 'Popular item',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onInverseSurface,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                            ),
-                            Text(
-                              '${item['merchantName'] ?? 'Local business'} · ${money(item['priceMinor'] as num?, item['currency']?.toString())}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onInverseSurface
-                                        .withValues(alpha: 0.75),
-                                  ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-        if (communityPosts.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          ...communityPosts.take(2).map((post) {
-            final author = post['authorName']?.toString() ?? 'Community member';
-            final body = post['body']?.toString().trim() ?? '';
-            return Column(children:[InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: _openSocial,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
-                child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      CircleAvatar(
-                        radius: 18,
-                        backgroundColor: Theme.of(context)
-                            .colorScheme
-                            .primaryContainer,
-                        child: Text(
-                          author.isEmpty
-                              ? 'C'
-                              : author.characters.first.toUpperCase(),
-                          style: TextStyle(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onPrimaryContainer,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 11),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    author,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelLarge
-                                        ?.copyWith(fontWeight: FontWeight.w800),
-                                  ),
-                                ),
-                                if (post['authorType'] == 'merchant' ||
-                                    post['authorType'] == 'business')
-                                  const Icon(
-                                    Icons.verified_rounded,
-                                    size: 15,
-                                    color: Color(0xFF56816A),
-                                  ),
-                              ],
-                            ),
-                            if (body.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                body,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ],
-                            const SizedBox(height: 7),
-                            Text(
-                              '${post['likeCount'] ?? 0} likes · ${post['commentCount'] ?? 0} comments',
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Icon(
-                        Icons.arrow_outward_rounded,
-                        size: 17,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ],
-                  ),
-                ),
-              ), const Divider(height: 1)],);
-          }),
-        ],
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton.icon(
-            onPressed: _openSocial,
-            icon: const Icon(Icons.forum_outlined, size: 18),
-            label: const Text('Open community'),
-          ),
-        ),
-      ],
     );
   }
 
@@ -1679,6 +1294,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   Widget _searchBar() {
+    final filtersActive =
+        selectedCategory != null ||
+        selectedBusinessKind != null ||
+        openNow ||
+        favoritesOnly ||
+        sort != 'recommended';
     return TextField(
       controller: searchController,
       textInputAction: TextInputAction.search,
@@ -1706,7 +1327,35 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               ),
             IconButton(
               tooltip: 'Sort and filters',
-              icon: const Icon(Icons.tune_rounded),
+              icon: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  const Icon(Icons.tune_rounded),
+                  if (filtersActive)
+                    Positioned(
+                      right: -9,
+                      top: -8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE8613D),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'ON',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 8,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
               onPressed: _openFilters,
             ),
           ],
@@ -1719,50 +1368,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           borderRadius: BorderRadius.circular(18),
           borderSide: BorderSide.none,
         ),
-      ),
-    );
-  }
-
-  Widget _businessKindRail() {
-    final theme = Theme.of(context);
-    return Semantics(
-      label: 'Browse businesses by type',
-      child: SizedBox(
-        height: 52,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          children: [
-            _businessKindChip(
-              null,
-              'All businesses',
-              Icons.apps_rounded,
-              theme,
-            ),
-            for (final (kind, label, icon) in _businessKinds)
-              _businessKindChip(kind, label, icon, theme),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _businessKindChip(
-    String? kind,
-    String label,
-    IconData icon,
-    ThemeData theme,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: ChoiceChip(
-        avatar: Icon(icon, size: 16),
-        label: Text(label),
-        selected: selectedBusinessKind == kind,
-        showCheckmark: false,
-        side: BorderSide.none,
-        visualDensity: VisualDensity.compact,
-        selectedColor: theme.colorScheme.secondaryContainer,
-        onSelected: (_) => _selectBusinessKind(kind),
       ),
     );
   }
@@ -1878,487 +1483,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
-  Widget _floatingCategoryBar() {
-    final items = <FloatingBarItem>[
-      const FloatingBarItem(icon: Icons.apps_rounded, label: 'All'),
-      for (final category in categories)
-        FloatingBarItem(
-          icon:
-              _categoryIcons[category['slug']?.toString()] ??
-              Icons.storefront_rounded,
-          label: category['displayName']?.toString() ?? 'Category',
-          badge: category['merchantCount']?.toString(),
-        ),
-      FloatingBarItem(
-        icon: Icons.tune_rounded,
-        label: 'Filters',
-        badge: (openNow || favoritesOnly || sort != 'recommended')
-            ? 'ON'
-            : null,
-      ),
-    ];
-    final selectedSlug = selectedCategory;
-    var selectedIndex = 0;
-    if (selectedSlug != null) {
-      final categoryIndex = categories.indexWhere(
-        (category) => category['slug']?.toString() == selectedSlug,
-      );
-      if (categoryIndex >= 0) selectedIndex = categoryIndex + 1;
-    }
-    return SizedBox(
-      height: 54,
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 150),
-        child: loading && categories.isEmpty
-            ? const _CategoryBarSkeleton(key: ValueKey('category-skeleton'))
-            : FloatingCategoryBar(
-                key: const ValueKey('category-bar'),
-                semanticsLabel: 'Service categories and filters',
-                selectedIndex: selectedIndex,
-                minItemWidth: 82,
-                onSelected: (index) {
-                  if (index == items.length - 1) {
-                    _openFilters();
-                    return;
-                  }
-                  if (index == 0) {
-                    _selectCategory(null);
-                    return;
-                  }
-                  _selectCategory(categories[index - 1]['slug']?.toString());
-                },
-                items: items,
-              ),
-      ),
-    );
-  }
-
-  Widget _bannerCarousel() {
-    final bannerHeight = _bannerHeight(context);
-    return Column(
-      children: [
-        SizedBox(
-          height: bannerHeight,
-          child: RepaintBoundary(
-            child: PageView.builder(
-              controller: pageController,
-              itemCount: banners.length,
-              onPageChanged: (value) => setState(() => promoIndex = value),
-              itemBuilder: (context, index) {
-                final banner = banners[index];
-                final accent = _parseColor(banner['accentColor']?.toString());
-                return Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(22),
-                    onTap: () {
-                      final merchantId = banner['targetMerchantId']?.toString();
-                      final categorySlug = banner['targetCategorySlug']
-                          ?.toString();
-                      if (merchantId != null && merchantId.isNotEmpty) {
-                        _openMerchant(merchantId);
-                        return;
-                      }
-                      searchController.clear();
-                      setState(() => searching = false);
-                      _selectCategory(categorySlug);
-                      final code = banner['code']?.toString();
-                      if (code != null) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Use code $code at checkout')),
-                        );
-                      }
-                    },
-                    child: Container(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(22),
-                        color: accent ?? const Color(0xFF20261F),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (banner['imageUrl'] != null)
-                            AppNetworkImage(
-                              url: banner['imageUrl'].toString(),
-                              fit: BoxFit.cover,
-                              cacheWidth: 900,
-                              fallback: const SizedBox.shrink(),
-                            ),
-                          Positioned.fill(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    Colors.transparent,
-                                    Colors.black.withValues(alpha: 0.55),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                if (banner['code'] != null)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.2,
-                                      ),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      'CODE ${banner['code']}',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: 0.8,
-                                      ),
-                                    ),
-                                  ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  banner['title']?.toString() ?? 'Offer',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 22,
-                                    height: 1.05,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  banner['subtitle']?.toString() ?? '',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.85),
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Row(
-                                  children: [
-                                    Text(
-                                      banner['ctaLabel']?.toString() ??
-                                          'Explore',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    const Icon(
-                                      Icons.arrow_forward_rounded,
-                                      color: Colors.white,
-                                      size: 15,
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ),
-        if (banners.length > 1) ...[
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(
-              banners.length,
-              (index) => AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
-                margin: const EdgeInsets.symmetric(horizontal: 3),
-                width: index == promoIndex ? 18 : 6,
-                height: 6,
-                decoration: BoxDecoration(
-                  color: index == promoIndex
-                      ? const Color(0xFFE8613D)
-                      : const Color(0xFFD9D5C7),
-                  borderRadius: BorderRadius.circular(3),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _statsRow() {
-    final stats = asMap(home['stats']);
-    return Row(
-      children: [
-        Expanded(
-          child: _statTile(
-            citywideMode ? 'City stores' : 'Nearby stores',
-            stats['merchantCount']?.toString() ?? '${merchants.length}',
-            Icons.storefront_rounded,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _statTile(
-            'Open now',
-            stats['openNowCount']?.toString() ?? '—',
-            Icons.bolt_rounded,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _statTile(
-            'Delivery',
-            _deliveryWindow(),
-            Icons.delivery_dining_rounded,
-          ),
-        ),
-      ],
-    );
-  }
-
-  String _deliveryWindow() {
-    final values = <int>[];
-    for (final merchant in [...featured, ...recommendations]) {
-      for (final key in ['etaMinMinutes', 'etaMaxMinutes']) {
-        final value = (asMap(merchant)[key] as num?)?.toInt();
-        if (value != null) values.add(value);
-      }
-    }
-    if (values.isEmpty) return '—';
-    return '${values.reduce((a, b) => a < b ? a : b)}-${values.reduce((a, b) => a > b ? a : b)} min';
-  }
-
-  Widget _statTile(String labelText, String value, IconData icon) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primaryContainer,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Icon(icon, size: 17, color: theme.colorScheme.primary),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          Text(
-            labelText,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _featuredRail() {
-    final wide = MediaQuery.sizeOf(context).width >= 700;
-    return SizedBox(
-      height: wide ? 225 : 205,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: featured.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 12),
-        itemBuilder: (context, index) {
-          final merchant = featured[index];
-          return _FeaturedMerchantCard(
-            key: ValueKey('featured-${merchant['id'] ?? index}'),
-            merchant: merchant,
-            width: wide ? 260 : 224,
-            isFavorite: favorites.contains(merchant['id']?.toString()),
-            onFavorite: () => _toggleFavorite(merchant['id']?.toString() ?? ''),
-            onTap: () => _openMerchant(merchant['id']?.toString()),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _productRail(List<Map<String, dynamic>> items) {
-    final wide = MediaQuery.sizeOf(context).width >= 700;
-    return SizedBox(
-      height: wide ? 205 : 190,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: items.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
-        itemBuilder: (context, index) {
-          final product = items[index];
-          final merchant = asMap(product['merchant']);
-          final images = (product['images'] as List?) ?? const [];
-          final image =
-              (images.isNotEmpty ? (images.first as Map)['imageUrl'] : null)
-                  ?.toString() ??
-              product['imageUrl']?.toString();
-          final compareAt = (product['compareAtPriceMinor'] as num?)?.toInt();
-          final base = (product['basePriceMinor'] as num?)?.toInt() ?? 0;
-          final productId = product['id']?.toString() ?? '';
-          final isFavorite =
-              productId.isNotEmpty && favoriteProducts.contains(productId);
-          return SizedBox(
-            width: wide ? 168 : 150,
-            child: Material(
-              color: Colors.transparent,
-              borderRadius: BorderRadius.circular(16),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: () => _openProductDetail(product),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      height: 92,
-                      width: double.infinity,
-                      child: Stack(
-                        children: [
-                          AppNetworkImage(
-                            url: image,
-                            fit: BoxFit.cover,
-                            cacheWidth: 320,
-                            fallback: const ColoredBox(
-                              color: Color(0xFFF0EAD9),
-                              child: Icon(
-                                Icons.local_mall_rounded,
-                                color: Color(0xFFE8613D),
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            top: 6,
-                            right: 6,
-                            child: IconButton(
-                              iconSize: 22,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              tooltip: isFavorite
-                                  ? 'Remove from favorites'
-                                  : 'Add to favorites',
-                              icon: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 220),
-                                transitionBuilder: (child, anim) => ScaleTransition(scale: CurvedAnimation(parent: anim, curve: Curves.easeOutBack), child: child),
-                                child: Icon(
-                                  isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                                  key: ValueKey(isFavorite),
-                                  color: isFavorite ? const Color(0xFFE8613D) : const Color(0xFF9E9E9E),
-                                ),
-                              ),
-                              onPressed: () => _toggleFavoriteProduct(
-                                product['id']?.toString() ?? '',
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            product['displayName']?.toString() ?? 'Item',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            merchant['displayName']?.toString() ?? 'Merchant',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              color: Color(0xFF6B7468),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  money(
-                                    product['basePriceMinor'] as num?,
-                                    product['currency']?.toString() ?? 'ETB',
-                                  ),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ),
-                              if (compareAt != null && compareAt > base)
-                                Text(
-                                  money(
-                                    compareAt,
-                                    product['currency']?.toString() ?? 'ETB',
-                                  ),
-                                  style: const TextStyle(
-                                    fontSize: 10,
-                                    color: Color(0xFF8A7B72),
-                                    decoration: TextDecoration.lineThrough,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          if (images.length > 1)
-                            Text(
-                              '${images.length} photos',
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: Color(0xFF7A6A5F),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
   Widget _recentOrderRail() {
     return SizedBox(
       height: 86,
@@ -2374,19 +1498,198 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             child: InkWell(
               borderRadius: BorderRadius.circular(14),
               onTap: () => _openMerchant(merchant['id']?.toString()),
-              child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10), child: Row(children:[
-                CircleAvatar(backgroundColor: const Color(0xFFF0EAD9), child: Text((merchant['displayName']?.toString() ?? 'S').characters.first, style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFE8613D)))),
-                const SizedBox(width: 12),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children:[
-                  Text(merchant['displayName']?.toString() ?? 'Merchant', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                  const SizedBox(height: 2),
-                  const Text('Order again', style: TextStyle(fontSize: 11, color: Color(0xFF68716B))),
-                ])),
-              ])),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: const Color(0xFFF0EAD9),
+                      child: Text(
+                        (merchant['displayName']?.toString() ?? 'S')
+                            .characters
+                            .first,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFFE8613D),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            merchant['displayName']?.toString() ?? 'Merchant',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          const Text(
+                            'Order again',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFF68716B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           );
         },
       ),
+    );
+  }
+
+  Set<String> get _orderAgainMerchantIds => recentlyOrdered
+      .map((entry) => asMap(entry['merchant'] ?? entry)['id']?.toString() ?? '')
+      .where((id) => id.isNotEmpty)
+      .toSet();
+
+  Set<String> get _communityMerchantIds => {
+    ...communityTrending.map((item) => item['merchantId']?.toString() ?? ''),
+    ...communityPosts.map((item) => item['merchantId']?.toString() ?? ''),
+  }..remove('');
+
+  List<Map<String, dynamic>> get _browseMerchants {
+    final items = merchants.toList();
+    switch (browseFilter) {
+      case 'featured':
+        return items.where((item) => item['isFeatured'] == true).toList();
+      case 'new':
+        final cutoff = DateTime.now().subtract(const Duration(days: 30));
+        return items.where((item) {
+          final createdAt = DateTime.tryParse(
+            item['createdAt']?.toString() ?? '',
+          );
+          return createdAt != null && createdAt.isAfter(cutoff);
+        }).toList()..sort(
+          (a, b) =>
+              (DateTime.tryParse(b['createdAt']?.toString() ?? '') ??
+                      DateTime(0))
+                  .compareTo(
+                    DateTime.tryParse(a['createdAt']?.toString() ?? '') ??
+                        DateTime(0),
+                  ),
+        );
+      case 'popular':
+        final popular = items
+            .where(
+              (item) =>
+                  (item['ratingCount'] as num?)?.toInt() != null &&
+                  ((item['ratingCount'] as num).toInt() > 0),
+            )
+            .toList();
+        popular.sort(
+          (a, b) => ((b['rating'] as num?)?.toDouble() ?? 0).compareTo(
+            (a['rating'] as num?)?.toDouble() ?? 0,
+          ),
+        );
+        return popular;
+      case 'order_again':
+        final ids = _orderAgainMerchantIds;
+        return items
+            .where((item) => ids.contains(item['id']?.toString()))
+            .toList();
+      case 'community_picks':
+        final ids = _communityMerchantIds;
+        return items
+            .where((item) => ids.contains(item['id']?.toString()))
+            .toList();
+      default:
+        return items;
+    }
+  }
+
+  Widget _browseFilterRail() {
+    final available = <(String, String, int)>[
+      ('for_you', 'For you', merchants.length),
+      (
+        'featured',
+        'Featured',
+        merchants.where((item) => item['isFeatured'] == true).length,
+      ),
+      (
+        'new',
+        'New',
+        merchants.where((item) {
+          final createdAt = DateTime.tryParse(
+            item['createdAt']?.toString() ?? '',
+          );
+          return createdAt != null &&
+              createdAt.isAfter(
+                DateTime.now().subtract(const Duration(days: 30)),
+              );
+        }).length,
+      ),
+      (
+        'popular',
+        'Popular',
+        merchants
+            .where((item) => ((item['ratingCount'] as num?)?.toInt() ?? 0) > 0)
+            .length,
+      ),
+      (
+        'order_again',
+        'Order again',
+        merchants
+            .where(
+              (item) => _orderAgainMerchantIds.contains(item['id']?.toString()),
+            )
+            .length,
+      ),
+      (
+        'community_picks',
+        'Community picks',
+        merchants
+            .where(
+              (item) => _communityMerchantIds.contains(item['id']?.toString()),
+            )
+            .length,
+      ),
+    ].where((option) => option.$3 > 0).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          height: 42,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: available.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 7),
+            itemBuilder: (context, index) {
+              final (key, label, count) = available[index];
+              return ChoiceChip(
+                label: Text('$label · $count'),
+                selected: browseFilter == key,
+                showCheckmark: false,
+                onSelected: (_) => setState(() => browseFilter = key),
+              );
+            },
+          ),
+        ),
+        if (_communityMerchantIds.isEmpty && widget.onOpenSocial != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _openSocial,
+              icon: const Icon(Icons.forum_outlined, size: 17),
+              label: const Text('Explore community posts'),
+            ),
+          ),
+      ],
     );
   }
 
@@ -2400,15 +1703,24 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (favoritesOnly) 'Favorites',
       if (sort != 'recommended') 'Sort: ${_sortLabel(sort)}',
     ];
+    final filterLabel = switch (browseFilter) {
+      'featured' => 'Featured businesses',
+      'new' => 'New businesses',
+      'popular' => 'Popular businesses',
+      'order_again' => 'Order again',
+      'community_picks' => 'Community picks',
+      _ =>
+        selectedBusinessKind != null
+            ? _businessKinds
+                  .firstWhere((entry) => entry.$1 == selectedBusinessKind)
+                  .$2
+            : selectedCategory == null
+            ? 'All businesses'
+            : 'Businesses in this category',
+    };
     return _sectionHeader(
-      selectedBusinessKind != null
-          ? _businessKinds
-                .firstWhere((entry) => entry.$1 == selectedBusinessKind)
-                .$2
-          : selectedCategory == null
-          ? 'All businesses'
-          : 'Businesses in this category',
-      '${merchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} stores · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
+      filterLabel,
+      '${_browseMerchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} stores · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
     );
   }
 
@@ -2469,8 +1781,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   Widget _merchantsSection() {
+    final displayedMerchants = _browseMerchants;
     if (error != null && merchants.isEmpty) return _errorState();
-    if (!loadingList && merchants.isEmpty) {
+    if (!loadingList && displayedMerchants.isEmpty) {
       return Column(
         children: [
           EmptyState(
@@ -2491,7 +1804,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               if (selectedCategory != null ||
                   selectedBusinessKind != null ||
                   openNow ||
-                  favoritesOnly)
+                  favoritesOnly ||
+                  browseFilter != 'for_you')
                 FilledButton.tonalIcon(
                   onPressed: () {
                     setState(() {
@@ -2499,6 +1813,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                       selectedBusinessKind = null;
                       openNow = false;
                       favoritesOnly = false;
+                      browseFilter = 'for_you';
                     });
                     _loadMerchants();
                   },
@@ -2528,13 +1843,15 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           duration: const Duration(milliseconds: 150),
           opacity: loadingList && merchants.isNotEmpty ? 0.72 : 1,
           child: _merchantGrid(
-            merchants.isNotEmpty
-                ? merchants
+            displayedMerchants.isNotEmpty
+                ? displayedMerchants
                 : List<Map<String, dynamic>>.generate(
                     itemCount,
                     (_) => const <String, dynamic>{},
                   ),
-            skeleton: merchants.isEmpty,
+            skeleton:
+                merchants.isEmpty ||
+                (loadingList && displayedMerchants.isEmpty),
           ),
         ),
       ],
@@ -2564,115 +1881,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         ),
       ],
     );
-  }
-
-  Widget _homeFeedSection() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          height: (loading && banners.isEmpty) || banners.isNotEmpty
-              ? _bannerHeight(context)
-              : 0,
-          child: loading && banners.isEmpty
-              ? const SkeletonBox(
-                  width: double.infinity,
-                  height: double.infinity,
-                  borderRadius: 22,
-                )
-              : banners.isNotEmpty
-              ? _bannerCarousel()
-              : const SizedBox.shrink(),
-        ),
-        const SizedBox(height: 16),
-        _statsRow(),
-        if (offers.isNotEmpty) ...[
-          const SizedBox(height: 22),
-          _sectionHeader(
-            'Offers for you',
-            'Eligibility is checked again at checkout',
-          ),
-          const SizedBox(height: 10),
-          ...offers.map(
-            (offer) => InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () async {
-                await Clipboard.setData(ClipboardData(text: offer['code'].toString()));
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Offer code copied')));
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
-                child: Row(children:[
-                  Container(width: 40, height: 40, decoration: BoxDecoration(color: const Color(0xFFF0EAD9), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.local_offer_outlined, color: Color(0xFFE8613D))),
-                  const SizedBox(width: 12),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children:[
-                    Text(offer['displayName']?.toString() ?? 'Offer', style: const TextStyle(fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 2),
-                    Text('Minimum ${money(offer['minimumOrderMinor'] as num?, offer['currency']?.toString())} · ${offer['code']}', style: const TextStyle(fontSize: 12, color: Color(0xFF68716B))),
-                  ])),
-                  const Icon(Icons.copy_rounded, size: 18, color: Color(0xFF68716B)),
-                ]),
-              ),
-            ),
-          ),
-        ],
-        if (recommendations.isNotEmpty) ...[
-          const SizedBox(height: 22),
-          _sectionHeader(
-            'Recommended for you',
-            'Highly rated stores serving your location',
-          ),
-          const SizedBox(height: 10),
-          _merchantGrid(recommendations.take(3).toList()),
-        ],
-        AnimatedSize(
-          duration: const Duration(milliseconds: 180),
-          alignment: Alignment.topCenter,
-          child: featured.isNotEmpty
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SizedBox(height: 22),
-                    _sectionHeader(
-                      'Featured near you',
-                      'Curated for ${location.split(',').first}',
-                    ),
-                    const SizedBox(height: 10),
-                    _featuredRail(),
-                  ],
-                )
-              : const SizedBox.shrink(),
-        ),
-        if (products.isNotEmpty) ...[
-          const SizedBox(height: 22),
-          _sectionHeader('Popular picks', 'Ready to add to your cart'),
-          const SizedBox(height: 10),
-          _productRail(products),
-        ],
-        if (recentlyOrdered.isNotEmpty) ...[
-          const SizedBox(height: 22),
-          _sectionHeader('Order again', 'Your recent favorites'),
-          const SizedBox(height: 10),
-          _recentOrderRail(),
-        ],
-        if (recentlyOrderedProducts.isNotEmpty) ...[
-          const SizedBox(height: 22),
-          _sectionHeader('Buy it again', 'Products from your previous orders'),
-          const SizedBox(height: 10),
-          _productRail(recentlyOrderedProducts),
-        ],
-      ],
-    );
-  }
-
-  double _bannerHeight(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    return width >= 700
-        ? 240.0
-        : width >= 400
-        ? 190.0
-        : 170.0;
   }
 
   Widget _homeSkeleton() {
@@ -2840,20 +2048,73 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             ...productsResult.map(
               (product) => InkWell(
                 borderRadius: BorderRadius.circular(14),
-                onTap: () => _openMerchant(asMap(product['merchant'])['id']?.toString()),
+                onTap: () => _openProductDetail(asMap(product)),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
-                  child: Row(children:[
-                    ClipRRect(borderRadius: BorderRadius.circular(12), child: Container(width: 48, height: 48, color: const Color(0xFFF0EAD9), child: product['imageUrl'] != null ? Image.network(product['imageUrl'].toString(), fit: BoxFit.cover, errorBuilder: (context, error, stack) => const Icon(Icons.local_mall_rounded, color: Color(0xFFE8613D), size: 20)) : const Icon(Icons.local_mall_rounded, color: Color(0xFFE8613D), size: 20))),
-                    const SizedBox(width: 12),
-                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children:[
-                      Text(product['displayName']?.toString() ?? 'Item', style: const TextStyle(fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 2),
-                      Text(asMap(product['merchant'])['displayName']?.toString() ?? 'Merchant', style: const TextStyle(fontSize: 12, color: Color(0xFF68716B))),
-                    ])),
-                    const SizedBox(width: 8),
-                    Text(money(product['basePriceMinor'] as num?, product['currency']?.toString() ?? 'ETB'), style: const TextStyle(fontWeight: FontWeight.w800)),
-                  ]),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          width: 48,
+                          height: 48,
+                          color: const Color(0xFFF0EAD9),
+                          child: product['imageUrl'] != null
+                              ? Image.network(
+                                  product['imageUrl'].toString(),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (context, error, stack) =>
+                                      const Icon(
+                                        Icons.local_mall_rounded,
+                                        color: Color(0xFFE8613D),
+                                        size: 20,
+                                      ),
+                                )
+                              : const Icon(
+                                  Icons.local_mall_rounded,
+                                  color: Color(0xFFE8613D),
+                                  size: 20,
+                                ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              product['displayName']?.toString() ?? 'Item',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              asMap(
+                                    product['merchant'],
+                                  )['displayName']?.toString() ??
+                                  'Merchant',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF68716B),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        money(
+                          product['basePriceMinor'] as num?,
+                          product['currency']?.toString() ?? 'ETB',
+                        ),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -2904,190 +2165,5 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           'name': 'A-Z',
         }[value] ??
         'Recommended';
-  }
-
-  Color? _parseColor(String? value) {
-    if (value == null) return null;
-    final hex = value.replaceFirst('#', '');
-    if (hex.length != 6) return null;
-    final parsed = int.tryParse(hex, radix: 16);
-    return parsed == null ? null : Color(0xFF000000 | parsed);
-  }
-}
-
-class _CategoryBarSkeleton extends StatelessWidget {
-  const _CategoryBarSkeleton({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView.separated(
-      scrollDirection: Axis.horizontal,
-      itemCount: 6,
-      separatorBuilder: (_, _) => const SizedBox(width: 8),
-      itemBuilder: (_, _) =>
-          const SkeletonBox(width: 86, height: 54, borderRadius: 27),
-    );
-  }
-}
-
-class _FeaturedMerchantCard extends StatelessWidget {
-  const _FeaturedMerchantCard({
-    super.key,
-    required this.merchant,
-    required this.isFavorite,
-    required this.onFavorite,
-    required this.onTap,
-    this.width = 224,
-  });
-
-  final Map<String, dynamic> merchant;
-  final bool isFavorite;
-  final VoidCallback onFavorite;
-  final VoidCallback onTap;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    final cover = merchant['coverImageUrl'] ?? merchant['logoUrl'];
-    final rating = merchant['rating']?.toString() ?? '4.8';
-    final eta =
-        merchant['etaMinMinutes'] != null && merchant['etaMaxMinutes'] != null
-        ? '${merchant['etaMinMinutes']}-${merchant['etaMaxMinutes']} min'
-        : '25-35 min';
-    return SizedBox(
-      width: width,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: onTap,
-          child: Stack(
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: AppNetworkImage(
-                      url: cover?.toString(),
-                      fit: BoxFit.cover,
-                      cacheWidth: 600,
-                      fallback: const ColoredBox(
-                        color: Color(0xFFF0EAD9),
-                        child: Icon(
-                          Icons.storefront_rounded,
-                          size: 42,
-                          color: Color(0xFFE8613D),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          merchant['displayName']?.toString() ?? 'Merchant',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 14,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Row(
-                          children: [
-                            const Icon(
-                              Icons.star_rounded,
-                              size: 15,
-                              color: Color(0xFFE8613D),
-                            ),
-                            const SizedBox(width: 2),
-                            Text(
-                              rating,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            const Icon(
-                              Icons.access_time_rounded,
-                              size: 13,
-                              color: Color(0xFF6B7468),
-                            ),
-                            const SizedBox(width: 2),
-                            Expanded(
-                              child: Text(
-                                eta,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: Color(0xFF6B7468),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              Positioned(
-                right: 8,
-                top: 8,
-                child: Material(
-                  color: Colors.white.withValues(alpha: 0.92),
-                  shape: const CircleBorder(),
-                  child: IconButton(
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 18,
-                    onPressed: onFavorite,
-                    icon: Icon(
-                      isFavorite
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      color: isFavorite
-                          ? const Color(0xFFE8613D)
-                          : const Color(0xFF20261F),
-                    ),
-                  ),
-                ),
-              ),
-              if (merchant['isFeatured'] == true)
-                Positioned(
-                  left: 8,
-                  top: 8,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF20261F),
-                      borderRadius: BorderRadius.circular(7),
-                    ),
-                    child: const Text(
-                      'FEATURED',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 8,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.6,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 }

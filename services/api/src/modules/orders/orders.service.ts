@@ -1479,12 +1479,14 @@ export class OrdersService {
     const [customerResult, recentOrdersResult] = isMerchant || isAdmin
       ? await Promise.all([
           executor.query<{
-            id: string; display_name: string | null; avatar_url: string | null; phone_e164: string | null;
+            id: string; display_name: string | null; first_name: string | null; last_name: string | null;
+            avatar_url: string | null; phone_e164: string | null; email: string | null;
             rating_average: string; rating_count: number;
             total_orders: number; completed_orders: number; cancelled_orders: number;
             first_order_at: Date | null; last_order_at: Date | null;
           }>(
-            `SELECT u.id, u.display_name, u.avatar_url, u.phone_e164, u.rating_average, u.rating_count,
+            `SELECT u.id, u.display_name, to_jsonb(u)->>'first_name' AS first_name, to_jsonb(u)->>'last_name' AS last_name,
+                    u.avatar_url, u.phone_e164, u.email, u.rating_average, u.rating_count,
                     (SELECT count(*)::int FROM orders o2 WHERE o2.user_id = u.id AND o2.merchant_id = $2) AS total_orders,
                     (SELECT count(*)::int FROM orders o2 WHERE o2.user_id = u.id AND o2.merchant_id = $2 AND o2.status = 'DELIVERED') AS completed_orders,
                     (SELECT count(*)::int FROM orders o2 WHERE o2.user_id = u.id AND o2.merchant_id = $2 AND o2.status IN ('CANCELLED','FAILED')) AS cancelled_orders,
@@ -1503,8 +1505,11 @@ export class OrdersService {
       : [null, null];
     const customer = customerResult?.rows[0] ?? null;
 
-    const items = await executor.query<{ id: string; product_id: string | null; display_name: string; quantity: number; unit_price_minor: string; line_total_minor: string; options: unknown }>(
-      "SELECT id, product_id, display_name, quantity, unit_price_minor, line_total_minor, options FROM order_items WHERE order_id = $1 ORDER BY display_name",
+    const items = await executor.query<{ id: string; product_id: string | null; display_name: string; quantity: number; unit_price_minor: string; line_total_minor: string; options: unknown; image_url: string | null }>(
+      `SELECT oi.id, oi.product_id, oi.display_name, oi.quantity, oi.unit_price_minor, oi.line_total_minor, oi.options,
+              COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC, pi.sort_order, pi.created_at LIMIT 1), p.image_url) AS image_url
+         FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id
+        WHERE oi.order_id = $1 ORDER BY oi.display_name`,
       [orderId]
     );
     const events = await executor.query<{ id: string; from_status: string | null; to_status: string; actor_user_id: string | null; metadata: Record<string, unknown>; created_at: Date }>(
@@ -1606,7 +1611,8 @@ export class OrdersService {
       },
       items: items.rows.map((item) => ({
         id: item.id, productId: item.product_id, displayName: item.display_name, quantity: item.quantity,
-        unitPriceMinor: Number(item.unit_price_minor), lineTotalMinor: Number(item.line_total_minor), options: item.options
+        unitPriceMinor: Number(item.unit_price_minor), lineTotalMinor: Number(item.line_total_minor), options: item.options,
+        imageUrl: item.image_url
       })),
       deliveryAddress: Object.keys(snapshot).length > 0 ? snapshot : { addressId: order.delivery_address_id },
       fulfillmentType: order.fulfillment_type ?? "delivery",
@@ -1615,7 +1621,14 @@ export class OrdersService {
       customer: customer
         ? {
             id: customer.id,
-            displayName: customer.display_name,
+            displayName: resolveCustomerName({
+              displayName: customer.display_name,
+              firstName: customer.first_name,
+              lastName: customer.last_name,
+              addressName: snapshot.recipientName,
+              phone: customer.phone_e164,
+              email: customer.email
+            }),
             avatarUrl: customer.avatar_url,
             phoneE164: customer.phone_e164,
             ratingAverage: Number(customer.rating_average ?? 0),
@@ -1783,6 +1796,24 @@ function orderStatusesForBucket(bucket: OrderBucket): readonly string[] {
 
 function labelStatus(status: string): string {
   return status.toLowerCase().replace(/_/g, " ");
+}
+
+function resolveCustomerName(input: Readonly<Record<string, unknown>>): string {
+  const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+  const displayName = text(input.displayName);
+  if (displayName) return displayName;
+  const fullName = [text(input.firstName), text(input.lastName)].filter(Boolean).join(" ");
+  if (fullName) return fullName;
+  const addressName = text(input.addressName);
+  if (addressName) return addressName;
+  const phone = text(input.phone);
+  if (phone) return `${phone.slice(0, Math.min(4, phone.length))}${"•".repeat(Math.max(2, phone.length - 7))}${phone.slice(-3)}`;
+  const email = text(input.email);
+  if (email.includes("@")) {
+    const [local = "", domain = ""] = email.split("@", 2);
+    return `${local.slice(0, 1)}•••@${domain}`;
+  }
+  return "Customer";
 }
 
 

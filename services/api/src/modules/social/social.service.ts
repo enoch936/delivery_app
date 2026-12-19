@@ -533,7 +533,9 @@ export class SocialService {
          CASE WHEN p.author_merchant_id IS NOT NULL THEN 'merchant' WHEN p.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
          COALESCE(p.author_merchant_id,p.author_business_account_id,p.author_user_id) AS author_entity_id,
          p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,
+         COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id=pr.id ORDER BY pi.is_primary DESC,pi.sort_order,pi.created_at LIMIT 1),pr.image_url) AS product_image_url,
          COALESCE(p.author_merchant_id,pr.merchant_id) AS merchant_id,COALESCE(m.display_name,pm.display_name) AS merchant_name,
+         COALESCE(m.cover_image_url,pm.cover_image_url) AS merchant_cover_image_url,
          p.promotion_id,promo.display_name AS promotion_name,promo.code AS promotion_code,
          p.community_id,c.name AS community_name,
          (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
@@ -602,6 +604,42 @@ export class SocialService {
   async publicEntityFeed(userId: string, entity: Readonly<{ merchantId?: string; businessAccountId?: string }>, limit: number, offset: number) {
     if (Number(Boolean(entity.merchantId)) + Number(Boolean(entity.businessAccountId)) !== 1) throw new BadRequestException("Choose one business profile.");
     return this.feed(userId,limit,offset,undefined,entity,false);
+  }
+
+  async publicMerchantStorefrontFeed(merchantId: string, limit: number, offset: number) {
+    const result = await this.database.query<Record<string, unknown>>(
+      `SELECT p.id,p.body,p.created_at,p.edited_at,m.display_name AS merchant_name,m.logo_url,m.cover_image_url,
+         (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
+         (SELECT count(*)::text FROM social_post_comments c WHERE c.post_id=p.id AND c.deleted_at IS NULL AND c.is_hidden=false) AS comment_count,
+         (SELECT count(DISTINCT s.user_id)::text FROM social_post_shares s WHERE s.post_id=p.id) AS share_count,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'contentType',u.content_type,'url','/v1/social/public/media/'||u.id) ORDER BY pm.sort_order)
+           FROM social_post_media pm JOIN social_media_uploads u ON u.id=pm.upload_id AND u.status='attached' WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
+         p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,pr.merchant_id AS product_merchant_id,
+         COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id=pr.id ORDER BY pi.is_primary DESC,pi.sort_order,pi.created_at LIMIT 1),pr.image_url) AS product_image_url,
+         p.promotion_id,promo.display_name AS promotion_name,promo.code AS promotion_code
+       FROM social_posts p
+       JOIN merchants m ON m.id=p.author_merchant_id AND m.status='active' AND m.storefront_enabled=true
+       LEFT JOIN products pr ON pr.id=p.product_id
+       LEFT JOIN promotions promo ON promo.id=p.promotion_id
+       WHERE p.author_merchant_id=$1 AND p.visibility='public' AND p.is_hidden=false
+       ORDER BY p.created_at DESC,p.id DESC LIMIT $2 OFFSET $3`,
+      [merchantId, Math.min(Math.max(limit, 1), 30), Math.max(offset, 0)]
+    );
+    return { items: result.rows.map((row) => ({
+      id: row.id,
+      body: row.body,
+      createdAt: (row.created_at as Date).toISOString(),
+      editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null,
+      authorName: row.merchant_name,
+      authorType: "merchant",
+      authorAvatarUrl: row.logo_url,
+      likeCount: Number(row.like_count ?? 0),
+      commentCount: Number(row.comment_count ?? 0),
+      shareCount: Number(row.share_count ?? 0),
+      media: row.media ?? [],
+      product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.product_merchant_id, merchantName: row.merchant_name } : null,
+      promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, imageUrl: row.cover_image_url, merchantName: row.merchant_name } : null
+    })) };
   }
 
   async userProfileFeed(viewerId: string, authorUserId: string, limit: number, offset: number) {
@@ -765,8 +803,8 @@ export class SocialService {
       createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null,
       likeCount: Number(row.like_count), commentCount: Number(row.comment_count), shareCount: Number(row.share_count), repostCount: Number(row.repost_count),
       viewerLiked: Boolean(row.viewer_liked), viewerBookmarked: Boolean(row.viewer_bookmarked), viewerReposted: Boolean(row.viewer_reposted), media: row.media ?? [],
-      product: row.product_id ? { id: row.product_id, name: row.product_name, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
-      promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, merchantName: row.merchant_name } : null,
+      product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
+      promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, imageUrl: row.merchant_cover_image_url, merchantName: row.merchant_name } : null,
       community: row.community_id ? { id: row.community_id, name: row.community_name } : null,
       repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: row.original_created_at ? (row.original_created_at as Date).toISOString() : null, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
     };

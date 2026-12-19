@@ -142,10 +142,16 @@ export class CheckoutService {
       const qrResult = await this.database.query<{ id: string; merchant_id: string; location_id: string | null; context: unknown }>(
         `SELECT q.id, q.merchant_id, q.location_id, q.context
          FROM menu_qr_codes q
-         JOIN merchants m ON m.id = q.merchant_id AND m.status = 'active'
+         JOIN merchants m ON m.id = q.merchant_id AND m.status = 'active' AND m.storefront_enabled = true
          LEFT JOIN merchant_locations ml ON ml.id = q.location_id AND ml.merchant_id = q.merchant_id AND ml.is_active = true
          WHERE q.code = $1 AND q.is_active = true
-           AND (q.location_id IS NULL OR ml.id IS NOT NULL)`,
+           AND (m.business_kind <> 'pharmacy' OR EXISTS (
+             SELECT 1 FROM merchant_documents approved_permit
+             WHERE approved_permit.merchant_id = m.id
+               AND approved_permit.document_type = 'operating_permit'
+               AND approved_permit.status = 'approved'
+           ))
+           AND q.location_id IS NOT NULL AND ml.id IS NOT NULL`,
         [code]
       );
       const row = qrResult.rows[0];

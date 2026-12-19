@@ -61,7 +61,7 @@ test("resolves only an active code and returns its merchant context", async () =
   assert.equal(result.locationName, "Main");
   assert.equal(result.fulfillmentMode, "table");
   assert.equal(result.tableLabel, "A3");
-  assert.deepEqual(result.context, { fulfillmentMode: "table", tableLabel: "A3" });
+  assert.equal("context" in result, false);
 });
 
 test("returns not found for inactive or unknown QR codes", async () => {
@@ -80,11 +80,15 @@ test("creates a merchant QR transactionally and writes an audit event", async ()
   const service = new MenuService(
     database(async (sql, values = []) => {
       transactionQueries += 1;
+      if (sql.startsWith("SELECT storefront_enabled") || sql.startsWith("SELECT m.storefront_enabled")) return { rows: [{ storefront_enabled: true, status: "active", public_eligible: true }], rowCount: 1 };
       if (sql.startsWith("SELECT 1 FROM merchant_locations")) {
         return { rows: [{ "?column?": 1 }], rowCount: 1 };
       }
-      insertedValues = values;
-      return { rows: [{ id: "qr-id", code: values[2] as string }], rowCount: 1 };
+      if (sql.startsWith("INSERT INTO menu_qr_codes")) {
+        insertedValues = values;
+        return { rows: [{ id: "qr-id", code: values[2] as string }], rowCount: 1 };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
     }),
     audit(events)
   );
@@ -98,7 +102,7 @@ test("creates a merchant QR transactionally and writes an audit event", async ()
 
   assert.match(result.code, /^QR[A-F0-9]{24}$/);
   assert.equal(result.id, "qr-id");
-  assert.equal(transactionQueries, 2);
+  assert.equal(transactionQueries, 3);
   assert.equal(insertedValues?.[0], "merchant-1");
   assert.equal(insertedValues?.[1], "location-1");
   assert.equal(insertedValues?.[3], "Table A3");
@@ -112,9 +116,10 @@ test("rejects a QR location owned by another merchant without inserting", async 
   let insertAttempted = false;
   const service = new MenuService(
     database(async (sql) => {
+      if (sql.startsWith("SELECT storefront_enabled") || sql.startsWith("SELECT m.storefront_enabled")) return { rows: [{ storefront_enabled: true, status: "active", public_eligible: true }], rowCount: 1 };
       if (sql.startsWith("SELECT 1 FROM merchant_locations")) return { rows: [], rowCount: 0 };
-      insertAttempted = true;
-      return { rows: [], rowCount: 0 };
+      if (sql.startsWith("INSERT INTO menu_qr_codes")) { insertAttempted = true; return { rows: [{ id: 'x', code: 'x' }], rowCount: 1 }; }
+      throw new Error(`Unexpected SQL: ${sql}`);
     }),
     audit(events)
   );
@@ -136,9 +141,13 @@ test("creates table QR codes with a validated table context", async () => {
   let storedContext: unknown;
   const service = new MenuService(
     database(async (sql, values = []) => {
+      if (sql.startsWith("SELECT storefront_enabled") || sql.startsWith("SELECT m.storefront_enabled")) return { rows: [{ storefront_enabled: true, status: "active", public_eligible: true }], rowCount: 1 };
       if (sql.startsWith("SELECT 1 FROM merchant_locations")) return { rows: [{ valid: true }], rowCount: 1 };
-      storedContext = JSON.parse(String(values[4]));
-      return { rows: [{ id: "table-qr", code: values[2] as string }], rowCount: 1 };
+      if (sql.startsWith("INSERT INTO menu_qr_codes")) {
+        storedContext = JSON.parse(String(values[4]));
+        return { rows: [{ id: "table-qr", code: values[2] as string }], rowCount: 1 };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
     }),
     audit([])
   );

@@ -29,7 +29,7 @@ type MerchantRow = Readonly<{
   cancellation_policy: string | null; refund_policy: string | null; min_schedule_lead_minutes: number; max_schedule_days: number;
   rejection_reason: string | null; suspension_reason: string | null;
   supports_delivery: boolean; supports_pickup: boolean; pickup_instructions: string | null; allows_scheduling: boolean; accepting_orders: boolean;
-  availability_note: string | null;
+  availability_note: string | null; allows_cash_at_pickup: boolean;
 }>;
 
 type StaffMemberRow = Readonly<{
@@ -82,7 +82,7 @@ export class MerchantService {
                 status, commission_bps, delivery_radius_km,
                 cancellation_policy, refund_policy, min_schedule_lead_minutes, max_schedule_days,
                 rejection_reason, suspension_reason, supports_delivery, supports_pickup, pickup_instructions,
-                allows_scheduling, accepting_orders, availability_note
+                allows_scheduling, accepting_orders, availability_note, allows_cash_at_pickup
          FROM merchants WHERE id = $1`, [membership.merchantId]
       ),
       this.database.query(
@@ -116,7 +116,8 @@ export class MerchantService {
         deliveryRadiusKm: row.delivery_radius_km, cancellationPolicy: row.cancellation_policy, refundPolicy: row.refund_policy,
         minScheduleLeadMinutes: row.min_schedule_lead_minutes, maxScheduleDays: row.max_schedule_days,
         rejectionReason: row.rejection_reason, suspensionReason: row.suspension_reason,
-        supportsDelivery: row.supports_delivery, supportsPickup: row.supports_pickup, pickupInstructions: row.pickup_instructions,
+        supportsDelivery: row.supports_delivery, supportsPickup: row.supports_pickup, allowsCashAtPickup: row.allows_cash_at_pickup,
+        pickupInstructions: row.pickup_instructions,
         allowsScheduling: row.allows_scheduling, acceptingOrders: row.accepting_orders, availabilityNote: row.availability_note
       },
       membership: { role: membership.role, permissions: membership.permissions },
@@ -315,10 +316,10 @@ export class MerchantService {
     const result = await this.database.query<{
       supports_delivery: boolean; supports_pickup: boolean; allows_scheduling: boolean;
       pickup_instructions: string | null; min_schedule_lead_minutes: number; max_schedule_days: number;
-      accepting_orders: boolean; availability_note: string | null;
+      accepting_orders: boolean; availability_note: string | null; allows_cash_at_pickup: boolean;
     }>(
       `SELECT supports_delivery, supports_pickup, allows_scheduling, pickup_instructions,
-              min_schedule_lead_minutes, max_schedule_days, accepting_orders, availability_note
+              min_schedule_lead_minutes, max_schedule_days, accepting_orders, availability_note, allows_cash_at_pickup
        FROM merchants WHERE id = $1`, [membership.merchantId]
     );
     const row = result.rows[0];
@@ -327,7 +328,8 @@ export class MerchantService {
       supportsDelivery: row.supports_delivery, supportsPickup: row.supports_pickup,
       allowsScheduling: row.allows_scheduling, pickupInstructions: row.pickup_instructions,
       minScheduleLeadMinutes: row.min_schedule_lead_minutes, maxScheduleDays: row.max_schedule_days,
-      acceptingOrders: row.accepting_orders, availabilityNote: row.availability_note
+      acceptingOrders: row.accepting_orders, availabilityNote: row.availability_note,
+      allowsCashAtPickup: row.allows_cash_at_pickup
     };
   }
 
@@ -335,6 +337,7 @@ export class MerchantService {
     userId: string,
     input: Readonly<{
       supportsDelivery: boolean; supportsPickup: boolean; allowsScheduling: boolean;
+      allowsCashAtPickup?: boolean | undefined;
       pickupInstructions?: string | undefined; minScheduleLeadMinutes?: number | undefined; maxScheduleDays?: number | undefined;
     }>,
     requestIdValue: string | null
@@ -344,15 +347,17 @@ export class MerchantService {
     await this.database.query(
       `UPDATE merchants SET supports_delivery = $2, supports_pickup = $3, allows_scheduling = $4,
               pickup_instructions = $5, min_schedule_lead_minutes = COALESCE($6, min_schedule_lead_minutes),
-              max_schedule_days = COALESCE($7, max_schedule_days), updated_at = now()
+              max_schedule_days = COALESCE($7, max_schedule_days),
+              allows_cash_at_pickup = COALESCE($8, allows_cash_at_pickup), updated_at = now()
        WHERE id = $1`,
       [membership.merchantId, input.supportsDelivery, input.supportsPickup, input.allowsScheduling,
-        input.pickupInstructions ?? null, input.minScheduleLeadMinutes ?? null, input.maxScheduleDays ?? null]
+        input.pickupInstructions ?? null, input.minScheduleLeadMinutes ?? null, input.maxScheduleDays ?? null,
+        input.allowsCashAtPickup ?? null]
     );
     await this.recordAudit(userId, "merchant.fulfillment_settings_updated", "merchant", membership.merchantId, requestIdValue, {
       supportsDelivery: input.supportsDelivery, supportsPickup: input.supportsPickup,
       allowsScheduling: input.allowsScheduling, minScheduleLeadMinutes: input.minScheduleLeadMinutes ?? null,
-      maxScheduleDays: input.maxScheduleDays ?? null
+      maxScheduleDays: input.maxScheduleDays ?? null, allowsCashAtPickup: input.allowsCashAtPickup ?? null
     });
     return this.fulfillmentSettings(userId);
   }
@@ -577,6 +582,15 @@ export class MerchantService {
     commissionBps?: number | undefined; deliveryRadiusKm?: number | undefined; cancellationPolicy?: string | undefined; refundPolicy?: string | undefined;
   }>) {
     const membership = await this.requireManager(userId);
+    if (input.storefrontEnabled === false) {
+      const activeQr = await this.database.query<{ exists: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM menu_qr_codes WHERE merchant_id = $1 AND is_active = true) AS exists",
+        [membership.merchantId]
+      );
+      if (activeQr.rows[0]?.exists) {
+        throw new BadRequestException("Deactivate this merchant's active menu QR codes before disabling its public storefront.");
+      }
+    }
     if (input.storefrontSlug && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.storefrontSlug)) {
       throw new BadRequestException("Storefront slugs cannot use the reserved merchant ID format.");
     }
@@ -684,13 +698,17 @@ export class MerchantService {
 
   async listOrders(userId: string, status: string | undefined, limit: number, offset: number) {
     const membership = await this.requirePermission(userId, "orders:manage");
-    const result = await this.database.query(
+    const result = await this.database.query<Record<string, unknown>>(
       `SELECT o.id, o.order_number, o.status, o.payment_status, o.total_minor, o.currency, o.created_at, o.delivery_estimate_minutes,
               o.fulfillment_type, o.pickup_location_id, COALESCE(to_jsonb(o)->>'checkout_channel', 'app') AS checkout_channel,
+              to_jsonb(o)->>'menu_qr_code_id' AS menu_qr_code_id, to_jsonb(o)->>'table_reference' AS table_reference,
               (SELECT ml.name FROM merchant_locations ml WHERE ml.id = o.pickup_location_id) AS pickup_location_name,
               COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name,
               COALESCE(o.delivery_address_snapshot->>'addressLine', ca.address_line) AS delivery_address,
-              u.display_name AS customer_name, u.avatar_url AS customer_avatar_url,
+              u.display_name AS customer_name, to_jsonb(u)->>'first_name' AS customer_first_name,
+              to_jsonb(u)->>'last_name' AS customer_last_name, u.avatar_url AS customer_avatar_url,
+              COALESCE(NULLIF(o.delivery_address_snapshot->>'recipientName', ''), NULLIF(ca.recipient_name, '')) AS address_contact_name,
+              u.phone_e164 AS customer_phone, u.email AS customer_email,
               (SELECT count(*)::int FROM order_items oi WHERE oi.order_id = o.id) AS item_count
        FROM orders o JOIN merchants m ON m.id = o.merchant_id
        JOIN users u ON u.id = o.user_id
@@ -699,21 +717,59 @@ export class MerchantService {
        ORDER BY o.created_at DESC LIMIT $3 OFFSET $4`,
       [membership.merchantId, status ?? null, limit, offset]
     );
+    const orderIds = result.rows.map((row) => String(row.id));
+    const previewResult = orderIds.length > 0
+      ? await this.database.query<Record<string, unknown>>(
+          `SELECT oi.order_id, oi.display_name, oi.quantity,
+                  COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC, pi.sort_order, pi.created_at LIMIT 1), p.image_url) AS image_url
+             FROM order_items oi
+             LEFT JOIN products p ON p.id = oi.product_id
+            WHERE oi.order_id = ANY($1::uuid[])
+            ORDER BY oi.order_id, oi.id`,
+          [orderIds]
+        )
+      : { rows: [] as Array<Record<string, unknown>> };
+    const previews = new Map<string, Array<{ name: string; quantity: number; imageUrl: string | null }>>();
+    for (const row of previewResult.rows) {
+      const id = String(row.order_id);
+      const items = previews.get(id) ?? [];
+      if (items.length < 3) items.push({ name: String(row.display_name), quantity: Number(row.quantity), imageUrl: row.image_url ? String(row.image_url) : null });
+      previews.set(id, items);
+    }
     const total = await this.database.query<{ count: number }>("SELECT count(*)::int AS count FROM orders WHERE merchant_id = $1 AND ($2::text IS NULL OR status = $2)", [membership.merchantId, status ?? null]);
     return {
-      items: result.rows.map((row) => ({
+      items: result.rows.map((row) => {
+        const customerName = resolveCustomerName({
+          displayName: row.customer_name,
+          firstName: row.customer_first_name,
+          lastName: row.customer_last_name,
+          addressName: row.address_contact_name,
+          phone: row.customer_phone,
+          email: row.customer_email
+        });
+        const checkoutChannel = String(row.checkout_channel ?? "app");
+        const tableReference = row.table_reference ? String(row.table_reference) : null;
+        const menuQrCodeId = row.menu_qr_code_id ? String(row.menu_qr_code_id) : null;
+        const isTable = checkoutChannel === "qr_table" && menuQrCodeId !== null && tableReference !== null;
+        return {
         id: row.id as string, orderNumber: row.order_number as string, status: row.status as string,
         paymentStatus: row.payment_status as string, totalMinor: Number(row.total_minor), currency: row.currency as string,
         deliveryAddress: row.delivery_address as string | null, itemCount: row.item_count as number,
+        previewItems: previews.get(String(row.id)) ?? [],
         deliveryEstimateMinutes: row.delivery_estimate_minutes as number | null,
         fulfillmentType: row.fulfillment_type as "delivery" | "pickup",
         pickupLocationId: row.pickup_location_id as string | null,
         pickupLocationName: row.pickup_location_name as string | null,
-        checkoutChannel: row.checkout_channel as string,
-        customerName: row.customer_name as string | null,
+        checkoutChannel,
+        menuQrCodeId,
+        tableReference,
+        orderType: isTable ? "table" : row.fulfillment_type === "pickup" ? "pickup" : "delivery",
+        customerName,
+        customerPhone: row.customer_phone as string | null,
         customerAvatarUrl: row.customer_avatar_url as string | null,
         createdAt: (row.created_at as Date).toISOString()
-      })),
+        };
+      }),
       total: total.rows[0]?.count ?? 0
     };
   }
@@ -1671,5 +1727,23 @@ export class MerchantService {
   private requireManager(userId: string): Promise<Membership> {
     return this.requirePermission(userId, "settings:manage");
   }
+}
+
+function resolveCustomerName(input: Readonly<Record<string, unknown>>): string {
+  const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+  const displayName = text(input.displayName);
+  if (displayName) return displayName;
+  const fullName = [text(input.firstName), text(input.lastName)].filter(Boolean).join(" ");
+  if (fullName) return fullName;
+  const addressName = text(input.addressName);
+  if (addressName) return addressName;
+  const phone = text(input.phone);
+  if (phone) return `${phone.slice(0, Math.min(4, phone.length))}${"•".repeat(Math.max(2, phone.length - 7))}${phone.slice(-3)}`;
+  const email = text(input.email);
+  if (email.includes("@")) {
+    const [local = "", domain = ""] = email.split("@", 2);
+    return `${local.slice(0, 1)}•••@${domain}`;
+  }
+  return "Customer";
 }
 

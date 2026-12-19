@@ -81,8 +81,9 @@ export class PaymentsService {
     if (method === "sandbox" && this.config.paymentsProvider !== "sandbox") throw new ServiceUnavailableException("The sandbox payment provider is not enabled.");
     if (method === "telebirr" && this.config.paymentsProvider !== "telebirr") throw new ServiceUnavailableException("Telebirr payments are not enabled.");
     return this.database.withTransaction(async (client) => {
-      const orderResult = await client.query<{ id: string; user_id: string; status: string; payment_status: string; total_minor: string; currency: string; order_number: string }>(
-        `SELECT o.id, o.user_id, o.status, o.payment_status, o.total_minor, o.currency, o.order_number
+      const orderResult = await client.query<{ id: string; user_id: string; status: string; payment_status: string; total_minor: string; currency: string; order_number: string; merchant_id: string; fulfillment_type: string; checkout_channel: string }>(
+        `SELECT o.id, o.user_id, o.status, o.payment_status, o.total_minor, o.currency, o.order_number,
+                o.merchant_id, o.fulfillment_type, COALESCE(to_jsonb(o)->>'checkout_channel', 'app') AS checkout_channel
          FROM orders o WHERE o.id = $1 AND (
            o.user_id = $2 OR EXISTS (
              SELECT 1 FROM business_orders bo
@@ -97,6 +98,15 @@ export class PaymentsService {
       if (!order) throw new NotFoundException("Order not found.");
       if (order.payment_status === "PAID") throw new ConflictException("This order is already paid.");
       if (order.status !== "AWAITING_PAYMENT" && order.status !== "CONFIRMED") throw new ConflictException("This order is not awaiting payment.");
+      if (method === "cash" && order.fulfillment_type === "pickup") {
+        const merchant = await client.query<{ allows_cash_at_pickup: boolean }>(
+          "SELECT allows_cash_at_pickup FROM merchants WHERE id = $1",
+          [order.merchant_id]
+        );
+        if (merchant.rows[0]?.allows_cash_at_pickup !== true) {
+          throw new BadRequestException("This merchant does not accept cash at pickup or at the table.");
+        }
+      }
       await client.query("UPDATE payments SET status = 'EXPIRED', updated_at = now() WHERE order_id = $1 AND status = 'PENDING' AND expires_at IS NOT NULL AND expires_at < now()", [order.id]);
       let cashPaymentId: string | null = null;
       if (method === "cash") {
@@ -1098,7 +1108,18 @@ export class PaymentsService {
     }, client);
   }
 
-  private checkoutReturnUrls(order: Readonly<{ id: string; order_number: string }>): { returnUrl: string; cancelUrl: string } {
+  private checkoutReturnUrls(order: Readonly<{ id: string; order_number: string; merchant_id?: string; checkout_channel?: string }>): { returnUrl: string; cancelUrl: string } {
+    const isStorefrontOrder = order.merchant_id && ["web_storefront", "qr_table", "qr_pickup"].includes(order.checkout_channel ?? "");
+    if (isStorefrontOrder) {
+      const storefrontBase = (this.config.publicStorefrontBaseUrl ?? "https://delivery-merchant-azure.vercel.app").replace(/\/$/, "");
+      const buildStorefront = (result: "success" | "cancelled") => {
+        const url = new URL(`/store/${encodeURIComponent(order.merchant_id!)}`, `${storefrontBase}/`);
+        url.searchParams.set("orderId", order.id);
+        url.searchParams.set("paymentResult", result);
+        return url.toString();
+      };
+      return { returnUrl: buildStorefront("success"), cancelUrl: buildStorefront("cancelled") };
+    }
     const fallback = `${this.config.publicApiBaseUrl.replace(/\/$/, "")}/api/v1/payments/return`;
     const build = (base: string, result: "success" | "cancelled"): string => {
       try {

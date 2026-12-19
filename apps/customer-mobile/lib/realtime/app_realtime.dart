@@ -32,12 +32,14 @@ class AppRealtimeService {
     'social': 0,
     'message': 0,
     'community': 0,
+    'offers': 0,
     'other': 0,
   });
   final activeOrderStatuses = ValueNotifier<Map<String, String>>({});
   final postStats = ValueNotifier<Map<String, Map<String, dynamic>>>({});
   final StreamController<RealtimeEvent> _events = StreamController.broadcast();
-  final Map<String, void Function(Map<String, dynamic>)> _trackingSubscribers = {};
+  final Map<String, void Function(Map<String, dynamic>)> _trackingSubscribers =
+      {};
   WebSocket? _socket;
   Timer? _reconnect;
   bool _disposed = false;
@@ -63,7 +65,12 @@ class AppRealtimeService {
 
   Future<void> _connect() async {
     final token = client.accessToken;
-    if (_disposed || _connecting || _socket?.readyState == WebSocket.open || token == null || token.isEmpty) return;
+    if (_disposed ||
+        _connecting ||
+        _socket?.readyState == WebSocket.open ||
+        token == null ||
+        token.isEmpty)
+      return;
     _connecting = true;
     final base = Uri.parse(apiBaseUrl);
     final uri = base.replace(
@@ -80,17 +87,32 @@ class AppRealtimeService {
       return;
     }
     _connecting = false;
-    if (_disposed) { await socket.close(); return; }
+    if (_disposed) {
+      await socket.close();
+      return;
+    }
     _retry = 0;
     _socket = socket;
-    socket.listen(_receive, onDone: _scheduleReconnect, onError: (_) => _scheduleReconnect());
+    socket.listen(
+      _receive,
+      onDone: _scheduleReconnect,
+      onError: (_) => _scheduleReconnect(),
+    );
     for (final key in _trackingSubscribers.keys) {
       final split = key.split(':');
-      if (split.length == 2) _sendTracking('tracking.subscribe', split[0], split[1]);
+      if (split.length == 2)
+        _sendTracking('tracking.subscribe', split[0], split[1]);
     }
     await _refreshSnapshot();
     if (!_disposed) {
-      _events.add(RealtimeEvent(_hasConnected ? RealtimeEventType.reconnected : RealtimeEventType.connected, const {}));
+      _events.add(
+        RealtimeEvent(
+          _hasConnected
+              ? RealtimeEventType.reconnected
+              : RealtimeEventType.connected,
+          const {},
+        ),
+      );
       _hasConnected = true;
     }
   }
@@ -116,12 +138,20 @@ class AppRealtimeService {
         final key = '${data['kind']}:${data['id']}';
         final snapshot = asMap(data['snapshot']);
         _trackingSubscribers[key]?.call(snapshot);
-        if (data['kind'] == 'order') _setOrderStatus(data['id']?.toString(), snapshot['status']?.toString());
+        if (data['kind'] == 'order')
+          _setOrderStatus(
+            data['id']?.toString(),
+            snapshot['status']?.toString(),
+          );
         _events.add(RealtimeEvent(RealtimeEventType.courierUpdate, data));
         return;
       }
-      if (type == 'notification.created' || type == 'order.created' || type == 'order.status.changed') {
-        final category = type == 'notification.created' ? (data['category']?.toString() ?? 'other') : 'order';
+      if (type == 'notification.created' ||
+          type == 'order.created' ||
+          type == 'order.status.changed') {
+        final category = type == 'notification.created'
+            ? (data['category']?.toString() ?? 'other')
+            : 'order';
         if (type == 'notification.created') {
           unreadNotificationsByCategory.value = {
             ...unreadNotificationsByCategory.value,
@@ -129,11 +159,15 @@ class AppRealtimeService {
           };
         }
         if (category == 'order') {
-          _setOrderStatus(data['orderId']?.toString(), data['status']?.toString());
+          _setOrderStatus(
+            data['orderId']?.toString(),
+            data['status']?.toString(),
+          );
         }
       } else if (type == 'message.new') {
         unreadMessages.value++;
-      } else if (type == 'message.read' || type.startsWith('notification.read')) {
+      } else if (type == 'message.read' ||
+          type.startsWith('notification.read')) {
         unawaited(_refreshSnapshot());
       }
       _events.add(RealtimeEvent(_eventType(type), data));
@@ -154,7 +188,12 @@ class AppRealtimeService {
   void _setOrderStatus(String? id, String? status) {
     if (id == null || status == null) return;
     final next = Map<String, String>.from(activeOrderStatuses.value);
-    if (const {'DELIVERED', 'CANCELLED', 'FAILED', 'REFUNDED'}.contains(status)) {
+    if (const {
+      'DELIVERED',
+      'CANCELLED',
+      'FAILED',
+      'REFUNDED',
+    }.contains(status)) {
       next.remove(id);
     } else {
       next[id] = status;
@@ -179,13 +218,18 @@ class AppRealtimeService {
 
   void markAllNotificationsRead() {
     unreadNotificationsByCategory.value = {
-      for (final category in unreadNotificationsByCategory.value.keys) category: 0,
+      for (final category in unreadNotificationsByCategory.value.keys)
+        category: 0,
     };
   }
 
   Future<void> refreshSnapshot() => _refreshSnapshot();
 
-  void subscribeTracking(String kind, String id, void Function(Map<String, dynamic>) onUpdate) {
+  void subscribeTracking(
+    String kind,
+    String id,
+    void Function(Map<String, dynamic>) onUpdate,
+  ) {
     final key = '$kind:$id';
     final isNew = !_trackingSubscribers.containsKey(key);
     _trackingSubscribers[key] = onUpdate;
@@ -200,7 +244,12 @@ class AppRealtimeService {
   void _sendTracking(String type, String kind, String id) {
     final socket = _socket;
     if (socket?.readyState == WebSocket.open) {
-      socket!.add(jsonEncode({'type': type, 'data': {'kind': kind, 'id': id}}));
+      socket!.add(
+        jsonEncode({
+          'type': type,
+          'data': {'kind': kind, 'id': id},
+        }),
+      );
     }
   }
 
@@ -209,10 +258,14 @@ class AppRealtimeService {
     try {
       final snapshot = asMap(await client.get('/v1/realtime/snapshot'));
       final counts = asMap(snapshot['unreadNotificationsByCategory']);
-      unreadNotificationsByCategory.value = counts.map((key, value) => MapEntry(key, (value as num?)?.toInt() ?? 0));
+      unreadNotificationsByCategory.value = counts.map(
+        (key, value) => MapEntry(key, (value as num?)?.toInt() ?? 0),
+      );
       unreadMessages.value = (snapshot['unreadMessages'] as num?)?.toInt() ?? 0;
-      activeOrderStatuses.value = asMap(snapshot['activeOrderStatuses']).map((key, value) => MapEntry(key, value.toString()));
-      postStats.value = asMap(snapshot['postStats']).map((key, value) => MapEntry(key, asMap(value)));
+      activeOrderStatuses.value = asMap(snapshot['activeOrderStatuses'])
+          .map((key, value) => MapEntry(key, value.toString()));
+      postStats.value = asMap(snapshot['postStats'])
+          .map((key, value) => MapEntry(key, asMap(value)));
     } catch (_) {}
   }
 

@@ -19,6 +19,7 @@ import { FloatingCategoryBar, FloatingDock, FloatingNav, type FloatingItem } fro
 import { BusinessNetwork } from "./business-network";
 import { SocialStudio } from "./social-studio";
 import { LiveMap } from "./live-map";
+import { playNewOrderAlert, startRealtime, subscribeRealtime, type RealtimeSnapshot } from "../lib/realtime";
 
 type Tab = "overview" | "live" | "orders" | "menu" | "promotions" | "sales" | "settlements" | "finance" | "business" | "network" | "social" | "control";
 
@@ -61,7 +62,7 @@ type MerchantMe = {
     status: string; commissionBps: number; deliveryRadiusKm: number; cancellationPolicy: string | null;
     refundPolicy: string | null; minScheduleLeadMinutes: number; maxScheduleDays: number;
     rejectionReason: string | null; suspensionReason: string | null;
-    supportsDelivery: boolean; supportsPickup: boolean; pickupInstructions: string | null; allowsScheduling: boolean;
+    supportsDelivery: boolean; supportsPickup: boolean; allowsCashAtPickup: boolean; pickupInstructions: string | null; allowsScheduling: boolean;
     acceptingOrders: boolean; availabilityNote: string | null;
   };
   membership: { role: string; permissions: string[] };
@@ -74,7 +75,7 @@ type MerchantMember = { userId: string; phoneE164: string; email: string | null;
 type StaffInvitation = { id: string; phoneE164: string; role: string; permissions: string[]; expiresAt: string; invitedByName: string | null };
 type FulfillmentSettings = {
   supportsDelivery: boolean; supportsPickup: boolean; allowsScheduling: boolean; pickupInstructions: string | null;
-  minScheduleLeadMinutes: number; maxScheduleDays: number; acceptingOrders: boolean; availabilityNote: string | null;
+  minScheduleLeadMinutes: number; maxScheduleDays: number; acceptingOrders: boolean; availabilityNote: string | null; allowsCashAtPickup: boolean;
 };
 type MerchantClosure = { id: string; locationId: string | null; locationName: string | null; startsAt: string; endsAt: string; reason: string | null; createdAt: string };
 type NotificationPreferences = { pushEnabled: boolean; smsEnabled: boolean; emailEnabled: boolean; orderUpdates: boolean; promotions: boolean; securityAlerts: boolean };
@@ -107,8 +108,11 @@ type AuditEntry = { id: string; actorUserId: string; actorName: string | null; a
 type MerchantOrder = {
   id: string; orderNumber: string; status: string; paymentStatus: string; totalMinor: number; currency: string;
   deliveryAddress: string | null; itemCount: number; deliveryEstimateMinutes: number | null; createdAt: string;
-  fulfillmentType: "delivery" | "pickup"; pickupLocationId: string | null; pickupLocationName: string | null; checkoutChannel?: string;
-  customerName?: string | null; customerAvatarUrl?: string | null;
+  fulfillmentType: "delivery" | "pickup"; orderType: "delivery" | "pickup" | "table";
+  pickupLocationId: string | null; pickupLocationName: string | null; checkoutChannel?: string;
+  tableReference?: string | null; menuQrCodeId?: string | null;
+  customerName?: string | null; customerPhone?: string | null; customerAvatarUrl?: string | null;
+  previewItems: Array<{ name: string; quantity: number; imageUrl: string | null }>;
 };
 
 type OrderEventRecord = { id: string; fromStatus: string | null; toStatus: string; actorUserId: string | null; metadata: Record<string, unknown>; createdAt: string };
@@ -131,7 +135,7 @@ type MerchantOrderDetail = {
   deliveryAddress: Record<string, unknown>; deliveryInstructions: string | null;
   scheduledFor: string | null; deliveryEstimateMinutes: number | null; deliveryCode: string | null; createdAt: string;
   totals: { itemsSubtotalMinor: number; deliveryFeeMinor: number; serviceFeeMinor: number; discountMinor: number; taxMinor: number; tipMinor: number; totalMinor: number; currency: string };
-  items: Array<{ displayName: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number }>;
+  items: Array<{ displayName: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number; imageUrl: string | null; options: unknown }>;
   timeline: OrderEventRecord[];
   delivery: { status: string | null; courier: { displayName: string | null; phoneE164: string | null; vehicleType: string | null; rating: number | null } | null; acceptedAt: string | null; pickedUpAt: string | null; deliveredAt: string | null } | null;
   customer?: {
@@ -366,6 +370,8 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
+  useEffect(() => startRealtime(), [session.accessToken]);
+
   const refresh = useCallback(async () => {
     setLoading(true); setError(null);
     try {
@@ -453,7 +459,6 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
     </main>
     <FloatingDock>
       <MerchantRealtimeNav
-        session={session}
         items={navItems}
         value={tab}
         onChange={(value) => {
@@ -470,9 +475,8 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
 }
 
 function MerchantRealtimeNav({
-  session, items, value, onChange, label, onNewOrder, onOrderChange
+  items, value, onChange, label, onNewOrder, onOrderChange
 }: {
-  session: Session;
   items: FloatingItem[];
   value: string;
   onChange: (value: string) => void;
@@ -487,41 +491,21 @@ function MerchantRealtimeNav({
   orderChangeRef.current = onOrderChange;
 
   useEffect(() => {
-    let stopped = false;
-    let socket: WebSocket | null = null;
-    let timer = 0;
-    let retry = 0;
-    const catchUp = () => {
-      void api<{ pendingOrderCount: number }>("/v1/realtime/snapshot")
-        .then((snapshot) => setPendingOrders(snapshot.pendingOrderCount))
-        .catch(() => undefined);
-    };
-    const connect = () => {
-      const current = loadSession();
-      if (stopped || !current) return;
-      const base = new URL(apiBaseUrl());
-      base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
-      base.pathname = `${base.pathname.replace(/\/$/, "")}/v1/social/ws`;
-      base.search = new URLSearchParams({ access_token: current.accessToken }).toString();
-      socket = new WebSocket(base);
-      socket.onopen = () => { retry = 0; catchUp(); };
-      socket.onmessage = (event) => {
-        try {
-          const message = JSON.parse(String(event.data)) as { type?: string; data?: { category?: string; notificationType?: string } };
-          const merchantOrder = message.type === "notification.created" && message.data?.category === "order" && message.data.notificationType?.startsWith("merchant.order.");
-          if (merchantOrder) newOrderRef.current();
-          if (merchantOrder || message.type === "order.created" || message.type === "order.status.changed") {
-            catchUp();
-            orderChangeRef.current();
-          }
-        } catch { /* ignore malformed events */ }
-      };
-      socket.onclose = () => { if (!stopped) timer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
-      socket.onerror = () => socket?.close();
-    };
-    connect();
-    return () => { stopped = true; window.clearTimeout(timer); socket?.close(); };
-  }, [session.accessToken]);
+    return subscribeRealtime((event) => {
+      if (event.type === "snapshot") {
+        const snapshot = event.data as unknown as RealtimeSnapshot;
+        setPendingOrders(snapshot.pendingOrderCount ?? 0);
+        return;
+      }
+      const notificationType = String(event.data.notificationType ?? "");
+      const merchantOrder = event.type === "notification.created" && event.data.category === "order" && notificationType.startsWith("merchant.order.");
+      if (merchantOrder && notificationType.endsWith(".created")) {
+        playNewOrderAlert();
+        newOrderRef.current();
+      }
+      if (merchantOrder || event.type === "order.created" || event.type === "order.status.changed") orderChangeRef.current();
+    });
+  }, []);
 
   const liveItems = items.map((item) => item.value === "orders" && pendingOrders !== null
     ? { ...item, badge: pendingOrders || null }
@@ -702,8 +686,6 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const seenRef = useRef<string[]>([]);
-  const loadedOnceRef = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -711,29 +693,21 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
       const query = status ? `?status=${encodeURIComponent(status)}` : "";
       const result = await api<{ items: MerchantOrder[]; total: number }>(`/v1/merchant/orders${query}`);
       setOrders(result.items); setTotal(result.total);
-      const actionable = result.items.filter((order) => order.status === "AWAITING_PAYMENT" || order.status === "PENDING_CONFIRMATION");
-      if (loadedOnceRef.current) {
-        for (const order of actionable) {
-          if (!seenRef.current.includes(order.id)) {
-            seenRef.current = [...seenRef.current, order.id];
-            notify(`New incoming order ${order.orderNumber}.`);
-          }
-        }
-      }
-      loadedOnceRef.current = true;
-      seenRef.current = actionable.map((order) => order.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load orders.");
     } finally {
       setLoading(false);
     }
-  }, [status, notify]);
+  }, [status]);
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 20000);
-    return () => window.clearInterval(timer);
   }, [load]);
+
+  useEffect(() => subscribeRealtime((event) => {
+    const notificationType = String(event.data.notificationType ?? "");
+    if ((event.type === "notification.created" && event.data.category === "order" && notificationType.startsWith("merchant.order.")) || event.type === "order.created" || event.type === "order.status.changed") void load();
+  }), [load]);
 
   async function transition(order: MerchantOrder, action: "accept" | "prepare" | "ready" | "reject" | "collected") {
     let reason: string | undefined;
@@ -787,16 +761,26 @@ function Orders({ notify, status }: { notify: (message: string) => void; status:
         <div className="order-head">
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
             <ProfileAvatar name={order.customerName ?? null} url={order.customerAvatarUrl ?? null} size={34} />
-            <div><strong>{order.orderNumber}</strong><p>{order.customerName?.trim() || "Customer"} · {new Date(order.createdAt).toLocaleString()}</p></div>
+            <div><strong>{order.customerName?.trim() || "Customer"}</strong><p>{order.orderNumber} · {new Date(order.createdAt).toLocaleString()}</p></div>
           </div>
           <div className="order-total"><strong>{money(order.totalMinor, order.currency)}</strong><span className={`status-text ${order.status.toLowerCase()}`}>{order.status.replaceAll("_", " ")}</span></div>
         </div>
         <div className="order-meta">
-          <span>{order.itemCount} items</span>
-          <span>{order.fulfillmentType === "pickup" ? `Pickup: ${order.pickupLocationName ?? "store counter"}` : order.deliveryAddress ?? "Address unavailable"}</span>
-          <span>{(order.checkoutChannel ?? "app").replaceAll("_", " ")}</span>
+          <span className={`fulfillment-badge ${order.orderType}`}>
+            {order.orderType === "table" ? `Table service · ${order.tableReference}` : order.orderType === "pickup" ? "Pickup" : "Delivery"}
+          </span>
+          <span>{order.orderType === "delivery" ? order.deliveryAddress ?? "Address unavailable" : order.pickupLocationName ?? "Store counter"}</span>
           <span>{order.paymentStatus.replaceAll("_", " ")}</span>
           {order.deliveryEstimateMinutes ? <span>~{order.deliveryEstimateMinutes} min</span> : null}
+        </div>
+        <div className="order-preview-items" aria-label={`${order.itemCount} ordered items`}>
+          {order.previewItems.slice(0, 3).map((item, index) => (
+            <div className="order-preview-item" key={`${order.id}-${index}`}>
+              <OrderProductThumb imageUrl={item.imageUrl} name={item.name} size={34} />
+              <span>{item.quantity} × {item.name}</span>
+            </div>
+          ))}
+          {order.itemCount > order.previewItems.length ? <small>and {order.itemCount - order.previewItems.length} more</small> : null}
         </div>
         <div className="order-actions">
           <button className="ghost" onClick={() => setSelectedId(order.id)}>{order.status === "READY_FOR_PICKUP" && order.fulfillmentType === "delivery" ? "Choose courier" : "View"}</button>
@@ -854,10 +838,15 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
-    if (!readyForCourier) return;
-    const timer = window.setInterval(() => void load(true), 15000);
-    return () => window.clearInterval(timer);
-  }, [readyForCourier, load]);
+    return subscribeRealtime((event) => {
+      const notificationType = String(event.data.notificationType ?? "");
+      const eventOrderId = String(event.data.orderId ?? "");
+      if (event.type === "connection.open" || eventOrderId === orderId && (
+        event.type === "order.created" || event.type === "order.status.changed" ||
+        event.type === "notification.created" && notificationType.startsWith("merchant.order.")
+      )) void load(true);
+    });
+  }, [orderId, load]);
 
   useEffect(() => {
     if (!couriers?.pendingRequest) return;
@@ -1070,7 +1059,12 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
       <div className="stack">
         {(detail.items ?? []).length === 0 ? <p className="muted">No line items recorded.</p> : (detail.items ?? []).map((item) => (
           <div className="flag-row" key={`${item.displayName}-${item.quantity}`}>
-            <div><strong>{item.displayName}</strong><small className="block">×{item.quantity}</small></div>
+          <div className="order-detail-line">
+            <OrderProductThumb imageUrl={item.imageUrl} name={item.displayName} size={52} />
+            <div><strong>{item.displayName}</strong><small className="block">×{item.quantity} · {money(item.unitPriceMinor, detail.totals.currency)} each</small>
+              {formatOrderOptions(item.options) ? <small className="block">{formatOrderOptions(item.options)}</small> : null}
+            </div>
+          </div>
             <span>{money(item.lineTotalMinor, detail.totals.currency)}</span>
           </div>
         ))}
@@ -1148,13 +1142,44 @@ function snapshotText(snapshot: Record<string, unknown>, key: string): string | 
   return text.length > 0 ? text : null;
 }
 
+function apiAssetUrl(value: string | null | undefined): string | null {
+  const raw = value?.trim();
+  if (!raw) return null;
+  if (raw.startsWith("/")) return new URL(raw, apiBaseUrl().replace(/\/api\/?$/, "")).toString();
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function OrderProductThumb({ imageUrl, name, size }: { imageUrl: string | null; name: string; size: number }) {
+  const src = apiAssetUrl(imageUrl);
+  return src ? <img src={src} alt={name} width={size} height={size} loading="lazy" className="order-product-thumb" />
+    : <span className="order-product-thumb placeholder" style={{ width: size, height: size }} aria-label={`${name} photo unavailable`}><span aria-hidden="true">▧</span></span>;
+}
+
+function formatOrderOptions(value: unknown): string {
+  let options: unknown = value;
+  if (typeof options === "string") {
+    try { options = JSON.parse(options) as unknown; } catch { return ""; }
+  }
+  if (!Array.isArray(options)) return "";
+  return options.map((entry) => {
+    if (!entry || typeof entry !== "object") return "";
+    const option = entry as Record<string, unknown>;
+    const name = typeof option.displayName === "string" ? option.displayName : typeof option.name === "string" ? option.name : "";
+    const delta = Number(option.priceDeltaMinor ?? option.price_delta_minor ?? 0);
+    return name ? `${name}${delta > 0 ? ` (+${money(delta)})` : ""}` : "";
+  }).filter(Boolean).join(" · ");
+}
+
 function ProfileAvatar({ name, url, size = 40 }: { name: string | null; url: string | null; size?: number }) {
   const initial = (name ?? "").trim().charAt(0).toUpperCase() || "?";
   const raw = url?.trim();
   // Profile photos are stored as server-relative paths; the portal talks to a different origin.
-  const trimmed = raw && raw.startsWith("/")
-    ? new URL(raw, apiBaseUrl().replace(/\/api$/, "")).toString()
-    : raw;
+  const trimmed = apiAssetUrl(raw);
   const style: React.CSSProperties = {
     width: size,
     height: size,
@@ -1446,8 +1471,9 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
   useEffect(() => {
     if (!conversation) return;
     void loadMessages();
-    const timer = window.setInterval(() => void loadMessages(), 5000);
-    return () => window.clearInterval(timer);
+    return subscribeRealtime((event) => {
+      if (event.type === "connection.open" || (event.type === "message.new" || event.type === "message.read") && event.data.conversationId === conversation.id) void loadMessages();
+    });
   }, [conversation, loadMessages]);
 
   useEffect(() => {
@@ -3032,7 +3058,15 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
     event.preventDefault();
     if (!fulfillment) return;
     try {
-      setFulfillment(await api<FulfillmentSettings>("/v1/merchant/settings/fulfillment", { method: "PATCH", body: JSON.stringify(fulfillment) }));
+      setFulfillment(await api<FulfillmentSettings>("/v1/merchant/settings/fulfillment", { method: "PATCH", body: JSON.stringify({
+        supportsDelivery: fulfillment.supportsDelivery,
+        supportsPickup: fulfillment.supportsPickup,
+        allowsScheduling: fulfillment.allowsScheduling,
+        allowsCashAtPickup: fulfillment.allowsCashAtPickup,
+        pickupInstructions: fulfillment.pickupInstructions,
+        minScheduleLeadMinutes: fulfillment.minScheduleLeadMinutes,
+        maxScheduleDays: fulfillment.maxScheduleDays
+      }) }));
       notify("Fulfillment settings updated.");
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update fulfillment settings."); }
   }
@@ -3225,6 +3259,7 @@ function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: strin
         {fulfillment ? <form className="stack" onSubmit={saveFulfillment}>
           <label className="check-row"><input type="checkbox" checked={fulfillment.supportsDelivery} disabled={!canManageSettings} onChange={(event) => setFulfillment({ ...fulfillment, supportsDelivery: event.target.checked })} /> Offer delivery</label>
           <label className="check-row"><input type="checkbox" checked={fulfillment.supportsPickup} disabled={!canManageSettings} onChange={(event) => setFulfillment({ ...fulfillment, supportsPickup: event.target.checked })} /> Offer customer pickup</label>
+          <label className="check-row"><input type="checkbox" checked={fulfillment.allowsCashAtPickup} disabled={!canManageSettings} onChange={(event) => setFulfillment({ ...fulfillment, allowsCashAtPickup: event.target.checked })} /> Accept cash at pickup or at QR tables</label>
           <label className="check-row"><input type="checkbox" checked={fulfillment.allowsScheduling} disabled={!canManageSettings} onChange={(event) => setFulfillment({ ...fulfillment, allowsScheduling: event.target.checked })} /> Accept scheduled orders</label>
           <div className="form-grid">
             <label>Minimum lead (minutes)<input type="number" min={0} max={10080} value={fulfillment.minScheduleLeadMinutes} disabled={!canManageSettings} onChange={(event) => setFulfillment({ ...fulfillment, minScheduleLeadMinutes: Number(event.target.value) })} /></label>

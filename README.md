@@ -8,7 +8,7 @@ delivery_app is a configuration-first, multi-service delivery platform foundatio
 - A tested money and order-lifecycle domain package using integer minor units and explicit status transitions.
 - Customer and courier Flutter apps (customer checkout, orders and support; courier onboarding, offers, delivery transitions and earnings).
 - Merchant and operations Next.js portals for store operations, catalog/inventory, settlements, payments, dispatch, courier review, configuration and reports.
-- PostgreSQL/PostGIS migrations `0001`–`0043`, demo catalog/config seeds, Docker Compose for local dependencies, and CI for API, web builds, migrations and Flutter checks.
+- PostgreSQL/PostGIS migrations `0001`–`0064`, demo catalog/config seeds, Docker Compose for local dependencies, and CI for API, web builds, migrations and Flutter checks.
 - Architecture decisions, domain model, security threat model, screen inventory, runbooks, release gates, and GitHub governance documents.
 
 Stripe card checkout and refunds run against Stripe test mode, and FCM push notifications are active for registered devices. Telebirr H5 checkout, refunds, status reconciliation, and signed webhook verification are implemented but disabled until a registered merchant public key is supplied. External SMS, Chapa, maps, and object-storage providers are still inactive. This is not a production release; see [release gates](docs/release-checklist.md).
@@ -42,6 +42,8 @@ The demo deployment uses Neon PostgreSQL, Render for the API, and Vercel for the
 - Admin portal: https://delivery-admin-kappa.vercel.app
 
 For a new empty Neon branch, run `DATABASE_URL=... npm run db:migrate:plan`, then `DATABASE_URL=... npm run db:migrate:remote`; apply demo seeds only on development branches. The runner tracks full migration filenames and checksums. Existing databases without a ledger are blocked until their schema has been verified on a restored clone and an explicit baseline is chosen. See [database deployment](docs/operations/deployment.md) before migrating a shared environment. Set the API URL as `NEXT_PUBLIC_API_BASE_URL` on both Vercel projects. The Stripe webhook endpoint must point to `https://<api-host>/api/v1/payments/webhooks/stripe`. This demo uses the development OTP code and is not production-ready.
+
+Public QR storefront checkout also needs migration `0064_storefront_pickup_cash.sql` applied. Set `PUBLIC_STOREFRONT_BASE_URL=https://delivery-merchant-azure.vercel.app` on the API and include that origin in `API_CORS_ORIGINS`. On the merchant Vercel project, set `ANDROID_APP_LINK_SHA256` to the production Android signing certificate SHA-256 fingerprint(s), comma-separated, and `APPLE_TEAM_ID` to the 10-character Apple Developer Team ID. The app association files are served from `/.well-known/assetlinks.json` and `/.well-known/apple-app-site-association`; links verify after the mobile releases use matching signing identities.
 
 ## Quality commands
 

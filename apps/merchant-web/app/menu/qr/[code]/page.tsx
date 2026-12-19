@@ -10,8 +10,8 @@ type Resolved = {
   merchantId: string;
   merchantSlug: string;
   merchantName: string;
-  locationId: string | null;
-  locationName: string | null;
+  locationId: string;
+  locationName: string;
   fulfillmentMode: "pickup" | "table";
   tableLabel: string | null;
 };
@@ -61,7 +61,7 @@ export default function MenuQrPage() {
           {data.locationName ? <p className="muted">{data.locationName}</p> : null}
           <p className="muted">Merchant: {data.merchantSlug}</p>
           {data.fulfillmentMode === "table" && data.tableLabel ? <p className="tag">Table {data.tableLabel}</p> : null}
-          <p>The menu is opening with live product details and availability. Use the customer app to customize items and submit this QR order.</p>
+          <p>The live storefront is opening with this location and {data.fulfillmentMode === "table" ? `table ${data.tableLabel ?? ""}` : "pickup"} context. You can customize items, add them to your cart, and place the order on the web page.</p>
           <a className="ghost" href={`/store/${data.merchantId}?menuQr=${encodeURIComponent(data.code)}`} style={{ display: "inline-block", textAlign: "center" }}>
             Open digital menu
           </a>

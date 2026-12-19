@@ -514,3 +514,43 @@ export class SocialController {
     return new StreamableFile(file.body);
   }
 }
+
+@ApiTags("public-social")
+@Controller("v1/social/public")
+@UseGuards(RateLimitGuard)
+export class PublicSocialController {
+  constructor(private readonly social: SocialService, private readonly media: SocialMediaService) {}
+
+  @Get("merchants/:merchantId/feed")
+  @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+  @RateLimit({ points: 120, durationSeconds: 60, keyPrefix: "social-public-feed" })
+  merchantFeed(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: PageQuery) {
+    return this.social.publicMerchantStorefrontFeed(merchantId, query.limit ?? 20, query.offset ?? 0);
+  }
+
+  @Get("media/:uploadId")
+  @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+  @RateLimit({ points: 300, durationSeconds: 60, keyPrefix: "social-public-media" })
+  async merchantMedia(@Req() request: AuthenticatedRequest, @Param("uploadId", ParseUUIDPipe) uploadId: string, @Res({ passthrough: true }) reply: FastifyReply) {
+    const rawRange = request.headers.range;
+    const range = Array.isArray(rawRange) ? "invalid-range" : rawRange;
+    const file = await this.media.downloadPublicMerchantMedia(uploadId, range);
+    if (file.rangeNotSatisfiable) {
+      reply.code(416);
+      reply.header("Content-Range", `bytes */${file.sizeBytes}`);
+      reply.header("Accept-Ranges", "bytes");
+      return new StreamableFile(Buffer.alloc(0));
+    }
+    if (file.partial) {
+      reply.code(206);
+      reply.header("Content-Range", file.contentRange ?? "");
+    }
+    reply.header("Accept-Ranges", "bytes");
+    reply.header("Content-Type", file.contentType);
+    reply.header("Content-Length", file.sizeBytes);
+    reply.header("Content-Disposition", `inline; filename="${file.fileName.replace(/"/g, "")}"`);
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    return new StreamableFile(file.body);
+  }
+}

@@ -233,6 +233,7 @@ class FulfillmentDto {
   @IsBoolean() supportsDelivery!: boolean;
   @IsBoolean() supportsPickup!: boolean;
   @IsBoolean() allowsScheduling!: boolean;
+  @IsOptional() @IsBoolean() allowsCashAtPickup?: boolean;
   @IsOptional() @IsString() @Length(0, 1000) pickupInstructions?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10080) minScheduleLeadMinutes?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(30) maxScheduleDays?: number;

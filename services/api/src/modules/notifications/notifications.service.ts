@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import { DatabaseService } from "../../database/database.service.js";
 import { RedisService } from "../../redis/redis.service.js";
@@ -63,6 +63,7 @@ export class NotificationsService {
   async realtimeSnapshot(userId: string, roles: readonly string[]) {
     const result = await this.database.query<{ category: string; count: string }>(
        `SELECT CASE
+         WHEN notification_type LIKE 'offer.%' THEN 'offers'
          WHEN data ? 'orderId' OR notification_type LIKE 'order.%' OR notification_type LIKE 'merchant.order.%' THEN 'order'
          WHEN notification_type LIKE '%message%' THEN 'message'
          WHEN notification_type LIKE 'community.%' OR notification_type LIKE 'social.community%' THEN 'community'
@@ -70,8 +71,10 @@ export class NotificationsService {
          ELSE 'other' END AS category, count(*)::text AS count
        FROM notifications WHERE user_id = $1 AND read_at IS NULL GROUP BY 1`, [userId]
     );
-    const unreadNotificationsByCategory: Record<string, number> = { order: 0, social: 0, message: 0, community: 0, other: 0 };
+    const unreadNotificationsByCategory: Record<string, number> = { order: 0, social: 0, message: 0, community: 0, offers: 0, other: 0 };
     for (const row of result.rows) unreadNotificationsByCategory[row.category] = Number(row.count);
+    const offers = await this.activeOffers(userId);
+    unreadNotificationsByCategory.offers = offers.filter((offer) => offer.readAt === null).length;
     const messages = await this.database.query<{ count: string }>(
       `SELECT
          (SELECT count(*) FROM messages m JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
@@ -104,11 +107,16 @@ export class NotificationsService {
   }
 
   async list(userId: string, limit: number, offset: number, category?: string) {
-    const [items, unread] = await Promise.all([
+    const listOffers = category === "offers" || category === undefined;
+    const queryLimit = category === undefined ? limit + offset : limit;
+    const queryOffset = category === undefined ? 0 : offset;
+    const [items, unread, offers] = await Promise.all([
+      category === "offers" ? Promise.resolve({ rows: [] as Array<{ id: string; notification_type: string; title: string; body: string; data: Record<string, unknown>; read_at: Date | null; created_at: Date }> }) :
       this.database.query<{ id: string; notification_type: string; title: string; body: string; data: Record<string, unknown>; read_at: Date | null; created_at: Date }>(
         `SELECT id, notification_type, title, body, data, read_at, created_at
          FROM notifications WHERE user_id = $1 AND ($4::text IS NULL OR
            CASE
+             WHEN notification_type LIKE 'offer.%' THEN 'offers'
              WHEN data ? 'orderId' OR notification_type LIKE 'order.%' OR notification_type LIKE 'merchant.order.%' THEN 'order'
              WHEN notification_type LIKE '%message%' THEN 'message'
              WHEN notification_type LIKE 'community.%' OR notification_type LIKE 'social.community%' THEN 'community'
@@ -116,17 +124,101 @@ export class NotificationsService {
              ELSE 'other'
            END = $4)
          ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
-        [userId, limit, offset, category ?? null]
+        [userId, queryLimit, queryOffset, category ?? null]
       ),
-      this.database.query<{ count: string }>("SELECT count(*)::text AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL", [userId])
+      this.database.query<{ count: string }>("SELECT count(*)::text AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL", [userId]),
+      listOffers ? this.activeOffers(userId) : Promise.resolve([])
     ]);
+    const notificationItems = items.rows.map((row) => ({
+      id: row.id, type: row.notification_type, category: notificationCategory(row.notification_type, row.data), title: row.title, body: row.body, data: row.data,
+      readAt: row.read_at?.toISOString() ?? null, createdAt: row.created_at.toISOString()
+    }));
+    const combined = [...notificationItems, ...offers].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const unreadOffers = offers.filter((offer) => offer.readAt === null).length;
     return {
-      items: items.rows.map((row) => ({
-        id: row.id, type: row.notification_type, category: notificationCategory(row.notification_type, row.data), title: row.title, body: row.body, data: row.data,
-        readAt: row.read_at?.toISOString() ?? null, createdAt: row.created_at.toISOString()
-      })),
-      unreadCount: Number(unread.rows[0]?.count ?? "0")
+      items: category === undefined ? combined.slice(offset, offset + limit) : category === "offers" ? offers.slice(offset, offset + limit) : notificationItems,
+      unreadCount: Number(unread.rows[0]?.count ?? "0") + unreadOffers
     };
+  }
+
+  private async activeOffers(userId: string) {
+    const result = await this.database.query<{
+      offer_id: string; source_type: "banner" | "promotion"; title: string; body: string; image_url: string | null; accent_color: string;
+      code: string | null; starts_at: Date; ends_at: Date | null; target_merchant_id: string | null; target_category_slug: string | null;
+      merchant_name: string | null; offer_kind: string | null; offer_value: number | null; currency: string | null; minimum_order_minor: string | null;
+      read_at: Date | null; created_at: Date;
+    }>(
+      `SELECT offer_id,source_type,title,body,image_url,accent_color,code,starts_at,ends_at,target_merchant_id,target_category_slug,
+              merchant_name,offer_kind,offer_value,currency,minimum_order_minor,read_at,created_at
+       FROM (
+         SELECT 'banner:' || b.id::text AS offer_id,'banner'::text AS source_type,b.title,b.subtitle AS body,b.image_url,b.accent_color,b.code,
+                b.starts_at,b.ends_at,b.target_merchant_id,b.target_category_slug,tm.display_name AS merchant_name,
+                NULL::text AS offer_kind,NULL::integer AS offer_value,NULL::char(3) AS currency,NULL::bigint AS minimum_order_minor,
+                state.read_at,b.created_at
+         FROM discovery_banners b
+         LEFT JOIN merchants tm ON tm.id=b.target_merchant_id AND tm.status='active' AND tm.storefront_enabled=true
+         LEFT JOIN notification_offer_state state ON state.user_id=$1 AND state.offer_id='banner:' || b.id::text
+         WHERE b.is_active AND b.starts_at <= now() AND (b.ends_at IS NULL OR b.ends_at > now())
+           AND (b.target_merchant_id IS NULL OR tm.id IS NOT NULL)
+           AND COALESCE(state.dismissed_at IS NULL,true)
+         UNION ALL
+         SELECT 'promotion:' || p.id::text,'promotion'::text,p.display_name,
+                CASE WHEN p.minimum_order_minor > 0 THEN 'Minimum order applies' ELSE 'Available at checkout' END,
+                COALESCE(m.cover_image_url,m.logo_url), '#E8613D',p.code,p.starts_at,p.ends_at,p.merchant_id,NULL::text,m.display_name,
+                p.kind,p.value,p.currency,p.minimum_order_minor,state.read_at,p.created_at
+         FROM promotions p
+         LEFT JOIN merchants m ON m.id=p.merchant_id AND m.status='active' AND m.storefront_enabled=true
+         LEFT JOIN notification_offer_state state ON state.user_id=$1 AND state.offer_id='promotion:' || p.id::text
+         WHERE p.is_active AND p.starts_at <= now() AND (p.ends_at IS NULL OR p.ends_at > now())
+           AND (p.usage_limit IS NULL OR (SELECT count(*) FROM promotion_redemptions r WHERE r.promotion_id=p.id) < p.usage_limit)
+           AND (p.merchant_id IS NULL OR m.id IS NOT NULL)
+           AND (p.per_user_limit IS NULL OR (SELECT count(*) FROM promotion_redemptions r WHERE r.promotion_id=p.id AND r.user_id=$1) < p.per_user_limit)
+           AND COALESCE(state.dismissed_at IS NULL,true)
+       ) active
+       ORDER BY created_at DESC,offer_id ASC LIMIT 100`, [userId]
+    );
+    return result.rows.map((row) => ({
+      id: row.offer_id,
+      type: "offer.available",
+      category: "offers",
+      title: row.title,
+      body: row.body,
+      data: {
+        offerId: row.offer_id,
+        sourceType: row.source_type,
+        sourceLabel: row.merchant_name ? "Store offer" : "Platform offer",
+        imageUrl: row.image_url,
+        accentColor: row.accent_color,
+        code: row.code,
+        startsAt: row.starts_at.toISOString(),
+        expiresAt: row.ends_at?.toISOString() ?? null,
+        targetMerchantId: row.target_merchant_id,
+        targetCategorySlug: row.target_category_slug,
+        merchantName: row.merchant_name,
+        offerKind: row.offer_kind,
+        offerValue: row.offer_value,
+        currency: row.currency,
+        minimumOrderMinor: row.minimum_order_minor === null ? null : Number(row.minimum_order_minor)
+      },
+      readAt: row.read_at?.toISOString() ?? null,
+      createdAt: row.created_at.toISOString()
+    }));
+  }
+
+  async markOfferRead(userId: string, offerId: string, dismissed = false): Promise<void> {
+    if (!/^(banner|promotion):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(offerId)) {
+      throw new BadRequestException("Invalid offer identifier.");
+    }
+    const visibleOffers = await this.activeOffers(userId);
+    if (!visibleOffers.some((offer) => offer.id === offerId)) throw new NotFoundException("This offer is no longer available.");
+    await this.database.query(
+      `INSERT INTO notification_offer_state (user_id,offer_id,read_at,dismissed_at)
+       VALUES ($1,$2,now(),CASE WHEN $3::boolean THEN now() ELSE NULL END)
+       ON CONFLICT (user_id,offer_id) DO UPDATE SET read_at=COALESCE(notification_offer_state.read_at,now()),
+         dismissed_at=CASE WHEN $3::boolean THEN COALESCE(notification_offer_state.dismissed_at,now()) ELSE notification_offer_state.dismissed_at END,
+         updated_at=now()`, [userId, offerId, dismissed]
+    );
+    void this.redis.publish("app:realtime", { userId, type: "notification.read", data: { category: "offers" } });
   }
 
   async markRead(userId: string, notificationId: string): Promise<void> {
@@ -140,6 +232,13 @@ export class NotificationsService {
 
   async markAllRead(userId: string): Promise<void> {
     await this.database.query("UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE user_id = $1 AND read_at IS NULL", [userId]);
+    const offers = await this.activeOffers(userId);
+    await this.database.query(
+      `INSERT INTO notification_offer_state (user_id,offer_id,read_at)
+       SELECT $1,offers.offer_id,now() FROM unnest($2::text[]) AS offers(offer_id)
+       ON CONFLICT (user_id,offer_id) DO UPDATE SET read_at=COALESCE(notification_offer_state.read_at,now()),updated_at=now()`,
+      [userId, offers.map((offer) => offer.id)]
+    );
     void this.redis.publish("app:realtime", { userId, type: "notification.read-all", data: {} });
   }
 
@@ -183,6 +282,7 @@ export class NotificationsService {
 }
 
 function notificationCategory(type: string, data: Record<string, unknown> = {}): string {
+  if (type.startsWith("offer.")) return "offers";
   if (data.orderId != null || type.startsWith("order.") || type.startsWith("merchant.order.")) return "order";
   if (type.includes("message")) return "message";
   if (type.startsWith("community.") || type.startsWith("social.community")) return "community";

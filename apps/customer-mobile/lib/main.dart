@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:io';
 import 'dart:math' show min;
 
+import 'package:app_links/app_links.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -76,16 +77,90 @@ class DeliveryApp extends StatefulWidget {
 }
 
 class _DeliveryAppState extends State<DeliveryApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  late final AppLinks _appLinks;
+  StreamSubscription<Uri>? _appLinkSubscription;
+  String? _openingMenuQrCode;
   Locale? _locale;
   ThemeMode _themeMode = ThemeMode.light;
 
   @override
   void initState() {
     super.initState();
+    _appLinks = AppLinks();
+    _appLinkSubscription = _appLinks.uriLinkStream.listen(
+      (uri) => unawaited(_openMenuLink(uri)),
+      onError: (Object _) {},
+    );
     final code = widget.storage.localeCode;
     if (code != null && code.isNotEmpty) _locale = Locale(code);
     _themeMode = _themeModeFromCode(widget.storage.themeModeCode);
     unawaited(accessibilityController.load(widget.storage));
+  }
+
+  @override
+  void dispose() {
+    unawaited(_appLinkSubscription?.cancel());
+    super.dispose();
+  }
+
+  Future<void> _openMenuLink(Uri uri) async {
+    const storefrontHost = 'delivery-merchant-azure.vercel.app';
+    if (uri.scheme != 'https' || uri.host.toLowerCase() != storefrontHost)
+      return;
+    final segments = uri.pathSegments;
+    if (segments.length != 3 || segments[0] != 'menu' || segments[1] != 'qr')
+      return;
+    final code = parseMenuQrCode(uri.toString());
+    if (code == null || _openingMenuQrCode == code) return;
+    _openingMenuQrCode = code;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_resolveAndOpenMenuQr(code));
+    });
+  }
+
+  Future<void> _resolveAndOpenMenuQr(String code) async {
+    try {
+      final resolved = asMap(
+        await widget.client.get('/v1/menu/qr/${Uri.encodeComponent(code)}'),
+      );
+      final merchantId = resolved['merchantId']?.toString() ?? '';
+      final locationId = resolved['locationId']?.toString() ?? '';
+      final fulfillmentMode = resolved['fulfillmentMode'] == 'table'
+          ? 'table'
+          : 'pickup';
+      final tableLabel = resolved['tableLabel']?.toString();
+      if (merchantId.isEmpty || locationId.isEmpty) {
+        throw ApiException('This QR code is not linked to an active location.');
+      }
+      if (fulfillmentMode == 'table' &&
+          (tableLabel == null || tableLabel.trim().isEmpty)) {
+        throw ApiException(
+          'This table menu needs to be refreshed by the merchant.',
+        );
+      }
+      final navigator = _navigatorKey.currentState;
+      if (!mounted || navigator == null) return;
+      await navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => MerchantScreen(
+            client: widget.client,
+            merchantId: merchantId,
+            menuQrCode: code,
+            qrPickupLocationId: locationId,
+            qrPickupLocationName: resolved['locationName']?.toString(),
+            qrFulfillmentMode: fulfillmentMode,
+            qrTableLabel: tableLabel,
+          ),
+        ),
+      );
+    } catch (cause) {
+      scaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(content: Text(cause.toString())),
+      );
+    } finally {
+      _openingMenuQrCode = null;
+    }
   }
 
   void _changeLocale(String code) {
@@ -135,6 +210,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
       surface: const Color(0xFF141A16),
     );
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'delivery_app',
       debugShowCheckedModeBanner: false,
       locale: _locale,
@@ -150,7 +226,10 @@ class _DeliveryAppState extends State<DeliveryApp> {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)), side: BorderSide.none),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(16)),
+            side: BorderSide.none,
+          ),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -217,7 +296,10 @@ class _DeliveryAppState extends State<DeliveryApp> {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)), side: BorderSide.none),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(16)),
+            side: BorderSide.none,
+          ),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -646,7 +728,9 @@ class ApiClient {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
-      final response = await request.close().timeout(const Duration(seconds: 20));
+      final response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
       final text = await utf8.decoder.bind(response).join();
       dynamic decoded;
       if (text.isNotEmpty) {
@@ -1405,7 +1489,8 @@ class CustomerHome extends StatefulWidget {
 class _CustomerHomeState extends State<CustomerHome> {
   int index = 0;
   late final PageController _pageController;
-  final GlobalKey<_SocialScreenState> _socialKey = GlobalKey<_SocialScreenState>();
+  final GlobalKey<_SocialScreenState> _socialKey =
+      GlobalKey<_SocialScreenState>();
 
   @override
   void initState() {
@@ -1430,25 +1515,31 @@ class _CustomerHomeState extends State<CustomerHome> {
   }
 
   Future<void> openNotifications() async {
-    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-      builder: (_) => NotificationCenterScreen(client: widget.client),
-    ));
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => NotificationCenterScreen(client: widget.client),
+      ),
+    );
   }
 
   Future<void> openMyProfile() async {
-    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-      builder: (_) => MySocialProfileScreen(client: widget.client),
-    ));
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MySocialProfileScreen(client: widget.client),
+      ),
+    );
   }
 
   Future<void> composeSocialPost() async {
-    final published = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
-      fullscreenDialog: true,
-      builder: (_) => SocialComposerPage(
-        client: widget.client,
-        communityId: _socialKey.currentState?.composeCommunityId,
+    final published = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        fullscreenDialog: true,
+        builder: (_) => SocialComposerPage(
+          client: widget.client,
+          communityId: _socialKey.currentState?.composeCommunityId,
+        ),
       ),
-    ));
+    );
     if (published == true) await _socialKey.currentState?.refreshPosts();
   }
 
@@ -1538,17 +1629,25 @@ class _CustomerHomeState extends State<CustomerHome> {
           icon: CircleAvatar(
             radius: 17,
             backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-            backgroundImage: user['avatarUrl']?.toString().startsWith('http') == true
+            backgroundImage:
+                user['avatarUrl']?.toString().startsWith('http') == true
                 ? NetworkImage(user['avatarUrl'].toString())
                 : null,
             child: user['avatarUrl']?.toString().startsWith('http') == true
                 ? null
                 : Text(
                     (user['displayName']?.toString().trim().isNotEmpty == true
-                            ? user['displayName'].toString().trim().characters.first
+                            ? user['displayName']
+                                  .toString()
+                                  .trim()
+                                  .characters
+                                  .first
                             : 'Y')
                         .toUpperCase(),
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
           ),
         ),
@@ -1576,14 +1675,24 @@ class _CustomerHomeState extends State<CustomerHome> {
             tooltip: 'Notifications',
             onPressed: openNotifications,
             icon: ValueListenableBuilder<Map<String, int>>(
-              valueListenable: widget.client.realtime.unreadNotificationsByCategory,
+              valueListenable:
+                  widget.client.realtime.unreadNotificationsByCategory,
               builder: (context, counts, _) {
-                final total = counts.values.fold<int>(0, (sum, count) => sum + count);
+                final total = counts.values.fold<int>(
+                  0,
+                  (sum, count) => sum + count,
+                );
                 return AnimatedSwitcher(
                   duration: const Duration(milliseconds: 180),
                   transitionBuilder: (child, animation) => FadeTransition(
                     opacity: animation,
-                    child: ScaleTransition(scale: Tween<double>(begin: 0.82, end: 1).animate(animation), child: child),
+                    child: ScaleTransition(
+                      scale: Tween<double>(
+                        begin: 0.82,
+                        end: 1,
+                      ).animate(animation),
+                      child: child,
+                    ),
                   ),
                   child: Badge(
                     key: ValueKey(total),
@@ -1649,32 +1758,34 @@ class _CustomerHomeState extends State<CustomerHome> {
             selectedIndex: index,
             onSelected: _onTabTapped,
             items: [
-            FloatingBarItem(
-              icon: Icons.explore_outlined,
-              selectedIcon: Icons.explore,
-              label: l10n.discover,
-            ),
-            FloatingBarItem(
-              icon: Icons.receipt_long_outlined,
-              selectedIcon: Icons.receipt_long,
-              label: l10n.orders,
-            ),
-            FloatingBarItem(
-              icon: Icons.local_shipping_outlined,
-              selectedIcon: Icons.local_shipping,
-              label: 'Parcel',
-            ),
-            FloatingBarItem(
-              icon: Icons.forum_outlined,
-              selectedIcon: Icons.forum_rounded,
-              label: 'Social',
-              badge: unreadMessages > 0 ? (unreadMessages > 99 ? '99+' : '$unreadMessages') : null,
-            ),
-            FloatingBarItem(
-              icon: Icons.person_outline,
-              selectedIcon: Icons.person,
-              label: l10n.profile,
-            ),
+              FloatingBarItem(
+                icon: Icons.explore_outlined,
+                selectedIcon: Icons.explore,
+                label: l10n.discover,
+              ),
+              FloatingBarItem(
+                icon: Icons.receipt_long_outlined,
+                selectedIcon: Icons.receipt_long,
+                label: l10n.orders,
+              ),
+              FloatingBarItem(
+                icon: Icons.local_shipping_outlined,
+                selectedIcon: Icons.local_shipping,
+                label: 'Parcel',
+              ),
+              FloatingBarItem(
+                icon: Icons.forum_outlined,
+                selectedIcon: Icons.forum_rounded,
+                label: 'Social',
+                badge: unreadMessages > 0
+                    ? (unreadMessages > 99 ? '99+' : '$unreadMessages')
+                    : null,
+              ),
+              FloatingBarItem(
+                icon: Icons.person_outline,
+                selectedIcon: Icons.person,
+                label: l10n.profile,
+              ),
             ],
           ),
         ),
@@ -2658,6 +2769,7 @@ class MerchantScreen extends StatefulWidget {
     this.qrPickupLocationName,
     this.qrFulfillmentMode = 'pickup',
     this.qrTableLabel,
+    this.initialProductId,
   });
 
   final ApiClient client;
@@ -2669,6 +2781,7 @@ class MerchantScreen extends StatefulWidget {
   final String? qrPickupLocationName;
   final String qrFulfillmentMode;
   final String? qrTableLabel;
+  final String? initialProductId;
 
   @override
   State<MerchantScreen> createState() => _MerchantScreenState();
@@ -2686,13 +2799,18 @@ class _MerchantScreenState extends State<MerchantScreen> {
   bool loading = true;
   String? error;
   String? addingId;
+  int _cartItemCount = 0;
+  int _cartSubtotalMinor = 0;
+  String _cartCurrency = 'ETB';
   Set<String> favoriteProducts = <String>{};
+  bool _initialProductOpened = false;
 
   @override
   void initState() {
     super.initState();
     _load();
     _loadFavoriteProducts();
+    unawaited(_refreshCartSummary());
   }
 
   @override
@@ -2735,10 +2853,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
         products = items;
         catalogTotal = total;
         categories = asList(catalog['categories'])
-            .where(
-              (category) =>
-                  ((category['productCount'] as num?)?.toInt() ?? 0) > 0,
-            )
+            .where((category) => category['isActive'] != false)
             .toList();
         if (selectedCategoryId != null &&
             !categories.any(
@@ -2747,6 +2862,19 @@ class _MerchantScreenState extends State<MerchantScreen> {
           selectedCategoryId = null;
         }
       });
+      final initialProductId = widget.initialProductId;
+      if (initialProductId != null && !_initialProductOpened) {
+        final product = items.cast<Map<String, dynamic>?>().firstWhere(
+          (item) => item?['id']?.toString() == initialProductId,
+          orElse: () => null,
+        );
+        if (product != null) {
+          _initialProductOpened = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) unawaited(_add(product));
+          });
+        }
+      }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
@@ -2766,6 +2894,27 @@ class _MerchantScreenState extends State<MerchantScreen> {
       if (mounted) setState(() => favoriteProducts = ids);
     } catch (_) {
       // Favorites are optional; ignore load failures and keep the default empty set.
+    }
+  }
+
+  Future<void> _refreshCartSummary([Map<String, dynamic>? cart]) async {
+    try {
+      final result =
+          cart ??
+          asMap(
+            await widget.client.get(
+              '/v1/cart?merchantId=${Uri.encodeQueryComponent(widget.merchantId)}',
+            ),
+          );
+      if (!mounted) return;
+      setState(() {
+        _cartItemCount = (result['itemCount'] as num?)?.toInt() ?? 0;
+        _cartSubtotalMinor =
+            (result['itemsSubtotalMinor'] as num?)?.toInt() ?? 0;
+        _cartCurrency = result['currency']?.toString() ?? 'ETB';
+      });
+    } catch (_) {
+      // Cart state is refreshed again after a successful add.
     }
   }
 
@@ -2821,7 +2970,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
           .map((option) => option['id'].toString())
           .toSet();
     }
-    final confirmed = await showModalBottomSheet<bool>(
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -3031,19 +3180,24 @@ class _MerchantScreenState extends State<MerchantScreen> {
                               setState(
                                 () => addingId = product['id'] as String?,
                               );
-                              Navigator.of(sheetContext).pop(false);
+                              Navigator.of(sheetContext).pop();
                               try {
-                                await widget.client.post('/v1/cart/items', {
-                                  'productId': product['id'],
-                                  'quantity': quantity,
-                                  'optionIds': selected.values
-                                      .expand((value) => value)
-                                      .toList(),
-                                });
+                                final cart = asMap(
+                                  await widget.client.post('/v1/cart/items', {
+                                    'productId': product['id'],
+                                    'quantity': quantity,
+                                    'optionIds': selected.values
+                                        .expand((value) => value)
+                                        .toList(),
+                                  }),
+                                );
                                 if (!mounted) return;
+                                await _refreshCartSummary(cart);
                                 HapticFeedback.lightImpact();
-                                showCartAddedMotion(context, product['displayName']?.toString() ?? 'Item');
-                                Navigator.of(context).pop(true);
+                                showCartAddedMotion(
+                                  context,
+                                  product['displayName']?.toString() ?? 'Item',
+                                );
                               } catch (cause) {
                                 if (!mounted) return;
                                 ScaffoldMessenger.of(context).showSnackBar(
@@ -3064,22 +3218,6 @@ class _MerchantScreenState extends State<MerchantScreen> {
         },
       ),
     );
-    if (confirmed == true && mounted) {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => CartScreen(
-            client: widget.client,
-            qrMenuCode: widget.menuQrCode,
-            qrMerchantId: widget.menuQrCode == null ? null : widget.merchantId,
-            qrPickupLocationId: widget.qrPickupLocationId,
-            qrPickupLocationName: widget.qrPickupLocationName,
-            qrFulfillmentMode: widget.qrFulfillmentMode,
-            qrTableLabel: widget.qrTableLabel,
-          ),
-        ),
-      );
-      if (mounted) _load();
-    }
   }
 
   Widget _availabilityCard(ThemeData theme) {
@@ -3377,6 +3515,23 @@ class _MerchantScreenState extends State<MerchantScreen> {
     );
   }
 
+  Future<void> _openCart() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CartScreen(
+          client: widget.client,
+          qrMenuCode: widget.menuQrCode,
+          qrMerchantId: widget.menuQrCode == null ? null : widget.merchantId,
+          qrPickupLocationId: widget.qrPickupLocationId,
+          qrPickupLocationName: widget.qrPickupLocationName,
+          qrFulfillmentMode: widget.qrFulfillmentMode,
+          qrTableLabel: widget.qrTableLabel,
+        ),
+      ),
+    );
+    if (mounted) await _refreshCartSummary();
+  }
+
   bool _matchesProductQuery(Map<String, dynamic> product) {
     final query = _productQuery.trim().toLowerCase();
     if (query.isEmpty) return true;
@@ -3388,11 +3543,67 @@ class _MerchantScreenState extends State<MerchantScreen> {
 
   List<Map<String, dynamic>> get _filteredProducts {
     final categoryId = selectedCategoryId;
+    final subtreeIds = categoryId == null
+        ? null
+        : _categorySubtreeIds(categoryId);
     return products.where((product) {
       if (!_matchesProductQuery(product)) return false;
       if (categoryId == null) return true;
-      return product['categoryId']?.toString() == categoryId;
+      return subtreeIds!.contains(product['categoryId']?.toString());
     }).toList();
+  }
+
+  List<Map<String, dynamic>> _categoryChildren(String? parentId) =>
+      categories
+          .where((category) => category['parentId']?.toString() == parentId)
+          .toList()
+        ..sort(
+          (a, b) => ((a['sortOrder'] as num?)?.toInt() ?? 0).compareTo(
+            (b['sortOrder'] as num?)?.toInt() ?? 0,
+          ),
+        );
+
+  Set<String> _categorySubtreeIds(String rootId) {
+    final byParent = <String?, List<Map<String, dynamic>>>{};
+    for (final category in categories) {
+      byParent
+          .putIfAbsent(category['parentId']?.toString(), () => [])
+          .add(category);
+    }
+    final found = <String>{};
+    final pending = <String>[rootId];
+    while (pending.isNotEmpty) {
+      final current = pending.removeLast();
+      if (!found.add(current)) continue;
+      for (final child in byParent[current] ?? const <Map<String, dynamic>>[]) {
+        final id = child['id']?.toString();
+        if (id != null && id.isNotEmpty && !found.contains(id)) pending.add(id);
+      }
+    }
+    return found;
+  }
+
+  List<Map<String, dynamic>> get _categoryBreadcrumb {
+    final path = <Map<String, dynamic>>[];
+    final byId = {
+      for (final category in categories) category['id']?.toString(): category,
+    };
+    var current = selectedCategoryId;
+    final seen = <String>{};
+    while (current != null && seen.add(current)) {
+      final category = byId[current];
+      if (category == null) break;
+      path.insert(0, category);
+      current = category['parentId']?.toString();
+    }
+    return path;
+  }
+
+  int _categoryProductCount(String categoryId) {
+    final ids = _categorySubtreeIds(categoryId);
+    return products
+        .where((product) => ids.contains(product['categoryId']?.toString()))
+        .length;
   }
 
   Widget _productsHeader(ThemeData theme) {
@@ -3460,25 +3671,96 @@ class _MerchantScreenState extends State<MerchantScreen> {
         ),
         if (categories.isNotEmpty) ...[
           const SizedBox(height: 12),
-          SizedBox(
-            height: 38,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: categories.length + 1,
-              separatorBuilder: (context, index) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                if (index == 0) {
-                  return _categoryChip(theme, 'All', null, catalogTotal);
-                }
-                final category = categories[index - 1];
-                return _categoryChip(
-                  theme,
-                  category['displayName']?.toString() ?? 'Category',
-                  category['id']?.toString(),
-                  (category['productCount'] as num?)?.toInt() ?? 0,
-                );
-              },
+          if (selectedCategoryId != null) ...[
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'Back one category level',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    final selected = categories.firstWhere(
+                      (category) =>
+                          category['id']?.toString() == selectedCategoryId,
+                      orElse: () => <String, dynamic>{},
+                    );
+                    setState(
+                      () =>
+                          selectedCategoryId = selected['parentId']?.toString(),
+                    );
+                  },
+                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        TextButton(
+                          onPressed: () =>
+                              setState(() => selectedCategoryId = null),
+                          child: const Text('All'),
+                        ),
+                        for (final crumb in _categoryBreadcrumb) ...[
+                          const Icon(
+                            Icons.chevron_right_rounded,
+                            size: 16,
+                            color: Color(0xFF7B8178),
+                          ),
+                          TextButton(
+                            onPressed: () => setState(
+                              () =>
+                                  selectedCategoryId = crumb['id']?.toString(),
+                            ),
+                            child: Text(
+                              crumb['displayName']?.toString() ?? 'Category',
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
+          ],
+          Builder(
+            builder: (context) {
+              final children = _categoryChildren(selectedCategoryId)
+                  .where(
+                    (category) =>
+                        _categoryProductCount(
+                          category['id']?.toString() ?? '',
+                        ) >
+                        0,
+                  )
+                  .toList();
+              if (children.isEmpty && selectedCategoryId == null)
+                return const SizedBox.shrink();
+              return SizedBox(
+                height: 38,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount:
+                      (selectedCategoryId == null ? 1 : 0) + children.length,
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    if (selectedCategoryId == null && index == 0) {
+                      return _categoryChip(theme, 'All', null, catalogTotal);
+                    }
+                    final category =
+                        children[index - (selectedCategoryId == null ? 1 : 0)];
+                    return _categoryChip(
+                      theme,
+                      category['displayName']?.toString() ?? 'Category',
+                      category['id']?.toString(),
+                      _categoryProductCount(category['id']?.toString() ?? ''),
+                      selected: false,
+                    );
+                  },
+                ),
+              );
+            },
           ),
         ],
         const SizedBox(height: 6),
@@ -3490,9 +3772,10 @@ class _MerchantScreenState extends State<MerchantScreen> {
     ThemeData theme,
     String label,
     String? categoryId,
-    int count,
-  ) {
-    final selected = selectedCategoryId == categoryId;
+    int count, {
+    bool? selected,
+  }) {
+    final isSelected = selected ?? selectedCategoryId == categoryId;
     return InkWell(
       borderRadius: BorderRadius.circular(999),
       onTap: () => setState(() => selectedCategoryId = categoryId),
@@ -3500,10 +3783,12 @@ class _MerchantScreenState extends State<MerchantScreen> {
         duration: const Duration(milliseconds: 160),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFF20261F) : const Color(0xFFF0EAD9),
+          color: isSelected ? const Color(0xFF20261F) : const Color(0xFFF0EAD9),
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: selected ? const Color(0xFF20261F) : const Color(0xFFE6E1D3),
+            color: isSelected
+                ? const Color(0xFF20261F)
+                : const Color(0xFFE6E1D3),
           ),
         ),
         child: Text(
@@ -3511,7 +3796,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
           style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w700,
-            color: selected ? Colors.white : const Color(0xFF4A5247),
+            color: isSelected ? Colors.white : const Color(0xFF4A5247),
           ),
         ),
       ),
@@ -3956,7 +4241,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
                                     product['isAvailable'] == true &&
                                         product['stockState'] !=
                                             'out_of_stock' &&
-                                        addingId == null &&
+                                        addingId != product['id'] &&
                                         merchant?['isDeliverable'] != false &&
                                         merchant?['isOpen'] != false
                                     ? () => _add(product)
@@ -3992,27 +4277,71 @@ class _MerchantScreenState extends State<MerchantScreen> {
                 ],
               ),
             ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () async {
-          await Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => CartScreen(
-                client: widget.client,
-                qrMenuCode: widget.menuQrCode,
-                qrMerchantId: widget.menuQrCode == null
-                    ? null
-                    : widget.merchantId,
-                qrPickupLocationId: widget.qrPickupLocationId,
-                qrPickupLocationName: widget.qrPickupLocationName,
-                qrFulfillmentMode: widget.qrFulfillmentMode,
-                qrTableLabel: widget.qrTableLabel,
+      bottomNavigationBar: _cartItemCount == 0
+          ? null
+          : SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                child: Material(
+                  color: const Color(0xFF20261F),
+                  borderRadius: BorderRadius.circular(18),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: _openCart,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFE8613D),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Text(
+                              '$_cartItemCount',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Text(
+                              'View cart',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            money(_cartSubtotalMinor, _cartCurrency),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Icon(
+                            Icons.arrow_forward_rounded,
+                            color: Colors.white,
+                            size: 18,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
-          );
-        },
-        icon: const Icon(Icons.shopping_bag_outlined),
-        label: const Text('View cart'),
-      ),
     );
   }
 }
@@ -4189,7 +4518,9 @@ class _CartScreenState extends State<CartScreen> {
         }),
       );
       if (!mounted) return;
-      quantity <= 0 ? HapticFeedback.lightImpact() : HapticFeedback.selectionClick();
+      quantity <= 0
+          ? HapticFeedback.lightImpact()
+          : HapticFeedback.selectionClick();
       _applyUpdatedCart(result, previousId);
     } catch (cause) {
       if (!mounted) return;
@@ -4312,7 +4643,10 @@ class _CartScreenState extends State<CartScreen> {
         switchInCurve: AppMotion.curve,
         switchOutCurve: Curves.easeInCubic,
         child: loading
-            ? const Center(key: ValueKey('cart-loading'), child: CircularProgressIndicator())
+            ? const Center(
+                key: ValueKey('cart-loading'),
+                child: CircularProgressIndicator(),
+              )
             : error != null
             ? Padding(
                 key: const ValueKey('cart-error'),
@@ -4341,200 +4675,224 @@ class _CartScreenState extends State<CartScreen> {
                 key: ValueKey(cart?['id']?.toString() ?? 'cart'),
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 140),
                 children: [
-                if (carts.length > 1) ...[
-                  _cartSwitcher(),
-                  const SizedBox(height: 14),
-                ],
-                Text(
-                  cart!['merchantName']?.toString() ?? '',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                if (widget.qrMenuCode != null) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: qrContextMatchesCart
-                          ? const Color(0xFFEAF2E9)
-                          : const Color(0xFFFFF1E9),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      qrContextMatchesCart
-                          ? widget.qrFulfillmentMode == 'table'
-                                ? 'Table ${widget.qrTableLabel} · ${widget.qrPickupLocationName ?? 'this location'}'
-                                : 'Pickup order at ${widget.qrPickupLocationName ?? 'the selected store'}'
-                          : 'Switch to ${widget.qrPickupLocationName ?? 'the QR store'} to continue this QR order.',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                  if (carts.length > 1) ...[
+                    _cartSwitcher(),
+                    const SizedBox(height: 14),
+                  ],
+                  Text(
+                    cart!['merchantName']?.toString() ?? '',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
-                ],
-                const SizedBox(height: 12),
-                ...items.map(
-                  (item) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    item['displayName']?.toString() ?? 'Item',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  if ((item['optionsLabel']?.toString() ?? '')
-                                      .isNotEmpty) ...[
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      item['optionsLabel'].toString(),
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: Color(0xFF6B7468),
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '${money(item['unitPriceMinor'] as num?, item['currency']?.toString())} · ${money(item['lineTotalMinor'] as num?, item['currency']?.toString())}',
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: const Color(0xFF6B7468),
-                                    ),
-                                  ),
-                                  if (item['stockIssue'] != null)
-                                    Text(
-                                      item['stockIssue'].toString(),
-                                      style: const TextStyle(
-                                        color: Color(0xFFA63A32),
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  if (item['stockState'] == 'low_stock')
-                                    const Text(
-                                      'Low stock',
-                                      style: TextStyle(
-                                        color: Color(0xFFB26A00),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            if (item['isAvailable'] == false)
-                              IconButton(
-                                tooltip: 'Remove',
-                                onPressed: updating
-                                    ? null
-                                    : () => _update(item, 0),
-                                icon: const Icon(Icons.delete_outline),
-                              )
-                            else ...[
-                              IconButton(
-                                onPressed: updating
-                                    ? null
-                                    : () => _update(
-                                        item,
-                                        (item['quantity'] as num).toInt() - 1,
-                                      ),
-                                icon: Icon(
-                                  (item['quantity'] as num).toInt() <= 1
-                                      ? Icons.delete_outline
-                                      : Icons.remove_circle_outline,
-                                ),
-                              ),
-                              AnimatedSwitcher(
-                                duration: AppMotion.fast,
-                                transitionBuilder: (child, anim) => ScaleTransition(scale: anim, child: child),
-                                child: Text(
-                                  '${item['quantity']}',
-                                  key: ValueKey('${item['id']}-${item['quantity']}'),
-                                  style: const TextStyle(fontWeight: FontWeight.w800),
-                                ),
-                              ),
-                              IconButton(
-                                onPressed:
-                                    updating ||
-                                        (item['quantity'] as num).toInt() >=
-                                            ((item['maxQuantity'] as num?)
-                                                    ?.toInt() ??
-                                                99)
-                                    ? null
-                                    : () => _update(
-                                        item,
-                                        (item['quantity'] as num).toInt() + 1,
-                                      ),
-                                icon: const Icon(Icons.add_circle_outline),
-                              ),
-                            ],
-                          ],
-                        ),
+                  if (widget.qrMenuCode != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: qrContextMatchesCart
+                            ? const Color(0xFFEAF2E9)
+                            : const Color(0xFFFFF1E9),
+                        borderRadius: BorderRadius.circular(14),
                       ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Subtotal',
-                      style: TextStyle(color: Color(0xFF6B7468)),
-                    ),
-                    AnimatedSwitcher(
-                      duration: AppMotion.fast,
-                      transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: SlideTransition(position: Tween(begin: const Offset(0,0.25), end: Offset.zero).animate(anim), child: child)),
                       child: Text(
-                        money(cart!['itemsSubtotalMinor'] as num?, cart!['currency']?.toString()),
-                        key: ValueKey('${cart!['itemsSubtotalMinor']}-${cart!['currency']}'),
-                        style: const TextStyle(fontWeight: FontWeight.w800),
+                        qrContextMatchesCart
+                            ? widget.qrFulfillmentMode == 'table'
+                                  ? 'Table ${widget.qrTableLabel} · ${widget.qrPickupLocationName ?? 'this location'}'
+                                  : 'Pickup order at ${widget.qrPickupLocationName ?? 'the selected store'}'
+                            : 'Switch to ${widget.qrPickupLocationName ?? 'the QR store'} to continue this QR order.',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
                   ],
-                ),
-                if (fulfillment['supportsPickup'] == true ||
-                    fulfillment['allowsScheduling'] == true) ...[
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      if (fulfillment['supportsPickup'] == true)
-                        const _CartHint(
-                          icon: Icons.storefront_outlined,
-                          label: 'Collect in store available',
-                        ),
-                      if (fulfillment['allowsScheduling'] == true &&
-                          ((fulfillment['maxScheduleDays'] as num?)?.toInt() ??
-                                  0) >
-                              0)
-                        const _CartHint(
-                          icon: Icons.schedule,
-                          label: 'Schedule for later',
-                        ),
-                    ],
-                  ),
-                ],
-                if (cart?['policy'] is Map &&
-                    asMap(cart!['policy'])['cancellationPolicy'] != null) ...[
                   const SizedBox(height: 12),
-                  Text(
-                    asMap(cart!['policy'])['cancellationPolicy'].toString(),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Color(0xFF6B7468),
+                  ...items.map(
+                    (item) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item['displayName']?.toString() ?? 'Item',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    if ((item['optionsLabel']?.toString() ?? '')
+                                        .isNotEmpty) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        item['optionsLabel'].toString(),
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFF6B7468),
+                                        ),
+                                      ),
+                                    ],
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '${money(item['unitPriceMinor'] as num?, item['currency']?.toString())} · ${money(item['lineTotalMinor'] as num?, item['currency']?.toString())}',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: const Color(0xFF6B7468),
+                                          ),
+                                    ),
+                                    if (item['stockIssue'] != null)
+                                      Text(
+                                        item['stockIssue'].toString(),
+                                        style: const TextStyle(
+                                          color: Color(0xFFA63A32),
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    if (item['stockState'] == 'low_stock')
+                                      const Text(
+                                        'Low stock',
+                                        style: TextStyle(
+                                          color: Color(0xFFB26A00),
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              if (item['isAvailable'] == false)
+                                IconButton(
+                                  tooltip: 'Remove',
+                                  onPressed: updating
+                                      ? null
+                                      : () => _update(item, 0),
+                                  icon: const Icon(Icons.delete_outline),
+                                )
+                              else ...[
+                                IconButton(
+                                  onPressed: updating
+                                      ? null
+                                      : () => _update(
+                                          item,
+                                          (item['quantity'] as num).toInt() - 1,
+                                        ),
+                                  icon: Icon(
+                                    (item['quantity'] as num).toInt() <= 1
+                                        ? Icons.delete_outline
+                                        : Icons.remove_circle_outline,
+                                  ),
+                                ),
+                                AnimatedSwitcher(
+                                  duration: AppMotion.fast,
+                                  transitionBuilder: (child, anim) =>
+                                      ScaleTransition(
+                                        scale: anim,
+                                        child: child,
+                                      ),
+                                  child: Text(
+                                    '${item['quantity']}',
+                                    key: ValueKey(
+                                      '${item['id']}-${item['quantity']}',
+                                    ),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  onPressed:
+                                      updating ||
+                                          (item['quantity'] as num).toInt() >=
+                                              ((item['maxQuantity'] as num?)
+                                                      ?.toInt() ??
+                                                  99)
+                                      ? null
+                                      : () => _update(
+                                          item,
+                                          (item['quantity'] as num).toInt() + 1,
+                                        ),
+                                  icon: const Icon(Icons.add_circle_outline),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Subtotal',
+                        style: TextStyle(color: Color(0xFF6B7468)),
+                      ),
+                      AnimatedSwitcher(
+                        duration: AppMotion.fast,
+                        transitionBuilder: (child, anim) => FadeTransition(
+                          opacity: anim,
+                          child: SlideTransition(
+                            position: Tween(
+                              begin: const Offset(0, 0.25),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: child,
+                          ),
+                        ),
+                        child: Text(
+                          money(
+                            cart!['itemsSubtotalMinor'] as num?,
+                            cart!['currency']?.toString(),
+                          ),
+                          key: ValueKey(
+                            '${cart!['itemsSubtotalMinor']}-${cart!['currency']}',
+                          ),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (fulfillment['supportsPickup'] == true ||
+                      fulfillment['allowsScheduling'] == true) ...[
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (fulfillment['supportsPickup'] == true)
+                          const _CartHint(
+                            icon: Icons.storefront_outlined,
+                            label: 'Collect in store available',
+                          ),
+                        if (fulfillment['allowsScheduling'] == true &&
+                            ((fulfillment['maxScheduleDays'] as num?)
+                                        ?.toInt() ??
+                                    0) >
+                                0)
+                          const _CartHint(
+                            icon: Icons.schedule,
+                            label: 'Schedule for later',
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (cart?['policy'] is Map &&
+                      asMap(cart!['policy'])['cancellationPolicy'] != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      asMap(cart!['policy'])['cancellationPolicy'].toString(),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFF6B7468),
+                      ),
+                    ),
+                  ],
                 ],
-              ],
-            ),
+              ),
       ),
       bottomNavigationBar: empty
           ? null
@@ -4835,7 +5193,15 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       } else {
         setState(() => order = result);
         HapticFeedback.mediumImpact();
-        await showAppCelebration(context, title: 'Order placed!', message: result['status'] == 'AWAITING_PAYMENT' ? 'Your order is ready. Complete payment to confirm it.' : 'We got your order. You can track it live.', icon: Icons.shopping_bag_rounded, color: const Color(0xFF1F6A45));
+        await showAppCelebration(
+          context,
+          title: 'Order placed!',
+          message: result['status'] == 'AWAITING_PAYMENT'
+              ? 'Your order is ready. Complete payment to confirm it.'
+              : 'We got your order. You can track it live.',
+          icon: Icons.shopping_bag_rounded,
+          color: const Color(0xFF1F6A45),
+        );
         if (result['status'] == 'AWAITING_PAYMENT' && paymentMethod != null) {
           await _pay(paymentMethod!);
         }
@@ -4901,10 +5267,28 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       if (!mounted) return;
       if (method != 'cash') {
         HapticFeedback.mediumImpact();
-        await showAppCelebration(context, title: 'Payment successful', message: 'Your order is confirmed and moving forward.', icon: Icons.verified_rounded, color: const Color(0xFF1F6A45));
+        await showAppCelebration(
+          context,
+          title: 'Payment successful',
+          message: 'Your order is confirmed and moving forward.',
+          icon: Icons.verified_rounded,
+          color: const Color(0xFF1F6A45),
+        );
       } else {
         HapticFeedback.lightImpact();
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(method == 'cash' ? (widget.qrFulfillmentMode == 'table' ? 'Cash payment selected. Pay the merchant at your table.' : fulfillmentType == 'pickup' ? 'Cash payment selected. Pay at the pickup counter.' : 'Cash payment selected. Pay the courier on delivery.') : 'Sandbox payment completed.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              method == 'cash'
+                  ? (widget.qrFulfillmentMode == 'table'
+                        ? 'Cash payment selected. Pay the merchant at your table.'
+                        : fulfillmentType == 'pickup'
+                        ? 'Cash payment selected. Pay at the pickup counter.'
+                        : 'Cash payment selected. Pay the courier on delivery.')
+                  : 'Sandbox payment completed.',
+            ),
+          ),
+        );
       }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
@@ -5024,23 +5408,45 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             const SizedBox(height: 10),
             SegmentedButton<String>(
               segments: const [
-                ButtonSegment(value: 'delivery', icon: Icon(Icons.delivery_dining_outlined), label: Text('Delivery')),
-                ButtonSegment(value: 'pickup', icon: Icon(Icons.storefront_outlined), label: Text('Collect')),
+                ButtonSegment(
+                  value: 'delivery',
+                  icon: Icon(Icons.delivery_dining_outlined),
+                  label: Text('Delivery'),
+                ),
+                ButtonSegment(
+                  value: 'pickup',
+                  icon: Icon(Icons.storefront_outlined),
+                  label: Text('Collect'),
+                ),
               ],
               selected: {fulfillmentType},
               onSelectionChanged: (selection) {
                 HapticFeedback.selectionClick();
-                setState(() { fulfillmentType = selection.first; quote = null; });
+                setState(() {
+                  fulfillmentType = selection.first;
+                  quote = null;
+                });
               },
             ),
             const SizedBox(height: 18),
           ],
           if (fulfillmentType == 'delivery') ...[
-            Text('Deliver to', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+            Text(
+              'Deliver to',
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
             const SizedBox(height: 10),
             RadioGroup<String>(
               groupValue: selectedAddress,
-              onChanged: (value) { HapticFeedback.selectionClick(); setState(() { selectedAddress = value; quote = null; }); },
+              onChanged: (value) {
+                HapticFeedback.selectionClick();
+                setState(() {
+                  selectedAddress = value;
+                  quote = null;
+                });
+              },
               child: Column(
                 children: addresses
                     .map(
@@ -5049,13 +5455,29 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                         child: AnimatedContainer(
                           duration: AppMotion.fast,
                           curve: AppMotion.curve,
-                          decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), color: selectedAddress == address['id'] ? const Color(0xFFF4FAF5) : const Color(0xFFFFFDF7)),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            color: selectedAddress == address['id']
+                                ? const Color(0xFFF4FAF5)
+                                : const Color(0xFFFFFDF7),
+                          ),
                           child: RadioListTile<String>(
                             value: address['id'] as String,
-                            title: Text('${address['label']} · ${address['recipientName']}'),
-                            subtitle: Text(address['addressLine']?.toString() ?? ''),
+                            title: Text(
+                              '${address['label']} · ${address['recipientName']}',
+                            ),
+                            subtitle: Text(
+                              address['addressLine']?.toString() ?? '',
+                            ),
                             tileColor: Colors.transparent,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: selectedAddress == address['id'] ? const Color(0xFF8FB79A) : const Color(0xFFD9D5C7))),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: BorderSide(
+                                color: selectedAddress == address['id']
+                                    ? const Color(0xFF8FB79A)
+                                    : const Color(0xFFD9D5C7),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -5078,41 +5500,54 @@ class _CheckoutScreenState extends State<CheckoutScreen>
               curve: AppMotion.curve,
               child: AnimatedSwitcher(
                 duration: AppMotion.normal,
-                child: !showAddressForm ? const SizedBox.shrink() : Column(key: const ValueKey('addr-form'), children: [
-              const SizedBox(height: 6),
-              TextField(
-                controller: labelController,
-                decoration: const InputDecoration(labelText: 'Label'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: recipientController,
-                decoration: const InputDecoration(labelText: 'Recipient name'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: phoneController,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(labelText: 'Phone (+251…)'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: addressController,
-                decoration: const InputDecoration(labelText: 'Address line'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: instructionsController,
-                decoration: const InputDecoration(
-                  labelText: 'Delivery instructions (optional)',
-                ),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton(
-                onPressed: busy ? null : _createAddress,
-                child: const Text('Save address'),
-              ),
-            ]),
+                child: !showAddressForm
+                    ? const SizedBox.shrink()
+                    : Column(
+                        key: const ValueKey('addr-form'),
+                        children: [
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: labelController,
+                            decoration: const InputDecoration(
+                              labelText: 'Label',
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: recipientController,
+                            decoration: const InputDecoration(
+                              labelText: 'Recipient name',
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: phoneController,
+                            keyboardType: TextInputType.phone,
+                            decoration: const InputDecoration(
+                              labelText: 'Phone (+251…)',
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: addressController,
+                            decoration: const InputDecoration(
+                              labelText: 'Address line',
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: instructionsController,
+                            decoration: const InputDecoration(
+                              labelText: 'Delivery instructions (optional)',
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          OutlinedButton(
+                            onPressed: busy ? null : _createAddress,
+                            child: const Text('Save address'),
+                          ),
+                        ],
+                      ),
               ),
             ),
           ] else ...[
@@ -5187,7 +5622,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                   ? const SizedBox.shrink()
                   : Text(
                       _fulfillment['pickupInstructions'].toString(),
-                      key: ValueKey(_fulfillment['pickupInstructions'].toString()),
+                      key: ValueKey(
+                        _fulfillment['pickupInstructions'].toString(),
+                      ),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: const Color(0xFF6B7468),
                       ),
@@ -5210,7 +5647,13 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                 ChoiceChip(
                   label: const Text('As soon as possible'),
                   selected: scheduledFor == null,
-                  onSelected: (_) { HapticFeedback.selectionClick(); setState(() { scheduledFor = null; quote = null; }); },
+                  onSelected: (_) {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      scheduledFor = null;
+                      quote = null;
+                    });
+                  },
                 ),
                 ChoiceChip(
                   avatar: const Icon(Icons.schedule, size: 16),
@@ -5220,7 +5663,10 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                         : formatSchedule(scheduledFor!),
                   ),
                   selected: scheduledFor != null,
-                  onSelected: (_) { HapticFeedback.selectionClick(); _pickSchedule(); },
+                  onSelected: (_) {
+                    HapticFeedback.selectionClick();
+                    _pickSchedule();
+                  },
                 ),
               ],
             ),
@@ -5297,7 +5743,13 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                         amount == 0 ? 'No tip' : 'ETB ${amount ~/ 100}',
                       ),
                       selected: tipMinor == amount,
-                      onSelected: (_) { HapticFeedback.selectionClick(); setState(() { tipMinor = amount; quote = null; }); },
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          tipMinor = amount;
+                          quote = null;
+                        });
+                      },
                     ),
                   )
                   .toList(),
@@ -5319,17 +5771,39 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             duration: AppMotion.normal,
             switchInCurve: AppMotion.curve,
             switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: SizeTransition(sizeFactor: anim, alignment: Alignment.topCenter, child: child)),
+            transitionBuilder: (child, anim) => FadeTransition(
+              opacity: anim,
+              child: SizeTransition(
+                sizeFactor: anim,
+                alignment: Alignment.topCenter,
+                child: child,
+              ),
+            ),
             child: quote == null
                 ? SizedBox(
                     key: const ValueKey('quote-cta'),
                     width: double.infinity,
                     child: FilledButton(
-                      onPressed: busy || (fulfillmentType == 'delivery' ? selectedAddress == null : pickupLocationId == null) ? null : _quoteOrder,
-                      child: AnimatedSwitcher(duration: AppMotion.fast, child: Text(busy ? 'Calculating…' : 'Review totals', key: ValueKey(busy))),
+                      onPressed:
+                          busy ||
+                              (fulfillmentType == 'delivery'
+                                  ? selectedAddress == null
+                                  : pickupLocationId == null)
+                          ? null
+                          : _quoteOrder,
+                      child: AnimatedSwitcher(
+                        duration: AppMotion.fast,
+                        child: Text(
+                          busy ? 'Calculating…' : 'Review totals',
+                          key: ValueKey(busy),
+                        ),
+                      ),
                     ),
                   )
-                : KeyedSubtree(key: const ValueKey('quote-view'), child: _quoteView(theme)),
+                : KeyedSubtree(
+                    key: const ValueKey('quote-view'),
+                    child: _quoteView(theme),
+                  ),
           ),
         ],
       ),
@@ -5575,7 +6049,14 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Appear(y: 10, child: AnimatedSuccessIcon(size: 72, color: Color(0xFF1F6A45), icon: Icons.check_rounded)),
+                const Appear(
+                  y: 10,
+                  child: AnimatedSuccessIcon(
+                    size: 72,
+                    color: Color(0xFF1F6A45),
+                    icon: Icons.check_rounded,
+                  ),
+                ),
                 const SizedBox(height: 14),
                 Text(
                   current['orderNumber']?.toString() ?? 'Order',

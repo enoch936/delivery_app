@@ -28,7 +28,8 @@ type CourierDeliveryRow = {
   merchant_contact_name: string | null; merchant_contact_phone: string | null;
   pickup_lat: number | null; pickup_lng: number | null;
   delivery_address: string | null; delivery_recipient_name: string | null; delivery_contact_phone: string | null;
-  customer_name: string | null; customer_phone: string | null;
+  customer_name: string | null; customer_first_name: string | null; customer_last_name: string | null;
+  customer_phone: string | null; customer_email: string | null;
 };
 
 type CourierProfileRow = {
@@ -57,7 +58,9 @@ const DELIVERY_SELECT = `
          COALESCE(o.delivery_address_snapshot->>'addressLine', ca.address_line) AS delivery_address,
          COALESCE(o.delivery_address_snapshot->>'recipientName', ca.recipient_name) AS delivery_recipient_name,
          COALESCE(o.delivery_address_snapshot->>'phoneE164', ca.phone_e164) AS delivery_contact_phone,
-         cusr.display_name AS customer_name, cusr.phone_e164 AS customer_phone
+         cusr.display_name AS customer_name,
+         to_jsonb(cusr)->>'first_name' AS customer_first_name, to_jsonb(cusr)->>'last_name' AS customer_last_name,
+         cusr.phone_e164 AS customer_phone, cusr.email AS customer_email
   FROM delivery_assignments da
   JOIN orders o ON o.id = da.order_id
   JOIN merchants m ON m.id = o.merchant_id
@@ -442,6 +445,14 @@ export class CourierService {
       proofRequired: row.delivery_proof_required
     });
     const reason = row.failure_reason_code ? failureReason(row.failure_reason_code) : undefined;
+    const customerName = resolveCustomerName({
+      displayName: row.customer_name,
+      firstName: row.customer_first_name,
+      lastName: row.customer_last_name,
+      addressName: row.delivery_recipient_name,
+      phone: row.customer_phone,
+      email: row.customer_email
+    });
     return {
       assignmentId: row.assignment_id,
       assignmentStatus: row.assignment_status,
@@ -459,7 +470,7 @@ export class CourierService {
       deliveryAddress: row.delivery_address,
       deliveryAddressSnapshot: row.delivery_address_snapshot,
       deliveryInstructions: includeContact ? row.delivery_instructions : null,
-      customerName: row.customer_name,
+      customerName,
       customerPhone: includeContact ? row.customer_phone : null,
       deliveryProofRequired: row.delivery_proof_required,
       deliveryProofMode: proofMode,
@@ -473,7 +484,7 @@ export class CourierService {
         contactPhone: includeContact ? row.merchant_contact_phone : null
       },
       dropoff: {
-        name: row.delivery_recipient_name ?? row.customer_name,
+        name: row.delivery_recipient_name ?? customerName,
         address: row.delivery_address,
         latitude: row.delivery_lat === null ? null : Number(row.delivery_lat),
         longitude: row.delivery_lng === null ? null : Number(row.delivery_lng),
@@ -678,4 +689,22 @@ export class CourierService {
     await this.database.query(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, request_id, metadata) VALUES ($1,$2,'support_ticket',$3,$4,$5::jsonb)`, [userId, "courier.support_ticket_rated", ticketId, requestIdValue, JSON.stringify({ rating })]).catch(() => undefined);
     return result;
   }
+}
+
+function resolveCustomerName(input: Readonly<Record<string, unknown>>): string {
+  const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+  const displayName = text(input.displayName);
+  if (displayName) return displayName;
+  const fullName = [text(input.firstName), text(input.lastName)].filter(Boolean).join(" ");
+  if (fullName) return fullName;
+  const addressName = text(input.addressName);
+  if (addressName) return addressName;
+  const phone = text(input.phone);
+  if (phone) return `${phone.slice(0, Math.min(4, phone.length))}${"•".repeat(Math.max(2, phone.length - 7))}${phone.slice(-3)}`;
+  const email = text(input.email);
+  if (email.includes("@")) {
+    const [local = "", domain = ""] = email.split("@", 2);
+    return `${local.slice(0, 1)}•••@${domain}`;
+  }
+  return "Customer";
 }

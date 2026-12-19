@@ -21,7 +21,7 @@ export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Pr
     origin: [...config.corsOrigins],
     credentials: true,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["content-type", "authorization", "idempotency-key", "x-request-id", "x-api-key"],
+    allowedHeaders: ["content-type", "authorization", "idempotency-key", "x-request-id", "x-api-key", "x-device-id"],
     maxAge: 600
   });
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true, transformOptions: { enableImplicitConversion: false } }));

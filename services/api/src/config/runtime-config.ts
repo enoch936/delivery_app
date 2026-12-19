@@ -48,6 +48,7 @@ export type RuntimeConfig = Readonly<{
   pushProvider: "disabled" | "fcm";
   firebaseServiceAccountJson: string | undefined;
   publicApiBaseUrl: string;
+  publicStorefrontBaseUrl?: string;
   geocodingProvider: 'nominatim' | 'disabled';
   mapDefaultStyle: "standard" | "satellite" | "hybrid";
   mapTileServerUrl: string;
@@ -124,6 +125,11 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
   const accessTokenLifetimeSeconds = positiveInteger(environment.ACCESS_TOKEN_LIFETIME_SECONDS, 900);
   const refreshTokenLifetimeSeconds = positiveInteger(environment.REFRESH_TOKEN_LIFETIME_SECONDS, 2_592_000);
   const publicApiBaseUrl = environment.PUBLIC_API_BASE_URL ?? "http://localhost:3000";
+  const publicStorefrontBaseUrl = httpUrl(
+    environment.PUBLIC_STOREFRONT_BASE_URL,
+    "https://delivery-merchant-azure.vercel.app",
+    "PUBLIC_STOREFRONT_BASE_URL"
+  ).replace(/\/$/, "");
   const paymentsProvider = environment.PAYMENTS_PROVIDER ?? "disabled";
   if (paymentsProvider !== "disabled" && paymentsProvider !== "sandbox" && paymentsProvider !== "chapa" && paymentsProvider !== "stripe" && paymentsProvider !== "telebirr") {
     throw new Error("PAYMENTS_PROVIDER must be disabled, sandbox, chapa, stripe, or telebirr.");
@@ -258,6 +264,7 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     pushProvider,
     firebaseServiceAccountJson,
     publicApiBaseUrl,
+    publicStorefrontBaseUrl,
     geocodingProvider,
     mapDefaultStyle: mapDefaultStyleValue,
     mapTileServerUrl,
