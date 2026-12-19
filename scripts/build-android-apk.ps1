@@ -3,12 +3,14 @@ param(
   [string]$BuildName = '1.0.1',
 
   [ValidateRange(1, 2100000000)]
-  [int]$BuildNumber = 2
+  [int]$BuildNumber = 2,
+
+  [ValidatePattern('^https://[^/]+(?:/.*)?$')]
+  [string]$ApiBaseUrl = 'https://delivery-app-api-v2i0.onrender.com/api'
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$apiBaseUrl = 'https://delivery-app-api-v2i0.onrender.com/api'
 $artifactRoot = Join-Path $repoRoot 'var\release\android'
 $signingEnvFile = Join-Path $repoRoot 'var\android-signing.ps1'
 if (-not (Test-Path -LiteralPath $signingEnvFile -PathType Leaf)) {
@@ -70,7 +72,7 @@ foreach ($app in $apps) {
         "--split-debug-info=$symbolPath" `
         "--build-name=$BuildName" `
         "--build-number=$BuildNumber" `
-        "--dart-define=API_BASE_URL=$apiBaseUrl" 2>&1 | Tee-Object -Variable buildOutput
+        "--dart-define=API_BASE_URL=$ApiBaseUrl" 2>&1 | Tee-Object -Variable buildOutput
       $buildExitCode = $LASTEXITCODE
     } finally {
       $ErrorActionPreference = $previousErrorActionPreference

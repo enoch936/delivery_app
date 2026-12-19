@@ -36,6 +36,12 @@ Choose a build number greater than the latest version code already uploaded for 
 
 The script builds against the demo API, obfuscates Dart code, and writes the bundles and symbol files under `var/release/android/`. Keep the Dart symbol files and R8 mapping files with the release so production crash reports can be decoded. The `var/` directory is ignored by Git.
 
+To build for an isolated preview, pass its API base URL explicitly. Do not use the production URL for smoke tests that create or modify records:
+
+```powershell
+./scripts/build-android-release.ps1 -BuildName 1.0.1 -BuildNumber 2 -ApiBaseUrl https://<preview-api-host>/api
+```
+
 ## Build direct-install APKs
 
 To create one universal APK per app, run:
@@ -45,6 +51,8 @@ To create one universal APK per app, run:
 ```
 
 This creates `var/release/android/parchxa-customer.apk` and `var/release/android/parchxa-courier.apk`. Universal APKs are larger because they include native libraries for multiple Android CPU architectures. They are signed with the upload keys for direct installation; if Play App Signing uses a different app-signing key, these APK installs will not update from the Play-distributed apps.
+
+Debug APKs for preview testing do not need the upload keystores. Build each from its app directory with `flutter build apk --debug --dart-define=API_BASE_URL=https://<preview-api-host>/api`. The mobile clients configure Firebase with build-time `FIREBASE_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_MESSAGING_SENDER_ID`, and `FIREBASE_PROJECT_ID` values. Include them only when testing push; without them, push registration stays disabled. This code uses `FirebaseOptions` from Dart defines, so `google-services.json` and `GoogleService-Info.plist` are not required.
 
 ## Google Play publishing
 
