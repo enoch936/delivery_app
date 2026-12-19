@@ -5,12 +5,12 @@ import { decodePolyline } from "../src/modules/maps/polyline.js";
 import type { MapRuntimeSettings } from "../src/modules/maps/maps.types.js";
 
 const settings: MapRuntimeSettings = {
+  pmtilesUrl: "https://maps.example.test/ethiopia.pmtiles",
   tileServerUrl: "http://tiles.test",
   tileSet: "ethiopia",
   glyphsUrl: "http://tiles.test/fonts/{fontstack}/{range}.pbf",
   spriteUrl: undefined,
   attribution: "© OpenStreetMap contributors",
-  satelliteTileUrl: "http://imagery.test/{z}/{x}/{y}.png",
   buildingsSourceLayer: "building"
 };
 
@@ -23,25 +23,21 @@ test("decodes Valhalla polyline shapes into longitude/latitude pairs", () => {
   ]);
 });
 
-test("builds a hybrid style with a satellite raster and arrowed route layer", () => {
-  const style = buildMapStyle(settings, "hybrid");
+test("builds a standard PMTiles style with Amharic labels and an arrowed route layer", () => {
+  const style = buildMapStyle(settings, "standard");
   const sources = style.sources as Record<string, Record<string, unknown>>;
   const layers = style.layers as Record<string, unknown>[];
-  assert.equal(sources.satellite?.type, "raster");
+  assert.equal(sources.base?.url, `pmtiles://${settings.pmtilesUrl}`);
+  assert.equal(sources.base?.attribution, settings.attribution);
   assert.ok(layers.some((layer) => layer.id === "delivery-route-arrows"));
   assert.ok(layers.some((layer) => layer.id === "participant-points"));
+  const placeLabels = layers.find((layer) => layer.id === "place-labels");
+  assert.deepEqual((placeLabels?.layout as Record<string, unknown>)?.["text-font"], ["Noto Sans Ethiopic Regular"]);
   assert.equal(style.glyphs, settings.glyphsUrl);
 });
 
-test("standard style never depends on satellite imagery", () => {
+test("standard style contains no satellite imagery", () => {
   const style = buildMapStyle(settings, "standard");
   const sources = style.sources as Record<string, Record<string, unknown>>;
-  assert.equal(sources.satellite, undefined);
-});
-
-test("satellite style falls back to the vector base when no imagery is configured", () => {
-  const style = buildMapStyle({ ...settings, satelliteTileUrl: undefined }, "satellite");
-  const sources = style.sources as Record<string, Record<string, unknown>>;
-  assert.equal(sources.satellite, undefined);
-  assert.equal(sources.base?.type, "vector");
+  assert.deepEqual(Object.keys(sources), ["base", "participants", "delivery-route", "delivery-route-completed", "delivery-route-alternative"]);
 });

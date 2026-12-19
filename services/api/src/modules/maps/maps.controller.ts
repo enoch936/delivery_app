@@ -27,6 +27,7 @@ import {
   ValidateNested
 } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { MapsService } from "./maps.service.js";
 import type { GeoPoint, RouteProfile } from "./maps.types.js";
@@ -101,21 +102,23 @@ export class MapsController {
   }
 
   @Get("styles/:style/style.json")
-  @ApiOkResponse({ description: "MapLibre style JSON for standard, hybrid or satellite." })
+  @ApiOkResponse({ description: "MapLibre standard vector style JSON." })
   style(@Param("style") style: string) {
     return this.maps.style(style);
   }
 
   @Get("search")
-  @UseGuards(SessionGuard)
+  @UseGuards(SessionGuard, RateLimitGuard)
   @ApiBearerAuth()
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "map-search" })
   search(@Query() query: SearchDto) {
     return this.maps.search(query.q, query.limit ?? 5, query.countryCode);
   }
 
   @Get("reverse")
-  @UseGuards(SessionGuard)
+  @UseGuards(SessionGuard, RateLimitGuard)
   @ApiBearerAuth()
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "map-reverse" })
   reverse(@Query() query: ReverseDto) {
     return this.maps.reverse(query.latitude, query.longitude);
   }

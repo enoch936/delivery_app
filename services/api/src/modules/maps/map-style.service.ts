@@ -29,15 +29,16 @@ const COLORS = {
 } as const;
 
 export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName): Record<string, unknown> {
-  const wantsSatellite = name !== "standard" && Boolean(settings.satelliteTileUrl);
   const sources: Record<string, unknown> = {
-    base: {
-      type: "vector",
-      tiles: [`${settings.tileServerUrl}/${settings.tileSet}/{z}/{x}/{y}`],
-      minzoom: 0,
-      maxzoom: 14,
-      attribution: settings.attribution
-    },
+    base: settings.pmtilesUrl
+      ? { type: "vector", url: `pmtiles://${settings.pmtilesUrl}`, attribution: settings.attribution }
+      : {
+          type: "vector",
+          tiles: [`${settings.tileServerUrl ?? ""}/${settings.tileSet}/{z}/{x}/{y}`],
+          minzoom: 0,
+          maxzoom: 14,
+          attribution: settings.attribution
+        },
     participants: {
       type: "geojson",
       data: EMPTY_COLLECTION,
@@ -49,26 +50,8 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
     "delivery-route-completed": { type: "geojson", data: EMPTY_COLLECTION },
     "delivery-route-alternative": { type: "geojson", data: EMPTY_COLLECTION }
   };
-  if (wantsSatellite && settings.satelliteTileUrl) {
-    sources.satellite = {
-      type: "raster",
-      tiles: [settings.satelliteTileUrl],
-      tileSize: 256,
-      attribution: settings.attribution
-    };
-  }
-
   const layers: Record<string, unknown>[] = [];
-  if (wantsSatellite) {
-    layers.push(
-      { id: "satellite", type: "raster", source: "satellite", paint: { "raster-opacity": 1, "raster-fade-duration": 200 } },
-      { id: "satellite-shade", type: "background", paint: { "background-color": "rgba(23,32,26,0.16)" } }
-    );
-  } else {
-    layers.push(
-      { id: "background", type: "background", paint: { "background-color": COLORS.surface } }
-    );
-  }
+  layers.push({ id: "background", type: "background", paint: { "background-color": COLORS.surface } });
 
   if (name === "standard") {
     layers.push(
@@ -107,8 +90,6 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
     );
   }
 
-  // Roads are rendered on both standard and hybrid so the hybrid map remains
-  // legible over satellite imagery.
   layers.push(
     {
       id: "road-casing",
@@ -118,7 +99,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       minzoom: 6,
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": wantsSatellite ? "rgba(20,32,24,0.72)" : COLORS.casing,
+        "line-color": COLORS.casing,
         "line-width": ["interpolate", ["linear"], ["zoom"], 6, 0.6, 12, 2.4, 18, 9]
       }
     },
@@ -131,7 +112,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       filter: ["match", ["get", "class"], ["motorway", "trunk"], true, false],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": wantsSatellite ? "#f4e6b4" : COLORS.motorway,
+        "line-color": COLORS.motorway,
         "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.8, 12, 2.6, 18, 10]
       }
     },
@@ -144,7 +125,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       filter: ["match", ["get", "class"], ["primary", "secondary", "tertiary"], true, false],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": wantsSatellite ? "#f7f0d8" : COLORS.primary,
+        "line-color": COLORS.primary,
         "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.6, 12, 2, 18, 8]
       }
     },
@@ -157,7 +138,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       filter: ["match", ["get", "class"], ["minor", "residential", "unclassified", "service", "living_street"], true, false],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": wantsSatellite ? "rgba(255,255,255,0.86)" : COLORS.minor,
+        "line-color": COLORS.minor,
         "line-width": ["interpolate", ["linear"], ["zoom"], 12, 0.5, 18, 5]
       }
     },
@@ -179,8 +160,8 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
     "source-layer": settings.buildingsSourceLayer,
     minzoom: 13,
     paint: {
-      "fill-color": wantsSatellite ? "rgba(239,235,220,0.28)" : COLORS.building,
-      "fill-opacity": wantsSatellite ? 0.5 : 0.82
+      "fill-color": COLORS.building,
+      "fill-opacity": 0.82
     }
   });
   layers.push({
@@ -189,7 +170,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
     source: "base",
     "source-layer": settings.buildingsSourceLayer,
     minzoom: 15,
-    paint: { "line-color": wantsSatellite ? "rgba(255,255,255,0.55)" : COLORS.buildingEdge, "line-width": 0.6 }
+    paint: { "line-color": COLORS.buildingEdge, "line-width": 0.6 }
   });
 
   layers.push(
@@ -200,7 +181,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       "source-layer": "boundary",
       minzoom: 4,
       filter: ["<=", ["get", "admin_level"], 6],
-      paint: { "line-color": wantsSatellite ? "rgba(255,255,255,0.7)" : COLORS.boundary, "line-dasharray": [2, 2], "line-width": 1 }
+      paint: { "line-color": COLORS.boundary, "line-dasharray": [2, 2], "line-width": 1 }
     },
     {
       id: "road-labels",
@@ -210,14 +191,14 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       minzoom: 13,
       layout: {
         "symbol-placement": "line",
-        "text-field": ["coalesce", ["get", "name:en"], ["get", "name"], ["get", "name:latin"]],
+        "text-field": ["coalesce", ["get", "name:am"], ["get", "name:ti"], ["get", "name"], ["get", "name:en"], ["get", "name:latin"]],
         "text-size": 11,
-        "text-font": ["Noto Sans Regular"],
+        "text-font": ["Noto Sans Ethiopic Regular"],
         "symbol-spacing": 380
       },
       paint: {
-        "text-color": wantsSatellite ? "#ffffff" : COLORS.label,
-        "text-halo-color": wantsSatellite ? "rgba(20,28,22,0.9)" : COLORS.labelHalo,
+        "text-color": COLORS.label,
+        "text-halo-color": COLORS.labelHalo,
         "text-halo-width": 1.4
       }
     },
@@ -228,15 +209,15 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       "source-layer": "place",
       minzoom: 3,
       layout: {
-        "text-field": ["coalesce", ["get", "name:en"], ["get", "name"], ["get", "name:latin"]],
-        "text-font": ["Noto Sans Regular"],
+        "text-field": ["coalesce", ["get", "name:am"], ["get", "name:ti"], ["get", "name"], ["get", "name:en"], ["get", "name:latin"]],
+        "text-font": ["Noto Sans Ethiopic Regular"],
         "text-size": ["interpolate", ["linear"], ["zoom"], 3, 10, 8, 13, 14, 17],
         "text-max-width": 8,
         "text-anchor": "center"
       },
       paint: {
-        "text-color": wantsSatellite ? "#ffffff" : COLORS.label,
-        "text-halo-color": wantsSatellite ? "rgba(20,28,22,0.85)" : COLORS.labelHalo,
+        "text-color": COLORS.label,
+        "text-halo-color": COLORS.labelHalo,
         "text-halo-width": 1.5
       }
     },
@@ -247,20 +228,36 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       "source-layer": "poi",
       minzoom: 15,
       layout: {
-        "text-field": ["coalesce", ["get", "name:en"], ["get", "name"], ["get", "name:latin"]],
-        "text-font": ["Noto Sans Regular"],
+        "text-field": ["coalesce", ["get", "name:am"], ["get", "name:ti"], ["get", "name"], ["get", "name:en"], ["get", "name:latin"]],
+        "text-font": ["Noto Sans Ethiopic Regular"],
         "text-size": 11,
         "text-offset": [0, 0.6],
         "text-anchor": "top",
         "text-max-width": 7
       },
       paint: {
-        "text-color": wantsSatellite ? "#f5f5ef" : "#4c5a50",
-        "text-halo-color": wantsSatellite ? "rgba(20,28,22,0.9)" : COLORS.labelHalo,
+        "text-color": "#4c5a50",
+        "text-halo-color": COLORS.labelHalo,
         "text-halo-width": 1.2
       }
     }
   );
+
+  if (settings.spriteUrl) {
+    layers.push({
+      id: "poi-icons",
+      type: "symbol",
+      source: "base",
+      "source-layer": "poi",
+      minzoom: 15,
+      layout: {
+        "icon-image": "map-pin",
+        "icon-size": 0.75,
+        "icon-anchor": "bottom",
+        "icon-allow-overlap": false
+      }
+    });
+  }
 
   layers.push(...routeLayers(), ...participantLayers());
 
@@ -317,7 +314,7 @@ function routeLayers(): Record<string, unknown>[] {
         "text-keep-upright": false,
         "text-allow-overlap": true,
         "text-ignore-placement": true,
-        "text-font": ["Noto Sans Regular"]
+        "text-font": ["Noto Sans Ethiopic Regular"]
       },
       paint: { "text-color": COLORS.routeCasing, "text-halo-color": COLORS.route, "text-halo-width": 1 }
     }
@@ -346,7 +343,7 @@ function participantLayers(): Record<string, unknown>[] {
       filter: ["has", "point_count"],
       layout: {
         "text-field": ["get", "point_count_abbreviated"],
-        "text-font": ["Noto Sans Regular"],
+        "text-font": ["Noto Sans Ethiopic Regular"],
         "text-size": 12
       },
       paint: { "text-color": "#f7f9f2" }
@@ -384,7 +381,7 @@ function participantLayers(): Record<string, unknown>[] {
       filter: ["!", ["has", "point_count"]],
       layout: {
         "text-field": ["coalesce", ["get", "label"], ""],
-        "text-font": ["Noto Sans Regular"],
+        "text-font": ["Noto Sans Ethiopic Regular"],
         "text-size": 11,
         "text-offset": [0, 1.1],
         "text-anchor": "top",
@@ -404,12 +401,12 @@ export class MapStyleService {
   get(name: MapStyleName): Record<string, unknown> {
     const config = readRuntimeConfig();
     const settings: MapRuntimeSettings = {
+      pmtilesUrl: config.mapPmtilesUrl,
       tileServerUrl: config.mapTileServerUrl,
       tileSet: config.mapTileSet,
       glyphsUrl: config.mapGlyphsUrl,
       spriteUrl: config.mapSpriteUrl,
       attribution: config.mapAttribution,
-      satelliteTileUrl: config.mapSatelliteTileUrl,
       buildingsSourceLayer: config.mapBuildingsSourceLayer
     };
     return buildMapStyle(settings, name);

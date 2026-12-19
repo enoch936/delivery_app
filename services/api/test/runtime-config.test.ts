@@ -86,7 +86,7 @@ test("derives self-hosted map endpoints and validates map configuration", () => 
   });
   assert.equal(config.mapTileServerUrl, "https://maps.example.test");
   assert.equal(config.mapGlyphsUrl, "https://maps.example.test/fonts/{fontstack}/{range}.pbf");
-  assert.equal(config.mapDefaultStyle, "hybrid");
+  assert.equal(config.mapDefaultStyle, "standard");
   assert.equal(config.valhallaUrl, undefined);
   assert.equal(config.routeDetourFactor, 1.3);
   assert.deepEqual(config.routeAverageSpeedKph, { auto: 25, motorcycle: 30, pedestrian: 5, bicycle: 15 });
@@ -98,4 +98,41 @@ test("derives self-hosted map endpoints and validates map configuration", () => 
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_TILE_SET: "bad tileset!" }));
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", ROUTE_DETOUR_FACTOR: "0.9" }));
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", ROUTE_AVERAGE_SPEED_KPH_AUTO: "fast" }));
+});
+
+test("uses no geocoder by default and validates public Nominatim safeguards", () => {
+  const disabled = readRuntimeConfig({ NODE_ENV: "test" });
+  assert.equal(disabled.geocodingProvider, "none");
+
+  const publicProvider = readRuntimeConfig({
+    NODE_ENV: "test",
+    GEOCODING_PROVIDER: "nominatim_public",
+    REDIS_URL: "redis://localhost:6380",
+    NOMINATIM_USER_AGENT: "DeliveryApp/1.0 (https://example.test/contact; maps@example.test)"
+  });
+  assert.equal(publicProvider.geocodingProvider, "nominatim_public");
+  assert.equal(publicProvider.geocodeCacheTtlSeconds, 2_592_000);
+
+  const selfHosted = readRuntimeConfig({
+    NODE_ENV: "test",
+    GEOCODING_PROVIDER: "nominatim_self",
+    NOMINATIM_URL: "https://nominatim.example.test"
+  });
+  assert.equal(selfHosted.geocodingProvider, "nominatim_self");
+  assert.equal(selfHosted.nominatimUrl, "https://nominatim.example.test");
+
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_public" }));
+  assert.throws(() => readRuntimeConfig({
+    NODE_ENV: "test",
+    GEOCODING_PROVIDER: "nominatim_public",
+    REDIS_URL: "redis://localhost:6380",
+    NOMINATIM_USER_AGENT: "delivery-app/1.0"
+  }));
+  assert.throws(() => readRuntimeConfig({
+    NODE_ENV: "test",
+    GEOCODING_PROVIDER: "nominatim_public",
+    REDIS_URL: "redis://localhost:6380",
+    NOMINATIM_USER_AGENT: "DeliveryApp/1.0 (maps@example.test)",
+    GEOCODE_CACHE_TTL_SECONDS: "86400"
+  }));
 });

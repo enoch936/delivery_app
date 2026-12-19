@@ -33,6 +33,7 @@ infrastructure/geo/data/*.geojsonseq
 infrastructure/geo/data/sources/
 infrastructure/geo/data/downloads/
 infrastructure/geo/data/tile_weights.tsv.gz
+infrastructure/geo/public/
 
 # Generated map assets
 apps/*-web/public/maplibre-gl-worker.mjs

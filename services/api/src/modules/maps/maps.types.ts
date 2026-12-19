@@ -1,12 +1,12 @@
-export type MapStyleName = "standard" | "satellite" | "hybrid";
+export type MapStyleName = "standard";
 
 export type MapRuntimeSettings = Readonly<{
-  tileServerUrl: string;
+  pmtilesUrl: string | undefined;
+  tileServerUrl: string | undefined;
   tileSet: string;
-  glyphsUrl: string;
+  glyphsUrl: string | undefined;
   spriteUrl: string | undefined;
   attribution: string;
-  satelliteTileUrl: string | undefined;
   buildingsSourceLayer: string;
 }>;
 

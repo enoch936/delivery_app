@@ -55,36 +55,27 @@ export class MapsService {
 
   config() {
     const config = readRuntimeConfig();
+    const tileSourceUrl = config.mapPmtilesUrl ?? config.mapTileServerUrl;
     return {
       defaultStyle: config.mapDefaultStyle,
-      styles: [
-        { id: "standard", label: "Standard" },
-        { id: "hybrid", label: "Hybrid" },
-        { id: "satellite", label: "Satellite" }
-      ],
+      styles: [{ id: "standard", label: "Standard" }],
       styleUrls: {
-        standard: "/api/v1/maps/styles/standard/style.json",
-        hybrid: "/api/v1/maps/styles/hybrid/style.json",
-        satellite: "/api/v1/maps/styles/satellite/style.json"
+        standard: "/api/v1/maps/styles/standard/style.json"
       },
       tiles: {
-        url: config.mapTileServerUrl,
+        url: tileSourceUrl,
+        format: config.mapPmtilesUrl ? "pmtiles" : config.mapTileServerUrl ? "xyz" : null,
         tileset: config.mapTileSet,
-        template: `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}`,
+        template: config.mapPmtilesUrl ?? (config.mapTileServerUrl
+          ? `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}`
+          : null),
         attribution: config.mapAttribution
       },
       capabilities: {
-        tiles: Boolean(config.mapTileServerUrl),
-        search: config.geocodingProvider !== "disabled",
-        routing: Boolean(config.valhallaUrl)
-      },
-      satellite: {
-        enabled: Boolean(config.mapSatelliteTileUrl),
-        source: config.mapSatelliteTileUrl ? "self-hosted COG (Sentinel-2 / Landsat)" : null,
-        maxNativeResolutionMeters: config.mapSatelliteTileUrl ? 10 : null,
-        note: config.mapSatelliteTileUrl
-          ? "Satellite imagery is rendered from self-hosted cloud-optimized GeoTIFFs. It is not street-level imagery."
-          : "No satellite imagery source is configured."
+        tiles: Boolean(tileSourceUrl),
+        search: config.geocodingProvider !== "none",
+        routing: Boolean(config.valhallaUrl),
+        glyphs: Boolean(config.mapGlyphsUrl)
       },
       routing: {
         provider: config.valhallaUrl ? "valhalla" : "estimate",
@@ -106,7 +97,15 @@ export class MapsService {
     if (name !== "standard" && name !== "satellite" && name !== "hybrid") {
       throw new NotFoundException("Unknown map style.");
     }
-    return readStyle(name);
+    const config = readRuntimeConfig();
+    if (!config.mapPmtilesUrl && !config.mapTileServerUrl) {
+      throw new ServiceUnavailableException("No vector map tiles are configured.");
+    }
+    if (!config.mapGlyphsUrl) {
+      throw new ServiceUnavailableException("Map glyphs are not configured.");
+    }
+    // Keep old mobile app URLs working while serving the single standard style.
+    return readStyle("standard");
   }
 
   async route(input: Readonly<{
@@ -463,12 +462,12 @@ function readStyle(name: MapStyleName): Record<string, unknown> {
 function buildStyle(config: ReturnType<typeof readRuntimeConfig>, name: MapStyleName): Record<string, unknown> {
   return buildMapStyle(
     {
+      pmtilesUrl: config.mapPmtilesUrl,
       tileServerUrl: config.mapTileServerUrl,
       tileSet: config.mapTileSet,
       glyphsUrl: config.mapGlyphsUrl,
       spriteUrl: config.mapSpriteUrl,
       attribution: config.mapAttribution,
-      satelliteTileUrl: config.mapSatelliteTileUrl,
       buildingsSourceLayer: config.mapBuildingsSourceLayer
     },
     name
