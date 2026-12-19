@@ -764,6 +764,7 @@ class _SocialScreenState extends State<SocialScreen> {
           ),
         ...posts.map(
           (post) => _SocialPostCard(
+            key: ValueKey(post['id']),
             client: widget.client,
             post: post,
             onChanged: _load,
@@ -1693,6 +1694,7 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen> {
             if (canView)
               ...posts.map(
                 (post) => _SocialPostCard(
+                  key: ValueKey(post['id']),
                   client: widget.client,
                   post: post,
                   onChanged: _load,
@@ -2055,6 +2057,7 @@ class _SocialComposerState extends State<_SocialComposer> {
 
 class _SocialPostCard extends StatefulWidget {
   const _SocialPostCard({
+    super.key,
     required this.client,
     required this.post,
     required this.onChanged,
@@ -2073,14 +2076,58 @@ class _SocialPostCard extends StatefulWidget {
   State<_SocialPostCard> createState() => _SocialPostCardState();
 }
 
-class _SocialPostCardState extends State<_SocialPostCard> {
+class _SocialPostCardState extends State<_SocialPostCard>
+    with SingleTickerProviderStateMixin {
   late Map<String, dynamic> post = Map<String, dynamic>.from(widget.post);
   bool _likeInFlight = false;
   bool? _queuedLike;
   bool? _likeRollback;
   int? _likeCountRollback;
+  DateTime? _lastLikeConfirmedAt;
+  late final AnimationController _likePulseController;
+  late final Animation<double> _likePulse;
   bool busyBookmark = false;
   bool busyShare = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _likePulseController = AnimationController(
+      vsync: this,
+      duration: AppMotion.fast,
+    );
+    _likePulse = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 1, end: 1.25).chain(
+          CurveTween(curve: Curves.easeOutCubic),
+        ),
+        weight: 45,
+      ),
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 1.25, end: 1).chain(
+          CurveTween(curve: Curves.easeInOut),
+        ),
+        weight: 55,
+      ),
+    ]).animate(_likePulseController);
+  }
+
+  @override
+  void dispose() {
+    _likePulseController.dispose();
+    super.dispose();
+  }
+
+  void _animateLikeChange(bool previous, bool next) {
+    if (previous == next || reduceMotionOf(context)) return;
+    _likePulseController.forward(from: 0);
+  }
+
+  bool get _hasRecentLikeConfirmation {
+    final confirmedAt = _lastLikeConfirmedAt;
+    return confirmedAt != null &&
+        DateTime.now().isBefore(confirmedAt.add(const Duration(seconds: 4)));
+  }
 
   @override
   void didUpdateWidget(covariant _SocialPostCard oldWidget) {
@@ -2088,16 +2135,26 @@ class _SocialPostCardState extends State<_SocialPostCard> {
     if (oldWidget.post != widget.post) {
       final incoming = Map<String, dynamic>.from(widget.post);
       final likeBusy = _likeInFlight || _queuedLike != null;
-      if (likeBusy || busyBookmark || busyShare) {
+      final preserveLike = likeBusy || _hasRecentLikeConfirmation;
+      if (likeBusy || busyBookmark || busyShare || preserveLike) {
         // Keep in-flight viewer state stable; refresh only non-action fields.
         post['body'] = incoming['body'] ?? post['body'];
         post['editedAt'] = incoming['editedAt'];
         post['commentCount'] = incoming['commentCount'] ?? post['commentCount'];
         post['shareCount'] = incoming['shareCount'] ?? post['shareCount'];
         post['repostCount'] = incoming['repostCount'] ?? post['repostCount'];
-        if (!likeBusy) post['likeCount'] = incoming['likeCount'] ?? post['likeCount'];
+        if (!preserveLike) {
+          final previousLiked = post['viewerLiked'] == true;
+          post['likeCount'] = incoming['likeCount'] ?? post['likeCount'];
+          if (incoming['viewerLiked'] is bool) {
+            post['viewerLiked'] = incoming['viewerLiked'];
+            _animateLikeChange(previousLiked, incoming['viewerLiked'] == true);
+          }
+        }
       } else {
+        final previousLiked = post['viewerLiked'] == true;
         post = incoming;
+        _animateLikeChange(previousLiked, post['viewerLiked'] == true);
       }
     }
   }
@@ -2120,14 +2177,34 @@ class _SocialPostCardState extends State<_SocialPostCard> {
   void _applyLikeLocal(bool liked) {
     final current = post['viewerLiked'] == true;
     if (current == liked) return;
+    _animateLikeChange(current, liked);
     post['viewerLiked'] = liked;
     final count = (post['likeCount'] as num? ?? 0).toInt();
     post['likeCount'] = (count + (liked ? 1 : -1)).clamp(0, 1 << 30);
   }
 
+  void _setLikeLocal(bool liked, int likeCount) {
+    _animateLikeChange(post['viewerLiked'] == true, liked);
+    post['viewerLiked'] = liked;
+    post['likeCount'] = likeCount.clamp(0, 1 << 30).toInt();
+  }
+
+  int _confirmedLikeCount(bool liked, int? responseCount) {
+    if (responseCount != null) return responseCount.clamp(0, 1 << 30).toInt();
+    final confirmedLiked = _likeRollback ?? (post['viewerLiked'] == true);
+    final confirmedCount = _likeCountRollback ?? (post['likeCount'] as num? ?? 0).toInt();
+    final delta = liked == confirmedLiked ? 0 : (liked ? 1 : -1);
+    return (confirmedCount + delta).clamp(0, 1 << 30).toInt();
+  }
+
+  void _lightLikeHaptic() {
+    unawaited(HapticFeedback.lightImpact().then<void>((_) {}, onError: (_) {}));
+  }
+
   Future<void> _toggleLike() async {
     final desired = !(post['viewerLiked'] == true);
     if (!mounted) return;
+    _lightLikeHaptic();
     setState(() {
       _likeRollback ??= post['viewerLiked'] == true;
       _likeCountRollback ??= (post['likeCount'] as num? ?? 0).toInt();
@@ -2146,20 +2223,31 @@ class _SocialPostCardState extends State<_SocialPostCard> {
             : asMap(await client.delete('/v1/social/posts/$postId/like'));
         final serverLiked = result['liked'] is bool ? result['liked'] == true : target;
         final serverCount = (result['likeCount'] as num?)?.toInt();
+        final confirmedCount = _confirmedLikeCount(serverLiked, serverCount);
+        _likeRollback = serverLiked;
+        _likeCountRollback = confirmedCount;
+        _lastLikeConfirmedAt = DateTime.now();
+
+        // The queue stores the latest desired state. If the server response
+        // already satisfies it, no follow-up request is needed.
+        if (_queuedLike == serverLiked) _queuedLike = null;
+        final visibleLiked = _queuedLike ?? serverLiked;
+        final visibleCount = confirmedCount +
+            (visibleLiked == serverLiked ? 0 : (visibleLiked ? 1 : -1));
         if (!mounted) return;
         setState(() {
-          post['viewerLiked'] = serverLiked;
-          if (serverCount != null) post['likeCount'] = serverCount.clamp(0, 1 << 30);
+          _setLikeLocal(visibleLiked, visibleCount);
         });
-        if (_queuedLike == serverLiked) _queuedLike = null;
       }
       _likeRollback = null;
       _likeCountRollback = null;
     } catch (cause) {
       if (!mounted) return;
       setState(() {
-        post['viewerLiked'] = _likeRollback ?? post['viewerLiked'] == true;
-        post['likeCount'] = _likeCountRollback ?? post['likeCount'];
+        _setLikeLocal(
+          _likeRollback ?? (post['viewerLiked'] == true),
+          _likeCountRollback ?? (post['likeCount'] as num? ?? 0).toInt(),
+        );
         _queuedLike = null;
         _likeRollback = null;
         _likeCountRollback = null;
@@ -2517,12 +2605,22 @@ class _SocialPostCardState extends State<_SocialPostCard> {
           const Divider(height: 1),
           Row(children: [
             Expanded(child: TextButton.icon(
+              key: ValueKey('social-like-${post['id']}'),
               onPressed: _toggleLike,
-              icon: AnimatedScale(
-                scale: post['viewerLiked'] == true ? 1.0 : 1.0,
-                duration: const Duration(milliseconds: 120),
-                child: Icon(post['viewerLiked'] == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                    color: post['viewerLiked'] == true ? const Color(0xFFE8613D) : null),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                tapTargetSize: MaterialTapTargetSize.padded,
+              ),
+              icon: AnimatedBuilder(
+                animation: _likePulseController,
+                builder: (context, child) => Transform.scale(
+                  scale: reduceMotionOf(context) ? 1 : _likePulse.value,
+                  child: child,
+                ),
+                child: Icon(
+                  post['viewerLiked'] == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                  color: post['viewerLiked'] == true ? const Color(0xFFE8613D) : null,
+                ),
               ),
               label: Text('${post['likeCount'] ?? 0}'),
             )),
@@ -3122,6 +3220,7 @@ class _SavedPostsScreenState extends State<_SavedPostsScreen> {
                         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                         itemCount: posts.length,
                         itemBuilder: (context, index) => _SocialPostCard(
+                          key: ValueKey(asMap(posts[index])['id']),
                           client: widget.client,
                           post: asMap(posts[index]),
                           onChanged: _load,
