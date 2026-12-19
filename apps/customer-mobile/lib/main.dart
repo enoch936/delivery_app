@@ -1399,6 +1399,7 @@ class CustomerHome extends StatefulWidget {
 class _CustomerHomeState extends State<CustomerHome> {
   int index = 0;
   late final PageController _pageController;
+  final GlobalKey<_SocialScreenState> _socialKey = GlobalKey<_SocialScreenState>();
 
   @override
   void initState() {
@@ -1426,6 +1427,23 @@ class _CustomerHomeState extends State<CustomerHome> {
     await Navigator.of(context).push<void>(MaterialPageRoute<void>(
       builder: (_) => NotificationPreferencesScreen(client: widget.client),
     ));
+  }
+
+  Future<void> openMyProfile() async {
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (_) => MySocialProfileScreen(client: widget.client),
+    ));
+  }
+
+  Future<void> composeSocialPost() async {
+    final published = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
+      fullscreenDialog: true,
+      builder: (_) => SocialComposerPage(
+        client: widget.client,
+        communityId: _socialKey.currentState?.composeCommunityId,
+      ),
+    ));
+    if (published == true) await _socialKey.currentState?.refreshPosts();
   }
 
   Future<void> _scanMenuQr() async {
@@ -1508,6 +1526,26 @@ class _CustomerHomeState extends State<CustomerHome> {
     ];
     return Scaffold(
       appBar: AppBar(
+        leading: IconButton(
+          tooltip: 'My profile',
+          onPressed: openMyProfile,
+          icon: CircleAvatar(
+            radius: 17,
+            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+            backgroundImage: user['avatarUrl']?.toString().startsWith('http') == true
+                ? NetworkImage(user['avatarUrl'].toString())
+                : null,
+            child: user['avatarUrl']?.toString().startsWith('http') == true
+                ? null
+                : Text(
+                    (user['displayName']?.toString().trim().isNotEmpty == true
+                            ? user['displayName'].toString().trim().characters.first
+                            : 'Y')
+                        .toUpperCase(),
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+                  ),
+          ),
+        ),
         title: Text(titles[index]),
         actions: [
           ValueListenableBuilder<int>(
@@ -1570,7 +1608,7 @@ class _CustomerHomeState extends State<CustomerHome> {
           ),
           OrdersScreen(client: widget.client),
           ParcelScreen(client: widget.client),
-          SocialScreen(client: widget.client),
+          SocialScreen(key: _socialKey, client: widget.client),
           AccountScreen(
             user: user,
             client: widget.client,
@@ -1582,6 +1620,13 @@ class _CustomerHomeState extends State<CustomerHome> {
           ),
         ],
       ),
+      floatingActionButton: index == 3
+          ? FloatingActionButton.extended(
+              onPressed: composeSocialPost,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Create post'),
+            )
+          : null,
       bottomNavigationBar: ValueListenableBuilder<int>(
         valueListenable: widget.client.realtime.unreadMessages,
         builder: (context, unreadMessages, _) => FloatingBarDock(

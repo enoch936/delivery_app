@@ -471,6 +471,12 @@ class _AccountScreenState extends State<AccountScreen> {
             title: 'Account',
             children: [
               AccountTile(
+                icon: Icons.account_circle_outlined,
+                title: 'My social profile',
+                subtitle: 'Posts, media, saved and private posts',
+                onTap: () => _open(MySocialProfileScreen(client: widget.client)),
+              ),
+              AccountTile(
                 icon: Icons.badge_outlined,
                 title: 'Personal information',
                 subtitle: 'Name, phone, email and verification',
