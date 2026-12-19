@@ -1743,7 +1743,7 @@ class _OxLiveMap extends StatefulWidget {
 
 class _OxLiveMapState extends State<_OxLiveMap> {
   MapLibreMapController? _map;
-  String _styleUrl = _absoluteStyle('/api/v1/maps/styles/hybrid/style.json');
+  String _styleUrl = _absoluteStyle('/api/v1/maps/styles/standard/style.json');
   bool _styleReady = false;
   bool _fitted = false;
   bool _syncing = false;
@@ -1772,17 +1772,17 @@ class _OxLiveMapState extends State<_OxLiveMap> {
   Future<void> _loadStyle() async {
     try {
       final config = asMap(await widget.client.get('/v1/maps/config'));
-      final defaultStyle = config['defaultStyle']?.toString() ?? 'hybrid';
+      final defaultStyle = config['defaultStyle']?.toString() ?? 'standard';
       final styles = asMap(config['styleUrls']);
       final path =
           styles[defaultStyle]?.toString() ??
-          '/api/v1/maps/styles/hybrid/style.json';
+          '/api/v1/maps/styles/standard/style.json';
       final url = _absoluteStyle(path);
       if (mounted && url != _styleUrl) {
         setState(() => _styleUrl = url);
       }
     } catch (_) {
-      // The fallback hybrid style remains available when config cannot load.
+      // The standard map style remains available when config cannot load.
     }
   }
 

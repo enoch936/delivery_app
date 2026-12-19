@@ -181,6 +181,9 @@ tr:last-child td { border-bottom: 0; }
 .live-map-legend .dot.courier { background: var(--sidebar); }
 .live-map-legend .dot.merchant { background: var(--accent); }
 .live-map-legend .dot.customer { background: #2f6b4f; }
+.live-map-legend .dot.operator { background: #7b5fc8; }
+.map-layer-toggle { display: inline-flex; align-items: center; gap: .25rem; cursor: pointer; }
+.map-layer-toggle input { accent-color: var(--sidebar); }
 .map-error { margin: .5rem 0 0; color: var(--red); font-size: .8rem; }
 .message-list { display: grid; gap: .6rem; max-height: 420px; overflow: auto; }
 .message { border: 1px solid var(--line); border-radius: 10px; padding: .75rem; background: #fff; }
