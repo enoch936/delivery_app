@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { IsBoolean, IsInt, IsOptional, Max, Min } from "class-validator";
+import { IsBoolean, IsIn, IsInt, IsOptional, Max, Min } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { NotificationsService } from "./notifications.service.js";
@@ -9,6 +9,7 @@ import { NotificationsService } from "./notifications.service.js";
 class PaginationQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
+  @IsOptional() @IsIn(["order", "social", "message", "community"]) category?: string;
 }
 
 class PreferencesDto {
@@ -29,7 +30,7 @@ export class NotificationsController {
 
   @Get()
   list(@Req() request: AuthenticatedRequest, @Query() query: PaginationQuery) {
-    return this.service.list(requireUser(request).id, query.limit ?? 20, query.offset ?? 0);
+    return this.service.list(requireUser(request).id, query.limit ?? 20, query.offset ?? 0, query.category);
   }
 
   @Post(":notificationId/read")

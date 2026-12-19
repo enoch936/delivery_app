@@ -210,13 +210,21 @@ export class ChatService {
     );
     await this.database.query("UPDATE conversation_members SET last_read_at = now() WHERE conversation_id = $1 AND user_id = $2", [conversationId, userId]);
     const members = await this.database.query<{ user_id: string }>("SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND user_id <> $2", [conversationId, userId]);
+    const conversation = await this.database.query<{ order_id: string | null; channel: string | null }>(
+      "SELECT order_id, channel FROM conversations WHERE id = $1", [conversationId]
+    );
+    const conversationData = {
+      conversationId,
+      ...(conversation.rows[0]?.order_id ? { orderId: conversation.rows[0].order_id } : {}),
+      ...(conversation.rows[0]?.channel ? { channel: conversation.rows[0].channel } : {})
+    };
     for (const member of members.rows) {
       await this.database.query(
         "INSERT INTO notifications (user_id, notification_type, title, body, data) VALUES ($1,'message.received','New message',$2,$3)",
-        [member.user_id, trimmed.slice(0, 160), JSON.stringify({ conversationId })]
+        [member.user_id, trimmed.slice(0, 160), JSON.stringify(conversationData)]
       );
-      void this.redis.publish("app:realtime", { userId: member.user_id, type: "message.new", data: { conversationId, senderUserId: userId } });
-      void this.redis.publish("app:realtime", { userId: member.user_id, type: "notification.created", data: { category: "message", notificationType: "message.received" } });
+      void this.redis.publish("app:realtime", { userId: member.user_id, type: "message.new", data: { ...conversationData, senderUserId: userId } });
+      void this.redis.publish("app:realtime", { userId: member.user_id, type: "notification.created", data: { ...conversationData, category: "message", notificationType: "message.received" } });
     }
     return { id: result.rows[0]?.id, createdAt: result.rows[0]?.created_at.toISOString() };
   }

@@ -170,6 +170,21 @@ class AppRealtimeService {
     postStats.value = {...postStats.value, ...stats};
   }
 
+  void markNotificationRead(String category) {
+    final next = Map<String, int>.from(unreadNotificationsByCategory.value);
+    final count = next[category] ?? 0;
+    next[category] = count > 0 ? count - 1 : 0;
+    unreadNotificationsByCategory.value = next;
+  }
+
+  void markAllNotificationsRead() {
+    unreadNotificationsByCategory.value = {
+      for (final category in unreadNotificationsByCategory.value.keys) category: 0,
+    };
+  }
+
+  Future<void> refreshSnapshot() => _refreshSnapshot();
+
   void subscribeTracking(String kind, String id, void Function(Map<String, dynamic>) onUpdate) {
     final key = '$kind:$id';
     final isNew = !_trackingSubscribers.containsKey(key);

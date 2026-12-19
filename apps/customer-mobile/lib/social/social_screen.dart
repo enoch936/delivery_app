@@ -2,9 +2,116 @@ part of '../main.dart';
 
 enum _SocialSection { feed, discover, communities, inbox }
 
+Future<void> openNotificationDestination(
+  BuildContext context,
+  ApiClient client,
+  Map<String, dynamic> notification,
+) async {
+  final data = asMap(notification['data']);
+  final category = notification['category']?.toString() ?? 'other';
+  final type = notification['type']?.toString() ?? '';
+  final orderId = data['orderId']?.toString();
+  final conversationId = data['conversationId']?.toString();
+  final postId = data['postId']?.toString();
+  final communityId = data['communityId']?.toString();
+
+  try {
+    if (category == 'order') {
+      if (orderId == null || orderId.isEmpty) {
+        await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => OrdersScreen(client: client)));
+      } else {
+        await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => OrderDetailScreen(client: client, orderId: orderId)));
+      }
+      return;
+    }
+
+    if (category == 'message') {
+      if (conversationId != null && type.startsWith('social.')) {
+        await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => _SocialConversationScreen(
+          client: client,
+          conversation: {'id': conversationId, 'status': type.contains('request') ? 'pending' : 'active', 'counterpartName': notification['title'] ?? 'Conversation'},
+        )));
+        return;
+      }
+      if (orderId != null && orderId.isNotEmpty) {
+        await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => OrderChatScreen(
+          client: client,
+          orderId: orderId,
+          title: notification['title']?.toString() ?? 'Order messages',
+          subtitle: 'Message about your order',
+          channel: data['channel']?.toString() ?? 'merchant',
+        )));
+        return;
+      }
+      if (conversationId != null && conversationId.isNotEmpty) {
+        final conversations = asList(asMap(await client.get('/v1/conversations'))['items']);
+        if (!context.mounted) return;
+        Map<String, dynamic>? match;
+        for (final raw in conversations) {
+          final candidate = asMap(raw);
+          if (candidate['id']?.toString() == conversationId) {
+            match = candidate;
+            break;
+          }
+        }
+        final matchedOrderId = match?['orderId']?.toString();
+        if (matchedOrderId != null && matchedOrderId.isNotEmpty) {
+          await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => OrderChatScreen(
+            client: client,
+            orderId: matchedOrderId,
+            title: notification['title']?.toString() ?? 'Order messages',
+            subtitle: match?['orderNumber']?.toString(),
+            channel: match?['channel']?.toString() ?? 'merchant',
+          )));
+          return;
+        }
+      }
+      await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => SocialScreen(client: client, openInbox: true)));
+      return;
+    }
+
+    if ((category == 'social' || category == 'community') && postId != null && postId.isNotEmpty) {
+      final post = asMap(await client.get('/v1/social/posts/$postId'));
+      if (!context.mounted) return;
+      await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => _SocialPostDetailScreen(
+        client: client,
+        post: post,
+        onChanged: () async {},
+        onMessage: (account) async {
+          final id = account['id']?.toString() ?? '';
+          final actorType = account['type']?.toString() ?? 'user';
+          final target = switch (actorType) {
+            'merchant' => {'merchantId': id},
+            'business' => {'businessAccountId': id},
+            _ => {'userId': id},
+          };
+          final result = asMap(await client.post('/v1/social/conversations', {...target, 'body': 'Hello, I found your profile on delivery_app.'}));
+          if (!context.mounted) return;
+          await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => _SocialConversationScreen(
+            client: client,
+            conversation: {'id': result['id'], 'status': result['status'], 'counterpartName': account['name'] ?? 'Conversation', 'createdByMe': true},
+          )));
+        },
+      )));
+      return;
+    }
+
+    if (category == 'community' || communityId != null) {
+      await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => SocialScreen(client: client, initialCommunityId: communityId)));
+      return;
+    }
+
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => SocialScreen(client: client)));
+  } catch (cause) {
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
+  }
+}
+
 class SocialScreen extends StatefulWidget {
-  const SocialScreen({super.key, required this.client});
+  const SocialScreen({super.key, required this.client, this.initialCommunityId, this.openInbox = false});
   final ApiClient client;
+  final String? initialCommunityId;
+  final bool openInbox;
 
   @override
   State<SocialScreen> createState() => _SocialScreenState();
@@ -43,6 +150,8 @@ class _SocialScreenState extends State<SocialScreen> {
   @override
   void initState() {
     super.initState();
+    selectedCommunityId = widget.initialCommunityId;
+    if (widget.openInbox) section = _SocialSection.inbox;
     _realtime = _SocialRealtime(widget.client)..connect();
     _realtimeSub = _realtime!.stream.listen((event) {
       if (event.type == RealtimeEventType.socialEvent) unawaited(_handleRealtime(event.data));

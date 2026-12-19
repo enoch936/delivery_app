@@ -39,7 +39,7 @@ export class NotificationsService {
       [notification.id, input.userId]
     );
     if (!client) void this.push.flushPending();
-    const category = notificationCategory(input.type);
+    const category = notificationCategory(input.type, input.data);
     const orderType = input.type.startsWith("order.") || input.type.startsWith("merchant.order.");
     void this.redis.publish("app:realtime", {
       userId: input.userId,
@@ -62,11 +62,11 @@ export class NotificationsService {
 
   async realtimeSnapshot(userId: string, roles: readonly string[]) {
     const result = await this.database.query<{ category: string; count: string }>(
-      `SELECT CASE
-         WHEN notification_type LIKE 'order.%' OR notification_type LIKE 'merchant.order.%' THEN 'order'
+       `SELECT CASE
+         WHEN data ? 'orderId' OR notification_type LIKE 'order.%' OR notification_type LIKE 'merchant.order.%' THEN 'order'
          WHEN notification_type LIKE '%message%' THEN 'message'
+         WHEN notification_type LIKE 'community.%' OR notification_type LIKE 'social.community%' THEN 'community'
          WHEN notification_type LIKE 'social.%' THEN 'social'
-         WHEN notification_type LIKE 'community.%' THEN 'community'
          ELSE 'other' END AS category, count(*)::text AS count
        FROM notifications WHERE user_id = $1 AND read_at IS NULL GROUP BY 1`, [userId]
     );
@@ -103,18 +103,26 @@ export class NotificationsService {
     return { unreadMessages, unreadNotificationsByCategory, activeOrderStatuses, postStats: {}, pendingOrderCount };
   }
 
-  async list(userId: string, limit: number, offset: number) {
+  async list(userId: string, limit: number, offset: number, category?: string) {
     const [items, unread] = await Promise.all([
       this.database.query<{ id: string; notification_type: string; title: string; body: string; data: Record<string, unknown>; read_at: Date | null; created_at: Date }>(
         `SELECT id, notification_type, title, body, data, read_at, created_at
-         FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
-        [userId, limit, offset]
+         FROM notifications WHERE user_id = $1 AND ($4::text IS NULL OR
+           CASE
+             WHEN data ? 'orderId' OR notification_type LIKE 'order.%' OR notification_type LIKE 'merchant.order.%' THEN 'order'
+             WHEN notification_type LIKE '%message%' THEN 'message'
+             WHEN notification_type LIKE 'community.%' OR notification_type LIKE 'social.community%' THEN 'community'
+             WHEN notification_type LIKE 'social.%' THEN 'social'
+             ELSE 'other'
+           END = $4)
+         ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+        [userId, limit, offset, category ?? null]
       ),
       this.database.query<{ count: string }>("SELECT count(*)::text AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL", [userId])
     ]);
     return {
       items: items.rows.map((row) => ({
-        id: row.id, type: row.notification_type, title: row.title, body: row.body, data: row.data,
+        id: row.id, type: row.notification_type, category: notificationCategory(row.notification_type, row.data), title: row.title, body: row.body, data: row.data,
         readAt: row.read_at?.toISOString() ?? null, createdAt: row.created_at.toISOString()
       })),
       unreadCount: Number(unread.rows[0]?.count ?? "0")
@@ -122,12 +130,12 @@ export class NotificationsService {
   }
 
   async markRead(userId: string, notificationId: string): Promise<void> {
-    const result = await this.database.query<{ notification_type: string }>(
-      "UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1 AND user_id = $2 RETURNING notification_type",
+    const result = await this.database.query<{ notification_type: string; data: Record<string, unknown> }>(
+      "UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1 AND user_id = $2 RETURNING notification_type, data",
       [notificationId, userId]
     );
     if (result.rowCount === 0) throw new NotFoundException("Notification not found.");
-    void this.redis.publish("app:realtime", { userId, type: "notification.read", data: { category: notificationCategory(result.rows[0]?.notification_type ?? "") } });
+    void this.redis.publish("app:realtime", { userId, type: "notification.read", data: { category: notificationCategory(result.rows[0]?.notification_type ?? "", result.rows[0]?.data) } });
   }
 
   async markAllRead(userId: string): Promise<void> {
@@ -174,10 +182,10 @@ export class NotificationsService {
   }
 }
 
-function notificationCategory(type: string): string {
-  if (type.startsWith("order.") || type.startsWith("merchant.order.")) return "order";
+function notificationCategory(type: string, data: Record<string, unknown> = {}): string {
+  if (data.orderId != null || type.startsWith("order.") || type.startsWith("merchant.order.")) return "order";
   if (type.includes("message")) return "message";
+  if (type.startsWith("community.") || type.startsWith("social.community")) return "community";
   if (type.startsWith("social.")) return "social";
-  if (type.startsWith("community.")) return "community";
   return "other";
 }

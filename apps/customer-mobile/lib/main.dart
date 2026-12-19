@@ -1431,7 +1431,7 @@ class _CustomerHomeState extends State<CustomerHome> {
 
   Future<void> openNotifications() async {
     await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-      builder: (_) => NotificationPreferencesScreen(client: widget.client),
+      builder: (_) => NotificationCenterScreen(client: widget.client),
     ));
   }
 
