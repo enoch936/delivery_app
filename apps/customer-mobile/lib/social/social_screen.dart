@@ -135,9 +135,7 @@ class _SocialScreenState extends State<SocialScreen> {
           if (event['commentCount'] != null) next['commentCount'] = event['commentCount'];
           if (event['shareCount'] != null) next['shareCount'] = event['shareCount'];
           if (event['repostCount'] != null) next['repostCount'] = event['repostCount'];
-          if (!fromMe) {
-            // viewer flags are actor-specific; don't overwrite local viewer state for other users
-          } else {
+          if (fromMe) {
             if (event.containsKey('viewerLiked')) next['viewerLiked'] = event['viewerLiked'];
             if (event.containsKey('viewerBookmarked')) next['viewerBookmarked'] = event['viewerBookmarked'];
             if (event.containsKey('viewerReposted')) next['viewerReposted'] = event['viewerReposted'];
@@ -2088,7 +2086,20 @@ class _SocialPostCardState extends State<_SocialPostCard> {
   @override
   void didUpdateWidget(covariant _SocialPostCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.post != widget.post) post = Map<String, dynamic>.from(widget.post);
+    if (oldWidget.post != widget.post) {
+      final incoming = Map<String, dynamic>.from(widget.post);
+      if (busyLike || busyBookmark || busyShare) {
+        // Keep in-flight viewer/count state stable; refresh only non-action fields.
+        post['body'] = incoming['body'] ?? post['body'];
+        post['editedAt'] = incoming['editedAt'];
+        post['commentCount'] = incoming['commentCount'] ?? post['commentCount'];
+        post['shareCount'] = incoming['shareCount'] ?? post['shareCount'];
+        post['repostCount'] = incoming['repostCount'] ?? post['repostCount'];
+        if (!busyLike) post['likeCount'] = incoming['likeCount'] ?? post['likeCount'];
+      } else {
+        post = incoming;
+      }
+    }
   }
 
   ApiClient get client => widget.client;
@@ -2113,14 +2124,18 @@ class _SocialPostCardState extends State<_SocialPostCard> {
     setState(() {
       busyLike = true;
       post['viewerLiked'] = !liked;
-      post['likeCount'] = (post['likeCount'] as num? ?? 0).toInt() + (liked ? -1 : 1);
+      post['likeCount'] = ((post['likeCount'] as num? ?? 0).toInt() + (liked ? -1 : 1)).clamp(0, 1 << 30);
     });
     try {
       final postId = post['id'];
-      if (liked) {
-        await client.delete('/v1/social/posts/$postId/like');
-      } else {
-        await client.post('/v1/social/posts/$postId/like');
+      final result = liked
+          ? asMap(await client.delete('/v1/social/posts/$postId/like'))
+          : asMap(await client.post('/v1/social/posts/$postId/like'));
+      if (mounted) {
+        setState(() {
+          if (result['likeCount'] is num) post['likeCount'] = (result['likeCount'] as num).toInt();
+          if (result['liked'] is bool) post['viewerLiked'] = result['liked'] == true;
+        });
       }
     } catch (cause) {
       if (mounted) setState(() => post = prev);

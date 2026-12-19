@@ -623,10 +623,11 @@ export class SocialService {
         changed = (deleted.rowCount ?? 0) > 0;
       }
       const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_likes WHERE post_id=$1", [postId]);
-      return { changed, likeCount: Number(count.rows[0]?.c ?? 0) };
+      const viewer = await query<{ liked: boolean }>("SELECT EXISTS(SELECT 1 FROM social_post_likes WHERE post_id=$1 AND user_id=$2) AS liked", [postId, userId]);
+      return { changed, likeCount: Number(count.rows[0]?.c ?? 0), viewerLiked: Boolean(viewer.rows[0]?.liked) };
     });
     if (result.changed) this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, likeCount: result.likeCount });
-    return { liked };
+    return { liked: result.viewerLiked, likeCount: result.likeCount };
   }
 
   async editPost(userId: string, postId: string, input: Readonly<{ body?: string | null; visibility?: "public" | "followers" | "private" }>, requestId: string | null) {
