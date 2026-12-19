@@ -626,7 +626,10 @@ export class SocialService {
       const viewer = await query<{ liked: boolean }>("SELECT EXISTS(SELECT 1 FROM social_post_likes WHERE post_id=$1 AND user_id=$2) AS liked", [postId, userId]);
       return { changed, likeCount: Number(count.rows[0]?.c ?? 0), viewerLiked: Boolean(viewer.rows[0]?.liked) };
     });
-    if (result.changed) this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, likeCount: result.likeCount });
+    if (result.changed) {
+      await this.invalidateFeedCache();
+      this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, likeCount: result.likeCount });
+    }
     return { liked: result.viewerLiked, likeCount: result.likeCount };
   }
 
@@ -670,7 +673,10 @@ export class SocialService {
       const r = await query("DELETE FROM social_post_bookmarks WHERE post_id=$1 AND user_id=$2 RETURNING post_id", [postId,userId]);
       return (r.rowCount ?? 0) > 0;
     });
-    if (changed) this.publishRealtime({ type: "post.stats", postId, actorUserId: userId });
+    if (changed) {
+      await this.invalidateFeedCache();
+      this.publishRealtime({ type: "post.stats", postId, actorUserId: userId });
+    }
     return { bookmarked };
   }
 
@@ -825,6 +831,7 @@ export class SocialService {
       const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_comments WHERE post_id=$1 AND deleted_at IS NULL AND is_hidden=false", [postId]);
       return { id: row.id, createdAt: row.created_at.toISOString(), parentCommentId: parentId, commentCount: Number(count.rows[0]?.c ?? 0), authorName: a?.display_name ?? null, authorHandle: a?.handle ?? null, body: text };
     });
+    await this.invalidateFeedCache();
     this.publishRealtime({ type: "comment.created", postId, actorUserId: userId, comment: { id: result.id, postId, authorUserId: userId, authorName: result.authorName, authorHandle: result.authorHandle, body: result.body, parentCommentId: result.parentCommentId, createdAt: result.createdAt, editedAt: null, reactionCount: 0, viewerReacted: false } });
     this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, commentCount: result.commentCount });
     return { id: result.id, createdAt: result.createdAt, parentCommentId: result.parentCommentId };
@@ -869,6 +876,7 @@ export class SocialService {
     const row = result.rows[0] as { id: string; post_id: string } | undefined;
     if (!row) throw new NotFoundException("Comment not found.");
     const count = await this.database.query<{ c: string }>("SELECT count(*)::text c FROM social_post_comments WHERE post_id=$1 AND deleted_at IS NULL AND is_hidden=false", [row.post_id]);
+    await this.invalidateFeedCache();
     this.publishRealtime({ type: "comment.deleted", postId: row.post_id, actorUserId: userId, commentId });
     this.publishRealtime({ type: "post.stats", postId: row.post_id, actorUserId: userId, commentCount: Number(count.rows[0]?.c ?? 0) });
     return { deleted: true };
@@ -891,6 +899,7 @@ export class SocialService {
       const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_shares WHERE post_id=$1", [postId]);
       return { id: row.id, createdAt: row.created_at.toISOString(), channel, shareCount: Number(count.rows[0]?.c ?? 0) };
     });
+    await this.invalidateFeedCache();
     this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, shareCount: result.shareCount });
     return { id: result.id, createdAt: result.createdAt, channel: result.channel };
   }

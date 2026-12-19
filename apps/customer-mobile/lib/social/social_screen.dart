@@ -100,7 +100,7 @@ class _SocialScreenState extends State<SocialScreen> {
     final type = event['type']?.toString();
     final postId = event['postId']?.toString();
     if (postId == null) return;
-    final myId = widget.client.session?.user['id']?.toString();
+    final myId = (widget.client.session?.user['id'] ?? widget.client.session?.user['userId'])?.toString();
     final actorId = event['actorUserId']?.toString();
     final fromMe = myId != null && actorId == myId;
     if (!mounted) return;
@@ -2849,7 +2849,7 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
       final postId = event['postId']?.toString();
       if (postId != widget.postId || !mounted) return;
       final type = event['type']?.toString();
-      final myId = widget.client.session?.user['id']?.toString();
+      final myId = (widget.client.session?.user['id'] ?? widget.client.session?.user['userId'])?.toString();
       final fromMe = myId != null && event['actorUserId']?.toString() == myId;
       if (type == 'comment.created') {
         if (fromMe) return;
