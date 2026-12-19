@@ -77,6 +77,26 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  async subscribe(channel: string, onMessage: (payload: unknown) => void): Promise<() => Promise<void>> {
+    const url = readRuntimeConfig().redisUrl;
+    if (!url) return async () => undefined;
+    try {
+      const subscriber = createClient({
+        url,
+        socket: { connectTimeout: 2_000, reconnectStrategy: (retries) => (retries > 10 ? false : Math.min(250 * retries, 2_000)) }
+      });
+      subscriber.on("error", (error) => this.warnOnce(`Redis subscribe error: ${messageOf(error)}`));
+      await subscriber.connect();
+      await subscriber.subscribe(channel, (message) => {
+        try { onMessage(JSON.parse(message)); } catch { /* ignore malformed */ }
+      });
+      return async () => { await subscriber.unsubscribe(channel).catch(() => undefined); await subscriber.quit().catch(() => undefined); };
+    } catch (error) {
+      this.warnOnce(`Redis subscribe unavailable: ${messageOf(error)}`);
+      return async () => undefined;
+    }
+  }
+
   private getClient(): Promise<RedisClientType | null> {
     const url = readRuntimeConfig().redisUrl;
     if (!url) return Promise.resolve(null);

@@ -10,6 +10,58 @@ class SocialScreen extends StatefulWidget {
   State<SocialScreen> createState() => _SocialScreenState();
 }
 
+class _SocialRealtime {
+  _SocialRealtime(this.client);
+  final ApiClient client;
+  WebSocket? _socket;
+  bool _disposed = false;
+  Timer? _reconnect;
+  final StreamController<Map<String, dynamic>> _events = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get stream => _events.stream;
+
+  void connect() {
+    if (_disposed) return;
+    final token = client.accessToken;
+    if (token == null || token.isEmpty) return;
+    final uri = Uri.parse(apiBaseUrl);
+    final wsUri = uri.replace(
+      scheme: uri.scheme == 'https' ? 'wss' : 'ws',
+      path: '${uri.path.replaceAll(RegExp(r'/$'), '')}/v1/social/ws',
+      queryParameters: {'access_token': token},
+    );
+    WebSocket.connect(wsUri.toString()).then((socket) {
+      if (_disposed) { socket.close(); return; }
+      _socket = socket;
+      socket.listen((data) {
+        if (data is! String) return;
+        try {
+          final decoded = jsonDecode(data);
+          if (decoded is Map) {
+            final map = Map<String, dynamic>.from(decoded);
+            if (map['type'] == 'social.event' && map['data'] is Map) {
+              _events.add(Map<String, dynamic>.from(map['data'] as Map));
+            }
+          }
+        } catch (_) {}
+      }, onDone: _scheduleReconnect, onError: (_) => _scheduleReconnect());
+    }).catchError((_) => _scheduleReconnect());
+  }
+
+  void _scheduleReconnect() {
+    _socket = null;
+    if (_disposed) return;
+    _reconnect?.cancel();
+    _reconnect = Timer(const Duration(seconds: 3), connect);
+  }
+
+  void dispose() {
+    _disposed = true;
+    _reconnect?.cancel();
+    _socket?.close();
+    _events.close();
+  }
+}
+
 class _SocialScreenState extends State<SocialScreen> {
   _SocialSection section = _SocialSection.feed;
   List<Map<String, dynamic>> posts = [];
@@ -25,17 +77,78 @@ class _SocialScreenState extends State<SocialScreen> {
   String? error;
   String? selectedCommunityId;
   final searchController = TextEditingController();
+  _SocialRealtime? _realtime;
+  StreamSubscription<Map<String, dynamic>>? _realtimeSub;
 
   @override
   void initState() {
     super.initState();
+    _realtime = _SocialRealtime(widget.client)..connect();
+    _realtimeSub = _realtime!.stream.listen(_handleRealtime);
     unawaited(_load());
   }
 
   @override
   void dispose() {
+    _realtimeSub?.cancel();
+    _realtime?.dispose();
     searchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _handleRealtime(Map<String, dynamic> event) async {
+    final type = event['type']?.toString();
+    final postId = event['postId']?.toString();
+    if (postId == null) return;
+    final myId = widget.client.session?.user['id']?.toString();
+    final actorId = event['actorUserId']?.toString();
+    final fromMe = myId != null && actorId == myId;
+    if (!mounted) return;
+    if (type == 'post.created') {
+      if (fromMe) return;
+      await _load();
+      return;
+    }
+    if (type == 'post.deleted') {
+      setState(() { posts = posts.where((p) => asMap(p)['id']?.toString() != postId).toList(); trending = trending.where((p) => asMap(p)['id']?.toString() != postId).toList(); });
+      return;
+    }
+    if (type == 'post.updated') {
+      if (fromMe) return;
+      try {
+        final fresh = asMap(await widget.client.get('/v1/social/posts/$postId'));
+        if (!mounted) return;
+        setState(() {
+          posts = posts.map((p) => asMap(p)['id']?.toString() == postId ? fresh : p).toList();
+          trending = trending.map((p) => asMap(p)['id']?.toString() == postId ? fresh : p).toList();
+        });
+      } catch (_) {}
+      return;
+    }
+    if (type == 'post.stats') {
+      setState(() {
+        Map<String, dynamic> patch(dynamic raw) {
+          final p = asMap(raw);
+          if (p['id']?.toString() != postId) return p;
+          final next = Map<String, dynamic>.from(p);
+          if (event['likeCount'] != null) next['likeCount'] = event['likeCount'];
+          if (event['commentCount'] != null) next['commentCount'] = event['commentCount'];
+          if (event['shareCount'] != null) next['shareCount'] = event['shareCount'];
+          if (event['repostCount'] != null) next['repostCount'] = event['repostCount'];
+          if (!fromMe) {
+            // viewer flags are actor-specific; don't overwrite local viewer state for other users
+          } else {
+            if (event.containsKey('viewerLiked')) next['viewerLiked'] = event['viewerLiked'];
+            if (event.containsKey('viewerBookmarked')) next['viewerBookmarked'] = event['viewerBookmarked'];
+            if (event.containsKey('viewerReposted')) next['viewerReposted'] = event['viewerReposted'];
+          }
+          return next;
+        }
+        posts = posts.map(patch).toList();
+        trending = trending.map(patch).toList();
+      });
+      return;
+    }
   }
 
   Future<void> _load({bool first = false}) async {
@@ -111,6 +224,13 @@ class _SocialScreenState extends State<SocialScreen> {
           _SocialProfileEditor(client: widget.client, profile: profile),
     );
     if (saved == true) await _load();
+  }
+
+  Future<void> _openSavedPosts() async {
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (_) => _SavedPostsScreen(client: widget.client, onMessage: _startMessage),
+    ));
+    await _load();
   }
 
   Future<void> _manageBlockedAccounts() async {
@@ -562,6 +682,7 @@ class _SocialScreenState extends State<SocialScreen> {
             onEdit: _editProfile,
             onCompose: _compose,
             onBlocked: _manageBlockedAccounts,
+            onSaved: _openSavedPosts,
           ),
         ),
         Padding(
@@ -654,6 +775,7 @@ class _SocialScreenState extends State<SocialScreen> {
             onChanged: _load,
             onMessage: _startMessage,
             onNotice: _showMessage,
+            realtime: _realtime,
           ),
         ),
       ],
@@ -1144,11 +1266,13 @@ class _ProfileSummary extends StatelessWidget {
     required this.onEdit,
     required this.onCompose,
     required this.onBlocked,
+    required this.onSaved,
   });
   final Map<String, dynamic> profile;
   final VoidCallback onEdit;
   final VoidCallback onCompose;
   final VoidCallback onBlocked;
+  final VoidCallback onSaved;
 
   @override
   Widget build(BuildContext context) {
@@ -1207,6 +1331,12 @@ class _ProfileSummary extends StatelessWidget {
             color: Colors.white,
             onPressed: onEdit,
             icon: const Icon(Icons.tune_rounded),
+          ),
+          IconButton(
+            tooltip: 'Saved posts',
+            color: Colors.white,
+            onPressed: onSaved,
+            icon: const Icon(Icons.bookmark_border_rounded),
           ),
           IconButton(
             tooltip: 'Manage blocked accounts',
@@ -1929,44 +2059,192 @@ class _SocialComposerState extends State<_SocialComposer> {
   );
 }
 
-class _SocialPostCard extends StatelessWidget {
+class _SocialPostCard extends StatefulWidget {
   const _SocialPostCard({
     required this.client,
     required this.post,
     required this.onChanged,
     required this.onMessage,
     required this.onNotice,
+    this.realtime,
   });
   final ApiClient client;
   final Map<String, dynamic> post;
   final Future<void> Function() onChanged;
   final Future<void> Function(Map<String, dynamic>) onMessage;
   final void Function(String) onNotice;
+  final _SocialRealtime? realtime;
+
+  @override
+  State<_SocialPostCard> createState() => _SocialPostCardState();
+}
+
+class _SocialPostCardState extends State<_SocialPostCard> {
+  late Map<String, dynamic> post = Map<String, dynamic>.from(widget.post);
+  bool busyLike = false;
+  bool busyBookmark = false;
+  bool busyShare = false;
+
+  @override
+  void didUpdateWidget(covariant _SocialPostCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.post != widget.post) post = Map<String, dynamic>.from(widget.post);
+  }
+
+  ApiClient get client => widget.client;
+  Future<void> Function() get onChanged => widget.onChanged;
+  Future<void> Function(Map<String, dynamic>) get onMessage => widget.onMessage;
+  void Function(String) get onNotice => widget.onNotice;
 
   Future<void> _openComments(BuildContext context) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) =>
-          _SocialCommentsSheet(client: client, postId: post['id'].toString()),
+      backgroundColor: Colors.transparent,
+      builder: (_) => _SocialCommentsSheet(client: client, postId: post['id'].toString(), realtime: widget.realtime),
     );
     await onChanged();
   }
 
-  Future<void> _like() async {
-    final postId = post['id'];
-    if (post['viewerLiked'] == true) {
-      await client.delete('/v1/social/posts/$postId/like');
-    } else {
-      await client.post('/v1/social/posts/$postId/like');
+  Future<void> _toggleLike() async {
+    if (busyLike) return;
+    final prev = Map<String, dynamic>.from(post);
+    final liked = post['viewerLiked'] == true;
+    setState(() {
+      busyLike = true;
+      post['viewerLiked'] = !liked;
+      post['likeCount'] = (post['likeCount'] as num? ?? 0).toInt() + (liked ? -1 : 1);
+    });
+    try {
+      final postId = post['id'];
+      if (liked) {
+        await client.delete('/v1/social/posts/$postId/like');
+      } else {
+        await client.post('/v1/social/posts/$postId/like');
+      }
+    } catch (cause) {
+      if (mounted) setState(() => post = prev);
+      onNotice(cause.toString());
+    } finally {
+      if (mounted) setState(() => busyLike = false);
     }
-    await onChanged();
+  }
+
+  Future<void> _toggleBookmark() async {
+    if (busyBookmark) return;
+    final prev = Map<String, dynamic>.from(post);
+    final saved = post['viewerBookmarked'] == true;
+    setState(() {
+      busyBookmark = true;
+      post['viewerBookmarked'] = !saved;
+    });
+    try {
+      final postId = post['id'];
+      if (saved) {
+        await client.delete('/v1/social/posts/$postId/bookmark');
+      } else {
+        await client.post('/v1/social/posts/$postId/bookmark');
+      }
+      onNotice(saved ? 'Removed from saved.' : 'Saved.');
+    } catch (cause) {
+      if (mounted) setState(() => post = prev);
+      onNotice(cause.toString());
+    } finally {
+      if (mounted) setState(() => busyBookmark = false);
+    }
   }
 
   Future<void> _share() async {
-    await client.post('/v1/social/posts/${post['id']}/share', const {});
-    onNotice('Added to your shares.');
-    await onChanged();
+    if (busyShare) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(leading: const Icon(Icons.repeat_rounded), title: const Text('Repost'), onTap: () => Navigator.pop(context, 'repost')),
+          ListTile(leading: const Icon(Icons.link_rounded), title: const Text('Copy link'), onTap: () => Navigator.pop(context, 'copy')),
+          ListTile(leading: const Icon(Icons.send_outlined), title: const Text('Share externally'), onTap: () => Navigator.pop(context, 'external')),
+        ]),
+      ),
+    );
+    if (choice == null) return;
+    final postId = post['id'].toString();
+    final link = '$apiBaseUrl/v1/social/posts/$postId';
+    try {
+      setState(() => busyShare = true);
+      if (choice == 'repost') {
+        if (post['viewerReposted'] == true) {
+          await client.delete('/v1/social/posts/$postId/repost');
+          if (mounted) setState(() { post['viewerReposted'] = false; post['repostCount'] = ((post['repostCount'] as num? ?? 0).toInt() - 1).clamp(0, 999999); });
+          onNotice('Repost removed.');
+        } else {
+          if (!mounted) return;
+          final caption = await showModalBottomSheet<String>(
+            context: context,
+            isScrollControlled: true,
+            builder: (ctx) {
+              final c = TextEditingController();
+              return Padding(
+                padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.viewInsetsOf(ctx).bottom + 16),
+                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Repost', style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 8),
+                  TextField(controller: c, maxLength: 500, maxLines: 3, decoration: const InputDecoration(hintText: 'Add a comment (optional)', border: OutlineInputBorder())),
+                  const SizedBox(height: 8),
+                  SizedBox(width: double.infinity, child: FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('Repost'))),
+                ]),
+              );
+            },
+          );
+          if (caption == null) return;
+          await client.post('/v1/social/posts/$postId/repost', {'caption': caption});
+          if (mounted) setState(() { post['viewerReposted'] = true; post['repostCount'] = (post['repostCount'] as num? ?? 0).toInt() + 1; });
+          onNotice('Reposted.');
+        }
+        await onChanged();
+        return;
+      }
+      if (choice == 'copy') {
+        await Clipboard.setData(ClipboardData(text: link));
+        await client.post('/v1/social/posts/$postId/share', const {'channel': 'copy_link'});
+        if (mounted) setState(() => post['shareCount'] = (post['shareCount'] as num? ?? 0).toInt() + 1);
+        onNotice('Link copied.');
+        return;
+      }
+      await client.post('/v1/social/posts/$postId/share', const {'channel': 'external'});
+      if (mounted) setState(() => post['shareCount'] = (post['shareCount'] as num? ?? 0).toInt() + 1);
+      final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(link)}');
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+      onNotice('Share recorded.');
+    } catch (cause) {
+      onNotice(cause.toString());
+    } finally {
+      if (mounted) setState(() => busyShare = false);
+    }
+  }
+
+  Future<void> _editPost(BuildContext context) async {
+    final controller = TextEditingController(text: post['body']?.toString() ?? '');
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.viewInsetsOf(ctx).bottom + 16),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Edit post', style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 10),
+          TextField(controller: controller, maxLength: 2000, maxLines: 5, minLines: 2, decoration: const InputDecoration(border: OutlineInputBorder())),
+          const SizedBox(height: 8),
+          SizedBox(width: double.infinity, child: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save'))),
+        ]),
+      ),
+    );
+    if (saved != true) return;
+    final text = controller.text.trim();
+    try {
+      final result = asMap(await client.patch('/v1/social/posts/${post['id']}', {'body': text}));
+      if (mounted) setState(() { post['body'] = result['body'] ?? text; post['editedAt'] = result['editedAt']; });
+      onNotice('Post updated.');
+    } catch (cause) { onNotice(cause.toString()); }
   }
 
   Future<void> _report(BuildContext context) async {
@@ -2077,6 +2355,8 @@ class _SocialPostCard extends StatelessWidget {
                 try {
                   if (value == 'delete') {
                     await _delete(context);
+                  } else if (value == 'edit') {
+                    await _editPost(context);
                   } else if (value == 'report') {
                     await _report(context);
                   } else if (value == 'block') {
@@ -2110,13 +2390,12 @@ class _SocialPostCard extends StatelessWidget {
                     value: 'delete',
                     child: Text('Delete post'),
                   ),
+                if (own)
+                  const PopupMenuItem(value: 'edit', child: Text('Edit post')),
                 if (!own)
                   const PopupMenuItem(value: 'report', child: Text('Report')),
                 if (!own)
-                  const PopupMenuItem(
-                    value: 'block',
-                    child: Text('Block account'),
-                  ),
+                  const PopupMenuItem(value: 'block', child: Text('Block account')),
               ],
             ),
           ),
@@ -2129,9 +2408,9 @@ class _SocialPostCard extends StatelessWidget {
               ),
             ),
           if (media.isNotEmpty)
-            ...media.map(
-              (item) => _SocialMediaTile(client: client, media: item),
-            ),
+            _SocialMediaCollage(client: client, media: media),
+          if (asMap(post['repostOf']).isNotEmpty)
+            _RepostPreview(client: client, original: asMap(post['repostOf']), onTap: () => _openComments(context)),
           if (product.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -2187,55 +2466,38 @@ class _SocialPostCard extends StatelessWidget {
               ),
             ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
-            child: Row(
-              children: [
-                Text(
-                  '${post['likeCount'] ?? 0} likes · ${post['commentCount'] ?? 0} comments · ${post['shareCount'] ?? 0} shares',
-                  style: const TextStyle(
-                    color: Color(0xFF6B7468),
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+            child: Row(children: [
+              Text('${post['likeCount'] ?? 0} likes ? ${post['commentCount'] ?? 0} comments ? ${post['shareCount'] ?? 0} shares ? ${post['repostCount'] ?? 0} reposts',
+                  style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
+              const Spacer(),
+              if (post['editedAt'] != null) const Text('Edited', style: TextStyle(color: Color(0xFF8A8F86), fontSize: 11)),
+            ]),
           ),
           const Divider(height: 1),
-          Row(
-            children: [
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: () =>
-                      _like().catchError((cause) => onNotice(cause.toString())),
-                  icon: Icon(
-                    post['viewerLiked'] == true
-                        ? Icons.favorite_rounded
-                        : Icons.favorite_border_rounded,
-                    color: post['viewerLiked'] == true
-                        ? const Color(0xFFE8613D)
-                        : null,
-                  ),
-                  label: const Text('Like'),
-                ),
-              ),
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: () => _openComments(context),
-                  icon: const Icon(Icons.mode_comment_outlined),
-                  label: const Text('Comment'),
-                ),
-              ),
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: () => _share().catchError(
-                    (cause) => onNotice(cause.toString()),
-                  ),
-                  icon: const Icon(Icons.repeat_rounded),
-                  label: const Text('Share'),
-                ),
-              ),
-            ],
-          ),
+          Row(children: [
+            Expanded(child: TextButton.icon(
+              onPressed: busyLike ? null : _toggleLike,
+              icon: Icon(post['viewerLiked'] == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                  color: post['viewerLiked'] == true ? const Color(0xFFE8613D) : null),
+              label: Text('${post['likeCount'] ?? 0}'),
+            )),
+            Expanded(child: TextButton.icon(
+              onPressed: () => _openComments(context),
+              icon: const Icon(Icons.mode_comment_outlined),
+              label: Text('${post['commentCount'] ?? 0}'),
+            )),
+            Expanded(child: TextButton.icon(
+              onPressed: busyShare ? null : _share,
+              icon: Icon(post['viewerReposted'] == true ? Icons.repeat_on_rounded : Icons.repeat_rounded),
+              label: Text('${post['shareCount'] ?? 0}'),
+            )),
+            IconButton(
+              tooltip: post['viewerBookmarked'] == true ? 'Saved' : 'Save',
+              onPressed: busyBookmark ? null : _toggleBookmark,
+              icon: Icon(post['viewerBookmarked'] == true ? Icons.bookmark_rounded : Icons.bookmark_border_rounded),
+            ),
+          ]),
         ],
       ),
     );
@@ -2246,6 +2508,149 @@ class _SocialPostCard extends StatelessWidget {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => MerchantScreen(client: client, merchantId: id),
+      ),
+    );
+  }
+}
+
+class _SocialMediaCollage extends StatelessWidget {
+  const _SocialMediaCollage({required this.client, required this.media});
+  final ApiClient client;
+  final List<Map<String, dynamic>> media;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = media.take(5).toList();
+    final extra = media.length - items.length;
+    void open(int index) {
+      Navigator.of(context).push<void>(MaterialPageRoute<void>(
+        builder: (_) => _SocialMediaViewer(client: client, media: media, initialIndex: index),
+      ));
+    }
+    Widget tile(int index, {double? height, BorderRadius? radius}) {
+      final item = asMap(items[index]);
+      final isVideo = (item['contentType']?.toString() ?? '').startsWith('video/');
+      return Expanded(
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: ClipRRect(
+            borderRadius: radius ?? BorderRadius.circular(10),
+            child: GestureDetector(
+              onTap: () => open(index),
+              child: Stack(fit: StackFit.expand, children: [
+                SizedBox(
+                  height: height,
+                  child: isVideo
+                      ? Container(color: const Color(0xFF1F261E), child: const Center(child: Icon(Icons.play_circle_fill_rounded, color: Colors.white, size: 42)))
+                      : _SocialImage(client: client, path: item['url']?.toString() ?? '', height: height),
+                ),
+                if (extra > 0 && index == items.length - 1)
+                  Container(color: const Color(0x88000000), child: Center(child: Text('+${extra + 1}', style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w800)))),
+                if (isVideo)
+                  const Positioned(right: 8, bottom: 8, child: Icon(Icons.videocam_rounded, color: Colors.white, size: 18)),
+              ]),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (items.length == 1) {
+      return AspectRatio(aspectRatio: 4 / 5, child: Row(children: [tile(0, height: 420, radius: BorderRadius.circular(14))]));
+    }
+    if (items.length == 2) {
+      return SizedBox(height: 260, child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [tile(0), tile(1)]));
+    }
+    if (items.length == 3) {
+      return SizedBox(height: 280, child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        tile(0),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [tile(1), tile(2)])),
+      ]));
+    }
+    return SizedBox(height: 300, child: Column(children: [
+      Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [tile(0), tile(1)])),
+      Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [tile(2), tile(items.length > 4 ? 3 : 3)])),
+    ]));
+  }
+}
+
+class _SocialImage extends StatefulWidget {
+  const _SocialImage({required this.client, required this.path, this.height});
+  final ApiClient client;
+  final String path;
+  final double? height;
+  @override
+  State<_SocialImage> createState() => _SocialImageState();
+}
+class _SocialImageState extends State<_SocialImage> {
+  late Future<Uint8List> bytes;
+  @override
+  void initState() { super.initState(); bytes = widget.client.getBytes(widget.path); }
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Uint8List>(future: bytes, builder: (context, snapshot) {
+      if (snapshot.hasError) return Container(height: widget.height ?? 180, color: const Color(0xFFF2F2EF), child: const Center(child: Icon(Icons.broken_image_outlined)));
+      if (!snapshot.hasData) return Container(height: widget.height ?? 220, color: const Color(0xFFF2F2EF), child: const Center(child: CircularProgressIndicator(strokeWidth: 2)));
+      return Image.memory(snapshot.data!, fit: BoxFit.cover, width: double.infinity, height: widget.height, errorBuilder: (_, _, _) => Container(height: widget.height ?? 180, color: const Color(0xFFF2F2EF), child: const Center(child: Icon(Icons.broken_image_outlined))));
+    });
+  }
+}
+
+class _SocialMediaViewer extends StatefulWidget {
+  const _SocialMediaViewer({required this.client, required this.media, required this.initialIndex});
+  final ApiClient client;
+  final List<Map<String, dynamic>> media;
+  final int initialIndex;
+  @override
+  State<_SocialMediaViewer> createState() => _SocialMediaViewerState();
+}
+class _SocialMediaViewerState extends State<_SocialMediaViewer> {
+  late final PageController controller = PageController(initialPage: widget.initialIndex);
+  late int index = widget.initialIndex;
+  @override
+  void dispose() { controller.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white, title: Text('${index + 1}/${widget.media.length}')),
+      body: PageView.builder(
+        controller: controller,
+        itemCount: widget.media.length,
+        onPageChanged: (value) => setState(() => index = value),
+        itemBuilder: (context, i) {
+          final item = asMap(widget.media[i]);
+          final type = item['contentType']?.toString() ?? '';
+          final path = item['url']?.toString() ?? '';
+          if (type.startsWith('video/')) return Center(child: _SocialVideo(client: widget.client, path: path));
+          return InteractiveViewer(child: Center(child: _SocialImage(client: widget.client, path: path, height: null)));
+        },
+      ),
+    );
+  }
+}
+
+class _RepostPreview extends StatelessWidget {
+  const _RepostPreview({required this.client, required this.original, required this.onTap});
+  final ApiClient client;
+  final Map<String, dynamic> original;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final media = asList(original['media']);
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(border: Border.all(color: const Color(0xFFE3E3DE)), borderRadius: BorderRadius.circular(14)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(original['authorName']?.toString() ?? 'Original post', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+          if ((original['body']?.toString() ?? '').isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 6), child: Text(original['body'].toString(), maxLines: 4, overflow: TextOverflow.ellipsis)),
+          if (media.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 8), child: ClipRRect(borderRadius: BorderRadius.circular(10), child: SizedBox(height: 140, width: double.infinity, child: _SocialImage(client: client, path: asMap(media.first)['url']?.toString() ?? '', height: 140)))),
+        ]),
       ),
     );
   }
@@ -2405,134 +2810,284 @@ class _SocialVideoState extends State<_SocialVideo> {
 }
 
 class _SocialCommentsSheet extends StatefulWidget {
-  const _SocialCommentsSheet({required this.client, required this.postId});
+  const _SocialCommentsSheet({required this.client, required this.postId, this.realtime});
   final ApiClient client;
   final String postId;
-
+  final _SocialRealtime? realtime;
   @override
   State<_SocialCommentsSheet> createState() => _SocialCommentsSheetState();
 }
 
 class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   final controller = TextEditingController();
+  final focus = FocusNode();
   List<Map<String, dynamic>> comments = [];
   bool loading = true;
   bool sending = false;
+  bool loadingMore = false;
+  bool hasMore = false;
+  String? replyToId;
+  String? replyToName;
+  String? editingId;
 
+  StreamSubscription<Map<String, dynamic>>? _sub;
   @override
   void initState() {
     super.initState();
+    _sub = widget.realtime?.stream.listen((event) {
+      final postId = event['postId']?.toString();
+      if (postId != widget.postId || !mounted) return;
+      final type = event['type']?.toString();
+      final myId = widget.client.session?.user['id']?.toString();
+      final fromMe = myId != null && event['actorUserId']?.toString() == myId;
+      if (type == 'comment.created') {
+        if (fromMe) return;
+        final c = event['comment'];
+        if (c is Map) {
+          final comment = Map<String, dynamic>.from(c);
+          if (comments.any((e) => asMap(e)['id']?.toString() == comment['id']?.toString())) return;
+          setState(() => comments = [...comments, comment]);
+        }
+      } else if (type == 'comment.updated') {
+        if (fromMe) return;
+        setState(() => comments = comments.map((e) {
+          final m = asMap(e);
+          if (m['id']?.toString() != event['commentId']?.toString()) return e;
+          return {...m, 'body': event['body'], 'editedAt': event['editedAt']};
+        }).toList());
+      } else if (type == 'comment.deleted') {
+        setState(() => comments = comments.where((e) => asMap(e)['id']?.toString() != event['commentId']?.toString()).toList());
+      } else if (type == 'comment.reaction') {
+        if (fromMe) return;
+        setState(() => comments = comments.map((e) {
+          final m = asMap(e);
+          if (m['id']?.toString() != event['commentId']?.toString()) return e;
+          return {...m, 'reactionCount': event['reactionCount']};
+        }).toList());
+      }
+    });
     unawaited(_load());
   }
-
   @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
-  }
+  void dispose() { _sub?.cancel(); controller.dispose(); focus.dispose(); super.dispose(); }
 
-  Future<void> _load() async {
+  Future<void> _load({bool more = false}) async {
+    if (more) setState(() => loadingMore = true);
     try {
-      final result = asMap(
-        await widget.client.get(
-          '/v1/social/posts/${widget.postId}/comments?limit=80',
-        ),
-      );
-      if (mounted) setState(() => comments = asList(result['items']));
-    } catch (cause) {
+      final offset = more ? comments.length : 0;
+      final result = asMap(await widget.client.get('/v1/social/posts/${widget.postId}/comments?limit=50&offset=$offset'));
+      final items = asList(result['items']);
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(cause.toString())));
+        setState(() {
+          if (more) {
+            comments = [...comments, ...items];
+          } else {
+            comments = items;
+          }
+          hasMore = items.length >= 50;
+        });
       }
+    } catch (cause) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted) setState(() { loading = false; loadingMore = false; });
     }
   }
 
   Future<void> _send() async {
     final text = controller.text.trim();
-    if (text.isEmpty || text.length > 2000) return;
+    if (text.isEmpty || text.length > 2000 || sending) return;
     setState(() => sending = true);
     try {
-      await widget.client.post('/v1/social/posts/${widget.postId}/comments', {
-        'body': text,
-      });
+      if (editingId != null) {
+        await widget.client.patch('/v1/social/comments/$editingId', {'body': text});
+      } else {
+        await widget.client.post('/v1/social/posts/${widget.postId}/comments', {
+          'body': text,
+          if (replyToId != null) 'parentCommentId': replyToId,
+        });
+      }
       controller.clear();
+      setState(() { replyToId = null; replyToName = null; editingId = null; });
       await _load();
     } catch (cause) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(cause.toString())));
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
     } finally {
       if (mounted) setState(() => sending = false);
     }
   }
 
+  Future<void> _toggleReaction(Map<String, dynamic> item) async {
+    final id = item['id']?.toString() ?? '';
+    final reacted = item['viewerReacted'] == true;
+    final prev = Map<String, dynamic>.from(item);
+    setState(() {
+      item['viewerReacted'] = !reacted;
+      item['reactionCount'] = ((item['reactionCount'] as num? ?? 0).toInt() + (reacted ? -1 : 1)).clamp(0, 999999);
+    });
+    try {
+      if (reacted) {
+        await widget.client.delete('/v1/social/comments/$id/reactions');
+      } else {
+        await widget.client.post('/v1/social/comments/$id/reactions', const {'reaction': 'like'});
+      }
+    } catch (cause) {
+      if (mounted) setState(() => item..clear()..addAll(prev));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
+    }
+  }
+
+  Future<void> _deleteComment(Map<String, dynamic> item) async {
+    try {
+      await widget.client.delete('/v1/social/comments/${item['id']}');
+      await _load();
+    } catch (cause) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.fromLTRB(
-      16,
-      12,
-      16,
-      MediaQuery.viewInsetsOf(context).bottom + 12,
-    ),
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height * .68,
-      child: Column(
-        children: [
-          Text(
-            'Comments',
-            style: Theme.of(context).textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.w800),
-          ),
+  Widget build(BuildContext context) {
+    final myId = widget.client.session?.user['id']?.toString();
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 8, 16, MediaQuery.viewInsetsOf(context).bottom + 12),
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * .72,
+        child: Column(children: [
+          Container(width: 36, height: 4, margin: const EdgeInsets.only(bottom: 10), decoration: BoxDecoration(color: const Color(0xFFD8D8D2), borderRadius: BorderRadius.circular(4))),
+          Text('Comments', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
           const SizedBox(height: 8),
           Expanded(
             child: loading
                 ? const Center(child: CircularProgressIndicator())
                 : comments.isEmpty
-                ? const Center(child: Text('Start a thoughtful conversation.'))
-                : ListView.builder(
-                    itemCount: comments.length,
-                    itemBuilder: (_, index) {
-                      final item = comments[index];
-                      return ListTile(
-                        leading: const CircleAvatar(
-                          child: Icon(Icons.person_outline),
-                        ),
-                        title: Text(
-                          item['authorName']?.toString() ?? 'Member',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        subtitle: Text(item['body']?.toString() ?? ''),
-                      );
-                    },
-                  ),
+                    ? const Center(child: Text('Start a thoughtful conversation.'))
+                    : ListView.builder(
+                        itemCount: comments.length + (hasMore ? 1 : 0),
+                        itemBuilder: (_, index) {
+                          if (index >= comments.length) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Center(child: TextButton(onPressed: loadingMore ? null : () => _load(more: true), child: Text(loadingMore ? 'Loading...' : 'Load more'))),
+                            );
+                          }
+                          final item = asMap(comments[index]);
+                          final mine = myId != null && item['authorUserId']?.toString() == myId;
+                          final isReply = item['parentCommentId'] != null;
+                          return Padding(
+                            padding: EdgeInsets.only(left: isReply ? 28 : 0, top: 4, bottom: 4),
+                            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              CircleAvatar(radius: 16, child: Text((item['authorName']?.toString().isNotEmpty == true ? item['authorName'].toString().characters.first : 'M').toUpperCase(), style: const TextStyle(fontSize: 12))),
+                              const SizedBox(width: 10),
+                              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Row(children: [
+                                  Expanded(child: Text(item['authorName']?.toString() ?? 'Member', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13))),
+                                  if (item['editedAt'] != null) const Text('edited ', style: TextStyle(color: Color(0xFF8A8F86), fontSize: 11)),
+                                  Text(_timeAgo(item['createdAt']?.toString()), style: const TextStyle(color: Color(0xFF8A8F86), fontSize: 11)),
+                                ]),
+                                const SizedBox(height: 2),
+                                Text(item['body']?.toString() ?? ''),
+                                const SizedBox(height: 4),
+                                Row(children: [
+                                  GestureDetector(onTap: () => _toggleReaction(item), child: Text(item['viewerReacted'] == true ? 'Liked ${item['reactionCount'] ?? 0}' : 'Like ${item['reactionCount'] ?? 0}', style: TextStyle(fontSize: 12, color: item['viewerReacted'] == true ? const Color(0xFFE8613D) : const Color(0xFF68716B), fontWeight: FontWeight.w600))),
+                                  const SizedBox(width: 14),
+                                  GestureDetector(onTap: () { setState(() { replyToId = item['id']?.toString(); replyToName = item['authorName']?.toString() ?? 'Member'; editingId = null; controller.clear(); }); focus.requestFocus(); }, child: const Text('Reply', style: TextStyle(fontSize: 12, color: Color(0xFF68716B), fontWeight: FontWeight.w600))),
+                                  if (mine) ...[
+                                    const SizedBox(width: 14),
+                                    GestureDetector(onTap: () { setState(() { editingId = item['id']?.toString(); replyToId = null; replyToName = null; controller.text = item['body']?.toString() ?? ''; }); focus.requestFocus(); }, child: const Text('Edit', style: TextStyle(fontSize: 12, color: Color(0xFF68716B), fontWeight: FontWeight.w600))),
+                                    const SizedBox(width: 14),
+                                    GestureDetector(onTap: () => _deleteComment(item), child: const Text('Delete', style: TextStyle(fontSize: 12, color: Color(0xFFB4543A), fontWeight: FontWeight.w600))),
+                                  ],
+                                ]),
+                              ])),
+                            ]),
+                          );
+                        },
+                      ),
           ),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: controller,
-                  maxLength: 2000,
-                  minLines: 1,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    hintText: 'Write a comment',
-                    counterText: '',
-                  ),
-                ),
-              ),
-              IconButton(
-                onPressed: sending ? null : _send,
-                icon: const Icon(Icons.send_rounded),
-              ),
-            ],
-          ),
-        ],
+          if (replyToName != null || editingId != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(children: [
+                Expanded(child: Text(editingId != null ? 'Editing comment' : 'Replying to $replyToName', style: const TextStyle(fontSize: 12, color: Color(0xFF68716B)))),
+                GestureDetector(onTap: () => setState(() { replyToId = null; replyToName = null; editingId = null; controller.clear(); }), child: const Icon(Icons.close, size: 18)),
+              ]),
+            ),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(child: TextField(controller: controller, focusNode: focus, maxLength: 2000, minLines: 1, maxLines: 4, decoration: InputDecoration(hintText: replyToName != null ? 'Write a reply...' : 'Write a comment', counterText: ''))),
+            IconButton(onPressed: sending ? null : _send, icon: sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send_rounded)),
+          ]),
+        ]),
       ),
-    ),
-  );
+    );
+  }
+
+  String _timeAgo(String? raw) {
+    final date = DateTime.tryParse(raw ?? '');
+    if (date == null) return '';
+    final diff = DateTime.now().difference(date.toLocal());
+    if (diff.inMinutes < 1) return 'now';
+    if (diff.inHours < 1) return '${diff.inMinutes}m';
+    if (diff.inDays < 1) return '${diff.inHours}h';
+    return '${diff.inDays}d';
+  }
+}
+
+class _SavedPostsScreen extends StatefulWidget {
+  const _SavedPostsScreen({required this.client, required this.onMessage});
+  final ApiClient client;
+  final Future<void> Function(Map<String, dynamic>) onMessage;
+  @override
+  State<_SavedPostsScreen> createState() => _SavedPostsScreenState();
+}
+
+class _SavedPostsScreenState extends State<_SavedPostsScreen> {
+  List<Map<String, dynamic>> posts = [];
+  bool loading = true;
+  String? error;
+
+  @override
+  void initState() { super.initState(); unawaited(_load()); }
+
+  Future<void> _load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final result = asMap(await widget.client.get('/v1/social/bookmarks?limit=50'));
+      if (mounted) setState(() => posts = asList(result['items']));
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Saved posts')),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: loading
+            ? const Center(child: CircularProgressIndicator())
+            : error != null
+                ? ListView(children: [Padding(padding: const EdgeInsets.all(24), child: Text(error!))])
+                : posts.isEmpty
+                    ? ListView(children: const [SizedBox(height: 120), Icon(Icons.bookmark_border_rounded, size: 42, color: Color(0xFF7A8379)), SizedBox(height: 12), Center(child: Text('No saved posts yet.'))])
+                    : ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                        itemCount: posts.length,
+                        itemBuilder: (context, index) => _SocialPostCard(
+                          client: widget.client,
+                          post: asMap(posts[index]),
+                          onChanged: _load,
+                          onMessage: widget.onMessage,
+                          onNotice: (m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))),
+                        ),
+                      ),
+      ),
+    );
+  }
 }
 
 class _SocialConversationScreen extends StatefulWidget {

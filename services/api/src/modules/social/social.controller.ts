@@ -27,7 +27,12 @@ class CreatePostDto {
   @IsOptional() @IsUUID() productId?: string | null;
   @IsOptional() @IsUUID() promotionId?: string | null;
   @IsOptional() @IsUUID() communityId?: string | null;
+  @IsOptional() @IsUUID() repostOfPostId?: string | null;
   @IsOptional() @IsArray() @ArrayMaxSize(5) @IsUUID(undefined, { each: true }) mediaUploadIds?: string[];
+}
+class EditPostDto {
+  @IsOptional() @IsString() @Length(0, 2000) body?: string | null;
+  @IsOptional() @IsIn(["public", "followers", "private"]) visibility?: "public" | "followers" | "private";
 }
 class ReportPostDto {
   @IsIn(["spam", "harassment", "hate", "misinformation", "unsafe", "other"]) reason!: string;
@@ -48,8 +53,16 @@ class PageQuery {
 class DiscoverQuery extends PageQuery {
   @IsOptional() @IsString() @Length(0, 120) declare q?: string;
 }
-class CommentDto { @IsString() @Length(1, 2000) body!: string; }
-class ShareDto { @IsOptional() @IsString() @Length(0, 500) caption?: string; }
+class CommentDto {
+  @IsString() @Length(1, 2000) body!: string;
+  @IsOptional() @IsUUID() parentCommentId?: string | null;
+}
+class CommentEditDto { @IsString() @Length(1, 2000) body!: string; }
+class CommentReactionDto { @IsOptional() @IsIn(["like","love","care","celebrate"]) reaction?: "like" | "love" | "care" | "celebrate"; }
+class ShareDto {
+  @IsOptional() @IsString() @Length(0, 500) caption?: string;
+  @IsOptional() @IsIn(["in_app","copy_link","external"]) channel?: "in_app" | "copy_link" | "external";
+}
 class CommunityDto {
   @IsString() @Length(2, 80) name!: string;
   @IsString() @Length(3, 60) slug!: string;
@@ -253,10 +266,33 @@ export class SocialController {
     return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0);
   }
 
+  @Patch("posts/:postId")
+  editPost(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: EditPostDto) {
+    return this.social.editPost(requireUser(request).id,id,body,requestId(request));
+  }
+
   @Delete("posts/:postId")
   deletePost(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) {
     return this.social.deletePost(requireUser(request).id,id,requestId(request));
   }
+
+  @Post("posts/:postId/bookmark")
+  bookmark(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) { return this.social.bookmark(requireUser(request).id,id,true); }
+
+  @Delete("posts/:postId/bookmark")
+  unbookmark(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) { return this.social.bookmark(requireUser(request).id,id,false); }
+
+  @Get("bookmarks")
+  bookmarks(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) { return this.social.bookmarks(requireUser(request).id,query.limit ?? 20,query.offset ?? 0); }
+
+  @Post("posts/:postId/repost")
+  @RateLimit({ points: 20, durationSeconds: 60, keyPrefix: "social-repost" })
+  repost(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: ShareDto) {
+    return this.social.repost(requireUser(request).id,id,body.caption,requestId(request));
+  }
+
+  @Delete("posts/:postId/repost")
+  unrepost(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) { return this.social.unrepost(requireUser(request).id,id); }
 
   @Get("communities/:communityId/posts")
   communityFeed(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
@@ -281,16 +317,32 @@ export class SocialController {
   @Post("posts/:postId/comments")
   @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-comment" })
   comment(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: CommentDto) {
-    return this.social.comment(requireUser(request).id,id,body.body,requestId(request));
+    return this.social.comment(requireUser(request).id,id,body.body,body.parentCommentId ?? null,requestId(request));
+  }
+
+  @Patch("comments/:commentId")
+  editComment(@Req() request: AuthenticatedRequest, @Param("commentId", ParseUUIDPipe) id: string, @Body() body: CommentEditDto) {
+    return this.social.editComment(requireUser(request).id,id,body.body,requestId(request));
   }
 
   @Delete("comments/:commentId")
   deleteComment(@Req() request: AuthenticatedRequest, @Param("commentId", ParseUUIDPipe) id: string) { return this.social.deleteComment(requireUser(request).id,id); }
 
+  @Post("comments/:commentId/reactions")
+  @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "social-comment-react" })
+  reactComment(@Req() request: AuthenticatedRequest, @Param("commentId", ParseUUIDPipe) id: string, @Body() body: CommentReactionDto) {
+    return this.social.reactToComment(requireUser(request).id,id,body.reaction ?? 'like',true);
+  }
+
+  @Delete("comments/:commentId/reactions")
+  unreactComment(@Req() request: AuthenticatedRequest, @Param("commentId", ParseUUIDPipe) id: string) {
+    return this.social.reactToComment(requireUser(request).id,id,'like',false);
+  }
+
   @Post("posts/:postId/share")
   @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-share" })
   share(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: ShareDto) {
-    return this.social.share(requireUser(request).id,id,body.caption,requestId(request));
+    return this.social.share(requireUser(request).id,id,body.caption,body.channel ?? 'in_app',requestId(request));
   }
 
   @Post("blocks/:userId")

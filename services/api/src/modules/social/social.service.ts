@@ -4,6 +4,7 @@ import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { RedisService } from "../../redis/redis.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { SocialEvents, type SocialRealtimeEvent } from "./social.events.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
 
 type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
@@ -12,7 +13,7 @@ type Actor = Readonly<{ userId?: string; merchantId?: string; businessAccountId?
 type PublishInput = Readonly<{
   body?: string | null; visibility?: "public" | "followers" | "private"; merchantId?: string | null;
   businessAccountId?: string | null; productId?: string | null; promotionId?: string | null;
-  communityId?: string | null; mediaUploadIds?: readonly string[];
+  communityId?: string | null; repostOfPostId?: string | null; mediaUploadIds?: readonly string[];
 }>;
 type ConversationTarget = Readonly<{ userId?: string | null; merchantId?: string | null; businessAccountId?: string | null }>;
 
@@ -23,12 +24,28 @@ const READ_CACHE_TTL_SECONDS = 15;
 
 @Injectable()
 export class SocialService {
+  private readonly events: SocialEvents;
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    @Optional() events?: SocialEvents,
     @Optional() private readonly redis: RedisService | null = null
-  ) {}
+  ) {
+    this.events = events ?? new SocialEvents();
+  }
+
+  private async feedVersion(): Promise<string> {
+    if (!this.redis) return "1";
+    return (await this.redis.getJson<string>("social:feed:version")) ?? "1";
+  }
+  private async invalidateFeedCache(): Promise<void> {
+    if (this.redis) await this.redis.setJson("social:feed:version", String(Date.now()), 3600);
+  }
+  private publishRealtime(event: SocialRealtimeEvent): void {
+    this.events.emitLocal(event);
+    if (this.redis) void this.redis.publish("social:events", { ...event, origin: this.events.origin });
+  }
 
   async upsertProfile(userId: string, input: Readonly<{
     handle?: string | null; bio?: string | null; avatarUrl?: string | null; visibility?: "public" | "private";
@@ -379,6 +396,8 @@ export class SocialService {
       await this.audit.record({ actorUserId: userId, action: "social.post_deleted", entityType: "social_post", entityId: postId, requestId,
         metadata: { merchantId: post.author_merchant_id, businessAccountId: post.author_business_account_id } }, client);
     });
+    await this.invalidateFeedCache();
+    this.publishRealtime({ type: "post.deleted", postId, actorUserId: userId });
     return { deleted: true };
   }
 
@@ -394,6 +413,8 @@ export class SocialService {
       await query("UPDATE social_posts SET is_hidden=true,hidden_reason='Removed by business manager',updated_at=now() WHERE id=$1", [postId]);
       await this.audit.record({ actorUserId: userId, action: "social.business_post_deleted", entityType: "social_post", entityId: postId, requestId, metadata: { kind, businessId: entityId } }, client);
     });
+    await this.invalidateFeedCache();
+    this.publishRealtime({ type: "post.deleted", postId, actorUserId: userId });
     return { deleted: true };
   }
 
@@ -417,7 +438,7 @@ export class SocialService {
     if (body && body.length > 2000) throw new BadRequestException("Post text must be at most 2,000 characters.");
     if (mediaIds.length > 5 || (input.mediaUploadIds?.length ?? 0) !== mediaIds.length) throw new BadRequestException("A post can include up to five unique media files.");
     if (Number(Boolean(input.merchantId)) + Number(Boolean(input.businessAccountId)) > 1) throw new BadRequestException("Choose one publishing identity.");
-    if (!body && mediaIds.length === 0 && !input.productId && !input.promotionId) throw new BadRequestException("Add text, media, a product, or a promotion.");
+    if (!body && mediaIds.length === 0 && !input.productId && !input.promotionId && !input.repostOfPostId) throw new BadRequestException("Add text, media, a product, promotion, or repost.");
     const visibility = input.visibility ?? "public";
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
@@ -425,6 +446,19 @@ export class SocialService {
       if (input.businessAccountId) await this.requireBusinessAdministrator(userId, input.businessAccountId, query);
       if (input.communityId) await this.requireCommunityMember(userId, input.communityId, query);
       let linkedMerchantId: string | null = input.merchantId ?? null;
+      let repostOfPostId: string | null = input.repostOfPostId ?? null;
+      if (repostOfPostId) {
+        const repost = await this.requirePostVisible(userId, repostOfPostId, query);
+        if (repost.id === repostOfPostId) repostOfPostId = repost.id;
+        // prevent duplicate plain reposts for the same user identity
+        if (!body && mediaIds.length === 0 && !input.productId && !input.promotionId && !input.merchantId && !input.businessAccountId) {
+          const existing = await query<{ id: string }>(
+            "SELECT id FROM social_posts WHERE author_user_id=$1 AND repost_of_post_id=$2 AND COALESCE(body,'')='' AND author_merchant_id IS NULL AND author_business_account_id IS NULL AND is_hidden=false LIMIT 1",
+            [userId, repostOfPostId]
+          );
+          if (existing.rows[0]) return { id: existing.rows[0].id, createdAt: new Date().toISOString(), body, visibility, mediaCount: 0, alreadyReposted: true };
+        }
+      }
       if (input.productId) {
         const product = await query<{ merchant_id: string }>("SELECT merchant_id FROM products WHERE id=$1 AND is_available=true AND archived_at IS NULL", [input.productId]);
         const merchantId = product.rows[0]?.merchant_id;
@@ -439,7 +473,7 @@ export class SocialService {
         if (linkedMerchantId && linkedMerchantId !== merchantId) throw new ForbiddenException("The promotion does not belong to this merchant.");
         linkedMerchantId = merchantId;
       }
-      if (input.communityId && !body && mediaIds.length === 0) throw new BadRequestException("Community posts need text or media.");
+      if (input.communityId && !body && mediaIds.length === 0 && !repostOfPostId) throw new BadRequestException("Community posts need text, media, or a repost.");
       let media: Array<{ id: string; content_type: string }> = [];
       if (mediaIds.length) {
         const uploads = await query<{ id: string; content_type: string }>(
@@ -452,9 +486,9 @@ export class SocialService {
         media = uploads.rows;
       }
       const inserted = await query<{ id: string; created_at: Date }>(
-        `INSERT INTO social_posts (author_user_id,author_merchant_id,author_business_account_id,body,visibility,product_id,promotion_id,community_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,created_at`,
-        [userId, input.merchantId ?? null, input.businessAccountId ?? null, body, visibility, input.productId ?? null, input.promotionId ?? null, input.communityId ?? null]
+        `INSERT INTO social_posts (author_user_id,author_merchant_id,author_business_account_id,body,visibility,product_id,promotion_id,community_id,repost_of_post_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,created_at`,
+        [userId, input.merchantId ?? null, input.businessAccountId ?? null, body, visibility, input.productId ?? null, input.promotionId ?? null, input.communityId ?? null, repostOfPostId]
       );
       const post = inserted.rows[0];
       if (!post) throw new Error("Post could not be created.");
@@ -463,35 +497,37 @@ export class SocialService {
         await query("UPDATE social_media_uploads SET status='attached' WHERE id=$1 AND owner_user_id=$2 AND status='ready'", [mediaRow.id, userId]);
       }
       await this.audit.record({ actorUserId: userId, action: "social.post_created", entityType: "social_post", entityId: post.id, requestId,
-        metadata: { visibility, merchantId: input.merchantId ?? null, businessAccountId: input.businessAccountId ?? null, productId: input.productId ?? null, promotionId: input.promotionId ?? null, communityId: input.communityId ?? null, mediaCount: media.length } }, client);
-      return { id: post.id, createdAt: post.created_at.toISOString(), body, visibility, mediaCount: media.length };
+        metadata: { visibility, merchantId: input.merchantId ?? null, businessAccountId: input.businessAccountId ?? null, productId: input.productId ?? null, promotionId: input.promotionId ?? null, communityId: input.communityId ?? null, repostOfPostId, mediaCount: media.length } }, client);
+      if (repostOfPostId) {
+        const original = await query<{ author_user_id: string }>("SELECT author_user_id FROM social_posts WHERE id=$1", [repostOfPostId]);
+        const originalAuthor = original.rows[0]?.author_user_id;
+        if (originalAuthor && originalAuthor !== userId) await this.notifyUser(originalAuthor, "social.repost", "Post reposted", "Someone reposted your post.", { postId: repostOfPostId, repostPostId: post.id }, client);
+      }
+      return { id: post.id, createdAt: post.created_at.toISOString(), body, visibility, mediaCount: media.length, repostOfPostId, authorUserId: userId };
     });
-    return result;
+    await this.invalidateFeedCache();
+    this.publishRealtime({ type: "post.created", postId: result.id, actorUserId: result.authorUserId ?? userId });
+    const { authorUserId: _a, ...created } = result;
+    return created;
   }
 
   async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false, authorUserId?: string) {
     const lim = Math.min(Math.max(limit, 1), 50); const off = Math.max(offset, 0);
     if (communityId) await this.requireCommunityReadable(userId, communityId);
+    const version = await this.feedVersion();
     const cacheKey = !communityId && !entity && !manageEntity && !authorUserId
-      ? `social:feed:${cacheKeyPart({ userId, lim, off })}`
+      ? `social:feed:v${version}:${cacheKeyPart({ userId, lim, off })}`
       : null;
     if (cacheKey && this.redis) {
       const cached = await this.redis.getJson<SocialFeedResult>(cacheKey);
       if (cached !== null) return cached;
     }
-    const result = await this.database.query<{
-      id: string; author_user_id: string; can_delete: boolean; body: string | null; visibility: string; created_at: Date; author_name: string | null;
-      handle: string | null; author_type: string; author_entity_id: string; product_id: string | null; product_name: string | null;
-      product_price_minor: string | null; currency: string | null; merchant_id: string | null; merchant_name: string | null;
-      promotion_id: string | null; promotion_name: string | null; promotion_code: string | null; community_id: string | null;
-      community_name: string | null; like_count: string; comment_count: string; share_count: string; viewer_liked: boolean;
-      media: Array<{ id: string; contentType: string; url: string; sizeBytes: number }>;
-    }>(
+    const result = await this.database.query<Record<string, unknown>>(
       `SELECT p.id,p.author_user_id,
          ((p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND p.author_user_id=$1)
           OR (p.author_merchant_id IS NOT NULL AND EXISTS (SELECT 1 FROM merchant_members mm WHERE mm.user_id=$1 AND mm.merchant_id=p.author_merchant_id AND mm.is_active=true AND (mm.role='owner' OR mm.permissions @> ARRAY['social:manage']::text[])))
           OR (p.author_business_account_id IS NOT NULL AND EXISTS (SELECT 1 FROM business_members bm WHERE bm.user_id=$1 AND bm.business_account_id=p.author_business_account_id AND bm.member_role IN ('owner','admin')))) AS can_delete,
-         p.body,p.visibility,p.created_at,
+         p.body,p.visibility,p.created_at,p.edited_at,p.repost_of_post_id,
          COALESCE(m.display_name,ba.display_name,u.display_name) AS author_name,
          COALESCE(mp.handle,bp.handle,sp.handle) AS handle,
          CASE WHEN p.author_merchant_id IS NOT NULL THEN 'merchant' WHEN p.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
@@ -502,10 +538,19 @@ export class SocialService {
          p.community_id,c.name AS community_name,
          (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
          (SELECT count(*)::text FROM social_post_comments co WHERE co.post_id=p.id AND co.deleted_at IS NULL AND co.is_hidden=false) AS comment_count,
-         (SELECT count(*)::text FROM social_post_shares sh WHERE sh.post_id=p.id) AS share_count,
+         (SELECT count(DISTINCT sh.user_id)::text FROM social_post_shares sh WHERE sh.post_id=p.id) AS share_count,
+         (SELECT count(*)::text FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.is_hidden=false) AS repost_count,
          EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS viewer_liked,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'contentType',u.content_type,'url','/v1/social/media/'||u.id,'sizeBytes',u.size_bytes) ORDER BY pm.sort_order)
-                   FROM social_post_media pm JOIN social_media_uploads u ON u.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media
+         EXISTS (SELECT 1 FROM social_post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1) AS viewer_bookmarked,
+         EXISTS (SELECT 1 FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.author_user_id=$1 AND rp.author_merchant_id IS NULL AND rp.author_business_account_id IS NULL AND rp.is_hidden=false) AS viewer_reposted,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url','/v1/social/media/'||mu.id,'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
+                   FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
+         op.id AS original_id, op.body AS original_body, op.created_at AS original_created_at,
+         COALESCE(om.display_name,oba.display_name,ou.display_name) AS original_author_name,
+         COALESCE(omp.handle,obp.handle,osp.handle) AS original_handle,
+         CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS original_author_type,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url','/v1/social/media/'||omu.id,'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
+                   FROM social_post_media opm JOIN social_media_uploads omu ON omu.id=opm.upload_id WHERE opm.post_id=op.id),'[]'::jsonb) AS original_media
        FROM social_posts p JOIN users u ON u.id=p.author_user_id
        LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
        LEFT JOIN merchants m ON m.id=p.author_merchant_id
@@ -516,6 +561,13 @@ export class SocialService {
        LEFT JOIN merchants pm ON pm.id=pr.merchant_id
        LEFT JOIN promotions promo ON promo.id=p.promotion_id
        LEFT JOIN social_communities c ON c.id=p.community_id
+       LEFT JOIN social_posts op ON op.id=p.repost_of_post_id AND op.is_hidden=false
+       LEFT JOIN users ou ON ou.id=op.author_user_id
+       LEFT JOIN social_profiles osp ON osp.user_id=op.author_user_id
+       LEFT JOIN merchants om ON om.id=op.author_merchant_id
+       LEFT JOIN social_merchant_profiles omp ON omp.merchant_id=op.author_merchant_id
+       LEFT JOIN business_accounts oba ON oba.id=op.author_business_account_id
+       LEFT JOIN social_business_profiles obp ON obp.business_account_id=op.author_business_account_id
        WHERE p.is_hidden=false AND ($2::uuid IS NULL OR p.community_id=$2)
          AND ($5::uuid IS NULL OR p.author_merchant_id=$5) AND ($6::uuid IS NULL OR p.author_business_account_id=$6)
          AND ($8::uuid IS NULL OR (p.author_user_id=$8 AND p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL))
@@ -535,15 +587,7 @@ export class SocialService {
          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id))
        ORDER BY p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, [userId, communityId ?? null, lim, off,entity?.merchantId ?? null,entity?.businessAccountId ?? null,manageEntity,authorUserId ?? null]
     );
-    const value: SocialFeedResult = { items: result.rows.map((row) => ({
-      id: row.id, authorUserId: row.author_user_id, canDelete: row.can_delete, authorType: row.author_type, authorEntityId: row.author_entity_id,
-      authorName: row.author_name, authorHandle: row.handle, body: row.body, visibility: row.visibility,
-      createdAt: row.created_at.toISOString(), likeCount: Number(row.like_count), commentCount: Number(row.comment_count),
-      shareCount: Number(row.share_count), viewerLiked: row.viewer_liked, media: row.media ?? [],
-      product: row.product_id ? { id: row.product_id, name: row.product_name, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
-      promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, merchantName: row.merchant_name } : null,
-      community: row.community_id ? { id: row.community_id, name: row.community_name } : null
-    })) };
+    const value: SocialFeedResult = { items: result.rows.map((row) => this.mapPostRow(row)) };
     if (cacheKey && this.redis) void this.redis.setJson(cacheKey, value, READ_CACHE_TTL_SECONDS);
     return value;
   }
@@ -566,66 +610,288 @@ export class SocialService {
   }
 
   async like(userId: string, postId: string, liked: boolean) {
-    await this.database.withTransaction(async (client) => {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const post = await this.requirePostVisible(userId, postId, query);
+      let changed = false;
+      if (liked) {
+        const inserted = await query("INSERT INTO social_post_likes (post_id,user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING post_id", [postId, userId]);
+        changed = (inserted.rowCount ?? 0) > 0;
+        if (changed && post.author_user_id !== userId) await this.notifyUser(post.author_user_id, "social.like", "Post liked", "Someone liked your post.", { postId }, client);
+      } else {
+        const deleted = await query("DELETE FROM social_post_likes WHERE post_id=$1 AND user_id=$2 RETURNING post_id", [postId, userId]);
+        changed = (deleted.rowCount ?? 0) > 0;
+      }
+      const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_likes WHERE post_id=$1", [postId]);
+      return { changed, likeCount: Number(count.rows[0]?.c ?? 0) };
+    });
+    if (result.changed) this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, likeCount: result.likeCount });
+    return { liked };
+  }
+
+  async editPost(userId: string, postId: string, input: Readonly<{ body?: string | null; visibility?: "public" | "followers" | "private" }>, requestId: string | null) {
+    const body = clean(input.body);
+    if (body && body.length > 2000) throw new BadRequestException("Post text must be at most 2,000 characters.");
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const existing = await query<{ author_user_id: string; author_merchant_id: string | null; author_business_account_id: string | null; is_hidden: boolean }>(
+        "SELECT author_user_id,author_merchant_id,author_business_account_id,is_hidden FROM social_posts WHERE id=$1 FOR UPDATE", [postId]
+      );
+      const post = existing.rows[0];
+      if (!post || post.is_hidden) throw new NotFoundException("Post not found.");
+      if (post.author_merchant_id) await this.requireMerchantManager(userId, post.author_merchant_id, query);
+      else if (post.author_business_account_id) await this.requireBusinessAdministrator(userId, post.author_business_account_id, query);
+      else if (post.author_user_id !== userId) throw new ForbiddenException("Only the person who published this post can edit it.");
+      const updated = await query<{ id: string; body: string | null; visibility: string; edited_at: Date | null }>(
+        `UPDATE social_posts SET body=CASE WHEN $2::boolean THEN $3 ELSE body END,
+           visibility=COALESCE($4,visibility), edited_at=now(), updated_at=now() WHERE id=$1
+         RETURNING id,body,visibility,edited_at`,
+        [postId, input.body !== undefined, body, input.visibility ?? null]
+      );
+      const row = updated.rows[0];
+      if (!row) throw new NotFoundException("Post not found.");
+      await this.audit.record({ actorUserId: userId, action: "social.post_edited", entityType: "social_post", entityId: postId, requestId, metadata: { visibility: row.visibility } }, client);
+      return { id: row.id, body: row.body, visibility: row.visibility, editedAt: row.edited_at?.toISOString() ?? null };
+    });
+    await this.invalidateFeedCache();
+    this.publishRealtime({ type: "post.updated", postId, actorUserId: userId });
+    return result;
+  }
+
+  async bookmark(userId: string, postId: string, bookmarked: boolean) {
+    const changed = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
       await this.requirePostVisible(userId, postId, query);
-      if (liked) await query("INSERT INTO social_post_likes (post_id,user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [postId, userId]);
-      else await query("DELETE FROM social_post_likes WHERE post_id=$1 AND user_id=$2", [postId, userId]);
+      if (bookmarked) {
+        const r = await query("INSERT INTO social_post_bookmarks (post_id,user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING post_id", [postId,userId]);
+        return (r.rowCount ?? 0) > 0;
+      }
+      const r = await query("DELETE FROM social_post_bookmarks WHERE post_id=$1 AND user_id=$2 RETURNING post_id", [postId,userId]);
+      return (r.rowCount ?? 0) > 0;
     });
-    return { liked };
+    if (changed) this.publishRealtime({ type: "post.stats", postId, actorUserId: userId });
+    return { bookmarked };
+  }
+
+  async bookmarks(userId: string, limit: number, offset: number) {
+    const lim = Math.min(Math.max(limit,1),50); const off = Math.max(offset,0);
+    const ids = await this.database.query<{ post_id: string }>(
+      `SELECT b.post_id FROM social_post_bookmarks b
+       JOIN social_posts p ON p.id=b.post_id AND p.is_hidden=false
+       WHERE b.user_id=$1 ORDER BY b.created_at DESC LIMIT $2 OFFSET $3`, [userId,lim,off]
+    );
+    return this.feedByIds(userId, ids.rows.map((row) => row.post_id));
+  }
+
+  async getPost(userId: string, postId: string): Promise<Record<string, unknown>> {
+    const feed = await this.feedByIds(userId, [postId]);
+    const post = feed.items[0];
+    if (!post) throw new NotFoundException("Post not found.");
+    return post;
+  }
+
+  private async feedByIds(userId: string, ids: string[]) {
+    if (ids.length === 0) return { items: [] as Record<string, unknown>[] };
+    const result = await this.database.query<Record<string, unknown>>(
+      `SELECT p.id,p.author_user_id,
+         ((p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND p.author_user_id=$1)
+          OR (p.author_merchant_id IS NOT NULL AND EXISTS (SELECT 1 FROM merchant_members mm WHERE mm.user_id=$1 AND mm.merchant_id=p.author_merchant_id AND mm.is_active=true AND (mm.role='owner' OR mm.permissions @> ARRAY['social:manage']::text[])))
+          OR (p.author_business_account_id IS NOT NULL AND EXISTS (SELECT 1 FROM business_members bm WHERE bm.user_id=$1 AND bm.business_account_id=p.author_business_account_id AND bm.member_role IN ('owner','admin')))) AS can_delete,
+         p.body,p.visibility,p.created_at,p.edited_at,p.repost_of_post_id,
+         COALESCE(m.display_name,ba.display_name,u.display_name) AS author_name,
+         COALESCE(mp.handle,bp.handle,sp.handle) AS handle,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN 'merchant' WHEN p.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
+         COALESCE(p.author_merchant_id,p.author_business_account_id,p.author_user_id) AS author_entity_id,
+         p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,
+         COALESCE(p.author_merchant_id,pr.merchant_id) AS merchant_id,COALESCE(m.display_name,pm.display_name) AS merchant_name,
+         p.promotion_id,promo.display_name AS promotion_name,promo.code AS promotion_code,
+         p.community_id,c.name AS community_name,
+         (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
+         (SELECT count(*)::text FROM social_post_comments co WHERE co.post_id=p.id AND co.deleted_at IS NULL AND co.is_hidden=false) AS comment_count,
+         (SELECT count(DISTINCT sh.user_id)::text FROM social_post_shares sh WHERE sh.post_id=p.id) AS share_count,
+         (SELECT count(*)::text FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.is_hidden=false) AS repost_count,
+         EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS viewer_liked,
+         EXISTS (SELECT 1 FROM social_post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1) AS viewer_bookmarked,
+         EXISTS (SELECT 1 FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.author_user_id=$1 AND rp.author_merchant_id IS NULL AND rp.author_business_account_id IS NULL AND rp.is_hidden=false) AS viewer_reposted,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url','/v1/social/media/'||mu.id,'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
+                   FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
+         op.id AS original_id, op.body AS original_body, op.created_at AS original_created_at,
+         COALESCE(om.display_name,oba.display_name,ou.display_name) AS original_author_name,
+         COALESCE(omp.handle,obp.handle,osp.handle) AS original_handle,
+         CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS original_author_type,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url','/v1/social/media/'||omu.id,'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
+                   FROM social_post_media opm JOIN social_media_uploads omu ON omu.id=opm.upload_id WHERE opm.post_id=op.id),'[]'::jsonb) AS original_media
+       FROM social_posts p JOIN users u ON u.id=p.author_user_id
+       LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
+       LEFT JOIN merchants m ON m.id=p.author_merchant_id
+       LEFT JOIN social_merchant_profiles mp ON mp.merchant_id=p.author_merchant_id
+       LEFT JOIN business_accounts ba ON ba.id=p.author_business_account_id
+       LEFT JOIN social_business_profiles bp ON bp.business_account_id=p.author_business_account_id
+       LEFT JOIN products pr ON pr.id=p.product_id
+       LEFT JOIN merchants pm ON pm.id=pr.merchant_id
+       LEFT JOIN promotions promo ON promo.id=p.promotion_id
+       LEFT JOIN social_communities c ON c.id=p.community_id
+       LEFT JOIN social_posts op ON op.id=p.repost_of_post_id AND op.is_hidden=false
+       LEFT JOIN users ou ON ou.id=op.author_user_id
+       LEFT JOIN social_profiles osp ON osp.user_id=op.author_user_id
+       LEFT JOIN merchants om ON om.id=op.author_merchant_id
+       LEFT JOIN social_merchant_profiles omp ON omp.merchant_id=op.author_merchant_id
+       LEFT JOIN business_accounts oba ON oba.id=op.author_business_account_id
+       LEFT JOIN social_business_profiles obp ON obp.business_account_id=op.author_business_account_id
+       WHERE p.id = ANY($2::uuid[]) AND p.is_hidden=false
+         AND (p.author_user_id=$1 OR p.author_merchant_id IS NOT NULL OR p.author_business_account_id IS NOT NULL OR COALESCE(sp.visibility,'public')='public' OR EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=p.author_user_id AND f.status='accepted'))
+         AND (p.author_user_id=$1 OR p.visibility='public' OR (p.author_merchant_id IS NOT NULL AND EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=p.author_merchant_id AND f.status='accepted')) OR (p.author_business_account_id IS NOT NULL AND EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=p.author_business_account_id AND f.status='accepted')) OR (p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=p.author_user_id AND f.status='accepted')))
+         AND (p.author_merchant_id IS NULL OR COALESCE(mp.visibility,'public')='public' OR EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=p.author_merchant_id AND f.status='accepted'))
+         AND (p.author_business_account_id IS NULL OR COALESCE(bp.visibility,'public')='public' OR EXISTS (SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=p.author_business_account_id AND f.status='accepted'))
+         AND (p.community_id IS NULL OR c.visibility='public' OR EXISTS (SELECT 1 FROM social_community_members cm WHERE cm.community_id=p.community_id AND cm.user_id=$1 AND cm.status='active'))
+         AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id))
+       ORDER BY array_position($2::uuid[], p.id)`,
+      [userId, ids]
+    );
+    return { items: result.rows.map((row) => this.mapPostRow(row)) };
+  }
+
+  private mapPostRow(row: Record<string, unknown>) {
+    return {
+      id: row.id, authorUserId: row.author_user_id, canDelete: Boolean(row.can_delete), authorType: row.author_type, authorEntityId: row.author_entity_id,
+      authorName: row.author_name, authorHandle: row.handle, body: row.body, visibility: row.visibility,
+      createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null,
+      likeCount: Number(row.like_count), commentCount: Number(row.comment_count), shareCount: Number(row.share_count), repostCount: Number(row.repost_count),
+      viewerLiked: Boolean(row.viewer_liked), viewerBookmarked: Boolean(row.viewer_bookmarked), viewerReposted: Boolean(row.viewer_reposted), media: row.media ?? [],
+      product: row.product_id ? { id: row.product_id, name: row.product_name, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
+      promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, merchantName: row.merchant_name } : null,
+      community: row.community_id ? { id: row.community_id, name: row.community_name } : null,
+      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: row.original_created_at ? (row.original_created_at as Date).toISOString() : null, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
+    };
+  }
+
+  async repost(userId: string, postId: string, caption: string | undefined, requestId: string | null) {
+    const created = await this.createPost(userId, { body: clean(caption), repostOfPostId: postId, visibility: "public" }, requestId);
+    const count = await this.database.query<{ c: string }>("SELECT count(*)::text c FROM social_posts WHERE repost_of_post_id=$1 AND is_hidden=false", [postId]);
+    this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, repostCount: Number(count.rows[0]?.c ?? 0) });
+    return created;
+  }
+
+  async unrepost(userId: string, postId: string) {
+    const result = await this.database.query(
+      `UPDATE social_posts SET is_hidden=true, hidden_reason='Repost removed by author', updated_at=now()
+       WHERE repost_of_post_id=$1 AND author_user_id=$2 AND author_merchant_id IS NULL AND author_business_account_id IS NULL AND COALESCE(body,'')='' AND is_hidden=false
+       RETURNING id`, [postId, userId]
+    );
+    if (result.rowCount === 0) throw new NotFoundException("Repost not found.");
+    await this.invalidateFeedCache();
+    const count = await this.database.query<{ c: string }>("SELECT count(*)::text c FROM social_posts WHERE repost_of_post_id=$1 AND is_hidden=false", [postId]);
+    this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, repostCount: Number(count.rows[0]?.c ?? 0) });
+    return { reposted: false };
   }
 
   async comments(userId: string, postId: string, limit: number, offset: number) {
     await this.requirePostVisible(userId, postId);
-    const result = await this.database.query<{ id: string; author_user_id: string; display_name: string | null; handle: string | null; body: string; created_at: Date }>(
-      `SELECT c.id,c.author_user_id,u.display_name,sp.handle,c.body,c.created_at FROM social_post_comments c
+    const lim = Math.min(Math.max(limit, 1), 100); const off = Math.max(offset, 0);
+    const result = await this.database.query<Record<string, unknown>>(
+      `SELECT c.id,c.author_user_id,c.parent_comment_id,c.body,c.created_at,c.edited_at,u.display_name,sp.handle,
+         (SELECT count(*)::text FROM social_comment_reactions r WHERE r.comment_id=c.id) AS reaction_count,
+         EXISTS (SELECT 1 FROM social_comment_reactions r WHERE r.comment_id=c.id AND r.user_id=$2) AS viewer_reacted
+       FROM social_post_comments c
        JOIN users u ON u.id=c.author_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
        WHERE c.post_id=$1 AND c.deleted_at IS NULL AND c.is_hidden=false
          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$2 AND b.blocked_user_id=c.author_user_id) OR (b.blocker_user_id=c.author_user_id AND b.blocked_user_id=$2))
-       ORDER BY c.created_at ASC,c.id ASC LIMIT $3 OFFSET $4`, [postId,userId,Math.min(Math.max(limit, 1), 100),Math.max(offset, 0)]
+       ORDER BY COALESCE(c.parent_comment_id,c.id), c.created_at ASC,c.id ASC LIMIT $3 OFFSET $4`, [postId,userId,lim,off]
     );
-    return { items: result.rows.map((row) => ({ id: row.id, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, body: row.body, createdAt: row.created_at.toISOString() })) };
+    return { items: result.rows.map((row) => ({ id: row.id, postId, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, body: row.body, parentCommentId: row.parent_comment_id, createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null, reactionCount: Number(row.reaction_count), viewerReacted: Boolean(row.viewer_reacted) })) };
   }
 
-  async comment(userId: string, postId: string, body: string, requestId: string | null) {
+  async comment(userId: string, postId: string, body: string, parentCommentId: string | null, requestId: string | null) {
     const text = body.trim();
-    if (text.length < 1 || text.length > 2000) throw new BadRequestException("Comment must be 1–2,000 characters.");
+    if (text.length < 1 || text.length > 2000) throw new BadRequestException("Comment must be 1?2,000 characters.");
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
       const post = await this.requirePostVisible(userId, postId, query);
-      const inserted = await query<{ id: string; created_at: Date }>("INSERT INTO social_post_comments (post_id,author_user_id,body) VALUES ($1,$2,$3) RETURNING id,created_at", [postId, userId, text]);
+      let parentId = parentCommentId;
+      if (parentId) {
+        const parent = await query<{ id: string; post_id: string; parent_comment_id: string | null }>("SELECT id,post_id,parent_comment_id FROM social_post_comments WHERE id=$1 AND deleted_at IS NULL AND is_hidden=false", [parentId]);
+        const parentRow = parent.rows[0];
+        if (!parentRow || parentRow.post_id !== postId) throw new NotFoundException("Parent comment not found.");
+        if (parentRow.parent_comment_id) parentId = parentRow.parent_comment_id;
+      }
+      const inserted = await query<{ id: string; created_at: Date }>("INSERT INTO social_post_comments (post_id,author_user_id,parent_comment_id,body) VALUES ($1,$2,$3,$4) RETURNING id,created_at", [postId, userId, parentId, text]);
       const row = inserted.rows[0];
       if (!row) throw new Error("Comment could not be created.");
       if (post.author_user_id !== userId) await this.notifyUser(post.author_user_id, "social.comment", "New comment", "Someone commented on your post.", { postId, commentId: row.id }, client);
-      await this.audit.record({ actorUserId: userId, action: "social.comment_created", entityType: "social_post_comment", entityId: row.id, requestId, metadata: { postId } }, client);
-      return { id: row.id, createdAt: row.created_at.toISOString() };
+      await this.audit.record({ actorUserId: userId, action: "social.comment_created", entityType: "social_post_comment", entityId: row.id, requestId, metadata: { postId, parentCommentId: parentId } }, client);
+      const author = await query<{ display_name: string | null; handle: string | null }>("SELECT u.display_name, sp.handle FROM users u LEFT JOIN social_profiles sp ON sp.user_id=u.id WHERE u.id=$1", [userId]);
+      const a = author.rows[0];
+      const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_comments WHERE post_id=$1 AND deleted_at IS NULL AND is_hidden=false", [postId]);
+      return { id: row.id, createdAt: row.created_at.toISOString(), parentCommentId: parentId, commentCount: Number(count.rows[0]?.c ?? 0), authorName: a?.display_name ?? null, authorHandle: a?.handle ?? null, body: text };
     });
-    return result;
+    this.publishRealtime({ type: "comment.created", postId, actorUserId: userId, comment: { id: result.id, postId, authorUserId: userId, authorName: result.authorName, authorHandle: result.authorHandle, body: result.body, parentCommentId: result.parentCommentId, createdAt: result.createdAt, editedAt: null, reactionCount: 0, viewerReacted: false } });
+    this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, commentCount: result.commentCount });
+    return { id: result.id, createdAt: result.createdAt, parentCommentId: result.parentCommentId };
+  }
+
+  async editComment(userId: string, commentId: string, body: string, requestId: string | null) {
+    const text = body.trim();
+    if (text.length < 1 || text.length > 2000) throw new BadRequestException("Comment must be 1?2,000 characters.");
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const updated = await query<{ id: string; post_id: string; edited_at: Date | null }>(
+        "UPDATE social_post_comments SET body=$3, edited_at=now(), updated_at=now() WHERE id=$1 AND author_user_id=$2 AND deleted_at IS NULL AND is_hidden=false RETURNING id,post_id,edited_at",
+        [commentId, userId, text]
+      );
+      const row = updated.rows[0];
+      if (!row) throw new NotFoundException("Comment not found.");
+      await this.audit.record({ actorUserId: userId, action: "social.comment_edited", entityType: "social_post_comment", entityId: commentId, requestId, metadata: {} }, client);
+      return { id: row.id, postId: row.post_id, body: text, editedAt: row.edited_at?.toISOString() ?? null };
+    });
+    this.publishRealtime({ type: "comment.updated", postId: result.postId, actorUserId: userId, commentId: result.id, body: result.body, editedAt: result.editedAt ?? new Date().toISOString() });
+    return { id: result.id, body: result.body, editedAt: result.editedAt };
+  }
+
+  async reactToComment(userId: string, commentId: string, reaction: "like" | "love" | "care" | "celebrate", liked: boolean) {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const comment = await query<{ post_id: string }>("SELECT post_id FROM social_post_comments WHERE id=$1 AND deleted_at IS NULL AND is_hidden=false", [commentId]);
+      const row = comment.rows[0];
+      if (!row) throw new NotFoundException("Comment not found.");
+      await this.requirePostVisible(userId, row.post_id, query);
+      if (liked) await query("INSERT INTO social_comment_reactions (comment_id,user_id,reaction) VALUES ($1,$2,$3) ON CONFLICT (comment_id,user_id) DO UPDATE SET reaction=EXCLUDED.reaction", [commentId,userId,reaction]);
+      else await query("DELETE FROM social_comment_reactions WHERE comment_id=$1 AND user_id=$2", [commentId,userId]);
+      const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_comment_reactions WHERE comment_id=$1", [commentId]);
+      return { postId: row.post_id, reactionCount: Number(count.rows[0]?.c ?? 0) };
+    });
+    this.publishRealtime({ type: "comment.reaction", postId: result.postId, actorUserId: userId, commentId, reactionCount: result.reactionCount });
+    return { reacted: liked, reaction };
   }
 
   async deleteComment(userId: string, commentId: string) {
-    const result = await this.database.query("UPDATE social_post_comments SET deleted_at=now(),body='[deleted]',updated_at=now() WHERE id=$1 AND author_user_id=$2 AND deleted_at IS NULL RETURNING id", [commentId, userId]);
-    if (!result.rows[0]) throw new NotFoundException("Comment not found.");
+    const result = await this.database.query("UPDATE social_post_comments SET deleted_at=now(),body='[deleted]',updated_at=now() WHERE id=$1 AND author_user_id=$2 AND deleted_at IS NULL RETURNING id,post_id", [commentId, userId]);
+    const row = result.rows[0] as { id: string; post_id: string } | undefined;
+    if (!row) throw new NotFoundException("Comment not found.");
+    const count = await this.database.query<{ c: string }>("SELECT count(*)::text c FROM social_post_comments WHERE post_id=$1 AND deleted_at IS NULL AND is_hidden=false", [row.post_id]);
+    this.publishRealtime({ type: "comment.deleted", postId: row.post_id, actorUserId: userId, commentId });
+    this.publishRealtime({ type: "post.stats", postId: row.post_id, actorUserId: userId, commentCount: Number(count.rows[0]?.c ?? 0) });
     return { deleted: true };
   }
 
-  async share(userId: string, postId: string, caption: string | undefined, requestId: string | null) {
+  async share(userId: string, postId: string, caption: string | undefined, channel: "in_app" | "copy_link" | "external", requestId: string | null) {
     const text = clean(caption);
     if (text && text.length > 500) throw new BadRequestException("Share message must be at most 500 characters.");
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
       const post = await this.requirePostVisible(userId, postId, query);
       const inserted = await query<{ id: string; created_at: Date }>(
-        `INSERT INTO social_post_shares (post_id,user_id,caption) VALUES ($1,$2,$3)
-         ON CONFLICT (post_id,user_id) DO UPDATE SET caption=EXCLUDED.caption RETURNING id,created_at`, [postId, userId, text]
+        `INSERT INTO social_post_shares (post_id,user_id,caption,channel) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (post_id,user_id,channel) DO UPDATE SET caption=EXCLUDED.caption,updated_at=now() RETURNING id,created_at`, [postId, userId, text, channel]
       );
       const row = inserted.rows[0];
       if (!row) throw new Error("Share could not be saved.");
-      if (post.author_user_id !== userId) await this.notifyUser(post.author_user_id, "social.share", "Post shared", "Someone shared your post.", { postId }, client);
-      await this.audit.record({ actorUserId: userId, action: "social.post_shared", entityType: "social_post_share", entityId: row.id, requestId, metadata: { postId } }, client);
-      return { id: row.id, createdAt: row.created_at.toISOString() };
+      if (post.author_user_id !== userId && channel !== "copy_link") await this.notifyUser(post.author_user_id, "social.share", "Post shared", "Someone shared your post.", { postId, channel }, client);
+      await this.audit.record({ actorUserId: userId, action: "social.post_shared", entityType: "social_post_share", entityId: row.id, requestId, metadata: { postId, channel } }, client);
+      const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_shares WHERE post_id=$1", [postId]);
+      return { id: row.id, createdAt: row.created_at.toISOString(), channel, shareCount: Number(count.rows[0]?.c ?? 0) };
     });
-    return result;
+    this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, shareCount: result.shareCount });
+    return { id: result.id, createdAt: result.createdAt, channel: result.channel };
   }
 
   async reportPost(reporterId: string, postId: string, reason: string, details?: string) {

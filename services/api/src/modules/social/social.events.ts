@@ -1,0 +1,22 @@
+import { EventEmitter } from "node:events";
+
+export type SocialRealtimeEvent =
+  | { type: "post.created"; postId: string; actorUserId: string }
+  | { type: "post.updated"; postId: string; actorUserId: string }
+  | { type: "post.deleted"; postId: string; actorUserId: string }
+  | { type: "post.stats"; postId: string; actorUserId: string; likeCount?: number; commentCount?: number; shareCount?: number; repostCount?: number; viewerLiked?: boolean; viewerBookmarked?: boolean; viewerReposted?: boolean }
+  | { type: "comment.created"; postId: string; actorUserId: string; comment: Record<string, unknown> }
+  | { type: "comment.updated"; postId: string; actorUserId: string; commentId: string; body: string; editedAt: string }
+  | { type: "comment.deleted"; postId: string; actorUserId: string; commentId: string }
+  | { type: "comment.reaction"; postId: string; actorUserId: string; commentId: string; reactionCount: number };
+
+export class SocialEvents {
+  readonly origin = Math.random().toString(36).slice(2);
+  readonly emitter = new EventEmitter();
+  constructor() { this.emitter.setMaxListeners(1000); }
+  emitLocal(event: SocialRealtimeEvent): void { this.emitter.emit("event", event); }
+  on(listener: (event: SocialRealtimeEvent) => void): () => void {
+    this.emitter.on("event", listener);
+    return () => this.emitter.off("event", listener);
+  }
+}

@@ -186,3 +186,54 @@ test("moderation cannot resolve an unknown or already reviewed report", async ()
   })), audit([]), notifications());
   await assert.rejects(closed.moderateReport("admin-1", "report-1", "dismiss", undefined, null), ConflictException);
 });
+
+test("comment reply is capped to one nesting level and notifies post author", async () => {
+  const statements: string[] = [];
+  const notices: Array<Record<string, unknown>> = [];
+  const service = new SocialService(database(async (sql, values = []) => {
+    statements.push(sql);
+    if (sql.includes("FROM social_posts p LEFT JOIN social_profiles")) return { rows: [{ id: "post-1", author_user_id: "author-1", visible: true }], rowCount: 1 };
+    if (sql.includes("FROM social_post_comments WHERE id=$1")) return { rows: [{ id: "comment-parent", post_id: "post-1", parent_comment_id: "root-1" }], rowCount: 1 };
+    if (sql.startsWith("INSERT INTO social_post_comments")) return { rows: [{ id: "comment-2", created_at: new Date("2026-12-19T10:00:00Z") }], rowCount: 1 };
+    return { rows: [], rowCount: 1 };
+  }), audit([]), { create: async (input: Record<string, unknown>) => { notices.push(input); return { id: "n1" }; } } as unknown as NotificationsService);
+
+  const result = await service.comment("viewer-1", "post-1", "hello", "comment-parent", "req-1");
+  assert.equal(result.parentCommentId, "root-1");
+  assert.ok(statements.some((sql) => sql.includes("INSERT INTO social_post_comments")));
+  assert.equal(notices[0]?.type, "social.comment");
+});
+
+test("comment edit is restricted to the comment author", async () => {
+  const service = new SocialService(database(async (sql) => {
+    if (sql.startsWith("UPDATE social_post_comments SET body=$3")) return { rows: [], rowCount: 0 };
+    return { rows: [], rowCount: 0 };
+  }), audit([]), notifications());
+  await assert.rejects(service.editComment("viewer-1", "comment-1", "edited", "req-1"), NotFoundException);
+});
+
+test("repost is deduped for plain reposts by same user", async () => {
+  let inserted = false;
+  const service = new SocialService(database(async (sql) => {
+    if (sql.includes("FROM social_posts p LEFT JOIN social_profiles")) return { rows: [{ id: "post-1", author_user_id: "author-1", visible: true }], rowCount: 1 };
+    if (sql.includes("FROM social_posts WHERE author_user_id=$1 AND repost_of_post_id=$2")) return { rows: [{ id: "existing-repost" }], rowCount: 1 };
+    if (sql.startsWith("INSERT INTO social_posts")) { inserted = true; return { rows: [{ id: "new" }], rowCount: 1 }; }
+    return { rows: [], rowCount: 1 };
+  }), audit([]), notifications());
+  const result = await service.createPost("viewer-1", { repostOfPostId: "post-1" }, "req-1") as { id: string; alreadyReposted?: boolean };
+  assert.equal(result.id, "existing-repost");
+  assert.equal(result.alreadyReposted, true);
+  assert.equal(inserted, false);
+});
+
+test("share records channel and skips self copy-link notification noise", async () => {
+  const notices: Array<Record<string, unknown>> = [];
+  const service = new SocialService(database(async (sql) => {
+    if (sql.includes("FROM social_posts p LEFT JOIN social_profiles")) return { rows: [{ id: "post-1", author_user_id: "viewer-1", visible: true }], rowCount: 1 };
+    if (sql.startsWith("INSERT INTO social_post_shares")) return { rows: [{ id: "share-1", created_at: new Date("2026-12-19T10:00:00Z") }], rowCount: 1 };
+    return { rows: [], rowCount: 1 };
+  }), audit([]), { create: async (input: Record<string, unknown>) => { notices.push(input); return { id: "n1" }; } } as unknown as NotificationsService);
+  const result = await service.share("viewer-1", "post-1", undefined, "copy_link", "req-1");
+  assert.equal(result.channel, "copy_link");
+  assert.equal(notices.length, 0);
+});

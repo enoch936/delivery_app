@@ -16,6 +16,8 @@ class NotificationPreferencesScreen extends StatefulWidget {
 
 class _NotificationPreferencesScreenState extends State<NotificationPreferencesScreen> {
   Map<String, dynamic> preferences = {};
+  List<Map<String, dynamic>> items = [];
+  int unreadCount = 0;
   bool loading = true;
   bool saving = false;
   String? error;
@@ -32,13 +34,48 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
       error = null;
     });
     try {
-      final result = asMap(await widget.client.get('/v1/notifications/preferences'));
-      if (mounted) setState(() => preferences = result);
+      final results = await Future.wait<dynamic>([
+        widget.client.get('/v1/notifications/preferences'),
+        widget.client.get('/v1/notifications?limit=30'),
+      ]);
+      final prefs = asMap(results[0]);
+      final inbox = asMap(results[1]);
+      if (mounted) {
+        setState(() {
+          preferences = prefs;
+          items = asList(inbox['items']);
+          unreadCount = (inbox['unreadCount'] as num?)?.toInt() ?? 0;
+        });
+      }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  Future<void> _markRead(String id) async {
+    try {
+      await widget.client.post('/v1/notifications/$id/read');
+      if (mounted) {
+        setState(() {
+          items = items.map((n) => n['id']?.toString() == id ? {...n, 'readAt': DateTime.now().toIso8601String()} : n).toList();
+          unreadCount = unreadCount > 0 ? unreadCount - 1 : 0;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _markAllRead() async {
+    try {
+      await widget.client.post('/v1/notifications/read-all');
+      if (mounted) {
+        setState(() {
+          items = items.map((n) => ({...n, 'readAt': n['readAt'] ?? DateTime.now().toIso8601String()})).toList();
+          unreadCount = 0;
+        });
+      }
+    } catch (_) {}
   }
 
   bool _value(String key, {bool fallback = false}) => preferences[key] is bool ? preferences[key] as bool : fallback;
@@ -85,9 +122,39 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
           return AnimatedSwitcher(
             duration: AppMotion.normal,
             child: ListView(
-            key: ValueKey(preferences.length),
+            key: ValueKey('${preferences.length}-${items.length}-$unreadCount'),
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
+              Row(children: [
+                const Expanded(child: Text('Inbox', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
+                if (unreadCount > 0)
+                  TextButton(onPressed: _markAllRead, child: const Text('Mark all read')),
+              ]),
+              const SizedBox(height: 8),
+              if (items.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(color: accountCanvas, borderRadius: BorderRadius.circular(14)),
+                  child: const Text('No notifications yet.', style: TextStyle(color: accountMuted)),
+                )
+              else
+                ...items.map((n) {
+                  final read = n['readAt'] != null;
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    decoration: BoxDecoration(
+                      color: read ? accountCanvas : const Color(0xFFF3F8F2),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: ListTile(
+                      onTap: read ? null : () => _markRead(n['id']?.toString() ?? ''),
+                      title: Text(n['title']?.toString() ?? 'Notification', style: TextStyle(fontWeight: read ? FontWeight.w600 : FontWeight.w800)),
+                      subtitle: Text(n['body']?.toString() ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
+                      trailing: read ? null : const Icon(Icons.circle, size: 10, color: accountInk),
+                    ),
+                  );
+                }),
+              const SizedBox(height: 24),
               const Text(
                 'Choose how we reach you about orders, security and offers. Security alerts cannot be fully disabled.',
                 style: TextStyle(color: accountMuted, height: 1.45),
