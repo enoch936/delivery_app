@@ -126,6 +126,7 @@ class _SocialScreenState extends State<SocialScreen> {
       return;
     }
     if (type == 'post.stats') {
+      if (fromMe) return; // local card reconciles from its own API response
       setState(() {
         Map<String, dynamic> patch(dynamic raw) {
           final p = asMap(raw);
@@ -135,11 +136,6 @@ class _SocialScreenState extends State<SocialScreen> {
           if (event['commentCount'] != null) next['commentCount'] = event['commentCount'];
           if (event['shareCount'] != null) next['shareCount'] = event['shareCount'];
           if (event['repostCount'] != null) next['repostCount'] = event['repostCount'];
-          if (fromMe) {
-            if (event.containsKey('viewerLiked')) next['viewerLiked'] = event['viewerLiked'];
-            if (event.containsKey('viewerBookmarked')) next['viewerBookmarked'] = event['viewerBookmarked'];
-            if (event.containsKey('viewerReposted')) next['viewerReposted'] = event['viewerReposted'];
-          }
           return next;
         }
         posts = posts.map(patch).toList();
