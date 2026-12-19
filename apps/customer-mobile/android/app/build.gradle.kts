@@ -4,6 +4,31 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseStoreFile = System.getenv("CUSTOMER_ANDROID_KEYSTORE_PATH")
+val releaseStorePassword = System.getenv("CUSTOMER_ANDROID_STORE_PASSWORD")
+val releaseKeyAlias = System.getenv("CUSTOMER_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("CUSTOMER_ANDROID_KEY_PASSWORD")
+val debugKeySelected = releaseKeyAlias.equals("androiddebugkey", ignoreCase = true) ||
+    releaseStoreFile?.lowercase()?.replace('\\', '/')?.endsWith("/debug.keystore") == true
+val releaseSigningConfigured = listOf(
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).all { !it.isNullOrBlank() } &&
+    file(releaseStoreFile.orEmpty()).isFile &&
+    !debugKeySelected
+
+val releaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.endsWith("bundleRelease") || it.endsWith("assembleRelease")
+}
+if (releaseTaskRequested && !releaseSigningConfigured) {
+    throw GradleException(
+        "Set CUSTOMER_ANDROID_KEYSTORE_PATH, CUSTOMER_ANDROID_STORE_PASSWORD, " +
+            "CUSTOMER_ANDROID_KEY_ALIAS, and CUSTOMER_ANDROID_KEY_PASSWORD to build a Play release."
+    )
+}
+
 android {
     namespace = "com.deliveryapp.customer_mobile"
     compileSdk = flutter.compileSdkVersion
@@ -29,25 +54,30 @@ android {
         versionName = flutter.versionName
     }
 
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a")
-            isUniversalApk = false
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
-            // Keep plugin classes that are loaded reflectively (for example
-            // flutter_secure_storage on startup). R8 shrinking strips them and
-            // the app hangs on the splash screen in release builds.
-            isMinifyEnabled = false
-            isShrinkResources = false
+            signingConfig = if (releaseSigningConfigured) {
+                signingConfigs.getByName("release")
+            } else {
+                null
+            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 }

@@ -33,6 +33,8 @@ The API exposes `GET /api/health/live`, `GET /api/health/ready`, versioned route
 
 For local OTP, set `OTP_PROVIDER=development` and `OTP_DEVELOPMENT_CODE=123456` in `.env`. For Stripe test checkout, set `PAYMENTS_PROVIDER=stripe`, `STRIPE_SECRET_KEY`, and `STRIPE_WEBHOOK_SECRET`. For Telebirr, set `PAYMENTS_PROVIDER=telebirr` and the `TELEBIRR_*` variables documented in `.env.example`; `TELEBIRR_PUBLIC_KEY` is required for webhook verification. The development OTP provider is restricted to `NODE_ENV=development`.
 
+For signed customer and courier Android App Bundles, follow [Android release builds](docs/operations/android-release.md).
+
 ## Deployment
 
 The demo deployment uses Neon PostgreSQL, Render for the API, and Vercel for the merchant/admin portals:
