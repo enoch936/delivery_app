@@ -161,7 +161,8 @@ type MenuResponse = {
 };
 
 type MerchantOption = { id: string; displayName: string; priceDeltaMinor: number; isDefault: boolean; isAvailable: boolean; sortOrder: number };
-type MerchantOptionGroup = { id: string; displayName: string; selectionType: string; isRequired: boolean; minSelections: number; maxSelections: number; options: MerchantOption[] };
+type MerchantOptionGroup = { id: string; displayName: string; description?: string | null; selectionType: string; isRequired: boolean; minSelections: number; maxSelections: number; options: MerchantOption[] };
+type MerchantOptionTemplate = { id: string; displayName: string; description: string | null; groups: Array<Omit<MerchantOptionGroup, "id" | "options"> & { options: Array<Omit<MerchantOption, "id" | "sortOrder" | "isAvailable">> }> };
 
 type Settlement = {
   id: string; periodStart: string; periodEnd: string; grossMinor: number; commissionMinor: number;
@@ -1618,6 +1619,11 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
   const [attrDraft, setAttrDraft] = useState({ key: "", label: "", fieldType: "text", options: "", isRequired: false });
   const [optionGroups, setOptionGroups] = useState<MerchantOptionGroup[]>([]);
   const [optionGroupName, setOptionGroupName] = useState("");
+  const [optionGroupDescription, setOptionGroupDescription] = useState("");
+  const [optionTemplateName, setOptionTemplateName] = useState("");
+  const [optionTemplateDescription, setOptionTemplateDescription] = useState("");
+  const [optionTemplates, setOptionTemplates] = useState<MerchantOptionTemplate[]>([]);
+  const [selectedOptionTemplateId, setSelectedOptionTemplateId] = useState("");
   const [optionName, setOptionName] = useState("");
   const [optionPriceDelta, setOptionPriceDelta] = useState("0");
   const [busyOption, setBusyOption] = useState(false);
@@ -1777,7 +1783,14 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
       brand: product.brand ?? "", attributesJson: JSON.stringify(product.attributes ?? {}, null, 0)
     });
     setOptionGroups([]);
-    try { const result = await api<{ groups: MerchantOptionGroup[] }>(`/v1/merchant/products/${product.id}/options`); setOptionGroups(result.groups ?? []); } catch { setOptionGroups([]); }
+    try {
+      const [result, templates] = await Promise.all([
+        api<{ groups: MerchantOptionGroup[] }>(`/v1/merchant/products/${product.id}/options`),
+        api<{ items: MerchantOptionTemplate[] }>("/v1/merchant/option-templates")
+      ]);
+      setOptionGroups(result.groups ?? []);
+      setOptionTemplates(templates.items ?? []);
+    } catch { setOptionGroups([]); setOptionTemplates([]); }
   }
 
   async function createOptionGroup(event: React.FormEvent) {
@@ -1786,14 +1799,50 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
     const displayName = optionGroupName.trim();
     if (!displayName) return notify("Enter an option group name.");
     try {
-      const result = await api<{ id: string; displayName: string }>(`/v1/merchant/products/${editingId}/options`, { method: "POST", body: JSON.stringify({ displayName }) });
+      const result = await api<{ id: string; displayName: string }>(`/v1/merchant/products/${editingId}/options`, { method: "POST", body: JSON.stringify({ displayName, description: optionGroupDescription.trim() || undefined }) });
       notify(`Option group "${result.displayName}" created.`);
-      setOptionGroupName("");
+      setOptionGroupName(""); setOptionGroupDescription("");
       const refreshed = await api<{ groups: MerchantOptionGroup[] }>(`/v1/merchant/products/${editingId}/options`);
       setOptionGroups(refreshed.groups ?? []);
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not create the option group.");
     }
+  }
+
+  async function saveOptionTemplate() {
+    const displayName = optionTemplateName.trim();
+    if (!displayName || !optionGroups.length) return notify("Name the template and add at least one option group first.");
+    try {
+      const result = await api<{ id: string; displayName: string }>("/v1/merchant/option-templates", {
+        method: "POST",
+        body: JSON.stringify({
+          displayName,
+          description: optionTemplateDescription.trim() || undefined,
+          groups: optionGroups.map((group) => ({
+            displayName: group.displayName,
+            description: group.description || undefined,
+            selectionType: group.selectionType,
+            isRequired: group.isRequired,
+            minSelections: group.minSelections,
+            maxSelections: group.maxSelections,
+            options: group.options.map((option) => ({ displayName: option.displayName, priceDeltaMinor: option.priceDeltaMinor, isDefault: option.isDefault }))
+          }))
+        })
+      });
+      const refreshed = await api<{ items: MerchantOptionTemplate[] }>("/v1/merchant/option-templates");
+      setOptionTemplates(refreshed.items ?? []); setOptionTemplateName(""); setOptionTemplateDescription("");
+      notify(`Saved option template "${result.displayName}".`);
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not save the option template."); }
+  }
+
+  async function applyOptionTemplate() {
+    if (!editingId || !selectedOptionTemplateId) return;
+    try {
+      const result = await api<{ templateName: string }>(`/v1/merchant/products/${editingId}/options/templates/${selectedOptionTemplateId}/apply`, { method: "POST" });
+      const refreshed = await api<{ groups: MerchantOptionGroup[] }>(`/v1/merchant/products/${editingId}/options`);
+      setOptionGroups(refreshed.groups ?? []); setSelectedOptionTemplateId("");
+      notify(`Applied "${result.templateName}".`);
+    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not apply the option template."); }
   }
 
   async function createOption(groupId: string, event: React.FormEvent) {
@@ -2043,6 +2092,11 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
         <div className="product-list">
           {visibleProducts.map((product) => (
             <article key={product.id} className="product-row">
+              {(() => {
+                const image = product.images?.find((item) => item.isPrimary)?.imageUrl ?? product.images?.[0]?.imageUrl ?? product.imageUrl;
+                const imageUrl = image && image.startsWith("/") ? `${apiBaseUrl().replace(/\/$/, "")}${image}` : image;
+                return imageUrl ? <img className="product-row-thumb" src={imageUrl} alt="" loading="lazy" /> : <span className="product-row-thumb product-row-thumb-empty" aria-hidden="true">▧</span>;
+              })()}
               <div className="product-main">
                 <strong>{product.displayName}</strong>
                 <p>{categoriesById.get(product.categoryId ?? "") ?? "Uncategorised"} · {money(product.basePriceMinor, product.currency)} · prep {product.prepMinutes} min</p>
@@ -2093,10 +2147,17 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
               <section className="panel stack">
                 <div className="panel-head"><div><p className="eyebrow">OPTIONS</p><h2>Variants & customisations</h2></div></div>
                 <p className="muted">Sizes, packs and customisation extras with price adjustments. Customers pick one option per line at checkout.</p>
+                <div className="inline-form">
+                  <select value={selectedOptionTemplateId} onChange={(event) => setSelectedOptionTemplateId(event.target.value)}>
+                    <option value="">Apply a saved option template</option>
+                    {optionTemplates.map((template) => <option key={template.id} value={template.id}>{template.displayName}</option>)}
+                  </select>
+                  <button type="button" className="ghost" disabled={!selectedOptionTemplateId} onClick={() => void applyOptionTemplate()}>Apply to product</button>
+                </div>
                 {optionGroups.length === 0 ? <p className="muted">No option groups for this product yet.</p> : optionGroups.map((group) => (
                   <div className="stack" key={group.id}>
                     <div className="order-head">
-                      <div><strong>{group.displayName}</strong><small className="block">{group.selectionType} · required {group.isRequired ? "yes" : "no"}{group.minSelections ? ` · min ${group.minSelections}` : ""}{group.maxSelections ? ` · max ${group.maxSelections}` : ""}</small></div>
+                      <div><strong>{group.displayName}</strong><small className="block">{group.description ? `${group.description} · ` : ""}{group.selectionType} · required {group.isRequired ? "yes" : "no"}{group.minSelections ? ` · min ${group.minSelections}` : ""}{group.maxSelections ? ` · max ${group.maxSelections}` : ""}</small></div>
                     </div>
                     <div className="stack">
                       {group.options.map((option) => (
@@ -2119,8 +2180,14 @@ function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<vo
                 ))}
                 <form className="inline-form" onSubmit={(event) => void createOptionGroup(event)}>
                   <input value={optionGroupName} onChange={(event) => setOptionGroupName(event.target.value)} placeholder="Size" maxLength={120} />
+                  <input value={optionGroupDescription} onChange={(event) => setOptionGroupDescription(event.target.value)} placeholder="Customer-facing description (optional)" maxLength={500} />
                   <button disabled={!optionGroupName.trim()}>Add group</button>
                 </form>
+                {optionGroups.length ? <div className="inline-form">
+                  <input value={optionTemplateName} onChange={(event) => setOptionTemplateName(event.target.value)} placeholder="Reusable template name" maxLength={120} />
+                  <input value={optionTemplateDescription} onChange={(event) => setOptionTemplateDescription(event.target.value)} placeholder="Template note (optional)" maxLength={500} />
+                  <button type="button" className="ghost" disabled={!optionTemplateName.trim()} onClick={() => void saveOptionTemplate()}>Save current options as template</button>
+                </div> : null}
               </section>
             </section>
           ) : null}

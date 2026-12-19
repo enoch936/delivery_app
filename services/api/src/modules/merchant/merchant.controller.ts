@@ -172,10 +172,33 @@ class InventoryDto {
 
 class ProductOptionGroupDto {
   @IsString() @Length(1, 120) displayName!: string;
+  @IsOptional() @IsString() @Length(0, 500) description?: string;
   @IsIn(["single", "multi"]) selectionType?: string;
   @IsOptional() @IsBoolean() isRequired?: boolean;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(20) minSelections?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(20) maxSelections?: number;
+}
+
+class OptionTemplateOptionDto {
+  @IsString() @Length(1, 120) displayName!: string;
+  @Type(() => Number) @IsInt() @Min(0) @Max(1000000000) priceDeltaMinor!: number;
+  @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+
+class OptionTemplateGroupDto {
+  @IsString() @Length(1, 120) displayName!: string;
+  @IsOptional() @IsString() @Length(0, 500) description?: string;
+  @IsIn(["single", "multi"]) selectionType!: "single" | "multi";
+  @IsOptional() @IsBoolean() isRequired?: boolean;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(20) minSelections?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(20) maxSelections?: number;
+  @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => OptionTemplateOptionDto) options!: OptionTemplateOptionDto[];
+}
+
+class CreateOptionTemplateDto {
+  @IsString() @Length(1, 120) displayName!: string;
+  @IsOptional() @IsString() @Length(0, 500) description?: string;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => OptionTemplateGroupDto) groups!: OptionTemplateGroupDto[];
 }
 
 class ProductOptionDto {
@@ -608,7 +631,25 @@ export class MerchantController {
   @Post("products/:productId/options")
   @Roles("merchant_staff")
   createOptionGroup(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string, @Body() body: ProductOptionGroupDto) {
-    return this.service.createOptionGroup(requireUser(request).id, productId, { displayName: body.displayName, selectionType: body.selectionType, isRequired: body.isRequired, minSelections: body.minSelections, maxSelections: body.maxSelections }, requestId(request));
+    return this.service.createOptionGroup(requireUser(request).id, productId, { displayName: body.displayName, description: body.description, selectionType: body.selectionType, isRequired: body.isRequired, minSelections: body.minSelections, maxSelections: body.maxSelections }, requestId(request));
+  }
+
+  @Get("option-templates")
+  @Roles("merchant_staff")
+  listOptionTemplates(@Req() request: AuthenticatedRequest) {
+    return this.service.listOptionTemplates(requireUser(request).id);
+  }
+
+  @Post("option-templates")
+  @Roles("merchant_staff")
+  createOptionTemplate(@Req() request: AuthenticatedRequest, @Body() body: CreateOptionTemplateDto) {
+    return this.service.createOptionTemplate(requireUser(request).id, body, requestId(request));
+  }
+
+  @Post("products/:productId/options/templates/:templateId/apply")
+  @Roles("merchant_staff")
+  applyOptionTemplate(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string, @Param("templateId", ParseUUIDPipe) templateId: string) {
+    return this.service.applyOptionTemplate(requireUser(request).id, productId, templateId, requestId(request));
   }
 
   @Post("products/:productId/options/:optionId")

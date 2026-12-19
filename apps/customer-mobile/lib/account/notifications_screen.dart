@@ -685,6 +685,30 @@ class _NotificationPreferencesScreenState
     }
   }
 
+  Future<void> _setOfferDailyCap(int value) async {
+    final previous = Map<String, dynamic>.from(preferences);
+    HapticFeedback.selectionClick();
+    setState(() {
+      preferences['offerPushDailyCap'] = value;
+      saving = true;
+    });
+    try {
+      final updated = asMap(
+        await widget.client.patch('/v1/notifications/preferences', {
+          'offerPushDailyCap': value,
+        }),
+      );
+      if (mounted) setState(() => preferences = updated);
+    } catch (cause) {
+      if (mounted) {
+        setState(() => preferences = previous);
+        showAccountMessage(context, cause.toString());
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -754,6 +778,34 @@ class _NotificationPreferencesScreenState
                     'promotions',
                     'Offers and promotions',
                     'Deals from merchants you follow',
+                  ),
+                  _switch(
+                    'offerPushEnabled',
+                    'Offer push alerts',
+                    'Allow a small daily selection of active offers',
+                  ),
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                    title: const Text('Daily offer alert limit'),
+                    subtitle: const Text('Set to 0 to pause offer alerts.'),
+                    trailing: DropdownButton<int>(
+                      value:
+                          (preferences['offerPushDailyCap'] as num?)?.toInt() ??
+                          2,
+                      onChanged: saving
+                          ? null
+                          : (value) {
+                              if (value != null)
+                                unawaited(_setOfferDailyCap(value));
+                            },
+                      items: List.generate(
+                        6,
+                        (index) => DropdownMenuItem(
+                          value: index,
+                          child: Text('$index'),
+                        ),
+                      ),
+                    ),
                   ),
                   _switch(
                     'securityAlerts',

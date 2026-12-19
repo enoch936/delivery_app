@@ -3193,6 +3193,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
                                 );
                                 if (!mounted) return;
                                 await _refreshCartSummary(cart);
+                                if (!mounted) return;
                                 HapticFeedback.lightImpact();
                                 showCartAddedMotion(
                                   context,

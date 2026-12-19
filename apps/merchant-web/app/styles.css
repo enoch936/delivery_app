@@ -189,6 +189,9 @@ button:disabled { opacity: .55; cursor: wait; }
 .product-list { display: grid; gap: .45rem; }
 .product-row { display: flex; justify-content: space-between; gap: 1rem; align-items: center; border-top: 1px solid var(--line); padding: .75rem 0; }
 .product-row:first-child { border-top: 0; }
+.product-row-thumb { width: 58px; height: 58px; flex: 0 0 58px; object-fit: cover; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+.product-row-thumb-empty { display: grid; place-items: center; color: var(--muted); font-size: 1.3rem; }
+.product-main { flex: 1; min-width: 0; }
 .product-main p { margin: .15rem 0 0; color: var(--muted); font-size: .78rem; }
 .stock-control { display: flex; align-items: end; gap: .5rem; }
 .stock-control label { width: 74px; font-size: .62rem; }

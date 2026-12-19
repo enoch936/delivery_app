@@ -19,6 +19,8 @@ class PreferencesDto {
   @IsOptional() @IsBoolean() emailEnabled?: boolean;
   @IsOptional() @IsBoolean() orderUpdates?: boolean;
   @IsOptional() @IsBoolean() promotions?: boolean;
+  @IsOptional() @IsBoolean() offerPushEnabled?: boolean;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(5) offerPushDailyCap?: number;
   @IsOptional() @IsBoolean() securityAlerts?: boolean;
 }
 

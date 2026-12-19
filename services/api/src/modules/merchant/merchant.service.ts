@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { randomBytes } from "node:crypto";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
@@ -54,79 +55,82 @@ export class MerchantService {
   ) {}
 
   async membership(userId: string): Promise<Membership> {
-    const result = await this.database.query<{
-      merchant_id: string; role: "owner" | "manager" | "staff"; display_name: string; commission_bps: number;
-      permissions: string[]; is_active: boolean;
-    }>(
-      `SELECT mm.merchant_id, mm.role, mm.permissions, mm.is_active, m.display_name, m.commission_bps
+    const result = await this.database.query<Record<string, unknown>>(
+      `SELECT mm.*, m.display_name, m.commission_bps
        FROM merchant_members mm JOIN merchants m ON m.id = mm.merchant_id
        WHERE mm.user_id = $1 ORDER BY CASE mm.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END LIMIT 1`,
       [userId]
     );
     const row = result.rows[0];
     if (!row) throw new ForbiddenException("You are not a member of a merchant account.");
-    if (!row.is_active) throw new ForbiddenException("Your merchant access has been deactivated.");
+    const role = (row.role === "owner" || row.role === "manager" || row.role === "staff") ? row.role : "staff";
+    const isActive = typeof row.is_active === "boolean" ? row.is_active : true;
+    if (!isActive) throw new ForbiddenException("Your merchant access has been deactivated.");
+    const permissions = Array.isArray(row.permissions) ? row.permissions.filter((v): v is string => typeof v === "string") : [];
     return {
-      merchantId: row.merchant_id, role: row.role, merchantName: row.display_name, commissionBps: row.commission_bps,
-      permissions: permissionsForRole(row.role, row.permissions), isActive: row.is_active
+      merchantId: String(row.merchant_id), role, merchantName: String(row.display_name ?? ""), commissionBps: typeof row.commission_bps === "number" ? row.commission_bps : 0,
+      permissions: permissionsForRole(role, permissions), isActive
     };
   }
 
   async me(userId: string) {
     const membership = await this.membership(userId);
-    const [merchant, locations, categories, stats] = await Promise.all([
-      this.database.query<MerchantRow>(
-        `SELECT id, slug, display_name, description, logo_url, cover_image_url,
-                legal_name, business_phone, business_email, website_url, tax_id, registration_number, established_at, owner_display_name, verification_note, gallery_urls,
-                business_kind, storefront_enabled, storefront_slug, tags, compliance_flags,
-                status, commission_bps, delivery_radius_km,
-                cancellation_policy, refund_policy, min_schedule_lead_minutes, max_schedule_days,
-                rejection_reason, suspension_reason, supports_delivery, supports_pickup, pickup_instructions,
-                allows_scheduling, accepting_orders, availability_note, allows_cash_at_pickup
-         FROM merchants WHERE id = $1`, [membership.merchantId]
-      ),
-      this.database.query(
-        `SELECT id, name, address_line, ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude, opening_hours, is_active
-         FROM merchant_locations WHERE merchant_id = $1 ORDER BY created_at`, [membership.merchantId]
-      ),
-      this.database.query("SELECT id, slug, display_name, sort_order FROM product_categories WHERE merchant_id = $1 AND archived_at IS NULL ORDER BY sort_order, display_name", [membership.merchantId]),
+    const merchant = await this.database.query<MerchantRow & Record<string, unknown>>(
+      `SELECT * FROM merchants WHERE id = $1`, [membership.merchantId]
+    );
+    const [locations, categories, stats] = await Promise.all([
+      this.database.query(`SELECT *, ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude FROM merchant_locations WHERE merchant_id = $1 ORDER BY created_at ASC NULLS LAST`, [membership.merchantId])
+        .catch(() => this.database.query(`SELECT * FROM merchant_locations WHERE merchant_id = $1`, [membership.merchantId]).catch(() => ({ rows: [] as Record<string, unknown>[] }))),
+      this.database.query("SELECT * FROM product_categories WHERE merchant_id = $1", [membership.merchantId]).catch(() => ({ rows: [] as Record<string, unknown>[] })),
       this.database.query<{ today_orders: number; pending_orders: number; revenue_today: string }>(
         `SELECT count(*) FILTER (WHERE created_at::date = current_date)::int AS today_orders,
                 count(*) FILTER (WHERE status IN ('PENDING_CONFIRMATION','AWAITING_PAYMENT','CONFIRMED'))::int AS pending_orders,
                 COALESCE(sum(items_subtotal_minor) FILTER (WHERE created_at::date = current_date AND status NOT IN ('CANCELLED','FAILED')),0)::text AS revenue_today
          FROM orders WHERE merchant_id = $1`, [membership.merchantId]
-      )
+      ).catch(() => ({ rows: [] as { today_orders: number; pending_orders: number; revenue_today: string }[] }))
     ]);
     const row = merchant.rows[0];
     if (!row) throw new NotFoundException("Merchant not found.");
+    const asString = (value: unknown) => typeof value === "string" ? value : null;
+    const asBool = (value: unknown, fallback: boolean) => typeof value === "boolean" ? value : fallback;
+    const asNum = (value: unknown, fallback: number) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
+    const asStringArray = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+    const categoryRows = categories.rows.filter((c) => !(c as Record<string, unknown>).archived_at);
     return {
       merchant: {
-        id: row.id, slug: row.slug, displayName: row.display_name, description: row.description, logoUrl: row.logo_url, coverImageUrl: row.cover_image_url,
-        legalName: row.legal_name, businessPhone: row.business_phone, businessEmail: row.business_email, websiteUrl: row.website_url,
-        taxId: row.tax_id, registrationNumber: row.registration_number,
-        establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : (row.established_at ?? null),
-        ownerDisplayName: row.owner_display_name, verificationNote: row.verification_note,
-        galleryUrls: Array.isArray(row.gallery_urls) ? row.gallery_urls.filter((v): v is string => typeof v === "string") : [],
-        businessKind: row.business_kind,
-        storefrontEnabled: row.storefront_enabled,
-        storefrontSlug: row.storefront_slug,
-        tags: Array.isArray(row.tags) ? row.tags.filter((v): v is string => typeof v === "string") : [],
-        complianceFlags: (row.compliance_flags && typeof row.compliance_flags === "object" ? row.compliance_flags : {}) as Record<string, unknown>,
-        status: row.status, commissionBps: row.commission_bps,
-        deliveryRadiusKm: row.delivery_radius_km, cancellationPolicy: row.cancellation_policy, refundPolicy: row.refund_policy,
-        minScheduleLeadMinutes: row.min_schedule_lead_minutes, maxScheduleDays: row.max_schedule_days,
-        rejectionReason: row.rejection_reason, suspensionReason: row.suspension_reason,
-        supportsDelivery: row.supports_delivery, supportsPickup: row.supports_pickup, allowsCashAtPickup: row.allows_cash_at_pickup,
-        pickupInstructions: row.pickup_instructions,
-        allowsScheduling: row.allows_scheduling, acceptingOrders: row.accepting_orders, availabilityNote: row.availability_note
+        id: row.id, slug: row.slug, displayName: row.display_name, description: asString(row.description), logoUrl: asString(row.logo_url), coverImageUrl: asString(row.cover_image_url),
+        legalName: asString(row.legal_name), businessPhone: asString(row.business_phone), businessEmail: asString(row.business_email), websiteUrl: asString(row.website_url),
+        taxId: asString(row.tax_id), registrationNumber: asString(row.registration_number),
+        establishedAt: row.established_at instanceof Date ? row.established_at.toISOString().slice(0, 10) : asString(row.established_at),
+        ownerDisplayName: asString(row.owner_display_name), verificationNote: asString(row.verification_note),
+        galleryUrls: asStringArray(row.gallery_urls),
+        businessKind: asString(row.business_kind) ?? "restaurant",
+        storefrontEnabled: asBool(row.storefront_enabled, true),
+        storefrontSlug: asString(row.storefront_slug),
+        tags: asStringArray(row.tags),
+        complianceFlags: (row.compliance_flags && typeof row.compliance_flags === "object" && !Array.isArray(row.compliance_flags) ? row.compliance_flags : {}) as Record<string, unknown>,
+        status: row.status, commissionBps: asNum(row.commission_bps, 0),
+        deliveryRadiusKm: row.delivery_radius_km === null || row.delivery_radius_km === undefined ? null : asNum(row.delivery_radius_km, 0),
+        cancellationPolicy: asString(row.cancellation_policy), refundPolicy: asString(row.refund_policy),
+        minScheduleLeadMinutes: asNum(row.min_schedule_lead_minutes, 60), maxScheduleDays: asNum(row.max_schedule_days, 3),
+        rejectionReason: asString(row.rejection_reason), suspensionReason: asString(row.suspension_reason),
+        supportsDelivery: asBool(row.supports_delivery, true), supportsPickup: asBool(row.supports_pickup, false), allowsCashAtPickup: asBool(row.allows_cash_at_pickup, true),
+        pickupInstructions: asString(row.pickup_instructions),
+        allowsScheduling: asBool(row.allows_scheduling, false), acceptingOrders: asBool(row.accepting_orders, true), availabilityNote: asString(row.availability_note)
       },
       membership: { role: membership.role, permissions: membership.permissions },
-      locations: locations.rows.map((location) => ({
-        id: location.id as string, name: location.name as string, addressLine: location.address_line as string,
-        latitude: location.latitude === null ? null : Number(location.latitude), longitude: location.longitude === null ? null : Number(location.longitude),
-        openingHours: location.opening_hours, isActive: location.is_active as boolean
-      })),
-      categories: categories.rows,
+      locations: locations.rows.map((location) => {
+        const l = location as Record<string, unknown>;
+        return {
+          id: String(l.id), name: asString(l.name) ?? "", addressLine: asString(l.address_line) ?? "",
+          latitude: l.latitude === null || l.latitude === undefined ? null : asNum(l.latitude, 0), longitude: l.longitude === null || l.longitude === undefined ? null : asNum(l.longitude, 0),
+          openingHours: (l.opening_hours && typeof l.opening_hours === "object") ? l.opening_hours : {}, isActive: asBool(l.is_active, true)
+        };
+      }),
+      categories: categoryRows.map((category) => {
+        const c = category as Record<string, unknown>;
+        return { id: String(c.id), slug: asString(c.slug) ?? "", displayName: asString(c.display_name) ?? "", sortOrder: asNum(c.sort_order, 0) };
+      }),
       stats: { todayOrders: stats.rows[0]?.today_orders ?? 0, pendingOrders: stats.rows[0]?.pending_orders ?? 0, revenueTodayMinor: Number(stats.rows[0]?.revenue_today ?? 0) }
     };
   }
@@ -1449,18 +1453,18 @@ export class MerchantService {
     const product = await this.database.query("SELECT id FROM products WHERE id = $1 AND merchant_id = $2", [productId, membership.merchantId]);
     if ((product.rowCount ?? 0) === 0) throw new NotFoundException("Product not found.");
     const groups = await this.database.query(
-      `SELECT g.id, g.display_name, g.selection_type, g.is_required, g.min_selections, g.max_selections, g.sort_order,
+      `SELECT g.id, g.display_name, g.description, g.selection_type, g.is_required, g.min_selections, g.max_selections, g.sort_order,
               COALESCE(json_agg(json_build_object('id', o.id, 'displayName', o.display_name, 'priceDeltaMinor', o.price_delta_minor, 'isDefault', o.is_default, 'isAvailable', o.is_available, 'sortOrder', o.sort_order) ORDER BY o.sort_order) FILTER (WHERE o.id IS NOT NULL), '[]') AS options
          FROM product_option_groups g
          LEFT JOIN product_options o ON o.group_id = g.id
         WHERE g.product_id = $1
-        GROUP BY g.id, g.display_name, g.selection_type, g.is_required, g.min_selections, g.max_selections, g.sort_order
+        GROUP BY g.id, g.display_name, g.description, g.selection_type, g.is_required, g.min_selections, g.max_selections, g.sort_order
         ORDER BY g.sort_order, g.display_name`
     );
     const rows = groups.rows as Array<Record<string, unknown>>;
     return {
       groups: rows.map((row) => ({
-        id: row.id as string, displayName: row.display_name as string, selectionType: row.selection_type as string,
+        id: row.id as string, displayName: row.display_name as string, description: row.description as string | null, selectionType: row.selection_type as string,
         isRequired: row.is_required as boolean, minSelections: row.min_selections as number, maxSelections: row.max_selections as number,
         options: ((row.options as Array<Record<string, unknown>>) ?? []).map((option) => ({
           id: option.id as string, displayName: (option.displayName as string) ?? "", priceDeltaMinor: Number(option.priceDeltaMinor ?? 0),
@@ -1470,20 +1474,88 @@ export class MerchantService {
     };
   }
 
-  async createOptionGroup(userId: string, productId: string, input: Readonly<{ displayName: string; selectionType?: string | undefined; isRequired?: boolean | undefined; minSelections?: number | undefined; maxSelections?: number | undefined }>, requestId: string | null) {
+  async createOptionGroup(userId: string, productId: string, input: Readonly<{ displayName: string; description?: string | undefined; selectionType?: string | undefined; isRequired?: boolean | undefined; minSelections?: number | undefined; maxSelections?: number | undefined }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
     const product = await this.database.query("SELECT id FROM products WHERE id = $1 AND merchant_id = $2", [productId, membership.merchantId]);
     if ((product.rowCount ?? 0) === 0) throw new NotFoundException("Product not found.");
     const slug = input.displayName.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `variation-${Date.now()}`;
     const result = await this.database.query(
-      `INSERT INTO product_option_groups (product_id, slug, display_name, selection_type, is_required, min_selections, max_selections, sort_order) VALUES ($1,$2,$3,$4,$5,$6,$7,0) RETURNING id`,
-      [productId, slug, input.displayName, input.selectionType ?? "single", input.isRequired ?? false, input.minSelections ?? 0, input.maxSelections ?? 1]
+      `INSERT INTO product_option_groups (product_id, slug, display_name, description, selection_type, is_required, min_selections, max_selections, sort_order) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0) RETURNING id`,
+      [productId, slug, input.displayName, input.description ?? null, input.selectionType ?? "single", input.isRequired ?? false, input.minSelections ?? 0, input.maxSelections ?? 1]
     );
     const row = result.rows[0];
     if (!row) throw new Error("Option group create failed.");
     const groupId = row.id as string;
     await this.recordAudit(userId, "merchant.option_group_create", "product_option_group", groupId, requestId, { productId, displayName: input.displayName });
     return { id: groupId, productId, displayName: input.displayName };
+  }
+
+  async listOptionTemplates(userId: string) {
+    const membership = await this.membership(userId);
+    const result = await this.database.query(
+      `SELECT id, display_name, description, groups, created_at
+       FROM merchant_option_templates WHERE merchant_id=$1 ORDER BY display_name LIMIT 100`,
+      [membership.merchantId]
+    );
+    return { items: result.rows.map((row) => ({ id: row.id as string, displayName: row.display_name as string, description: row.description as string | null, groups: row.groups, createdAt: (row.created_at as Date).toISOString() })) };
+  }
+
+  async createOptionTemplate(userId: string, input: Readonly<{ displayName: string; description?: string | undefined; groups: readonly Readonly<{ displayName: string; description?: string | undefined; selectionType: "single" | "multi"; isRequired?: boolean | undefined; minSelections?: number | undefined; maxSelections?: number | undefined; options: readonly Readonly<{ displayName: string; priceDeltaMinor: number; isDefault?: boolean | undefined }>[] }>[] }>, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    const cleanedGroups = input.groups.map((group) => {
+      const minSelections = group.minSelections ?? 0;
+      const maxSelections = group.maxSelections ?? (group.selectionType === "single" ? 1 : 20);
+      if (minSelections > maxSelections || (group.selectionType === "single" && maxSelections !== 1)) throw new BadRequestException("Option template selection limits are invalid.");
+      return { displayName: group.displayName.trim(), description: group.description?.trim() || null, selectionType: group.selectionType, isRequired: group.isRequired ?? false, minSelections, maxSelections, options: group.options.map((option) => ({ displayName: option.displayName.trim(), priceDeltaMinor: option.priceDeltaMinor, isDefault: option.isDefault ?? false })) };
+    });
+    const result = await this.database.query<{ id: string }>(
+      `INSERT INTO merchant_option_templates (merchant_id,display_name,description,groups,created_by)
+       VALUES ($1,$2,$3,$4::jsonb,$5) ON CONFLICT (merchant_id,display_name) DO NOTHING RETURNING id`,
+      [membership.merchantId, input.displayName.trim(), input.description?.trim() || null, JSON.stringify(cleanedGroups), userId]
+    );
+    const id = result.rows[0]?.id;
+    if (!id) throw new ConflictException("A template with that name already exists.");
+    await this.recordAudit(userId, "merchant.option_template_create", "merchant_option_template", id, requestId, { groupCount: cleanedGroups.length });
+    return { id, displayName: input.displayName.trim() };
+  }
+
+  async applyOptionTemplate(userId: string, productId: string, templateId: string, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    const result = await this.database.withTransaction(async (client) => {
+      const product = await client.query("SELECT id FROM products WHERE id=$1 AND merchant_id=$2 AND archived_at IS NULL FOR UPDATE", [productId, membership.merchantId]);
+      if (!product.rowCount) throw new NotFoundException("Product not found.");
+      const template = await client.query<{ display_name: string; groups: unknown }>("SELECT display_name,groups FROM merchant_option_templates WHERE id=$1 AND merchant_id=$2", [templateId, membership.merchantId]);
+      const templateRow = template.rows[0];
+      if (!templateRow) throw new NotFoundException("Option template not found.");
+      if (!Array.isArray(templateRow.groups)) throw new BadRequestException("Option template data is invalid.");
+      const created: string[] = [];
+      for (const rawGroup of templateRow.groups as Array<Record<string, unknown>>) {
+        if (typeof rawGroup.displayName !== "string" || rawGroup.displayName.trim().length < 1 || rawGroup.displayName.length > 120 || !Array.isArray(rawGroup.options) || rawGroup.options.length > 100) throw new BadRequestException("Option template data is invalid.");
+        const selectionType = rawGroup.selectionType;
+        const minSelections = Number(rawGroup.minSelections ?? 0);
+        const maxSelections = Number(rawGroup.maxSelections ?? (selectionType === "single" ? 1 : 20));
+        if ((selectionType !== "single" && selectionType !== "multi") || !Number.isInteger(minSelections) || !Number.isInteger(maxSelections) || minSelections < 0 || minSelections > maxSelections || maxSelections < 1 || maxSelections > 20 || (selectionType === "single" && maxSelections !== 1)) throw new BadRequestException("Option template selection limits are invalid.");
+        if (rawGroup.description != null && (typeof rawGroup.description !== "string" || rawGroup.description.length > 500)) throw new BadRequestException("Option template data is invalid.");
+        const suffix = randomBytes(4).toString("hex");
+        const slug = `${rawGroup.displayName.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "option"}-${suffix}`;
+        const group = await client.query<{ id: string }>(
+          `INSERT INTO product_option_groups (product_id,slug,display_name,description,selection_type,is_required,min_selections,max_selections,sort_order)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE((SELECT max(sort_order)+1 FROM product_option_groups WHERE product_id=$1),0)) RETURNING id`,
+          [productId, slug, rawGroup.displayName.trim(), rawGroup.description ?? null, selectionType, rawGroup.isRequired === true, minSelections, maxSelections]
+        );
+        const groupId = group.rows[0]?.id;
+        if (!groupId) throw new Error("Option template group could not be applied.");
+        created.push(groupId);
+        let sortOrder = 0;
+        for (const rawOption of rawGroup.options as Array<Record<string, unknown>>) {
+          if (typeof rawOption.displayName !== "string" || rawOption.displayName.trim().length < 1 || rawOption.displayName.length > 120 || !Number.isInteger(Number(rawOption.priceDeltaMinor)) || Number(rawOption.priceDeltaMinor) < 0 || Number(rawOption.priceDeltaMinor) > 1_000_000_000) throw new BadRequestException("Option template data is invalid.");
+          await client.query("INSERT INTO product_options (group_id,display_name,price_delta_minor,is_default,sort_order) VALUES ($1,$2,$3,$4,$5)", [groupId, rawOption.displayName, Number(rawOption.priceDeltaMinor), rawOption.isDefault === true, sortOrder++]);
+        }
+      }
+      return { groupIds: created, templateName: templateRow.display_name };
+    });
+    await this.recordAudit(userId, "merchant.option_template_apply", "product", productId, requestId, { templateId, groupCount: result.groupIds.length });
+    return { productId, groupIds: result.groupIds, templateName: result.templateName };
   }
 
   async createOption(userId: string, productId: string, optionGroupId: string, input: Readonly<{ displayName: string; priceDeltaMinor: number; isAvailable?: boolean | undefined }>, requestId: string | null) {
