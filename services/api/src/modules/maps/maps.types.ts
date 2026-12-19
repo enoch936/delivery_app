@@ -36,7 +36,7 @@ export type RouteLeg = Readonly<{
 }>;
 
 export type RouteResult = Readonly<{
-  provider: "valhalla";
+  provider: "valhalla" | "estimate";
   profile: RouteProfile;
   distanceMeters: number;
   durationSeconds: number;

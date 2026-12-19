@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, Logger, NotFoundExc
 import { calculateDeliveryPrice } from "@delivery-app/domain";
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
+import { haversineMeters } from "../../geo/distance.js";
 import { MapsService } from "../maps/maps.service.js";
 import type { CheckoutQuoteRecord, QuoteLine, QuoteOption } from "./checkout.types.js";
 import { resolveCheckoutContext } from "./checkout.context.js";
@@ -318,7 +319,7 @@ export class CheckoutService {
             currency
           },
           distanceMeters: effectiveDistanceMeters,
-          distanceIsRoadNetwork: routeEta !== null,
+          distanceIsRoadNetwork: routeEta?.provider === "valhalla",
           at: new Date()
         })
       : null;
@@ -341,7 +342,7 @@ export class CheckoutService {
       ? Math.max(10, Math.ceil(routeEta.durationSeconds / 60) + PREPARATION_MINUTES)
       : Math.max(10, Math.round((Number(merchant.eta_min_minutes) + Number(merchant.eta_max_minutes)) / 2));
     const distanceMeters = Math.round(effectiveDistanceMeters ?? 0);
-    const distanceSource = routeEta ? "road_network" as const : "straight_line" as const;
+    const distanceSource = routeEta?.provider === "valhalla" ? "road_network" as const : "straight_line" as const;
     const lineItemsJson = lines.map((line) => ({ ...line, options: [...line.options] }));
     const quoteValues = [
       input.userId, merchant.id, fulfillmentType === "delivery" ? input.deliveryAddressId : null, currency, itemsSubtotalMinor,
@@ -425,13 +426,13 @@ export class CheckoutService {
       tableReference: checkoutContext.tableReference,
       expiresAt: expiresAt.toISOString(),
       createdAt: created.created_at.toISOString(),
-      warnings: routeEta ? [] : [fulfillmentType === "delivery"
-        ? "Road distance and ETA are unavailable right now; a straight-line distance estimate is being used."
+      warnings: routeEta?.provider === "valhalla" ? [] : [fulfillmentType === "delivery"
+        ? "Distance and travel time are approximate estimates based on the pinned locations."
         : "Merchant ETA is unavailable right now; an estimate is being used."]
     });
   }
 
-  private async resolveRouteEta(merchant: MerchantRow): Promise<{ distanceMeters: number; durationSeconds: number } | null> {
+  private async resolveRouteEta(merchant: MerchantRow): Promise<{ distanceMeters: number; durationSeconds: number; provider: "valhalla" | "estimate" } | null> {
     if (
       merchant.pickup_latitude === null || merchant.pickup_longitude === null
       || merchant.dropoff_latitude === null || merchant.dropoff_longitude === null
@@ -449,7 +450,7 @@ export class CheckoutService {
         language: "en"
       });
       if (route.distanceMeters <= 0 || route.durationSeconds <= 0) return null;
-      return { distanceMeters: route.distanceMeters, durationSeconds: route.durationSeconds };
+      return { distanceMeters: route.distanceMeters, durationSeconds: route.durationSeconds, provider: route.provider };
     } catch (error) {
       this.logger.warn(`Route ETA unavailable, using straight-line fallback: ${error instanceof Error ? error.message : String(error)}`);
       return null;
@@ -509,7 +510,18 @@ export class CheckoutService {
        ORDER BY ml.created_at ASC LIMIT 1`,
       [cartId, addressId, at]
     );
-    return result.rows[0] ?? null;
+    const row = result.rows[0];
+    if (!row) return null;
+    if (
+      row.pickup_latitude !== null && row.pickup_longitude !== null
+      && row.dropoff_latitude !== null && row.dropoff_longitude !== null
+    ) {
+      row.distance_meters = haversineMeters(
+        { latitude: Number(row.pickup_latitude), longitude: Number(row.pickup_longitude) },
+        { latitude: Number(row.dropoff_latitude), longitude: Number(row.dropoff_longitude) }
+      );
+    }
+    return row;
   }
 
   private async loadPickupMerchant(cartId: string, locationId: string, at: Date): Promise<MerchantRow | null> {

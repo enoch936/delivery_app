@@ -87,8 +87,15 @@ test("derives self-hosted map endpoints and validates map configuration", () => 
   assert.equal(config.mapTileServerUrl, "https://maps.example.test");
   assert.equal(config.mapGlyphsUrl, "https://maps.example.test/fonts/{fontstack}/{range}.pbf");
   assert.equal(config.mapDefaultStyle, "hybrid");
-  assert.equal(config.valhallaUrl, "http://localhost:8002");
+  assert.equal(config.valhallaUrl, undefined);
+  assert.equal(config.routeDetourFactor, 1.3);
+  assert.deepEqual(config.routeAverageSpeedKph, { auto: 25, motorcycle: 30, pedestrian: 5, bicycle: 15 });
+  const routed = readRuntimeConfig({ NODE_ENV: "test", VALHALLA_URL: "https://routing.example.test", ROUTE_DETOUR_FACTOR: "1.5" });
+  assert.equal(routed.valhallaUrl, "https://routing.example.test");
+  assert.equal(routed.routeDetourFactor, 1.5);
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_DEFAULT_STYLE: "terrain" }));
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_TILE_SERVER_URL: "ftp://maps.example.test" }));
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_TILE_SET: "bad tileset!" }));
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", ROUTE_DETOUR_FACTOR: "0.9" }));
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", ROUTE_AVERAGE_SPEED_KPH_AUTO: "fast" }));
 });

@@ -58,7 +58,7 @@ export type RuntimeConfig = Readonly<{
   mapAttribution: string;
   mapSatelliteTileUrl: string | undefined;
   mapBuildingsSourceLayer: string;
-  valhallaUrl: string;
+  valhallaUrl: string | undefined;
   nominatimUrl: string;
   nominatimUserAgent: string;
   titilerUrl: string;
@@ -74,6 +74,13 @@ export type RuntimeConfig = Readonly<{
   trackingHistoryRetentionDays: number;
   routeCacheTtlSeconds: number;
   geocodeCacheTtlSeconds: number;
+  routeDetourFactor: number;
+  routeAverageSpeedKph: Readonly<{
+    auto: number;
+    motorcycle: number;
+    pedestrian: number;
+    bicycle: number;
+  }>;
 }>;
 
 const allowedEnvironments = ["development", "test", "staging", "production"] as const;
@@ -211,7 +218,9 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
   );
   const mapSpriteUrl = environment.MAP_SPRITE_URL?.trim() || undefined;
   const mapSatelliteTileUrl = environment.MAP_SATELLITE_TILE_URL?.trim() || undefined;
-  const valhallaUrl = httpUrl(environment.VALHALLA_URL, "http://localhost:8002", "VALHALLA_URL");
+  const valhallaUrl = environment.VALHALLA_URL?.trim()
+    ? httpUrl(environment.VALHALLA_URL, "", "VALHALLA_URL")
+    : undefined;
   const nominatimUrl = httpUrl(environment.NOMINATIM_URL, "http://localhost:8081", "NOMINATIM_URL");
   const titilerUrl = httpUrl(environment.TITILER_URL, "http://localhost:8000", "TITILER_URL");
   if (mapSatelliteTileUrl !== undefined && !/^https?:\/\//i.test(mapSatelliteTileUrl)) {
@@ -220,7 +229,7 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
   return Object.freeze({
     nodeEnv: nodeEnv as RuntimeConfig["nodeEnv"],
     port: positivePort(environment.API_PORT ?? environment.PORT),
-    corsOrigins: (environment.API_CORS_ORIGINS ?? "http://localhost:3001,http://localhost:3002").split(",").map((origin) => origin.trim()).filter(Boolean),
+    corsOrigins: (environment.API_CORS_ORIGINS ?? "http://localhost:3001,http://localhost:3002,http://localhost:8085,http://127.0.0.1:8085").split(",").map((origin) => origin.trim()).filter(Boolean),
     launchCountryCode,
     launchCitySlug,
     defaultCurrency,
@@ -289,7 +298,14 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     trackingLocationTtlSeconds: positiveInteger(environment.TRACKING_LOCATION_TTL_SECONDS, 120),
     trackingHistoryRetentionDays: positiveInteger(environment.TRACKING_HISTORY_RETENTION_DAYS, 30),
     routeCacheTtlSeconds: positiveInteger(environment.ROUTE_CACHE_TTL_SECONDS, 30),
-    geocodeCacheTtlSeconds: positiveInteger(environment.GEOCODE_CACHE_TTL_SECONDS, 86_400)
+    geocodeCacheTtlSeconds: positiveInteger(environment.GEOCODE_CACHE_TTL_SECONDS, 86_400),
+    routeDetourFactor: positiveNumber(environment.ROUTE_DETOUR_FACTOR, 1.3, 1, 5, "ROUTE_DETOUR_FACTOR"),
+    routeAverageSpeedKph: Object.freeze({
+      auto: positiveNumber(environment.ROUTE_AVERAGE_SPEED_KPH_AUTO, 25, 1, 150, "ROUTE_AVERAGE_SPEED_KPH_AUTO"),
+      motorcycle: positiveNumber(environment.ROUTE_AVERAGE_SPEED_KPH_MOTORCYCLE, 30, 1, 150, "ROUTE_AVERAGE_SPEED_KPH_MOTORCYCLE"),
+      pedestrian: positiveNumber(environment.ROUTE_AVERAGE_SPEED_KPH_PEDESTRIAN, 5, 1, 20, "ROUTE_AVERAGE_SPEED_KPH_PEDESTRIAN"),
+      bicycle: positiveNumber(environment.ROUTE_AVERAGE_SPEED_KPH_BICYCLE, 15, 1, 80, "ROUTE_AVERAGE_SPEED_KPH_BICYCLE")
+    })
   });
 }
 
@@ -316,6 +332,14 @@ function parseMinorUnits(value: string | undefined, fallback: string): bigint {
 function positiveInteger(value: string | undefined, fallback: number): number {
   const parsed = Number(value ?? String(fallback));
   if (!Number.isInteger(parsed) || parsed < 1) throw new Error("Lifetime and quote settings must be positive integers.");
+  return parsed;
+}
+
+function positiveNumber(value: string | undefined, fallback: number, min: number, max: number, name: string): number {
+  const parsed = Number(value ?? String(fallback));
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${name} must be a number between ${min} and ${max}.`);
+  }
   return parsed;
 }
 

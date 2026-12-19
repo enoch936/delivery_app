@@ -11,6 +11,7 @@ import { calculateDeliveryPrice } from "@delivery-app/domain";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
+import { haversineMeters } from "../../geo/distance.js";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import {
@@ -451,6 +452,9 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         status: row.status,
         deliveryTypeSlug,
         imageCount: attachedMedia.length,
+        distanceMeters: price.distanceMeters,
+        distanceIsRoadNetwork: price.distanceIsRoadNetwork,
+        distanceProvider: price.distanceIsRoadNetwork ? "valhalla" as const : "estimate" as const,
         estimatedPriceMinor: price.estimatedPriceMinor,
         currency: price.currency,
         createdAt: row.created_at.toISOString()
@@ -722,18 +726,16 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     }
     const courierResult = await client.query<{
       status: string; service_category_slug: string | null; capacity_units: number; is_online: boolean;
-      accepting_offers: boolean; active_order_id: string | null; distance_meters: number | null;
+      accepting_offers: boolean; active_order_id: string | null; courier_latitude: number | null; courier_longitude: number | null;
     }>(
       `SELECT cp.status, cp.service_category_slug, cp.capacity_units, ca.is_online, ca.accepting_offers, ca.active_order_id,
-              ST_DistanceSphere(
-                ca.last_location::geometry,
-                ST_SetSRID(ST_MakePoint($2, $3), 4326)
-              )::float8 AS distance_meters
+              ST_Y(ca.last_location::geometry) AS courier_latitude,
+              ST_X(ca.last_location::geometry) AS courier_longitude
        FROM courier_profiles cp
        JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
        WHERE cp.user_id = $1
        FOR UPDATE OF cp, ca`,
-      [courierUserId, Number(parcel.pickup_longitude), Number(parcel.pickup_latitude)]
+      [courierUserId]
     );
     const courier = courierResult.rows[0];
     if (!courier || courier.status !== "approved") throw new ForbiddenException("An approved courier account is required.");
@@ -746,7 +748,13 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     const radius = attemptNo === null
       ? this.config.dispatchRadiusMeters
       : parcelDispatchRadiusMeters(this.config.dispatchRadiusMeters, attemptNo);
-    if (courier.distance_meters === null || Number(courier.distance_meters) > radius) {
+    const distanceToPickup = courier.courier_latitude === null || courier.courier_longitude === null
+      ? null
+      : haversineMeters(
+          { latitude: Number(courier.courier_latitude), longitude: Number(courier.courier_longitude) },
+          { latitude: Number(parcel.pickup_latitude), longitude: Number(parcel.pickup_longitude) }
+        );
+    if (distanceToPickup === null || distanceToPickup > radius) {
       throw new ConflictException("This parcel is outside your current pickup radius.");
     }
     const needed = REQUIRED_CAPACITY[parcel.package_size] ?? 1;
@@ -1059,7 +1067,10 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async quote(pickupLatitude: number, pickupLongitude: number, dropoffLatitude: number, dropoffLongitude: number, deliveryTypeSlug: string) {
-    let distanceMeters = haversineMeters(pickupLatitude, pickupLongitude, dropoffLatitude, dropoffLongitude);
+    let distanceMeters = haversineMeters(
+      { latitude: pickupLatitude, longitude: pickupLongitude },
+      { latitude: dropoffLatitude, longitude: dropoffLongitude }
+    );
     let distanceIsRoadNetwork = false;
     try {
       const route = await this.maps.route({
@@ -1073,7 +1084,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       });
       if (route.distanceMeters > 0) {
         distanceMeters = route.distanceMeters;
-        distanceIsRoadNetwork = true;
+        distanceIsRoadNetwork = route.provider === "valhalla";
       }
     } catch {
       // Keep a clearly marked straight-line estimate when routing is unavailable.
@@ -1173,15 +1184,6 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     const actual = Buffer.from(this.hashCode(code), "hex");
     return expected.length === actual.length && timingSafeEqual(expected, actual);
   }
-}
-
-function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const radians = (degrees: number) => degrees * Math.PI / 180;
-  const deltaLat = radians(lat2 - lat1);
-  const deltaLon = radians(lon2 - lon1);
-  const a = Math.sin(deltaLat / 2) ** 2 +
-    Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(deltaLon / 2) ** 2;
-  return 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 export function courierCanServe(serviceCategorySlug: string | null, deliveryTypeSlug: string): boolean {

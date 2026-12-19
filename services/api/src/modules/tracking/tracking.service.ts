@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
+import { haversineMeters } from "../../geo/distance.js";
 import { LatestLocationService } from "../../redis/latest-location.service.js";
 
 const TERMINAL_STATUSES = ["DELIVERED", "CANCELLED", "FAILED", "REFUNDED"];
@@ -154,13 +155,13 @@ export class TrackingService {
     const pickedUp = PICKED_UP_STATUSES.includes(order.status)
       || (assignment?.picked_up_at !== null && assignment?.picked_up_at !== undefined);
     const distanceToDestination = courierLocation && destination
-      ? Math.round(haversineMeters(courierLocation.latitude, courierLocation.longitude, destination.latitude, destination.longitude))
+      ? Math.round(haversineMeters(courierLocation, destination))
       : null;
     const courierToPickup = courierLocation && pickup && !pickedUp
-      ? Math.round(haversineMeters(courierLocation.latitude, courierLocation.longitude, pickup.latitude, pickup.longitude))
+      ? Math.round(haversineMeters(courierLocation, pickup))
       : null;
     const pickupToDestination = pickup && destination
-      ? Math.round(haversineMeters(pickup.latitude, pickup.longitude, destination.latitude, destination.longitude))
+      ? Math.round(haversineMeters(pickup, destination))
       : null;
     const remainingMeters = terminalStatus(order.status)
       ? null
@@ -548,15 +549,6 @@ function readDestination(order: Readonly<{
     return { latitude: Number(order.delivery_lat), longitude: Number(order.delivery_lng) };
   }
   return null;
-}
-
-function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const radius = 6_371_000;
-  const toRad = (value: number) => (value * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * radius * Math.asin(Math.sqrt(a));
 }
 
 function numberOrNull(value: string | null): number | null {
