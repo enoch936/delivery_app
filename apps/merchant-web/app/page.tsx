@@ -362,6 +362,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const [tab, setTab] = useState<Tab>("overview");
   const [orderStatus, setOrderStatus] = useState("");
   const [me, setMe] = useState<MerchantMe | null>(null);
+  const [livePendingOrders, setLivePendingOrders] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
@@ -383,6 +384,29 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
+    let stopped = false;
+    let socket: WebSocket | null = null;
+    let timer = 0;
+    let retry = 0;
+    const connect = () => {
+      const current = loadSession();
+      if (stopped || !current) return;
+      const base = new URL(apiBaseUrl());
+      base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+      base.pathname = `${base.pathname.replace(/\/$/, "")}/v1/social/ws`;
+      base.search = new URLSearchParams({ access_token: current.accessToken }).toString();
+      socket = new WebSocket(base);
+      socket.onopen = () => { retry = 0; void api<{ pendingOrderCount: number }>("/v1/realtime/snapshot").then((s) => setLivePendingOrders(s.pendingOrderCount)).catch(() => undefined); };
+      socket.onmessage = (event) => {
+        try { const message = JSON.parse(String(event.data)) as { type?: string }; if (message.type === "order.created" || message.type === "order.status.changed") void refresh(); } catch { /* ignore malformed events */ }
+      };
+      socket.onclose = () => { if (!stopped) timer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
+      socket.onerror = () => socket?.close();
+    };
+    connect();
+    return () => { stopped = true; window.clearTimeout(timer); socket?.close(); };
+  }, [refresh]);
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 3500);
     return () => window.clearTimeout(timer);
@@ -391,7 +415,9 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const name = me?.merchant.displayName ?? session.user.displayName ?? "Merchant";
   const navItems = NAV_ITEMS.filter((item) => item.value !== "promotions" || me?.membership.permissions.includes("catalog:manage") === true)
     .filter((item) => item.value !== "social" || me?.membership.permissions.includes("social:manage") === true).map((item) => item.value === "orders" && me?.stats.pendingOrders
-    ? { ...item, badge: me.stats.pendingOrders }
+    ? { ...item, badge: livePendingOrders ?? me.stats.pendingOrders }
+    : item.value === "orders" && livePendingOrders
+    ? { ...item, badge: livePendingOrders }
     : item
   );
 

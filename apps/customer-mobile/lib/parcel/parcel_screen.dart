@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -521,8 +520,6 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet>
   bool _loading = true;
   bool _paymentBusy = false;
   Timer? _poll;
-  WebSocket? _trackingSocket;
-  StreamSubscription<dynamic>? _trackingSubscription;
 
   @override
   void initState() {
@@ -632,38 +629,13 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet>
   }
 
   Future<void> _connectTracking() async {
-    if (_trackingSubscription != null) return;
-    try {
-      final socket = await widget.client.openParcelTracking(widget.id);
-      if (!mounted) { await socket.close(); return; }
-      _trackingSocket = socket;
-      _trackingSubscription = socket.listen((event) {
-        try {
-          final message = asMap(jsonDecode(event as String));
-          if (!const {'snapshot', 'tracking'}.contains(message['type'])) return;
-          final tracking = asMap(message['data']);
-          if (mounted && tracking.isNotEmpty) setState(() => _tracking = tracking);
-        } catch (_) {
-          // Keep the last REST snapshot when a frame is malformed.
-        }
-      }, onDone: _resetTracking, onError: (_) => _resetTracking());
-    } catch (_) {
-      // REST polling remains the fallback.
-    }
-  }
-
-  void _resetTracking() {
-    _trackingSubscription = null;
-    _trackingSocket = null;
+    widget.client.realtime.subscribeTracking('parcel', widget.id, (tracking) {
+      if (mounted && tracking.isNotEmpty) setState(() => _tracking = tracking);
+    });
   }
 
   void _closeTracking() {
-    final subscription = _trackingSubscription;
-    final socket = _trackingSocket;
-    _trackingSubscription = null;
-    _trackingSocket = null;
-    if (subscription != null) unawaited(subscription.cancel());
-    if (socket != null) unawaited(socket.close());
+    widget.client.realtime.unsubscribeTracking('parcel', widget.id);
   }
 
   Future<void> _load({bool quiet = false}) async {

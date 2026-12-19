@@ -11,55 +11,14 @@ class SocialScreen extends StatefulWidget {
 }
 
 class _SocialRealtime {
-  _SocialRealtime(this.client);
+  _SocialRealtime(this.client) : service = client.realtime;
   final ApiClient client;
-  WebSocket? _socket;
-  bool _disposed = false;
-  Timer? _reconnect;
-  final StreamController<Map<String, dynamic>> _events = StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get stream => _events.stream;
-
-  void connect() {
-    if (_disposed) return;
-    final token = client.accessToken;
-    if (token == null || token.isEmpty) return;
-    final uri = Uri.parse(apiBaseUrl);
-    final wsUri = uri.replace(
-      scheme: uri.scheme == 'https' ? 'wss' : 'ws',
-      path: '${uri.path.replaceAll(RegExp(r'/$'), '')}/v1/social/ws',
-      queryParameters: {'access_token': token},
-    );
-    WebSocket.connect(wsUri.toString()).then((socket) {
-      if (_disposed) { socket.close(); return; }
-      _socket = socket;
-      socket.listen((data) {
-        if (data is! String) return;
-        try {
-          final decoded = jsonDecode(data);
-          if (decoded is Map) {
-            final map = Map<String, dynamic>.from(decoded);
-            if (map['type'] == 'social.event' && map['data'] is Map) {
-              _events.add(Map<String, dynamic>.from(map['data'] as Map));
-            }
-          }
-        } catch (_) {}
-      }, onDone: _scheduleReconnect, onError: (_) => _scheduleReconnect());
-    }).catchError((_) => _scheduleReconnect());
-  }
-
-  void _scheduleReconnect() {
-    _socket = null;
-    if (_disposed) return;
-    _reconnect?.cancel();
-    _reconnect = Timer(const Duration(seconds: 3), connect);
-  }
-
-  void dispose() {
-    _disposed = true;
-    _reconnect?.cancel();
-    _socket?.close();
-    _events.close();
-  }
+  final AppRealtimeService service;
+  Stream<Map<String, dynamic>> get stream => service.events
+      .where((event) => event.type == 'social.event')
+      .map((event) => event.data);
+  void connect() {}
+  void dispose() {}
 }
 
 class _SocialScreenState extends State<SocialScreen> {
@@ -681,11 +640,13 @@ class _SocialScreenState extends State<SocialScreen> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: FloatingCategoryBar(
+          child: ValueListenableBuilder<int>(
+            valueListenable: widget.client.realtime.unreadMessages,
+            builder: (context, unreadMessages, _) => FloatingCategoryBar(
             semanticsLabel: 'Social sections',
             selectedIndex: selectedIndex,
             onSelected: (value) => unawaited(_selectSection(value)),
-            items: const [
+            items: [
               FloatingBarItem(
                 icon: Icons.dynamic_feed_outlined,
                 selectedIcon: Icons.dynamic_feed,
@@ -705,8 +666,10 @@ class _SocialScreenState extends State<SocialScreen> {
                 icon: Icons.mark_unread_chat_alt_outlined,
                 selectedIcon: Icons.mark_unread_chat_alt,
                 label: 'Messages',
+                badge: unreadMessages > 0 ? (unreadMessages > 99 ? '99+' : '$unreadMessages') : null,
               ),
             ],
+          ),
           ),
         ),
         if (error != null)

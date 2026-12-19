@@ -22,6 +22,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'account/accessibility_controller.dart';
 import 'account/account_screen.dart';
 import 'account/support_screen.dart';
+import 'account/notifications_screen.dart';
 import 'app_localizations.dart';
 import 'app_storage.dart';
 import 'discovery/discovery_screen.dart';
@@ -32,6 +33,7 @@ import 'push_service.dart';
 part 'orders/courier_profile_screen.dart';
 part 'orders/order_experience.dart';
 part 'social/social_screen.dart';
+part 'realtime/app_realtime.dart';
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -407,6 +409,7 @@ class ApiClient {
   final HttpClient _http = HttpClient();
   final AppStorage storage;
   final ValueNotifier<int> pendingSync = ValueNotifier(0);
+  late final AppRealtimeService realtime = AppRealtimeService(this);
   Session? session;
   StreamSubscription<List<ConnectivityResult>>? _connectivity;
   bool _flushing = false;
@@ -836,6 +839,7 @@ class ApiClient {
   }
 
   Future<void> signOut() async {
+    realtime.stop();
     final current = session;
     session = null;
     await storage.clearSession();
@@ -1400,10 +1404,12 @@ class _CustomerHomeState extends State<CustomerHome> {
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: 0);
+    widget.client.realtime.start();
   }
 
   @override
   void dispose() {
+    widget.client.realtime.stop();
     _pageController.dispose();
     super.dispose();
   }
@@ -1414,6 +1420,12 @@ class _CustomerHomeState extends State<CustomerHome> {
         builder: (_) => CartScreen(client: widget.client),
       ),
     );
+  }
+
+  Future<void> openNotifications() async {
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (_) => NotificationPreferencesScreen(client: widget.client),
+    ));
   }
 
   Future<void> _scanMenuQr() async {
@@ -1517,6 +1529,21 @@ class _CustomerHomeState extends State<CustomerHome> {
             },
           ),
           IconButton(
+            tooltip: 'Notifications',
+            onPressed: openNotifications,
+            icon: ValueListenableBuilder<Map<String, int>>(
+              valueListenable: widget.client.realtime.unreadNotificationsByCategory,
+              builder: (context, counts, _) {
+                final total = counts.values.fold<int>(0, (sum, count) => sum + count);
+                return Badge(
+                  isLabelVisible: total > 0,
+                  label: Text(total > 99 ? '99+' : '$total'),
+                  child: const Icon(Icons.notifications_none_rounded),
+                );
+              },
+            ),
+          ),
+          IconButton(
             tooltip: 'Scan pickup menu',
             onPressed: _scanMenuQr,
             icon: const Icon(Icons.qr_code_scanner_rounded),
@@ -1555,12 +1582,14 @@ class _CustomerHomeState extends State<CustomerHome> {
           ),
         ],
       ),
-      bottomNavigationBar: FloatingBarDock(
-        primary: FloatingNavigationBar(
-          semanticsLabel: 'Customer sections',
-          selectedIndex: index,
-          onSelected: _onTabTapped,
-          items: [
+      bottomNavigationBar: ValueListenableBuilder<int>(
+        valueListenable: widget.client.realtime.unreadMessages,
+        builder: (context, unreadMessages, _) => FloatingBarDock(
+          primary: FloatingNavigationBar(
+            semanticsLabel: 'Customer sections',
+            selectedIndex: index,
+            onSelected: _onTabTapped,
+            items: [
             FloatingBarItem(
               icon: Icons.explore_outlined,
               selectedIcon: Icons.explore,
@@ -1576,17 +1605,19 @@ class _CustomerHomeState extends State<CustomerHome> {
               selectedIcon: Icons.local_shipping,
               label: 'Parcel',
             ),
-            const FloatingBarItem(
+            FloatingBarItem(
               icon: Icons.forum_outlined,
               selectedIcon: Icons.forum_rounded,
               label: 'Social',
+              badge: unreadMessages > 0 ? (unreadMessages > 99 ? '99+' : '$unreadMessages') : null,
             ),
             FloatingBarItem(
               icon: Icons.person_outline,
               selectedIcon: Icons.person,
               label: l10n.profile,
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -54,3 +54,17 @@ export class NotificationsController {
     return this.service.updatePreferences(requireUser(request).id, body);
   }
 }
+
+@ApiTags("realtime")
+@ApiBearerAuth()
+@UseGuards(SessionGuard)
+@Controller("v1/realtime")
+export class RealtimeSnapshotController {
+  constructor(private readonly service: NotificationsService) {}
+
+  @Get("snapshot")
+  snapshot(@Req() request: AuthenticatedRequest) {
+    const user = requireUser(request);
+    return this.service.realtimeSnapshot(user.id, user.roles);
+  }
+}

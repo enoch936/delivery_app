@@ -865,6 +865,7 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryRow[]>([]);
   const [ledgerBalances, setLedgerBalances] = useState<LedgerBalance[]>([]);
   const [live, setLive] = useState<LiveSnapshot | null>(null);
+  const [livePendingOrders, setLivePendingOrders] = useState<number | null>(null);
   const [supportTickets, setSupportTickets] = useState<TicketRow[]>([]);
   const [supportStats, setSupportStats] = useState<SupportStats | null>(null);
   const [ticketDetail, setTicketDetail] = useState<TicketDetail | null>(null);
@@ -1014,6 +1015,29 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   }, [tab, from, to, statusFilter, search]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    let stopped = false;
+    let socket: WebSocket | null = null;
+    let timer = 0;
+    let retry = 0;
+    const connect = () => {
+      const current = loadSession();
+      if (stopped || !current) return;
+      const base = new URL(apiBaseUrl());
+      base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+      base.pathname = `${base.pathname.replace(/\/$/, "")}/v1/social/ws`;
+      base.search = new URLSearchParams({ access_token: current.accessToken }).toString();
+      socket = new WebSocket(base);
+      socket.onopen = () => { retry = 0; void api<{ pendingOrderCount: number }>("/v1/realtime/snapshot").then((s) => setLivePendingOrders(s.pendingOrderCount)).catch(() => undefined); };
+      socket.onmessage = (event) => {
+        try { const message = JSON.parse(String(event.data)) as { type?: string }; if (message.type === "order.created" || message.type === "order.status.changed") { void api<{ pendingOrderCount: number }>("/v1/realtime/snapshot").then((s) => setLivePendingOrders(s.pendingOrderCount)).catch(() => undefined); void load(); } } catch { /* ignore malformed events */ }
+      };
+      socket.onclose = () => { if (!stopped) timer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
+      socket.onerror = () => socket?.close();
+    };
+    connect();
+    return () => { stopped = true; window.clearTimeout(timer); socket?.close(); };
+  }, [load]);
 
   async function setMerchantStatus(merchant: MerchantRow, status: "active" | "suspended" | "closed", reason?: string) {
     try {
@@ -1352,7 +1376,9 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
   }
 
   const maxDaily = Math.max(1, ...daily.map((day) => day.gmvMinor));
-  const visibleNav = ADMIN_NAV.filter((item) => canViewTab(item.value, session.user.roles));
+  const visibleNav = ADMIN_NAV.filter((item) => canViewTab(item.value, session.user.roles)).map((item) =>
+    item.value === "orders" && livePendingOrders ? { ...item, badge: livePendingOrders } : item
+  );
 
   return <div className="app-shell">
     <main className="workspace">

@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import { DatabaseService } from "../../database/database.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { PushService } from "../push/push.service.js";
 
 export type NotificationInput = Readonly<{
@@ -15,7 +16,8 @@ export type NotificationInput = Readonly<{
 export class NotificationsService {
   constructor(
     private readonly database: DatabaseService,
-    private readonly push: PushService
+    private readonly push: PushService,
+    private readonly redis: RedisService
   ) {}
 
   async create(input: NotificationInput, client?: PoolClient): Promise<{ id: string }> {
@@ -37,7 +39,61 @@ export class NotificationsService {
       [notification.id, input.userId]
     );
     if (!client) void this.push.flushPending();
+    const category = notificationCategory(input.type);
+    const orderType = input.type.startsWith("order.") || input.type.startsWith("merchant.order.");
+    void this.redis.publish("app:realtime", {
+      userId: input.userId,
+      targetRoles: orderType ? ["admin", "operations"] : [],
+      type: orderType ? (input.type.endsWith("created") ? "order.created" : "order.status.changed") : "notification.created",
+      data: { id: notification.id, category, notificationType: input.type, ...(input.data ?? {}) }
+    });
+    if (input.type.includes("message")) {
+      void this.redis.publish("app:realtime", { userId: input.userId, type: "message.new", data: { category, ...(input.data ?? {}) } });
+    }
     return notification;
+  }
+
+  async realtimeSnapshot(userId: string, roles: readonly string[]) {
+    const result = await this.database.query<{ category: string; count: string }>(
+      `SELECT CASE
+         WHEN notification_type LIKE 'order.%' OR notification_type LIKE 'merchant.order.%' THEN 'order'
+         WHEN notification_type LIKE '%message%' THEN 'message'
+         WHEN notification_type LIKE 'social.%' THEN 'social'
+         WHEN notification_type LIKE 'community.%' THEN 'community'
+         ELSE 'other' END AS category, count(*)::text AS count
+       FROM notifications WHERE user_id = $1 AND read_at IS NULL GROUP BY 1`, [userId]
+    );
+    const unreadNotificationsByCategory: Record<string, number> = { order: 0, social: 0, message: 0, community: 0, other: 0 };
+    for (const row of result.rows) unreadNotificationsByCategory[row.category] = Number(row.count);
+    const messages = await this.database.query<{ count: string }>(
+      `SELECT
+         (SELECT count(*) FROM messages m JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
+          WHERE cm.user_id = $1 AND m.sender_user_id <> $1 AND m.created_at > COALESCE(cm.last_read_at, 'epoch'))
+       + (SELECT count(*) FROM social_messages sm JOIN social_conversation_participants scp ON scp.conversation_id = sm.conversation_id
+          WHERE scp.user_id = $1 AND sm.sender_user_id <> $1 AND sm.created_at > COALESCE(scp.last_read_at, 'epoch')) AS count`, [userId]
+    );
+    const unreadMessages = Number(messages.rows[0]?.count ?? "0");
+    const activeOrders = await this.database.query<{ id: string; status: string }>(
+      `SELECT DISTINCT o.id, o.status FROM orders o
+       LEFT JOIN merchant_members mm ON mm.merchant_id = o.merchant_id AND mm.user_id = $1 AND mm.is_active = true
+       WHERE (o.user_id = $1 OR o.courier_user_id = $1 OR mm.user_id = $1)
+         AND o.status NOT IN ('DELIVERED','CANCELLED','FAILED','REFUNDED')
+       ORDER BY o.created_at DESC LIMIT 100`, [userId]
+    );
+    const activeOrderStatuses = Object.fromEntries(activeOrders.rows.map((order) => [order.id, order.status]));
+    let pendingOrderCount = 0;
+    if (roles.includes("admin") || roles.includes("operations")) {
+      const pending = await this.database.query<{ count: string }>("SELECT count(*)::text AS count FROM orders WHERE status IN ('PENDING_CONFIRMATION','AWAITING_PAYMENT','CONFIRMED')");
+      pendingOrderCount = Number(pending.rows[0]?.count ?? "0");
+    } else if (roles.includes("merchant_staff")) {
+      const pending = await this.database.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM orders o
+         JOIN merchant_members mm ON mm.merchant_id = o.merchant_id
+         WHERE mm.user_id = $1 AND mm.is_active = true AND o.status IN ('PENDING_CONFIRMATION','AWAITING_PAYMENT','CONFIRMED')`, [userId]
+      );
+      pendingOrderCount = Number(pending.rows[0]?.count ?? "0");
+    }
+    return { unreadMessages, unreadNotificationsByCategory, activeOrderStatuses, postStats: {}, pendingOrderCount };
   }
 
   async list(userId: string, limit: number, offset: number) {
@@ -59,15 +115,17 @@ export class NotificationsService {
   }
 
   async markRead(userId: string, notificationId: string): Promise<void> {
-    const result = await this.database.query(
-      "UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1 AND user_id = $2",
+    const result = await this.database.query<{ notification_type: string }>(
+      "UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1 AND user_id = $2 RETURNING notification_type",
       [notificationId, userId]
     );
     if (result.rowCount === 0) throw new NotFoundException("Notification not found.");
+    void this.redis.publish("app:realtime", { userId, type: "notification.read", data: { category: notificationCategory(result.rows[0]?.notification_type ?? "") } });
   }
 
   async markAllRead(userId: string): Promise<void> {
     await this.database.query("UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE user_id = $1 AND read_at IS NULL", [userId]);
+    void this.redis.publish("app:realtime", { userId, type: "notification.read-all", data: {} });
   }
 
   async getPreferences(userId: string) {
@@ -107,4 +165,12 @@ export class NotificationsService {
     );
     return this.getPreferences(userId);
   }
+}
+
+function notificationCategory(type: string): string {
+  if (type.startsWith("order.") || type.startsWith("merchant.order.")) return "order";
+  if (type.includes("message")) return "message";
+  if (type.startsWith("social.")) return "social";
+  if (type.startsWith("community.")) return "community";
+  return "other";
 }

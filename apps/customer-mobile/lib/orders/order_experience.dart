@@ -13,14 +13,6 @@ const _oxActiveStatuses = {
   'IN_TRANSIT',
 };
 
-const _oxTerminalStatuses = {
-  'DELIVERED',
-  'CANCELLED',
-  'FAILED',
-  'REFUND_PENDING',
-  'REFUNDED',
-};
-
 const _oxIssueCategories = {
   'missing_item': 'Missing item',
   'wrong_item': 'Wrong item',
@@ -709,9 +701,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   bool _busy = false;
   bool _firstLoad = true;
   String? _lastStatus;
-  WebSocket? _socket;
   Timer? _pollTimer;
-  Timer? _reconnectTimer;
   bool _disposed = false;
   List<Map<String, dynamic>> _selectableCouriers = const [];
   Map<String, dynamic>? _pendingCourierRequest;
@@ -734,8 +724,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
-    _reconnectTimer?.cancel();
-    _socket?.close();
+    widget.client.realtime.unsubscribeTracking('order', widget.orderId);
     super.dispose();
   }
 
@@ -822,51 +811,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
 
   Future<void> _connectLiveTracking() async {
     if (_disposed) return;
-    try {
-      final socket = await widget.client.openTracking(widget.orderId);
-      if (_disposed) {
-        await socket.close();
-        return;
-      }
-      _socket?.close();
-      _socket = socket;
-      socket.listen(
-        (raw) {
-          if (_disposed) return;
-          try {
-            final message = asMap(jsonDecode(raw.toString()));
-            if (message['type'] != 'tracking') return;
-            final data = asMap(message['data']);
-            if (!mounted) return;
-            _handleStatus(data['status']?.toString());
-            setState(() => _tracking = data);
-          } catch (_) {
-            // Ignore malformed frames and keep the last good snapshot.
-          }
-        },
-        onDone: () {
-          if (_disposed) return;
-          if (_lastStatus == null ||
-              !_oxTerminalStatuses.contains(_lastStatus)) {
-            _reconnectTimer?.cancel();
-            _reconnectTimer = Timer(
-              const Duration(seconds: 8),
-              _connectLiveTracking,
-            );
-          }
-        },
-        onError: (_) {
-          if (_disposed) return;
-          _reconnectTimer?.cancel();
-          _reconnectTimer = Timer(
-            const Duration(seconds: 8),
-            _connectLiveTracking,
-          );
-        },
-      );
-    } catch (_) {
-      // Polling remains the fallback when websocket upgrades are unavailable.
-    }
+    widget.client.realtime.subscribeTracking('order', widget.orderId, (data) {
+      if (_disposed || !mounted) return;
+      _handleStatus(data['status']?.toString());
+      setState(() => _tracking = data);
+    });
   }
 
   void _showMessage(String message) {

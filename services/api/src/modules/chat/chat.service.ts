@@ -1,11 +1,12 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 
 export type OrderChatChannel = "merchant" | "courier";
 
 @Injectable()
 export class ChatService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService, private readonly redis: RedisService) {}
 
   async ensureOrderConversation(userId: string, orderId: string, channel: OrderChatChannel) {
     const order = await this.database.query<{ id: string; user_id: string; merchant_id: string; courier_user_id: string | null }>(
@@ -214,6 +215,8 @@ export class ChatService {
         "INSERT INTO notifications (user_id, notification_type, title, body, data) VALUES ($1,'message.received','New message',$2,$3)",
         [member.user_id, trimmed.slice(0, 160), JSON.stringify({ conversationId })]
       );
+      void this.redis.publish("app:realtime", { userId: member.user_id, type: "message.new", data: { conversationId, senderUserId: userId } });
+      void this.redis.publish("app:realtime", { userId: member.user_id, type: "notification.created", data: { category: "message", notificationType: "message.received" } });
     }
     return { id: result.rows[0]?.id, createdAt: result.rows[0]?.created_at.toISOString() };
   }
@@ -221,6 +224,7 @@ export class ChatService {
   async markRead(conversationId: string, userId: string) {
     const result = await this.database.query("UPDATE conversation_members SET last_read_at = now() WHERE conversation_id = $1 AND user_id = $2", [conversationId, userId]);
     if (result.rowCount === 0) throw new ForbiddenException("Conversation not found.");
+    void this.redis.publish("app:realtime", { userId, type: "message.read", data: { conversationId } });
     return { read: true };
   }
 

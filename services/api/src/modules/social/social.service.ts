@@ -1317,6 +1317,7 @@ export class SocialService {
   private async markConversationRead(userId: string, conversationId: string, actor: Actor) {
     const clause = actor.userId ? "user_id=$3" : actor.merchantId ? "merchant_id=$3" : "business_account_id=$3";
     await this.database.query(`UPDATE social_conversation_participants SET last_read_at=now() WHERE conversation_id=$1 AND ${clause}`, [conversationId,userId,actor.userId ?? actor.merchantId ?? actor.businessAccountId]);
+    if (this.redis) void this.redis.publish("app:realtime", { userId, type: "message.read", data: { conversationId } });
   }
 
   private async ensureParticipant(executor: Query, conversationId: string, actor: Actor) {
