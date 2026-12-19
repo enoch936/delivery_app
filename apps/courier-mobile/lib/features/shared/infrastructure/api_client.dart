@@ -41,6 +41,7 @@ class ApiClient {
     if (json != null) {
       try {
         session = Session.fromJson(json);
+        await storage.bindAccount(session!.user['id']?.toString());
       } catch (_) {
         await storage.clearSession();
       }
@@ -114,6 +115,7 @@ class ApiClient {
     bool auth = true,
     bool retry = true,
   }) async {
+    final cacheAccountId = session?.user['id']?.toString();
     try {
       final request = http.Request(method, Uri.parse('$apiBaseUrl$path'));
       request.headers['content-type'] = 'application/json';
@@ -134,7 +136,10 @@ class ApiClient {
       }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         offline = false;
-        if (method == 'GET' && path.startsWith('/v1/') && !path.contains('/auth/')) {
+        if (method == 'GET' &&
+            path.startsWith('/v1/') &&
+            !path.contains('/auth/') &&
+            cacheAccountId == session?.user['id']?.toString()) {
           await storage.cacheResponse(path, decoded);
         }
         return decoded;
@@ -145,6 +150,8 @@ class ApiClient {
         }
         session = null;
         await storage.clearSession();
+        await storage.clearApiCache();
+        pendingSync.value = storage.queue().length;
       }
       throw ApiException(_message(decoded, response.statusCode), response.statusCode);
     } on SocketException catch (error) {
@@ -177,6 +184,7 @@ class ApiClient {
         retry: false,
       );
       session = Session.fromJson(asMap(result));
+      await storage.bindAccount(session!.user['id']?.toString());
       await storage.saveSession(session!.toJson());
       return true;
     } catch (_) {
@@ -211,6 +219,7 @@ class ApiClient {
       auth: false,
     );
     session = Session.fromJson(asMap(result));
+    await storage.bindAccount(session!.user['id']?.toString());
     await storage.saveSession(session!.toJson());
     return session!;
   }
@@ -220,6 +229,8 @@ class ApiClient {
     session = null;
     await storage.clearSession();
     await storage.clearQueued();
+    await storage.clearApiCache();
+    await storage.clearAccountBinding();
     pendingSync.value = 0;
     if (current == null) return;
     try {

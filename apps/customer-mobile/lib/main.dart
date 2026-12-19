@@ -564,6 +564,7 @@ class ApiClient {
     if (json != null) {
       try {
         session = Session.fromJson(json);
+        await storage.bindAccount(session!.user['id']?.toString());
       } catch (_) {
         await storage.clearSession();
       }
@@ -712,6 +713,7 @@ class ApiClient {
     bool retry = true,
     bool cacheResponse = true,
   }) async {
+    final cacheAccountId = session?.user['id']?.toString();
     try {
       final request = await _http.openUrl(
         method,
@@ -745,7 +747,8 @@ class ApiClient {
         if (cacheResponse &&
             method == 'GET' &&
             path.startsWith('/v1/') &&
-            !path.contains('/auth/')) {
+            !path.contains('/auth/') &&
+            cacheAccountId == session?.user['id']?.toString()) {
           unawaited(storage.cacheResponse(path, decoded));
         }
         return decoded;
@@ -763,6 +766,8 @@ class ApiClient {
         }
         session = null;
         await storage.clearSession();
+        await storage.clearApiCache();
+        pendingSync.value = storage.queue().length;
       }
       throw ApiException(
         _message(decoded, response.statusCode),
@@ -818,6 +823,7 @@ class ApiClient {
         retry: false,
       );
       session = Session.fromJson(asMap(result));
+      await storage.bindAccount(session!.user['id']?.toString());
       await storage.saveSession(session!.toJson());
       await mergeGuestCart();
       return true;
@@ -862,6 +868,7 @@ class ApiClient {
       auth: false,
     );
     session = Session.fromJson(asMap(result));
+    await storage.bindAccount(session!.user['id']?.toString());
     await storage.saveSession(session!.toJson());
     await mergeGuestCart();
     return session!;
@@ -930,6 +937,7 @@ class ApiClient {
     await storage.clearSession();
     await storage.clearQueued();
     await storage.clearDiscoveryData();
+    await storage.clearAccountBinding();
     pendingSync.value = 0;
     if (current == null) return;
     try {
