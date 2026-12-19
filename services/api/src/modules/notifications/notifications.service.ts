@@ -43,10 +43,17 @@ export class NotificationsService {
     const orderType = input.type.startsWith("order.") || input.type.startsWith("merchant.order.");
     void this.redis.publish("app:realtime", {
       userId: input.userId,
-      targetRoles: orderType ? ["admin", "operations"] : [],
-      type: orderType ? (input.type.endsWith("created") ? "order.created" : "order.status.changed") : "notification.created",
+      type: "notification.created",
       data: { id: notification.id, category, notificationType: input.type, ...(input.data ?? {}) }
     });
+    if (orderType) {
+      const eventType = input.type.endsWith("created") ? "order.created" : "order.status.changed";
+      void this.redis.publish("app:realtime", {
+        targetRoles: ["admin", "operations"],
+        type: eventType,
+        data: { category, notificationType: input.type, orderId: input.data?.orderId, status: input.data?.status }
+      });
+    }
     if (input.type.includes("message")) {
       void this.redis.publish("app:realtime", { userId: input.userId, type: "message.new", data: { category, ...(input.data ?? {}) } });
     }

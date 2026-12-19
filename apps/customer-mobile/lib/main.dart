@@ -409,7 +409,8 @@ class ApiClient {
   final HttpClient _http = HttpClient();
   final AppStorage storage;
   final ValueNotifier<int> pendingSync = ValueNotifier(0);
-  late final AppRealtimeService realtime = AppRealtimeService(this);
+  AppRealtimeService? _realtime;
+  AppRealtimeService get realtime => _realtime ??= AppRealtimeService(this);
   Session? session;
   StreamSubscription<List<ConnectivityResult>>? _connectivity;
   bool _flushing = false;
@@ -839,7 +840,7 @@ class ApiClient {
   }
 
   Future<void> signOut() async {
-    realtime.stop();
+    _realtime?.stop();
     final current = session;
     session = null;
     await storage.clearSession();
@@ -858,6 +859,11 @@ class ApiClient {
     } catch (_) {
       // The local session is discarded even if the server token expired.
     }
+  }
+
+  void disposeRealtime() {
+    _realtime?.dispose();
+    _realtime = null;
   }
 
   void dispose() {
@@ -1410,7 +1416,7 @@ class _CustomerHomeState extends State<CustomerHome> {
 
   @override
   void dispose() {
-    widget.client.realtime.stop();
+    widget.client.disposeRealtime();
     _pageController.dispose();
     super.dispose();
   }
@@ -1573,10 +1579,18 @@ class _CustomerHomeState extends State<CustomerHome> {
               valueListenable: widget.client.realtime.unreadNotificationsByCategory,
               builder: (context, counts, _) {
                 final total = counts.values.fold<int>(0, (sum, count) => sum + count);
-                return Badge(
-                  isLabelVisible: total > 0,
-                  label: Text(total > 99 ? '99+' : '$total'),
-                  child: const Icon(Icons.notifications_none_rounded),
+                return AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: ScaleTransition(scale: Tween<double>(begin: 0.82, end: 1).animate(animation), child: child),
+                  ),
+                  child: Badge(
+                    key: ValueKey(total),
+                    isLabelVisible: total > 0,
+                    label: Text(total > 99 ? '99+' : '$total'),
+                    child: const Icon(Icons.notifications_none_rounded),
+                  ),
                 );
               },
             ),

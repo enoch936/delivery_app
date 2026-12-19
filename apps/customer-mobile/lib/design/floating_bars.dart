@@ -632,13 +632,21 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
             : style.badgeBackground,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Text(
-        value,
-        style: TextStyle(
-          fontSize: 9,
-          height: 1.2,
-          fontWeight: FontWeight.w800,
-          color: selected ? style.selectedForeground : style.accent,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 180),
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(scale: Tween<double>(begin: 0.82, end: 1).animate(animation), child: child),
+        ),
+        child: Text(
+          value,
+          key: ValueKey(value),
+          style: TextStyle(
+            fontSize: 9,
+            height: 1.2,
+            fontWeight: FontWeight.w800,
+            color: selected ? style.selectedForeground : style.accent,
+          ),
         ),
       ),
     );

@@ -21,6 +21,7 @@ export function startSocialGateway(app: NestFastifyApplication): void {
   const server = app.getHttpAdapter().getInstance().server as Server;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 8_192 });
   const clients = new Map<WebSocket, { userId: string; roles: readonly string[]; session: AuthSession; subscriptions: Map<string, NodeJS.Timeout> }>();
+  const recentOrderEvents = new Map<string, number>();
   let closed = false;
 
   const broadcast = (payload: unknown): void => {
@@ -33,11 +34,21 @@ export function startSocialGateway(app: NestFastifyApplication): void {
   void redis.subscribe("app:realtime", (payload) => {
     if (!payload || typeof payload !== "object") return;
     const event = payload as { userId?: unknown; targetRoles?: unknown; type?: unknown; data?: unknown };
-    if (typeof event.userId !== "string" || typeof event.type !== "string") return;
-    const serialized = JSON.stringify({ type: event.type, data: event.data ?? {} });
     const targetRoles = Array.isArray(event.targetRoles) ? event.targetRoles.filter((role): role is string => typeof role === "string") : [];
+    if ((typeof event.userId !== "string" && targetRoles.length === 0) || typeof event.type !== "string") return;
+    if (targetRoles.length > 0 && (event.type === "order.created" || event.type === "order.status.changed") && event.data && typeof event.data === "object") {
+      const data = event.data as { orderId?: unknown; status?: unknown };
+      if (typeof data.orderId === "string") {
+        const key = `${event.type}:${data.orderId}:${typeof data.status === "string" ? data.status : ""}`;
+        const now = Date.now();
+        if ((recentOrderEvents.get(key) ?? 0) > now) return;
+        recentOrderEvents.set(key, now + 2_000);
+        for (const [eventKey, expiresAt] of recentOrderEvents) if (expiresAt <= now) recentOrderEvents.delete(eventKey);
+      }
+    }
+    const serialized = JSON.stringify({ type: event.type, data: event.data ?? {} });
     for (const [client, identity] of clients) {
-      if ((identity.userId === event.userId || targetRoles.some((role) => identity.roles.includes(role))) && client.readyState === WebSocket.OPEN) client.send(serialized);
+      if ((typeof event.userId === "string" && identity.userId === event.userId || targetRoles.some((role) => identity.roles.includes(role))) && client.readyState === WebSocket.OPEN) client.send(serialized);
     }
   }).then(() => undefined).catch(() => undefined);
 

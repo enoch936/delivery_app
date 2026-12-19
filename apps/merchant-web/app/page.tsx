@@ -362,7 +362,6 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const [tab, setTab] = useState<Tab>("overview");
   const [orderStatus, setOrderStatus] = useState("");
   const [me, setMe] = useState<MerchantMe | null>(null);
-  const [livePendingOrders, setLivePendingOrders] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
@@ -384,29 +383,6 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
-    let stopped = false;
-    let socket: WebSocket | null = null;
-    let timer = 0;
-    let retry = 0;
-    const connect = () => {
-      const current = loadSession();
-      if (stopped || !current) return;
-      const base = new URL(apiBaseUrl());
-      base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
-      base.pathname = `${base.pathname.replace(/\/$/, "")}/v1/social/ws`;
-      base.search = new URLSearchParams({ access_token: current.accessToken }).toString();
-      socket = new WebSocket(base);
-      socket.onopen = () => { retry = 0; void api<{ pendingOrderCount: number }>("/v1/realtime/snapshot").then((s) => setLivePendingOrders(s.pendingOrderCount)).catch(() => undefined); };
-      socket.onmessage = (event) => {
-        try { const message = JSON.parse(String(event.data)) as { type?: string }; if (message.type === "order.created" || message.type === "order.status.changed") void refresh(); } catch { /* ignore malformed events */ }
-      };
-      socket.onclose = () => { if (!stopped) timer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
-      socket.onerror = () => socket?.close();
-    };
-    connect();
-    return () => { stopped = true; window.clearTimeout(timer); socket?.close(); };
-  }, [refresh]);
-  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 3500);
     return () => window.clearTimeout(timer);
@@ -415,9 +391,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const name = me?.merchant.displayName ?? session.user.displayName ?? "Merchant";
   const navItems = NAV_ITEMS.filter((item) => item.value !== "promotions" || me?.membership.permissions.includes("catalog:manage") === true)
     .filter((item) => item.value !== "social" || me?.membership.permissions.includes("social:manage") === true).map((item) => item.value === "orders" && me?.stats.pendingOrders
-    ? { ...item, badge: livePendingOrders ?? me.stats.pendingOrders }
-    : item.value === "orders" && livePendingOrders
-    ? { ...item, badge: livePendingOrders }
+    ? { ...item, badge: me.stats.pendingOrders }
     : item
   );
 
@@ -478,7 +452,8 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
       {me && tab === "control" ? <ControlCenter me={me} notify={setToast} /> : null}
     </main>
     <FloatingDock>
-      <FloatingNav
+      <MerchantRealtimeNav
+        session={session}
         items={navItems}
         value={tab}
         onChange={(value) => {
@@ -486,10 +461,72 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
           if (value !== "orders") setOrderStatus("");
         }}
         label="Merchant sections"
+        onNewOrder={() => setToast("New order received")}
+        onOrderChange={() => void refresh()}
       />
     </FloatingDock>
     {toast ? <div className="toast">{toast}</div> : null}
   </div>;
+}
+
+function MerchantRealtimeNav({
+  session, items, value, onChange, label, onNewOrder, onOrderChange
+}: {
+  session: Session;
+  items: FloatingItem[];
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
+  onNewOrder: () => void;
+  onOrderChange: () => void;
+}) {
+  const [pendingOrders, setPendingOrders] = useState<number | null>(null);
+  const newOrderRef = useRef(onNewOrder);
+  const orderChangeRef = useRef(onOrderChange);
+  newOrderRef.current = onNewOrder;
+  orderChangeRef.current = onOrderChange;
+
+  useEffect(() => {
+    let stopped = false;
+    let socket: WebSocket | null = null;
+    let timer = 0;
+    let retry = 0;
+    const catchUp = () => {
+      void api<{ pendingOrderCount: number }>("/v1/realtime/snapshot")
+        .then((snapshot) => setPendingOrders(snapshot.pendingOrderCount))
+        .catch(() => undefined);
+    };
+    const connect = () => {
+      const current = loadSession();
+      if (stopped || !current) return;
+      const base = new URL(apiBaseUrl());
+      base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+      base.pathname = `${base.pathname.replace(/\/$/, "")}/v1/social/ws`;
+      base.search = new URLSearchParams({ access_token: current.accessToken }).toString();
+      socket = new WebSocket(base);
+      socket.onopen = () => { retry = 0; catchUp(); };
+      socket.onmessage = (event) => {
+        try {
+          const message = JSON.parse(String(event.data)) as { type?: string; data?: { category?: string; notificationType?: string } };
+          const merchantOrder = message.type === "notification.created" && message.data?.category === "order" && message.data.notificationType?.startsWith("merchant.order.");
+          if (merchantOrder) newOrderRef.current();
+          if (merchantOrder || message.type === "order.created" || message.type === "order.status.changed") {
+            catchUp();
+            orderChangeRef.current();
+          }
+        } catch { /* ignore malformed events */ }
+      };
+      socket.onclose = () => { if (!stopped) timer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
+      socket.onerror = () => socket?.close();
+    };
+    connect();
+    return () => { stopped = true; window.clearTimeout(timer); socket?.close(); };
+  }, [session.accessToken]);
+
+  const liveItems = items.map((item) => item.value === "orders" && pendingOrders !== null
+    ? { ...item, badge: pendingOrders || null }
+    : item);
+  return <FloatingNav items={liveItems} value={value} onChange={onChange} label={label} />;
 }
 
 function tabTitle(tab: Tab, name: string): string {

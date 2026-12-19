@@ -70,7 +70,7 @@ export function FloatingNav({
       >
         <span className="floating-icon">
           <FloatingGlyph name={item.icon} />
-          {item.badge ? <span className="floating-badge">{item.badge}</span> : null}
+          {item.badge ? <span key={`${item.value}:${item.badge}`} className="floating-badge">{item.badge}</span> : null}
         </span>
         <span className="floating-text">{item.label}</span>
       </button>;
@@ -107,7 +107,7 @@ export function FloatingCategoryBar({
       >
         <span className="floating-icon">
           <FloatingGlyph name={item.icon} />
-          {item.badge ? <span className="floating-badge">{item.badge}</span> : null}
+          {item.badge ? <span key={`${item.value}:${item.badge}`} className="floating-badge">{item.badge}</span> : null}
         </span>
         <span className="floating-text">{item.label}</span>
       </button>;

@@ -14,9 +14,7 @@ class _SocialRealtime {
   _SocialRealtime(this.client) : service = client.realtime;
   final ApiClient client;
   final AppRealtimeService service;
-  Stream<Map<String, dynamic>> get stream => service.events
-      .where((event) => event.type == 'social.event')
-      .map((event) => event.data);
+  Stream<RealtimeEvent> get stream => service.events;
   void connect() {}
   void dispose() {}
 }
@@ -37,7 +35,7 @@ class _SocialScreenState extends State<SocialScreen> {
   String? selectedCommunityId;
   final searchController = TextEditingController();
   _SocialRealtime? _realtime;
-  StreamSubscription<Map<String, dynamic>>? _realtimeSub;
+  StreamSubscription<RealtimeEvent>? _realtimeSub;
 
   Future<void> refreshPosts() => _load();
   String? get composeCommunityId => selectedCommunityId;
@@ -46,7 +44,10 @@ class _SocialScreenState extends State<SocialScreen> {
   void initState() {
     super.initState();
     _realtime = _SocialRealtime(widget.client)..connect();
-    _realtimeSub = _realtime!.stream.listen(_handleRealtime);
+    _realtimeSub = _realtime!.stream.listen((event) {
+      if (event.type == RealtimeEventType.socialEvent) unawaited(_handleRealtime(event.data));
+      if (event.type == RealtimeEventType.reconnected) unawaited(_load());
+    });
     unawaited(_load());
   }
 
@@ -137,6 +138,7 @@ class _SocialScreenState extends State<SocialScreen> {
         actors = asMap(results[5]);
         followRequests = asList(asMap(results[6])['items']);
       });
+      widget.client.realtime.seedPostStats([...posts, ...trending]);
       if (section == _SocialSection.discover) await _searchPeople();
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
@@ -3331,19 +3333,21 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   String? replyToName;
   String? editingId;
 
-  StreamSubscription<Map<String, dynamic>>? _sub;
+  StreamSubscription<RealtimeEvent>? _sub;
   @override
   void initState() {
     super.initState();
     _sub = widget.realtime?.stream.listen((event) {
-      final postId = event['postId']?.toString();
+      if (event.type != RealtimeEventType.socialEvent) return;
+      final data = event.data;
+      final postId = data['postId']?.toString();
       if (postId != widget.postId || !mounted) return;
-      final type = event['type']?.toString();
+      final type = data['type']?.toString();
       final myId = (widget.client.session?.user['id'] ?? widget.client.session?.user['userId'])?.toString();
-      final fromMe = myId != null && event['actorUserId']?.toString() == myId;
+      final fromMe = myId != null && data['actorUserId']?.toString() == myId;
       if (type == 'comment.created') {
         if (fromMe) return;
-        final c = event['comment'];
+        final c = data['comment'];
         if (c is Map) {
           final comment = Map<String, dynamic>.from(c);
           if (comments.any((e) => asMap(e)['id']?.toString() == comment['id']?.toString())) return;
@@ -3353,17 +3357,17 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
         if (fromMe) return;
         setState(() => comments = comments.map((e) {
           final m = asMap(e);
-          if (m['id']?.toString() != event['commentId']?.toString()) return e;
-          return {...m, 'body': event['body'], 'editedAt': event['editedAt']};
+          if (m['id']?.toString() != data['commentId']?.toString()) return e;
+          return {...m, 'body': data['body'], 'editedAt': data['editedAt']};
         }).toList());
       } else if (type == 'comment.deleted') {
-        setState(() => comments = comments.where((e) => asMap(e)['id']?.toString() != event['commentId']?.toString()).toList());
+        setState(() => comments = comments.where((e) => asMap(e)['id']?.toString() != data['commentId']?.toString()).toList());
       } else if (type == 'comment.reaction') {
         if (fromMe) return;
         setState(() => comments = comments.map((e) {
           final m = asMap(e);
-          if (m['id']?.toString() != event['commentId']?.toString()) return e;
-          return {...m, 'reactionCount': event['reactionCount']};
+          if (m['id']?.toString() != data['commentId']?.toString()) return e;
+          return {...m, 'reactionCount': data['reactionCount']};
         }).toList());
       }
     });

@@ -1,8 +1,24 @@
 part of '../main.dart';
 
+enum RealtimeEventType {
+  connected,
+  reconnected,
+  notificationCreated,
+  notificationRead,
+  notificationReadAll,
+  messageNew,
+  messageRead,
+  orderCreated,
+  orderStatusChanged,
+  courierUpdate,
+  postStats,
+  socialEvent,
+  other,
+}
+
 class RealtimeEvent {
   const RealtimeEvent(this.type, this.data);
-  final String type;
+  final RealtimeEventType type;
   final Map<String, dynamic> data;
 }
 
@@ -26,6 +42,8 @@ class AppRealtimeService {
   Timer? _reconnect;
   bool _disposed = false;
   int _retry = 0;
+  bool _connecting = false;
+  bool _hasConnected = false;
 
   Stream<RealtimeEvent> get events => _events.stream;
 
@@ -43,26 +61,38 @@ class AppRealtimeService {
     _trackingSubscribers.clear();
   }
 
-  void _connect() {
+  Future<void> _connect() async {
     final token = client.accessToken;
-    if (_disposed || token == null || token.isEmpty) return;
+    if (_disposed || _connecting || _socket?.readyState == WebSocket.open || token == null || token.isEmpty) return;
+    _connecting = true;
     final base = Uri.parse(apiBaseUrl);
     final uri = base.replace(
       scheme: base.scheme == 'https' ? 'wss' : 'ws',
       path: '${base.path.replaceAll(RegExp(r'/$'), '')}/v1/social/ws',
       queryParameters: {'access_token': token},
     );
-    WebSocket.connect(uri.toString()).then((socket) {
-      if (_disposed) { socket.close(); return; }
-      _retry = 0;
-      _socket = socket;
-      unawaited(_refreshSnapshot());
-      for (final key in _trackingSubscribers.keys) {
-        final split = key.split(':');
-        if (split.length == 2) _sendTracking('tracking.subscribe', split[0], split[1]);
-      }
-      socket.listen(_receive, onDone: _scheduleReconnect, onError: (_) => _scheduleReconnect());
-    }).catchError((_) => _scheduleReconnect());
+    late final WebSocket socket;
+    try {
+      socket = await WebSocket.connect(uri.toString());
+    } catch (_) {
+      _connecting = false;
+      _scheduleReconnect();
+      return;
+    }
+    _connecting = false;
+    if (_disposed) { await socket.close(); return; }
+    _retry = 0;
+    _socket = socket;
+    socket.listen(_receive, onDone: _scheduleReconnect, onError: (_) => _scheduleReconnect());
+    for (final key in _trackingSubscribers.keys) {
+      final split = key.split(':');
+      if (split.length == 2) _sendTracking('tracking.subscribe', split[0], split[1]);
+    }
+    await _refreshSnapshot();
+    if (!_disposed) {
+      _events.add(RealtimeEvent(_hasConnected ? RealtimeEventType.reconnected : RealtimeEventType.connected, const {}));
+      _hasConnected = true;
+    }
   }
 
   void _receive(dynamic raw) {
@@ -72,38 +102,72 @@ class AppRealtimeService {
       final type = envelope['type']?.toString();
       if (type == null || type == 'ready') return;
       final data = asMap(envelope['data']);
+      if (type == 'social.event') {
+        final social = Map<String, dynamic>.from(data);
+        _events.add(RealtimeEvent(RealtimeEventType.socialEvent, social));
+        final postId = social['postId']?.toString();
+        if (social['type'] == 'post.stats' && postId != null) {
+          postStats.value = {...postStats.value, postId: social};
+          _events.add(RealtimeEvent(RealtimeEventType.postStats, social));
+        }
+        return;
+      }
       if (type == 'tracking') {
         final key = '${data['kind']}:${data['id']}';
         final snapshot = asMap(data['snapshot']);
         _trackingSubscribers[key]?.call(snapshot);
+        if (data['kind'] == 'order') _setOrderStatus(data['id']?.toString(), snapshot['status']?.toString());
+        _events.add(RealtimeEvent(RealtimeEventType.courierUpdate, data));
         return;
       }
-      if (type == 'social.event') {
-        final social = Map<String, dynamic>.from(data);
-        _events.add(RealtimeEvent(type, social));
-        final postId = social['postId']?.toString();
-        if (social['type'] == 'post.stats' && postId != null) {
-          postStats.value = {...postStats.value, postId: social};
+      if (type == 'notification.created' || type == 'order.created' || type == 'order.status.changed') {
+        final category = type == 'notification.created' ? (data['category']?.toString() ?? 'other') : 'order';
+        if (type == 'notification.created') {
+          unreadNotificationsByCategory.value = {
+            ...unreadNotificationsByCategory.value,
+            category: (unreadNotificationsByCategory.value[category] ?? 0) + 1,
+          };
         }
-        return;
-      }
-      if (type == 'notification.created' || type == 'order.created') {
-        final category = type == 'order.created' ? 'order' : (data['category']?.toString() ?? 'other');
-        unreadNotificationsByCategory.value = {
-          ...unreadNotificationsByCategory.value,
-          category: (unreadNotificationsByCategory.value[category] ?? 0) + 1,
-        };
+        if (category == 'order') {
+          _setOrderStatus(data['orderId']?.toString(), data['status']?.toString());
+        }
       } else if (type == 'message.new') {
         unreadMessages.value++;
       } else if (type == 'message.read' || type.startsWith('notification.read')) {
         unawaited(_refreshSnapshot());
-      } else if (type == 'order.status.changed') {
-        final id = data['orderId']?.toString();
-        final status = data['status']?.toString();
-        if (id != null && status != null) activeOrderStatuses.value = {...activeOrderStatuses.value, id: status};
       }
-      _events.add(RealtimeEvent(type, data));
+      _events.add(RealtimeEvent(_eventType(type), data));
     } catch (_) {}
+  }
+
+  RealtimeEventType _eventType(String type) => switch (type) {
+    'notification.created' => RealtimeEventType.notificationCreated,
+    'notification.read' => RealtimeEventType.notificationRead,
+    'notification.read-all' => RealtimeEventType.notificationReadAll,
+    'message.new' => RealtimeEventType.messageNew,
+    'message.read' => RealtimeEventType.messageRead,
+    'order.created' => RealtimeEventType.orderCreated,
+    'order.status.changed' => RealtimeEventType.orderStatusChanged,
+    _ => RealtimeEventType.other,
+  };
+
+  void _setOrderStatus(String? id, String? status) {
+    if (id == null || status == null) return;
+    final next = Map<String, String>.from(activeOrderStatuses.value);
+    if (const {'DELIVERED', 'CANCELLED', 'FAILED', 'REFUNDED'}.contains(status)) {
+      next.remove(id);
+    } else {
+      next[id] = status;
+    }
+    activeOrderStatuses.value = next;
+  }
+
+  void seedPostStats(List<Map<String, dynamic>> posts) {
+    final stats = <String, Map<String, dynamic>>{
+      for (final post in posts)
+        if (post['id'] != null) post['id'].toString(): post,
+    };
+    postStats.value = {...postStats.value, ...stats};
   }
 
   void subscribeTracking(String kind, String id, void Function(Map<String, dynamic>) onUpdate) {
@@ -139,6 +203,7 @@ class AppRealtimeService {
 
   void _scheduleReconnect() {
     _socket = null;
+    _connecting = false;
     if (_disposed) return;
     _reconnect?.cancel();
     final seconds = min(30, 1 << (_retry > 5 ? 5 : _retry));

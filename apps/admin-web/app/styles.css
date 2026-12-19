@@ -281,7 +281,9 @@ tr:last-child td { border-bottom: 0; }
   position: absolute; top: -6px; right: -10px; min-width: 16px; height: 16px;
   padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff;
   font-size: .6rem; font-weight: 800; display: grid; place-items: center;
+  animation: floating-badge-pop 180ms ease-out both;
 }
+@keyframes floating-badge-pop { from { opacity: 0; transform: scale(.78); } to { opacity: 1; transform: scale(1); } }
 .floating-bar.light .floating-badge { background: #20261f; }
 .floating-text { font-size: .68rem; font-weight: 700; white-space: nowrap; letter-spacing: -.01em; }
 .context-strip { position: sticky; top: .5rem; z-index: 25; display: flex; justify-content: flex-start; margin: 0 0 1.15rem; }
