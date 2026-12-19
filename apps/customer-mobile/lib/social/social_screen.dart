@@ -2075,7 +2075,10 @@ class _SocialPostCard extends StatefulWidget {
 
 class _SocialPostCardState extends State<_SocialPostCard> {
   late Map<String, dynamic> post = Map<String, dynamic>.from(widget.post);
-  bool busyLike = false;
+  bool _likeInFlight = false;
+  bool? _queuedLike;
+  bool? _likeRollback;
+  int? _likeCountRollback;
   bool busyBookmark = false;
   bool busyShare = false;
 
@@ -2084,14 +2087,15 @@ class _SocialPostCardState extends State<_SocialPostCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.post != widget.post) {
       final incoming = Map<String, dynamic>.from(widget.post);
-      if (busyLike || busyBookmark || busyShare) {
-        // Keep in-flight viewer/count state stable; refresh only non-action fields.
+      final likeBusy = _likeInFlight || _queuedLike != null;
+      if (likeBusy || busyBookmark || busyShare) {
+        // Keep in-flight viewer state stable; refresh only non-action fields.
         post['body'] = incoming['body'] ?? post['body'];
         post['editedAt'] = incoming['editedAt'];
         post['commentCount'] = incoming['commentCount'] ?? post['commentCount'];
         post['shareCount'] = incoming['shareCount'] ?? post['shareCount'];
         post['repostCount'] = incoming['repostCount'] ?? post['repostCount'];
-        if (!busyLike) post['likeCount'] = incoming['likeCount'] ?? post['likeCount'];
+        if (!likeBusy) post['likeCount'] = incoming['likeCount'] ?? post['likeCount'];
       } else {
         post = incoming;
       }
@@ -2113,31 +2117,56 @@ class _SocialPostCardState extends State<_SocialPostCard> {
     await onChanged();
   }
 
+  void _applyLikeLocal(bool liked) {
+    final current = post['viewerLiked'] == true;
+    if (current == liked) return;
+    post['viewerLiked'] = liked;
+    final count = (post['likeCount'] as num? ?? 0).toInt();
+    post['likeCount'] = (count + (liked ? 1 : -1)).clamp(0, 1 << 30);
+  }
+
   Future<void> _toggleLike() async {
-    if (busyLike) return;
-    final prev = Map<String, dynamic>.from(post);
-    final liked = post['viewerLiked'] == true;
+    final desired = !(post['viewerLiked'] == true);
+    if (!mounted) return;
     setState(() {
-      busyLike = true;
-      post['viewerLiked'] = !liked;
-      post['likeCount'] = ((post['likeCount'] as num? ?? 0).toInt() + (liked ? -1 : 1)).clamp(0, 1 << 30);
+      _likeRollback ??= post['viewerLiked'] == true;
+      _likeCountRollback ??= (post['likeCount'] as num? ?? 0).toInt();
+      _queuedLike = desired;
+      _applyLikeLocal(desired);
     });
+    if (_likeInFlight) return;
+    _likeInFlight = true;
+    final postId = post['id'];
     try {
-      final postId = post['id'];
-      final result = liked
-          ? asMap(await client.delete('/v1/social/posts/$postId/like'))
-          : asMap(await client.post('/v1/social/posts/$postId/like'));
-      if (mounted) {
+      while (_queuedLike != null) {
+        final target = _queuedLike!;
+        _queuedLike = null;
+        final result = target
+            ? asMap(await client.post('/v1/social/posts/$postId/like'))
+            : asMap(await client.delete('/v1/social/posts/$postId/like'));
+        final serverLiked = result['liked'] is bool ? result['liked'] == true : target;
+        final serverCount = (result['likeCount'] as num?)?.toInt();
+        if (!mounted) return;
         setState(() {
-          if (result['likeCount'] is num) post['likeCount'] = (result['likeCount'] as num).toInt();
-          if (result['liked'] is bool) post['viewerLiked'] = result['liked'] == true;
+          post['viewerLiked'] = serverLiked;
+          if (serverCount != null) post['likeCount'] = serverCount.clamp(0, 1 << 30);
         });
+        if (_queuedLike == serverLiked) _queuedLike = null;
       }
+      _likeRollback = null;
+      _likeCountRollback = null;
     } catch (cause) {
-      if (mounted) setState(() => post = prev);
+      if (!mounted) return;
+      setState(() {
+        post['viewerLiked'] = _likeRollback ?? post['viewerLiked'] == true;
+        post['likeCount'] = _likeCountRollback ?? post['likeCount'];
+        _queuedLike = null;
+        _likeRollback = null;
+        _likeCountRollback = null;
+      });
       onNotice(cause.toString());
     } finally {
-      if (mounted) setState(() => busyLike = false);
+      _likeInFlight = false;
     }
   }
 
@@ -2488,9 +2517,13 @@ class _SocialPostCardState extends State<_SocialPostCard> {
           const Divider(height: 1),
           Row(children: [
             Expanded(child: TextButton.icon(
-              onPressed: busyLike ? null : _toggleLike,
-              icon: Icon(post['viewerLiked'] == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                  color: post['viewerLiked'] == true ? const Color(0xFFE8613D) : null),
+              onPressed: _toggleLike,
+              icon: AnimatedScale(
+                scale: post['viewerLiked'] == true ? 1.0 : 1.0,
+                duration: const Duration(milliseconds: 120),
+                child: Icon(post['viewerLiked'] == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                    color: post['viewerLiked'] == true ? const Color(0xFFE8613D) : null),
+              ),
               label: Text('${post['likeCount'] ?? 0}'),
             )),
             Expanded(child: TextButton.icon(
