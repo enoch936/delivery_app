@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomInt, randomUUID } from "node:crypto";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { WebSocket } from "ws";
-import { startTrackingGateway } from "../src/modules/tracking/tracking.gateway.js";
+import { startRealtimeGateway } from "../src/modules/realtime/realtime.gateway.js";
 
 type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
@@ -30,7 +30,7 @@ export async function createTestApp(): Promise<TestApp> {
   const { createApp } = await import("../src/bootstrap.js");
   const app = await createApp();
   await app.listen({ port: 0, host: "127.0.0.1" });
-  startTrackingGateway(app);
+  startRealtimeGateway(app);
   return { app, baseUrl: (await app.getUrl()).replace(/\/$/, "") };
 }
 
