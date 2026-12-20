@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PoolClient } from "pg";
+import { CourierService } from "../src/modules/courier/courier.service.js";
 import {
   canCourierAcceptParcel,
   canCourierTakeDeliveryOrder,
@@ -51,4 +52,27 @@ test("older databases without parcel migration continue existing order dispatch"
 
   assert.equal(await hasActiveParcelRequest(client, "courier-1"), false);
   assert.equal(statementCount, 1);
+});
+
+test("courier location retention cleanup deletes old samples in bounded batches", async () => {
+  const statements: Array<{ text: string; values: readonly unknown[] }> = [];
+  const database = {
+    query: async (text: string, values: readonly unknown[] = []) => {
+      statements.push({ text, values });
+      return { rows: [], rowCount: statements.length === 1 ? 1_000 : 10 };
+    }
+  };
+  const service = new CourierService(
+    database as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never
+  );
+  await (service as unknown as { cleanupLocationHistory(): Promise<void> }).cleanupLocationHistory();
+
+  assert.equal(statements.length, 2);
+  assert.match(statements[0]?.text ?? "", /DELETE FROM courier_location_samples/);
+  assert.match(statements[0]?.text ?? "", /FOR UPDATE SKIP LOCKED/);
+  assert.deepEqual(statements[0]?.values, [1_000, 30]);
 });

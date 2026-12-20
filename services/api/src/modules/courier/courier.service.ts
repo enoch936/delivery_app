@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import {
   type CourierAction,
   type FailureReasonCode
 } from "@delivery-app/domain";
+import { readRuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { LatestLocationService } from "../../redis/latest-location.service.js";
 import { RedisService } from "../../redis/redis.service.js";
@@ -43,6 +44,9 @@ type CourierProfileRow = {
   latitude: number | null; longitude: number | null; active_order_id: string | null;
 };
 
+const LOCATION_RETENTION_BATCH_SIZE = 1_000;
+const LOCATION_RETENTION_MAX_BATCHES = 100;
+
 const DELIVERY_SELECT = `
   SELECT da.id AS assignment_id, da.status AS assignment_status, da.accepted_at, da.arrived_at,
          da.picked_up_at, da.delivered_at,
@@ -71,7 +75,9 @@ const DELIVERY_SELECT = `
 `;
 
 @Injectable()
-export class CourierService {
+export class CourierService implements OnModuleInit, OnModuleDestroy {
+  private retentionTimer: NodeJS.Timeout | undefined;
+
   constructor(
     private readonly database: DatabaseService,
     private readonly orders: OrdersService,
@@ -79,6 +85,36 @@ export class CourierService {
     private readonly latestLocation: LatestLocationService,
     private readonly redis: RedisService
   ) {}
+
+  onModuleInit(): void {
+    this.retentionTimer = setInterval(() => { void this.cleanupLocationHistory(); }, 60 * 60 * 1000);
+    this.retentionTimer.unref();
+    void this.cleanupLocationHistory();
+  }
+
+  onModuleDestroy(): void {
+    if (this.retentionTimer) clearInterval(this.retentionTimer);
+  }
+
+  private async cleanupLocationHistory(): Promise<void> {
+    const retentionDays = readRuntimeConfig().trackingHistoryRetentionDays;
+    try {
+      for (let batch = 0; batch < LOCATION_RETENTION_MAX_BATCHES; batch += 1) {
+        const result = await this.database.query<{ id: number }>(
+          `WITH expired AS (
+             SELECT id FROM courier_location_samples
+             WHERE recorded_at < now() - make_interval(days => $2)
+             ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED
+           )
+           DELETE FROM courier_location_samples WHERE id IN (SELECT id FROM expired)`,
+          [LOCATION_RETENTION_BATCH_SIZE, retentionDays]
+        );
+        if ((result.rowCount ?? 0) < LOCATION_RETENTION_BATCH_SIZE) return;
+      }
+    } catch {
+      return;
+    }
+  }
 
   async profile(userId: string) {
     const result = await this.database.query<CourierProfileRow>(
