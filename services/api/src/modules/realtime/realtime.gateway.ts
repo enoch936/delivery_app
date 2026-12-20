@@ -1,0 +1,321 @@
+﻿import { HttpException, Logger } from "@nestjs/common";
+import type { NestFastifyApplication } from "@nestjs/platform-fastify";
+import type { IncomingMessage, Server } from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocket, WebSocketServer } from "ws";
+import { RedisService } from "../../redis/redis.service.js";
+import { AuthService } from "../auth/auth.service.js";
+import type { AuthSession } from "../auth/auth.types.js";
+import { SocialEvents, type SocialRealtimeEvent } from "../social/social.events.js";
+import { TrackingService } from "../tracking/tracking.service.js";
+
+const REALTIME_PATH = /^\/api\/v1\/social\/ws$/;
+const ORDER_TRACKING_PATH = /^\/api\/v1\/tracking\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/ws$/i;
+const PARCEL_TRACKING_PATH = /^\/api\/v1\/parcel-requests\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/tracking\/ws$/i;
+const PARTICIPANTS_PATH = /^\/api\/v1\/tracking\/participants\/ws$/;
+const HEARTBEAT_INTERVAL_MS = 30_000;
+const TRACKING_FALLBACK_MS = 15_000;
+const LOCATION_PUSH_MIN_MS = 1_000;
+
+type Viewer = Readonly<{ userId: string; roles: readonly string[] }>;
+type TrackingResource = Readonly<{ kind: "order" | "parcel"; id: string }>;
+
+type ClientState = {
+  userId: string;
+  roles: readonly string[];
+  session: AuthSession;
+  mode: "app" | "order" | "parcel" | "participants";
+  resource?: TrackingResource | undefined;
+  alive: boolean;
+  closed: boolean;
+  lastPayload: string;
+  lastLocationPushAt: number;
+  timer: NodeJS.Timeout | null;
+  heartbeat: NodeJS.Timeout;
+  trackedCourierId: string | null;
+  subscriptions: Map<string, NodeJS.Timeout>;
+};
+
+export function startRealtimeGateway(app: NestFastifyApplication): void {
+  const authService = app.get(AuthService);
+  const events = app.get(SocialEvents);
+  const redis = app.get(RedisService);
+  const tracking = app.get(TrackingService);
+  const logger = new Logger("RealtimeGateway");
+  const server = app.getHttpAdapter().getInstance().server as Server;
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 8_192 });
+  const clients = new Map<WebSocket, ClientState>();
+  const recentOrderEvents = new Map<string, number>();
+  let gatewayClosed = false;
+
+  const send = (client: WebSocket, state: ClientState, payload: unknown, force = false): void => {
+    if (state.closed || client.readyState !== WebSocket.OPEN) return;
+    const serialized = JSON.stringify(payload);
+    if (!force && serialized === state.lastPayload) return;
+    state.lastPayload = serialized;
+    client.send(serialized);
+  };
+
+  const closeClient = (client: WebSocket, state: ClientState, code: number, reason: string): void => {
+    if (state.closed) return;
+    state.closed = true;
+    if (state.timer) clearInterval(state.timer);
+    clearInterval(state.heartbeat);
+    for (const timer of state.subscriptions.values()) clearInterval(timer);
+    state.subscriptions.clear();
+    clients.delete(client);
+    if (client.readyState === WebSocket.OPEN) client.close(code, reason);
+  };
+
+  const broadcastSocial = (payload: unknown): void => {
+    const serialized = JSON.stringify(payload);
+    for (const [client, state] of clients) {
+      if (state.mode === "app" && client.readyState === WebSocket.OPEN) client.send(serialized);
+    }
+  };
+
+  void redis.subscribe("app:realtime", (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    const event = payload as { userId?: unknown; targetRoles?: unknown; type?: unknown; data?: unknown };
+    const targetRoles = Array.isArray(event.targetRoles) ? event.targetRoles.filter((role): role is string => typeof role === "string") : [];
+    if ((typeof event.userId !== "string" && targetRoles.length === 0) || typeof event.type !== "string") return;
+    if (targetRoles.length > 0 && (event.type === "order.created" || event.type === "order.status.changed") && event.data && typeof event.data === "object") {
+      const data = event.data as { orderId?: unknown; status?: unknown };
+      if (typeof data.orderId === "string") {
+        const key = `${event.type}:${data.orderId}:${typeof data.status === "string" ? data.status : ""}`;
+        const now = Date.now();
+        if ((recentOrderEvents.get(key) ?? 0) > now) return;
+        recentOrderEvents.set(key, now + 2_000);
+        for (const [eventKey, expiresAt] of recentOrderEvents) if (expiresAt <= now) recentOrderEvents.delete(eventKey);
+      }
+    }
+    const serialized = JSON.stringify({ type: event.type, data: event.data ?? {} });
+    for (const [client, state] of clients) {
+      if (state.mode !== "app") continue;
+      const match = (typeof event.userId === "string" && state.userId === event.userId) || targetRoles.some((role) => state.roles.includes(role));
+      if (match && client.readyState === WebSocket.OPEN) client.send(serialized);
+    }
+  }).then(() => undefined).catch(() => undefined);
+
+  const off = events.on((event) => broadcastSocial({ type: "social.event", data: event }));
+  void redis.subscribe("social:events", (payload) => {
+    const event = payload as (SocialRealtimeEvent & { origin?: string }) | null;
+    if (!event || typeof event !== "object" || event.origin === events.origin) return;
+    broadcastSocial({ type: "social.event", data: event });
+  }).then(() => undefined).catch(() => undefined);
+
+  void redis.subscribe("tracking:courier-location", (payload) => {
+    const location = parseLocationPayload(payload);
+    if (!location) return;
+    const now = Date.now();
+    for (const [client, state] of clients) {
+      if (state.mode === "order" && state.trackedCourierId === location.courierUserId) {
+        if (now - state.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
+        state.lastLocationPushAt = now;
+        send(client, state, { type: "location", data: location });
+      }
+      if (state.mode === "participants") {
+        if (now - state.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
+        state.lastLocationPushAt = now;
+        void refreshParticipants(client, state, tracking, "participants").catch(() => undefined);
+      }
+    }
+  }).then(() => undefined).catch(() => undefined);
+
+  server.on("upgrade", (request, socket, head) => {
+    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    const mode = routeMode(path);
+    if (!mode) return;
+    socket.on("error", () => undefined);
+    const token = bearerToken(request);
+    if (!token) { rejectUpgrade(socket, 401, "A valid bearer session is required."); return; }
+    void authService.authenticate(token)
+      .then(async (session) => {
+        let snapshot: unknown = null;
+        if (mode.kind === "order" || mode.kind === "parcel") {
+          snapshot = await trackSnapshot(tracking, mode.resource, viewer(session));
+        } else if (mode.kind === "participants") {
+          snapshot = await tracking.participants(viewer(session));
+        }
+        sockets.handleUpgrade(request, socket, head, (client) => {
+          sockets.emit("connection", client, request, { session, mode, snapshot });
+        });
+      })
+      .catch((error: unknown) => {
+        const status = error instanceof HttpException ? error.getStatus() : 401;
+        rejectUpgrade(socket, status, status === 403 ? "You cannot track this resource." : status === 404 ? "Not found." : "Authentication failed.");
+      });
+  });
+
+  sockets.on("connection", (client: WebSocket, _request: IncomingMessage, context: { session: AuthSession; mode: ReturnType<typeof routeMode> & object; snapshot: unknown }) => {
+    const state: ClientState = {
+      userId: context.session.user.id,
+      roles: context.session.user.roles,
+      session: context.session,
+      mode: context.mode.kind,
+      resource: "resource" in context.mode ? context.mode.resource : undefined,
+      alive: true,
+      closed: false,
+      lastPayload: "",
+      lastLocationPushAt: 0,
+      timer: null,
+      heartbeat: setInterval(() => {
+        if (Date.now() >= state.session.expiresAt.getTime()) { closeClient(client, state, 4401, "Session expired."); return; }
+        if (!state.alive) { closeClient(client, state, 1001, "Connection timed out."); return; }
+        state.alive = false;
+        if (client.readyState === WebSocket.OPEN) client.ping();
+      }, HEARTBEAT_INTERVAL_MS),
+      trackedCourierId: courierUserIdFromSnapshot(context.snapshot),
+      subscriptions: new Map<string, NodeJS.Timeout>()
+    };
+    clients.set(client, state);
+
+    if (state.mode === "app") {
+      client.on("message", (raw) => handleAppMessage(client, state, tracking, raw));
+      send(client, state, { type: "ready" }, true);
+    } else if (state.mode === "participants") {
+      send(client, state, { type: "snapshot", data: context.snapshot }, true);
+      state.timer = setInterval(() => void refreshParticipants(client, state, tracking, "participants"), TRACKING_FALLBACK_MS);
+    } else if (state.resource) {
+      send(client, state, { type: "snapshot", data: context.snapshot }, true);
+      state.timer = setInterval(() => void refreshTracking(client, state, tracking, false), TRACKING_FALLBACK_MS);
+    }
+
+    client.on("pong", () => { state.alive = true; });
+    client.on("close", () => closeClient(client, state, 1000, "Closed."));
+    client.on("error", () => closeClient(client, state, 1011, "Socket error."));
+  });
+
+  server.on("close", () => {
+    if (gatewayClosed) return;
+    gatewayClosed = true;
+    off();
+    sockets.close();
+  });
+  logger.log("Realtime WebSocket gateway attached (app + tracking + participants).");
+}
+function handleAppMessage(client: WebSocket, state: ClientState, tracking: TrackingService, raw: WebSocket.RawData): void {
+  let message: { type?: unknown; data?: unknown };
+  try { message = JSON.parse(raw.toString()) as { type?: unknown; data?: unknown }; } catch { return; }
+  if (message.type !== "tracking.subscribe" && message.type !== "tracking.unsubscribe") return;
+  const data = message.data && typeof message.data === "object" ? message.data as { kind?: unknown; id?: unknown } : {};
+  if ((data.kind !== "order" && data.kind !== "parcel") || typeof data.id !== "string" || !/^[0-9a-f-]{36}$/i.test(data.id)) return;
+  const resource: TrackingResource = { kind: data.kind, id: data.id };
+  const key = `${resource.kind}:${resource.id}`;
+  const existing = state.subscriptions.get(key);
+  if (message.type === "tracking.unsubscribe") {
+    if (existing) clearInterval(existing);
+    state.subscriptions.delete(key);
+    return;
+  }
+  if (existing) return;
+  if (state.subscriptions.size >= 8) {
+    client.send(JSON.stringify({ type: "tracking.error", data: { kind: resource.kind, id: resource.id, message: "Too many active tracking subscriptions." } }));
+    return;
+  }
+  let lastPayload = "";
+  const sendSnapshot = async () => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    if (Date.now() >= state.session.expiresAt.getTime()) return;
+    try {
+      const snapshot = await trackSnapshot(tracking, resource, viewer(state.session));
+      const payload = JSON.stringify({ type: "tracking", data: { kind: resource.kind, id: resource.id, snapshot } });
+      if (payload !== lastPayload && client.readyState === WebSocket.OPEN) client.send(payload);
+      lastPayload = payload;
+    } catch (error) {
+      client.send(JSON.stringify({ type: "tracking.error", data: { kind: resource.kind, id: resource.id, message: error instanceof Error ? error.message : "Tracking is unavailable." } }));
+      const timer = state.subscriptions.get(key);
+      if (timer) clearInterval(timer);
+      state.subscriptions.delete(key);
+    }
+  };
+  void sendSnapshot();
+  state.subscriptions.set(key, setInterval(() => void sendSnapshot(), TRACKING_FALLBACK_MS));
+}
+
+async function refreshTracking(client: WebSocket, state: ClientState, tracking: TrackingService, force: boolean): Promise<void> {
+  if (state.closed || !state.resource) return;
+  if (Date.now() >= state.session.expiresAt.getTime()) return;
+  try {
+    const snapshot = await trackSnapshot(tracking, state.resource, viewer(state.session));
+    state.trackedCourierId = courierUserIdFromSnapshot(snapshot) ?? state.trackedCourierId;
+    if (force) state.lastPayload = "";
+    sendState(client, state, { type: force ? "snapshot" : "tracking", data: snapshot });
+  } catch {
+    // Keep socket alive; next refresh or reconnect will recover.
+  }
+}
+
+async function refreshParticipants(client: WebSocket, state: ClientState, tracking: TrackingService, type: "participants" | "snapshot"): Promise<void> {
+  if (state.closed) return;
+  if (Date.now() >= state.session.expiresAt.getTime()) return;
+  try {
+    const snapshot = await tracking.participants(viewer(state.session));
+    sendState(client, state, { type, data: snapshot });
+  } catch {
+    // Keep socket alive.
+  }
+}
+
+function sendState(client: WebSocket, state: ClientState, payload: unknown): void {
+  if (state.closed || client.readyState !== WebSocket.OPEN) return;
+  const serialized = JSON.stringify(payload);
+  if (serialized === state.lastPayload) return;
+  state.lastPayload = serialized;
+  client.send(serialized);
+}
+
+function trackSnapshot(tracking: TrackingService, resource: TrackingResource, viewer: Viewer): Promise<unknown> {
+  return resource.kind === "parcel" ? tracking.trackParcel(resource.id, viewer) : tracking.track(resource.id, viewer);
+}
+
+function routeMode(path: string): { kind: "app" } | { kind: "participants" } | { kind: "order" | "parcel"; resource: TrackingResource } | null {
+  if (REALTIME_PATH.test(path)) return { kind: "app" };
+  if (PARTICIPANTS_PATH.test(path)) return { kind: "participants" };
+  const orderMatch = ORDER_TRACKING_PATH.exec(path);
+  if (orderMatch) return { kind: "order", resource: { kind: "order", id: orderMatch[1]! } };
+  const parcelMatch = PARCEL_TRACKING_PATH.exec(path);
+  if (parcelMatch) return { kind: "parcel", resource: { kind: "parcel", id: parcelMatch[1]! } };
+  return null;
+}
+
+function viewer(session: AuthSession): Viewer { return { userId: session.user.id, roles: session.user.roles }; }
+
+function courierUserIdFromSnapshot(snapshot: unknown): string | null {
+  if (typeof snapshot !== "object" || snapshot === null) return null;
+  const courier = (snapshot as { courier?: unknown }).courier;
+  if (typeof courier !== "object" || courier === null) return null;
+  const id = (courier as { userId?: unknown }).userId;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+function parseLocationPayload(payload: unknown): { courierUserId: string; latitude: number; longitude: number; headingDegrees: number | null; speedMps: number | null; recordedAt: string | null; activeOrderId: string | null } | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const value = payload as Record<string, unknown>;
+  if (typeof value.courierUserId !== "string") return null;
+  if (typeof value.latitude !== "number" || typeof value.longitude !== "number") return null;
+  return {
+    courierUserId: value.courierUserId,
+    latitude: value.latitude,
+    longitude: value.longitude,
+    headingDegrees: typeof value.headingDegrees === "number" ? value.headingDegrees : null,
+    speedMps: typeof value.speedMps === "number" ? value.speedMps : null,
+    recordedAt: typeof value.recordedAt === "string" ? value.recordedAt : null,
+    activeOrderId: typeof value.activeOrderId === "string" ? value.activeOrderId : null
+  };
+}
+
+function bearerToken(request: IncomingMessage): string | null {
+  const queryToken = new URL(request.url ?? "/", "http://localhost").searchParams.get("access_token");
+  if (queryToken && queryToken.length >= 32) return queryToken;
+  const authorization = request.headers.authorization;
+  if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return null;
+  const token = authorization.slice(7).trim();
+  return token.length >= 32 ? token : null;
+}
+
+function rejectUpgrade(socket: Duplex, status: number, message: string): void {
+  const body = JSON.stringify({ error: { code: status === 403 ? "FORBIDDEN" : status === 404 ? "NOT_FOUND" : "UNAUTHORIZED", message } });
+  socket.write(`HTTP/1.1 ${status} ${status === 403 ? "Forbidden" : status === 404 ? "Not Found" : "Unauthorized"}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  socket.destroy();
+}
