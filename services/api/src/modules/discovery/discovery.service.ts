@@ -101,11 +101,15 @@ export class DiscoveryService {
 
   async getMerchant(merchantId: string, latitude?: number | undefined, longitude?: number | undefined) {
     validateLocation(latitude, longitude);
-    const merchant = await this.repository.getMerchantById(
+    const params = {
       merchantId,
-      this.config.launchCitySlug,
-      parseCoordinate(latitude, 90),
-      parseCoordinate(longitude, 180)
+      citySlug: this.config.launchCitySlug,
+      latitude: parseCoordinate(latitude, 90),
+      longitude: parseCoordinate(longitude, 180)
+    };
+    const merchant = await this.cached(
+      `discovery:merchant:${cacheKeyPart(params)}`,
+      () => this.repository.getMerchantById(params.merchantId, params.citySlug, params.latitude, params.longitude)
     );
     if (!merchant) throw new NotFoundException("Merchant is not available in the current service area.");
     return merchant;
@@ -114,10 +118,14 @@ export class DiscoveryService {
   async getStorefront(storefrontSlug: string, latitude?: number | undefined, longitude?: number | undefined) {
     validateLocation(latitude, longitude);
     const slug = normalizeStorefrontSlug(storefrontSlug);
-    const merchant = await this.repository.getMerchantByStorefrontSlug(
+    const params = {
       slug,
-      parseCoordinate(latitude, 90),
-      parseCoordinate(longitude, 180)
+      latitude: parseCoordinate(latitude, 90),
+      longitude: parseCoordinate(longitude, 180)
+    };
+    const merchant = await this.cached(
+      `discovery:storefront:${cacheKeyPart(params)}`,
+      () => this.repository.getMerchantByStorefrontSlug(params.slug, params.latitude, params.longitude)
     );
     if (!merchant) throw new NotFoundException("Storefront is not available.");
     return merchant;
@@ -125,23 +133,31 @@ export class DiscoveryService {
 
   async getStorefrontById(merchantId: string, latitude?: number | undefined, longitude?: number | undefined) {
     validateLocation(latitude, longitude);
-    const merchant = await this.repository.getStorefrontById(
+    const params = {
       merchantId,
-      parseCoordinate(latitude, 90),
-      parseCoordinate(longitude, 180)
+      latitude: parseCoordinate(latitude, 90),
+      longitude: parseCoordinate(longitude, 180)
+    };
+    const merchant = await this.cached(
+      `discovery:storefront-id:${cacheKeyPart(params)}`,
+      () => this.repository.getStorefrontById(params.merchantId, params.latitude, params.longitude)
     );
     if (!merchant) throw new NotFoundException("Storefront is not available.");
     return merchant;
   }
 
   listProducts(merchantId: string, input: Readonly<{ q?: string | undefined; category?: string | undefined; limit?: number | undefined; offset?: number | undefined }>) {
-    return this.repository.listProducts({
+    const params = {
       merchantId,
       query: normalizeQuery(input.q),
       categorySlug: normalizeSlug(input.category),
       limit: clampLimit(input.limit),
       offset: clampOffset(input.offset)
-    });
+    };
+    return this.cached(
+      `discovery:products:${cacheKeyPart(params)}`,
+      () => this.repository.listProducts(params)
+    );
   }
 
   async search(input: SearchQueryInput) {
