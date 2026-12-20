@@ -4,20 +4,24 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { AuthService } from "../auth/auth.service.js";
 import type { AuthSession } from "../auth/auth.types.js";
 import { TrackingService } from "./tracking.service.js";
 
 const PARTICIPANTS_PATH = /^\/api\/v1\/tracking\/participants\/ws$/;
 const HEARTBEAT_INTERVAL_MS = 30_000;
+const LOCATION_PUSH_MIN_MS = 1_000;
+const FALLBACK_REFRESH_MS = 15_000;
 
 export function startParticipantsGateway(app: NestFastifyApplication): void {
   const authService = app.get(AuthService);
   const trackingService = app.get(TrackingService);
+  const redis = app.get(RedisService);
   const logger = new Logger("ParticipantsGateway");
   const server = app.getHttpAdapter().getInstance().server as Server;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 8_192 });
-  const updateIntervalMs = readRuntimeConfig().trackingActiveIntervalSeconds * 1_000;
+  const updateIntervalMs = Math.max(FALLBACK_REFRESH_MS, readRuntimeConfig().trackingActiveIntervalSeconds * 1_000);
 
   server.on("upgrade", (request, socket, head) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
@@ -46,7 +50,9 @@ export function startParticipantsGateway(app: NestFastifyApplication): void {
     (client: WebSocket, _request: IncomingMessage, context: { session: AuthSession; snapshot: unknown }) => {
       let closed = false;
       let lastPayload = "";
+      let lastLocationPushAt = 0;
       let alive = true;
+      let unsubscribeLocation: (() => Promise<void>) | null = null;
 
       const send = (payload: unknown): void => {
         if (closed || client.readyState !== WebSocket.OPEN) return;
@@ -61,10 +67,11 @@ export function startParticipantsGateway(app: NestFastifyApplication): void {
         closed = true;
         clearInterval(updateTimer);
         clearInterval(heartbeatTimer);
+        void unsubscribeLocation?.().catch(() => undefined);
         if (client.readyState === WebSocket.OPEN) client.close(code, reason);
       };
 
-      const updateTimer = setInterval(() => {
+      const refresh = (): void => {
         if (closed) return;
         if (Date.now() >= context.session.expiresAt.getTime()) {
           close(4401, "Session expired.");
@@ -77,7 +84,20 @@ export function startParticipantsGateway(app: NestFastifyApplication): void {
             logger.warn(`Participant subscription failed: ${error instanceof Error ? error.message : "unknown error"}`);
             close(1011, "Tracking is temporarily unavailable.");
           });
-      }, updateIntervalMs);
+      };
+
+      const updateTimer = setInterval(refresh, updateIntervalMs);
+
+      void redis.subscribe("tracking:courier-location", () => {
+        if (closed) return;
+        const now = Date.now();
+        if (now - lastLocationPushAt < LOCATION_PUSH_MIN_MS) return;
+        lastLocationPushAt = now;
+        refresh();
+      }).then((unsubscribe) => {
+        unsubscribeLocation = unsubscribe;
+        if (closed) void unsubscribe().catch(() => undefined);
+      });
 
       const heartbeatTimer = setInterval(() => {
         if (!alive) {
@@ -95,11 +115,13 @@ export function startParticipantsGateway(app: NestFastifyApplication): void {
         closed = true;
         clearInterval(updateTimer);
         clearInterval(heartbeatTimer);
+        void unsubscribeLocation?.().catch(() => undefined);
       });
       client.on("error", () => {
         closed = true;
         clearInterval(updateTimer);
         clearInterval(heartbeatTimer);
+        void unsubscribeLocation?.().catch(() => undefined);
       });
 
       send({ type: "snapshot", data: context.snapshot });
