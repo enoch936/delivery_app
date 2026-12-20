@@ -323,7 +323,15 @@ export class CourierService {
         );
         await client.query(
           `INSERT INTO courier_location_samples (courier_user_id, order_id, assignment_id, location, accuracy_meters, heading_degrees, speed_mps, client_operation_id)
-           VALUES ($1,$2,$3,ST_SetSRID(ST_MakePoint($5,$4),4326),$6,$7,$8,$9)
+           SELECT $1,$2,$3,ST_SetSRID(ST_MakePoint($5,$4),4326),$6,$7,$8,$9
+           WHERE $9::text IS NOT NULL
+              OR NOT EXISTS (
+                SELECT 1 FROM courier_location_samples s
+                 WHERE s.courier_user_id = $1
+                   AND s.order_id = $2
+                   AND s.recorded_at > now() - interval '10 seconds'
+                   AND ST_DWithin(s.location::geography, ST_SetSRID(ST_MakePoint($5,$4),4326)::geography, 10)
+              )
            ON CONFLICT DO NOTHING`,
           [userId, state.active_order_id, assignment.rows[0]?.id ?? null, input.latitude, input.longitude, input.accuracyMeters ?? null, input.headingDegrees ?? null, input.speedMps ?? null, idempotencyKey ?? null]
         );
