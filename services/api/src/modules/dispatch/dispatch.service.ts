@@ -93,6 +93,9 @@ export class DispatchService {
   /** Customers, merchants and operators can see which couriers can take a ready order. */
   async listSelectableCouriers(orderId: string, viewer: Readonly<{ userId: string; roles: readonly UserRole[] }>): Promise<CourierSelection> {
     const order = await this.assertCourierSelectionAccess(orderId, viewer);
+    await this.database.withTransaction(async (client) => {
+      await this.expireStaleOffers(client, order.id);
+    });
     const pending = await this.database.query<{ courier_user_id: string; display_name: string | null; expires_at: Date }>(
       `SELECT o.courier_user_id, COALESCE(u.display_name, cp.full_name) AS display_name, o.expires_at
        FROM dispatch_offers o
