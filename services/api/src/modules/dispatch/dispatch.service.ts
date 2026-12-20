@@ -142,7 +142,7 @@ export class DispatchService {
         if (current.fulfillment_type !== "delivery") throw new ConflictException("Pickup orders are collected at the merchant and cannot be assigned to a courier.");
         throw new ConflictException("This order is no longer waiting for a courier.");
       }
-      await this.releaseOrphanedAssignments(client, current.id);
+      await this.expireStaleOffers(client, current.id);
       const active = await client.query(
         "SELECT 1 FROM delivery_assignments WHERE order_id = $1 AND status IN ('offered','accepted','arrived_pickup','picked_up')",
         [current.id]
@@ -267,6 +267,16 @@ export class DispatchService {
     return order;
   }
 
+  private async expireStaleOffers(client: PoolClient, orderId: string): Promise<void> {
+    await client.query(
+      `UPDATE dispatch_offers
+       SET status = 'expired', responded_at = now()
+       WHERE order_id = $1 AND status = 'pending' AND expires_at <= now()`,
+      [orderId]
+    );
+    await this.releaseOrphanedAssignments(client, orderId);
+  }
+
   private async releaseOrphanedAssignments(client: PoolClient, orderId: string): Promise<void> {
     await client.query(
       `UPDATE delivery_assignments da
@@ -292,7 +302,7 @@ export class DispatchService {
         if (row.fulfillment_type !== "delivery") throw new ConflictException("Pickup orders are collected at the merchant and cannot be dispatched.");
         throw new ConflictException("Only orders that are ready for pickup can be dispatched.");
       }
-      await this.releaseOrphanedAssignments(client, row.id);
+      await this.expireStaleOffers(client, row.id);
       const active = await client.query<{ id: string }>(
         "SELECT id FROM delivery_assignments WHERE order_id = $1 AND status IN ('offered','accepted','arrived_pickup','picked_up') ORDER BY created_at DESC LIMIT 1",
         [row.id]
