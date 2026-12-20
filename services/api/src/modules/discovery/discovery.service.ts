@@ -83,7 +83,9 @@ export class DiscoveryService {
       latitude: parseCoordinate(input.latitude, 90),
       longitude: parseCoordinate(input.longitude, 180)
     };
-    if (params.favoritesUserId) return this.repository.listMerchants(params);
+    if (params.favoritesUserId || params.recommendationUserId) {
+      return this.repository.listMerchants(params);
+    }
     return this.cached(
       `discovery:merchants:${cacheKeyPart(params)}`,
       () => this.repository.listMerchants(params)
