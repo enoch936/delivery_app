@@ -19,8 +19,14 @@ export class LatestLocationService {
 
   async record(location: LatestCourierLocation): Promise<void> {
     const ttl = readRuntimeConfig().trackingLocationTtlSeconds;
-    await this.redis.setJson(key(location.courierUserId), location, ttl);
-    await this.redis.publish("tracking:courier-location", location);
+    try {
+      await Promise.all([
+        this.redis.setJson(key(location.courierUserId), location, ttl),
+        this.redis.publish("tracking:courier-location", location)
+      ]);
+    } catch {
+      // Location durability is handled by the database path; realtime publish is best effort.
+    }
   }
 
   async get(courierUserId: string): Promise<LatestCourierLocation | null> {

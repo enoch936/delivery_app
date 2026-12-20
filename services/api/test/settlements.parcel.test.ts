@@ -95,7 +95,7 @@ test("courier earnings include paid delivered parcels in totals and recent histo
       throw new Error(`Unexpected query: ${sql}`);
     }
   } as unknown as DatabaseService;
-  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService);
+  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never);
   const earnings = await service.earnings("courier-1");
   assert.equal(earnings.completedDeliveries, 2);
   assert.equal(earnings.grossEarningsMinor, 700);

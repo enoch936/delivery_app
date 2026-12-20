@@ -11,6 +11,7 @@ import {
 } from "@delivery-app/domain";
 import { DatabaseService } from "../../database/database.service.js";
 import { LatestLocationService } from "../../redis/latest-location.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { OrdersService } from "../orders/orders.service.js";
 import { SupportService } from "../support/support.service.js";
 
@@ -75,7 +76,8 @@ export class CourierService {
     private readonly database: DatabaseService,
     private readonly orders: OrdersService,
     private readonly support: SupportService,
-    private readonly latestLocation: LatestLocationService
+    private readonly latestLocation: LatestLocationService,
+    private readonly redis: RedisService
   ) {}
 
   async profile(userId: string) {
@@ -283,13 +285,18 @@ export class CourierService {
     if (idempotencyKey && !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) {
       throw new BadRequestException("A valid Idempotency-Key header is required.");
     }
+    const idemRedisKey = idempotencyKey ? `courier:loc:idem:${userId}:${idempotencyKey}` : null;
+    if (idemRedisKey) {
+      const seen = await this.redis.getJson<boolean>(idemRedisKey);
+      if (seen === true) return { recorded: true };
+    }
     const recorded = await this.database.withTransaction(async (client) => {
       if (idempotencyKey) {
         const existing = await client.query(
           "SELECT 1 FROM courier_location_samples WHERE courier_user_id = $1 AND client_operation_id = $2",
           [userId, idempotencyKey]
         );
-        if ((existing.rowCount ?? 0) > 0) return { recorded: true, activeOrderId: null };
+        if ((existing.rowCount ?? 0) > 0) return { recorded: true, activeOrderId: null, duplicate: true };
       }
       const availability = await client.query<{ active_order_id: string | null; is_online: boolean }>("SELECT active_order_id, is_online FROM courier_availability WHERE courier_user_id = $1", [userId]);
       const state = availability.rows[0];
@@ -321,9 +328,12 @@ export class CourierService {
           [userId, state.active_order_id, assignment.rows[0]?.id ?? null, input.latitude, input.longitude, input.accuracyMeters ?? null, input.headingDegrees ?? null, input.speedMps ?? null, idempotencyKey ?? null]
         );
       }
-      return { recorded: true, activeOrderId: state.active_order_id };
+      return { recorded: true, activeOrderId: state.active_order_id, duplicate: false };
     });
 
+    if (idemRedisKey) {
+      void this.redis.setJson(idemRedisKey, true, 86_400);
+    }
     await this.latestLocation.record({
       courierUserId: userId,
       latitude: input.latitude,
