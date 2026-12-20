@@ -58,11 +58,18 @@ export class DiscoveryService {
   ) {}
 
   listServiceCategories() {
-    return this.repository.listActiveServiceCategories();
+    return this.cached(
+      "discovery:service-categories:v1",
+      () => this.repository.listActiveServiceCategories()
+    );
   }
 
   listCatalogCategories(businessKind?: string | undefined) {
-    return this.repository.listCatalogCategories(parseBusinessKind(businessKind));
+    const kind = parseBusinessKind(businessKind);
+    return this.cached(
+      `discovery:catalog-categories:${kind ?? "all"}`,
+      () => this.repository.listCatalogCategories(kind)
+    );
   }
 
   async listMerchants(input: MerchantQueryInput) {
