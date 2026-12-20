@@ -87,6 +87,7 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
         if ((recentOrderEvents.get(key) ?? 0) > now) return;
         recentOrderEvents.set(key, now + 2_000);
         for (const [eventKey, expiresAt] of recentOrderEvents) if (expiresAt <= now) recentOrderEvents.delete(eventKey);
+        void refreshResource(clients, tracking, { kind: "order", id: data.orderId }, now).catch(() => undefined);
       }
     }
     const serialized = JSON.stringify({ type: event.type, data: event.data ?? {} });
@@ -243,6 +244,34 @@ async function refreshTracking(client: WebSocket, state: ClientState, tracking: 
     sendState(client, state, { type: force ? "snapshot" : "tracking", data: snapshot });
   } catch {
     // Keep socket alive; next refresh or reconnect will recover.
+  }
+}
+
+async function refreshResource(clients: Map<WebSocket, ClientState>, tracking: TrackingService, resource: TrackingResource, now: number): Promise<void> {
+  const key = `${resource.kind}:${resource.id}`;
+  for (const [client, state] of clients) {
+    if (state.closed || state.mode === "participants" || state.mode === "app") continue;
+    if (state.resource?.kind !== resource.kind || state.resource.id !== resource.id) continue;
+    if (now - state.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
+    state.lastLocationPushAt = now;
+    void refreshTracking(client, state, tracking, true).catch(() => undefined);
+    continue;
+  }
+  for (const [client, state] of clients) {
+    const subscription = state.subscriptions.get(key);
+    if (!subscription || state.closed) continue;
+    if (now - state.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
+    state.lastLocationPushAt = now;
+    try {
+      const snapshot = await trackSnapshot(tracking, resource, viewer(state.session));
+      const payload = JSON.stringify({ type: "tracking", data: { kind: resource.kind, id: resource.id, snapshot } });
+      if (payload !== state.lastPayload && client.readyState === WebSocket.OPEN) {
+        state.lastPayload = payload;
+        client.send(payload);
+      }
+    } catch {
+      // Keep socket alive; next snapshot refresh will recover.
+    }
   }
 }
 
