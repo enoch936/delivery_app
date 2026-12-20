@@ -93,6 +93,9 @@ export class DiscoveryService {
     if (params.favoritesUserId || params.recommendationUserId) {
       return this.repository.listMerchants(params);
     }
+    if (params.openNow || params.query || params.categorySlug) {
+      return this.repository.listMerchants(params);
+    }
     return this.cached(
       `discovery:merchants:${cacheKeyPart(params)}`,
       () => this.repository.listMerchants(params)
