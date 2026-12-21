@@ -267,21 +267,29 @@ class _OrdersScreenState extends State<OrdersScreen> {
   String? _error;
   bool _loading = true;
   bool _firstLoad = true;
-  Timer? _timer;
+  StreamSubscription<RealtimeEvent>? _realtime;
 
   @override
   void initState() {
     super.initState();
     _load();
-    _timer = Timer.periodic(
-      const Duration(seconds: 20),
-      (_) => _load(silent: true),
-    );
+    _realtime = widget.client.realtime.events.listen((event) {
+      final orderId = event.data['orderId']?.toString();
+      final orderNotification =
+          event.type == RealtimeEventType.notificationCreated &&
+          event.data['category']?.toString() == 'order';
+      if (event.type == RealtimeEventType.reconnected ||
+          event.type == RealtimeEventType.orderCreated ||
+          event.type == RealtimeEventType.orderStatusChanged ||
+          (orderNotification && (orderId == null || orderId.isNotEmpty))) {
+        unawaited(_load(silent: true));
+      }
+    });
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _realtime?.cancel();
     super.dispose();
   }
 
@@ -701,7 +709,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   bool _busy = false;
   bool _firstLoad = true;
   String? _lastStatus;
-  Timer? _pollTimer;
+  StreamSubscription<RealtimeEvent>? _realtime;
   bool _disposed = false;
   List<Map<String, dynamic>> _selectableCouriers = const [];
   Map<String, dynamic>? _pendingCourierRequest;
@@ -713,8 +721,18 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
-    _pollTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (!_disposed) _load(silent: true);
+    _realtime = widget.client.realtime.events.listen((event) {
+      final notificationForOrder =
+          event.type == RealtimeEventType.notificationCreated &&
+          event.data['category']?.toString() == 'order';
+      final orderId = event.data['orderId']?.toString();
+      if (event.type == RealtimeEventType.reconnected ||
+          (orderId == widget.orderId &&
+              (event.type == RealtimeEventType.orderCreated ||
+                  event.type == RealtimeEventType.orderStatusChanged ||
+                  notificationForOrder))) {
+        unawaited(_load(silent: true));
+      }
     });
     _connectLiveTracking();
   }
@@ -723,7 +741,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   void dispose() {
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
-    _pollTimer?.cancel();
+    _realtime?.cancel();
     widget.client.realtime.unsubscribeTracking('order', widget.orderId);
     super.dispose();
   }
@@ -813,7 +831,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
     if (_disposed) return;
     widget.client.realtime.subscribeTracking('order', widget.orderId, (data) {
       if (_disposed || !mounted) return;
-      _handleStatus(data['status']?.toString());
+      final incomingStatus = data['status']?.toString();
+      if (incomingStatus != null &&
+          incomingStatus != _order?['status']?.toString()) {
+        unawaited(_load(silent: true));
+      } else {
+        _handleStatus(incomingStatus);
+      }
       setState(() => _tracking = data);
     });
   }
@@ -3777,7 +3801,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   String? _error;
   bool _loading = true;
   bool _sending = false;
-  Timer? _poll;
+  StreamSubscription<RealtimeEvent>? _realtime;
 
   String? get _currentUserId =>
       asMap(widget.client.session?.user)['id']?.toString();
@@ -3785,12 +3809,23 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   @override
   void initState() {
     super.initState();
+    _realtime = widget.client.realtime.events.listen((event) {
+      if (event.type == RealtimeEventType.reconnected &&
+          _conversationId != null) {
+        unawaited(_loadMessages(silent: true));
+        return;
+      }
+      if (event.type == RealtimeEventType.messageNew &&
+          event.data['conversationId']?.toString() == _conversationId) {
+        unawaited(_loadMessages(silent: true));
+      }
+    });
     _open();
   }
 
   @override
   void dispose() {
-    _poll?.cancel();
+    _realtime?.cancel();
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -3813,11 +3848,6 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       _context = context is Map ? asMap(context) : null;
       _conversationId = id;
       await _loadMessages();
-      _poll?.cancel();
-      _poll = Timer.periodic(
-        const Duration(seconds: 5),
-        (_) => _loadMessages(silent: true),
-      );
     } catch (cause) {
       if (mounted) setState(() => _error = cause.toString());
     } finally {

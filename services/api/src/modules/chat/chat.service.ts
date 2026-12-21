@@ -232,6 +232,12 @@ export class ChatService {
   async markRead(conversationId: string, userId: string) {
     const result = await this.database.query("UPDATE conversation_members SET last_read_at = now() WHERE conversation_id = $1 AND user_id = $2", [conversationId, userId]);
     if (result.rowCount === 0) throw new ForbiddenException("Conversation not found.");
+    await this.database.query(
+      `UPDATE notifications SET read_at = COALESCE(read_at, now())
+       WHERE user_id = $1 AND notification_type = 'message.received'
+         AND data->>'conversationId' = $2 AND read_at IS NULL`,
+      [userId, conversationId]
+    );
     void this.redis.publish("app:realtime", { userId, type: "message.read", data: { conversationId } });
     return { read: true };
   }

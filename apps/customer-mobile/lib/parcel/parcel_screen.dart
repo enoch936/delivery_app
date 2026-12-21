@@ -38,12 +38,20 @@ class _ParcelScreenState extends State<ParcelScreen> {
   String? _pendingIdempotencyKey;
   String? _pendingRequestFingerprint;
   List<Map<String, dynamic>> _recent = [];
+  StreamSubscription<RealtimeEvent>? _realtime;
 
   @override
   void initState() {
     super.initState();
     _loadRecent();
     _loadDeliveryTypes();
+    _realtime = widget.client.realtime.events.listen((event) {
+      if (event.type == RealtimeEventType.reconnected ||
+          (event.type == RealtimeEventType.notificationCreated &&
+              event.data['parcelRequestId'] != null)) {
+        unawaited(_loadRecent());
+      }
+    });
   }
 
   Future<void> _loadDeliveryTypes() async {
@@ -61,6 +69,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
 
   @override
   void dispose() {
+    _realtime?.cancel();
     _recipientName.dispose();
     _recipientPhone.dispose();
     _description.dispose();
@@ -519,7 +528,7 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet>
   String? _error;
   bool _loading = true;
   bool _paymentBusy = false;
-  Timer? _poll;
+  StreamSubscription<RealtimeEvent>? _realtime;
 
   @override
   void initState() {
@@ -527,16 +536,19 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet>
     WidgetsBinding.instance.addObserver(this);
     _load();
     _loadPaymentMethods();
-    _poll = Timer.periodic(
-      const Duration(seconds: 20),
-      (_) => _load(quiet: true),
-    );
+    _realtime = widget.client.realtime.events.listen((event) {
+      if (event.type == RealtimeEventType.reconnected ||
+          (event.type == RealtimeEventType.notificationCreated &&
+              event.data['parcelRequestId']?.toString() == widget.id)) {
+        unawaited(_load(quiet: true));
+      }
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _poll?.cancel();
+    _realtime?.cancel();
     _closeTracking();
     super.dispose();
   }
@@ -672,6 +684,7 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet>
       }
     } catch (cause) {
       if (!mounted) return;
+      if (quiet && _detail != null) return;
       setState(() {
         _error = cause is ApiException ? cause.message : cause.toString();
         _loading = false;

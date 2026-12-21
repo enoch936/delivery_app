@@ -1662,6 +1662,12 @@ export class SocialService {
   private async markConversationRead(userId: string, conversationId: string, actor: Actor) {
     const clause = actor.userId ? "user_id=$3" : actor.merchantId ? "merchant_id=$3" : "business_account_id=$3";
     await this.database.query(`UPDATE social_conversation_participants SET last_read_at=now() WHERE conversation_id=$1 AND ${clause}`, [conversationId,userId,actor.userId ?? actor.merchantId ?? actor.businessAccountId]);
+    await this.database.query(
+      `UPDATE notifications SET read_at=COALESCE(read_at,now())
+       WHERE user_id=$1 AND notification_type LIKE 'social.message%'
+         AND data->>'conversationId'=$2 AND read_at IS NULL`,
+      [userId,conversationId]
+    );
     if (this.redis) void this.redis.publish("app:realtime", { userId, type: "message.read", data: { conversationId } });
   }
 

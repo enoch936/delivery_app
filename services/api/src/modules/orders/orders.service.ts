@@ -211,6 +211,7 @@ export class OrdersService {
 
   async create(input: Readonly<{ userId: string; quoteId: string; idempotencyKey: string; requestId: string | null; ipHash: string | null; businessPurchaseOrderId?: string | null }>): Promise<OrderDetailRecord> {
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(input.idempotencyKey)) throw new BadRequestException("A valid Idempotency-Key header is required.");
+    let createdOrder = false;
     let redeemedPromotion = false;
     const detail = await this.database.withTransaction(async (client): Promise<OrderDetailRecord> => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`order:${input.userId}:${input.idempotencyKey}`]);
@@ -465,6 +466,7 @@ export class OrdersService {
           );
       const order = insert.rows[0];
       if (!order) throw new Error("Order insert did not return a row.");
+      createdOrder = true;
       await client.query("UPDATE orders SET delivery_otp_hash = $2 WHERE id = $1", [order.id, this.hashCode(this.deliveryCodeForOrder(order))]);
 
       for (const line of lineItems) {
@@ -545,6 +547,13 @@ export class OrdersService {
       );
       return detail;
     });
+    if (createdOrder && this.redis) {
+      void this.redis.publish("app:realtime", {
+        userId: input.userId,
+        type: "order.created",
+        data: { orderId: detail.id, status: detail.status }
+      });
+    }
     if (redeemedPromotion && this.redis) {
       void this.redis.publish("app:realtime", {
         userId: input.userId,

@@ -1687,10 +1687,21 @@ class _CustomerHomeState extends State<CustomerHome> {
               onPressed: openHomeInbox,
               icon: ValueListenableBuilder<int>(
                 valueListenable: widget.client.realtime.unreadMessages,
-                builder: (context, unread, _) => Badge(
-                  isLabelVisible: unread > 0,
-                  label: Text(unread > 99 ? '99+' : '$unread'),
-                  child: const Icon(Icons.mark_unread_chat_alt_outlined),
+                builder: (context, unread, _) => AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: ScaleTransition(
+                      scale: Tween<double>(begin: .82, end: 1).animate(animation),
+                      child: child,
+                    ),
+                  ),
+                  child: Badge(
+                    key: ValueKey(unread),
+                    isLabelVisible: unread > 0,
+                    label: Text(unread > 99 ? '99+' : '$unread'),
+                    child: const Icon(Icons.mark_unread_chat_alt_outlined),
+                  ),
                 ),
               ),
             ),
@@ -1794,10 +1805,9 @@ class _CustomerHomeState extends State<CustomerHome> {
               builder: (context, notificationCounts, _) {
                 final unreadHome =
                     unreadMessages +
-                    notificationCounts.values.fold<int>(
-                      0,
-                      (sum, count) => sum + count,
-                    );
+                    notificationCounts.entries
+                        .where((entry) => entry.key != 'message')
+                        .fold<int>(0, (sum, entry) => sum + entry.value);
                 return FloatingBarDock(
                   primary: FloatingNavigationBar(
                     semanticsLabel: 'Customer sections',
@@ -1821,6 +1831,11 @@ class _CustomerHomeState extends State<CustomerHome> {
                         icon: Icons.receipt_long_outlined,
                         selectedIcon: Icons.receipt_long,
                         label: l10n.orders,
+                        badge: (notificationCounts['order'] ?? 0) > 0
+                            ? ((notificationCounts['order'] ?? 0) > 99
+                                  ? '99+'
+                                  : '${notificationCounts['order']}')
+                            : null,
                       ),
                       FloatingBarItem(
                         icon: Icons.local_shipping_outlined,

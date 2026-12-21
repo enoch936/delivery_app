@@ -47,6 +47,9 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
     });
     _realtime = widget.client.realtime.events.listen((event) {
       if (event.type == RealtimeEventType.notificationCreated ||
+          event.type == RealtimeEventType.notificationRead ||
+          event.type == RealtimeEventType.notificationReadAll ||
+          event.type == RealtimeEventType.messageRead ||
           event.type == RealtimeEventType.offersChanged ||
           event.type == RealtimeEventType.reconnected) {
         unawaited(_load());
@@ -776,7 +779,21 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
                     return Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: ChoiceChip(
-                        label: Text(label),
+                        label: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 180),
+                          transitionBuilder: (child, animation) =>
+                              FadeTransition(
+                                opacity: animation,
+                                child: ScaleTransition(
+                                  scale: Tween<double>(
+                                    begin: .9,
+                                    end: 1,
+                                  ).animate(animation),
+                                  child: child,
+                                ),
+                              ),
+                          child: Text(label, key: ValueKey(label)),
+                        ),
                         selected: _filter == filter,
                         onSelected: (_) => _setFilter(filter),
                       ),
