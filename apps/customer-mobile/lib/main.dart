@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:io';
 import 'dart:math' show min;
 
 import 'package:app_links/app_links.dart';
@@ -9,8 +8,10 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'parcel/parcel_screen.dart';
 
@@ -488,7 +489,7 @@ class ApiException implements Exception {
 class ApiClient {
   ApiClient(this.storage);
 
-  final HttpClient _http = HttpClient();
+  final http.Client _http = http.Client();
   final AppStorage storage;
   final ValueNotifier<int> pendingSync = ValueNotifier(0);
   AppRealtimeService? _realtime;
@@ -535,20 +536,11 @@ class ApiClient {
   }
 
   Future<Uint8List> getBytes(String path) async {
-    final request = await _http.openUrl('GET', Uri.parse('$apiBaseUrl$path'));
-    request.headers.set('x-device-id', storage.ensureDeviceId());
-    if (session != null) {
-      request.headers.set('authorization', 'Bearer ${session!.accessToken}');
-    }
-    final response = await request.close().timeout(const Duration(seconds: 20));
-    final builder = BytesBuilder();
-    await for (final chunk in response) {
-      builder.add(chunk);
-    }
-    final bytes = builder.takeBytes();
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return Uint8List.fromList(bytes);
-    }
+    final headers = <String, String>{'x-device-id': storage.ensureDeviceId()};
+    if (session != null) headers['authorization'] = 'Bearer ${session!.accessToken}';
+    final response = await _http.get(Uri.parse('$apiBaseUrl$path'), headers: headers).timeout(const Duration(seconds: 20));
+    final bytes = response.bodyBytes;
+    if (response.statusCode >= 200 && response.statusCode < 300) return bytes;
     String message = 'Request failed.';
     try {
       final decoded = jsonDecode(utf8.decode(bytes));
@@ -670,7 +662,7 @@ class ApiClient {
     }
   }
 
-  Future<WebSocket> openTracking(String orderId) async {
+  Future<WebSocketChannel> openTracking(String orderId) async {
     final token = accessToken;
     if (token == null) throw ApiException('Please sign in again.');
     final base = Uri.parse(apiBaseUrl);
@@ -680,14 +672,12 @@ class ApiClient {
     final uri = base.replace(
       scheme: base.scheme == 'https' ? 'wss' : 'ws',
       path: '$basePath/v1/tracking/$orderId/ws',
+      queryParameters: {'token': token},
     );
-    return WebSocket.connect(
-      uri.toString(),
-      headers: {'authorization': 'Bearer $token'},
-    );
+    return WebSocketChannel.connect(uri);
   }
 
-  Future<WebSocket> openParcelTracking(String parcelRequestId) async {
+  Future<WebSocketChannel> openParcelTracking(String parcelRequestId) async {
     final token = accessToken;
     if (token == null) throw ApiException('Please sign in again.');
     final base = Uri.parse(apiBaseUrl);
@@ -697,11 +687,9 @@ class ApiClient {
     final uri = base.replace(
       scheme: base.scheme == 'https' ? 'wss' : 'ws',
       path: '$basePath/v1/parcel-requests/$parcelRequestId/tracking/ws',
+      queryParameters: {'token': token},
     );
-    return WebSocket.connect(
-      uri.toString(),
-      headers: {'authorization': 'Bearer $token'},
-    );
+    return WebSocketChannel.connect(uri);
   }
 
   Future<dynamic> _send(
@@ -715,25 +703,21 @@ class ApiClient {
   }) async {
     final cacheAccountId = session?.user['id']?.toString();
     try {
-      final request = await _http.openUrl(
-        method,
-        Uri.parse('$apiBaseUrl$path'),
-      );
-      request.headers.set('x-device-id', storage.ensureDeviceId());
-      if (headers != null) {
-        headers.forEach(request.headers.set);
+      final uri = Uri.parse('$apiBaseUrl$path');
+      final requestHeaders = <String, String>{'x-device-id': storage.ensureDeviceId(), ...?headers};
+      if (auth && session != null) requestHeaders['authorization'] = 'Bearer ${session!.accessToken}';
+      if (body != null) requestHeaders['content-type'] = 'application/json';
+      final encodedBody = body == null ? null : jsonEncode(body);
+      late http.Response response;
+      switch (method) {
+        case 'GET': response = await _http.get(uri, headers: requestHeaders).timeout(const Duration(seconds: 20));
+        case 'POST': response = await _http.post(uri, headers: requestHeaders, body: encodedBody).timeout(const Duration(seconds: 20));
+        case 'PATCH': response = await _http.patch(uri, headers: requestHeaders, body: encodedBody).timeout(const Duration(seconds: 20));
+        case 'PUT': response = await _http.put(uri, headers: requestHeaders, body: encodedBody).timeout(const Duration(seconds: 20));
+        case 'DELETE': response = await _http.delete(uri, headers: requestHeaders, body: encodedBody).timeout(const Duration(seconds: 20));
+        default: response = await _http.get(uri, headers: requestHeaders).timeout(const Duration(seconds: 20));
       }
-      if (auth && session != null) {
-        request.headers.set('authorization', 'Bearer ${session!.accessToken}');
-      }
-      if (body != null) {
-        request.headers.contentType = ContentType.json;
-        request.write(jsonEncode(body));
-      }
-      final response = await request.close().timeout(
-        const Duration(seconds: 20),
-      );
-      final text = await utf8.decoder.bind(response).join();
+      final text = response.body;
       dynamic decoded;
       if (text.isNotEmpty) {
         try {
@@ -773,14 +757,7 @@ class ApiClient {
         _message(decoded, response.statusCode),
         response.statusCode,
       );
-    } on SocketException catch (error) {
-      return _networkFailure(
-        method,
-        path,
-        error.message,
-        allowCache: cacheResponse,
-      );
-    } on HttpException catch (error) {
+    } on http.ClientException catch (error) {
       return _networkFailure(
         method,
         path,
@@ -960,7 +937,7 @@ class ApiClient {
 
   void dispose() {
     _connectivity?.cancel();
-    _http.close(force: true);
+    _http.close();
   }
 }
 
@@ -6468,7 +6445,7 @@ class LegacyOrderDetailScreen extends StatefulWidget {
 class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
   Map<String, dynamic>? order;
   Map<String, dynamic>? liveTracking;
-  WebSocket? _liveSocket;
+  WebSocketChannel? _liveSocket;
   Timer? _reconnectTimer;
   int _reconnectAttempt = 0;
   bool liveConnected = false;
@@ -6489,14 +6466,14 @@ class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
     try {
       final socket = await widget.client.openTracking(widget.orderId);
       if (!mounted) {
-        await socket.close();
+        await socket.sink.close();
         return;
       }
-      _liveSocket?.close();
+      _liveSocket?.sink.close();
       _liveSocket = socket;
       _reconnectAttempt = 0;
       setState(() => liveConnected = true);
-      socket.listen(
+      socket.stream.listen(
         (message) {
           try {
             final decoded = jsonDecode(message.toString());
@@ -6530,7 +6507,7 @@ class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
   @override
   void dispose() {
     _reconnectTimer?.cancel();
-    _liveSocket?.close();
+    _liveSocket?.sink.close();
     super.dispose();
   }
 

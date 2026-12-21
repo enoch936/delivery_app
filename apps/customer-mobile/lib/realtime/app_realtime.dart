@@ -40,7 +40,7 @@ class AppRealtimeService {
   final StreamController<RealtimeEvent> _events = StreamController.broadcast();
   final Map<String, void Function(Map<String, dynamic>)> _trackingSubscribers =
       {};
-  WebSocket? _socket;
+  WebSocketChannel? _socket;
   Timer? _reconnect;
   bool _disposed = false;
   int _retry = 0;
@@ -58,7 +58,7 @@ class AppRealtimeService {
     _disposed = true;
     _reconnect?.cancel();
     _reconnect = null;
-    _socket?.close(WebSocketStatus.normalClosure);
+    _socket?.sink.close();
     _socket = null;
     _trackingSubscribers.clear();
   }
@@ -67,7 +67,7 @@ class AppRealtimeService {
     final token = client.accessToken;
     if (_disposed ||
         _connecting ||
-        _socket?.readyState == WebSocket.open ||
+        _socket != null ||
         token == null ||
         token.isEmpty)
       return;
@@ -78,9 +78,10 @@ class AppRealtimeService {
       path: '${base.path.replaceAll(RegExp(r'/$'), '')}/v1/social/ws',
       queryParameters: {'access_token': token},
     );
-    late final WebSocket socket;
+    late final WebSocketChannel socket;
     try {
-      socket = await WebSocket.connect(uri.toString());
+      socket = WebSocketChannel.connect(uri);
+      await socket.ready;
     } catch (_) {
       _connecting = false;
       _scheduleReconnect();
@@ -88,12 +89,12 @@ class AppRealtimeService {
     }
     _connecting = false;
     if (_disposed) {
-      await socket.close();
+      await socket.sink.close();
       return;
     }
     _retry = 0;
     _socket = socket;
-    socket.listen(
+    socket.stream.listen(
       _receive,
       onDone: _scheduleReconnect,
       onError: (_) => _scheduleReconnect(),
@@ -243,8 +244,8 @@ class AppRealtimeService {
 
   void _sendTracking(String type, String kind, String id) {
     final socket = _socket;
-    if (socket?.readyState == WebSocket.open) {
-      socket!.add(
+    if (socket != null) {
+      socket.sink.add(
         jsonEncode({
           'type': type,
           'data': {'kind': kind, 'id': id},

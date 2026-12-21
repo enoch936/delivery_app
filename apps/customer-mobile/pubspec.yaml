@@ -49,6 +49,9 @@ dependencies:
   url_launcher: ^6.3.3
   maplibre_gl: ^0.28.0
   app_links: ^7.2.2
+  universal_io: ^2.3.1
+  http: ^1.7.0
+  web_socket_channel: ^3.0.3
 
 dev_dependencies:
   flutter_test:
