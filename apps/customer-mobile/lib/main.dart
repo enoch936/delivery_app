@@ -2884,7 +2884,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
   String? selectedCategoryId;
   bool loading = true;
   String? error;
-  String? addingId;
+  final Set<String> _addingProductIds = <String>{};
   int _cartItemCount = 0;
   int _cartSubtotalMinor = 0;
   String _cartCurrency = 'ETB';
@@ -3040,6 +3040,17 @@ class _MerchantScreenState extends State<MerchantScreen> {
     final groups = asList(product['optionGroups']);
     final currency = product['currency']?.toString();
     final basePrice = (product['basePriceMinor'] as num?) ?? 0;
+    final images = <String>[];
+    for (final item in asList(product['images'])) {
+      final url = asMap(item)['imageUrl']?.toString();
+      if (url != null && url.isNotEmpty) images.add(url);
+    }
+    final primaryImage = product['imageUrl']?.toString();
+    if (primaryImage != null &&
+        primaryImage.isNotEmpty &&
+        !images.contains(primaryImage)) {
+      images.insert(0, primaryImage);
+    }
     final available = product['quantityAvailable'] is num
         ? (product['quantityAvailable'] as num).toInt()
         : null;
@@ -3094,6 +3105,47 @@ class _MerchantScreenState extends State<MerchantScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (images.isNotEmpty)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: SizedBox(
+                        height: 190,
+                        child: PageView.builder(
+                          itemCount: images.length,
+                          itemBuilder: (context, index) => AppNetworkImage(
+                            url: images[index],
+                            fit: BoxFit.cover,
+                            fallback: const ColoredBox(
+                              color: Color(0xFFF0EAD9),
+                              child: Icon(Icons.local_mall_rounded, size: 44),
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    Container(
+                      height: 160,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0EAD9),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: const Icon(
+                        Icons.local_mall_rounded,
+                        color: Color(0xFFE8613D),
+                        size: 44,
+                      ),
+                    ),
+                  if (images.length > 1)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'Swipe to view all ${images.length} photos',
+                        style: Theme.of(sheetContext).textTheme.bodySmall,
+                      ),
+                    ),
+                  const SizedBox(height: 14),
                   Text(
                     product['displayName']?.toString() ?? 'Item',
                     style: Theme.of(sheetContext).textTheme.titleLarge
@@ -3109,27 +3161,15 @@ class _MerchantScreenState extends State<MerchantScreen> {
                       ),
                     ),
                   ],
-                  if (product['imageUrl'] != null) ...[
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
-                      child: Image.network(
-                        product['imageUrl'].toString(),
-                        width: double.infinity,
-                        height: 170,
-                        fit: BoxFit.cover,
-                        errorBuilder: (context, error, stack) => Container(
-                          height: 170,
-                          color: const Color(0xFFF0EAD9),
-                          child: const Icon(
-                            Icons.local_mall_rounded,
-                            color: Color(0xFFE8613D),
-                            size: 44,
-                          ),
-                        ),
-                      ),
+                  const SizedBox(height: 8),
+                  Text(
+                    money(basePrice, currency),
+                    style: const TextStyle(
+                      color: Color(0xFFE8613D),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 17,
                     ),
-                    const SizedBox(height: 14),
-                  ],
+                  ),
                   const SizedBox(height: 14),
                   for (final group in groups) ...[
                     Text(
@@ -3263,9 +3303,12 @@ class _MerchantScreenState extends State<MerchantScreen> {
                       onPressed: missing.isNotEmpty || available == 0
                           ? null
                           : () async {
-                              setState(
-                                () => addingId = product['id'] as String?,
-                              );
+                              final productId = product['id']?.toString();
+                              if (productId == null ||
+                                  _addingProductIds.contains(productId)) {
+                                return;
+                              }
+                              setState(() => _addingProductIds.add(productId));
                               Navigator.of(sheetContext).pop();
                               try {
                                 final cart = asMap(
@@ -3291,7 +3334,11 @@ class _MerchantScreenState extends State<MerchantScreen> {
                                   SnackBar(content: Text(cause.toString())),
                                 );
                               } finally {
-                                if (mounted) setState(() => addingId = null);
+                                if (mounted) {
+                                  setState(
+                                    () => _addingProductIds.remove(productId),
+                                  );
+                                }
                               }
                             },
                       icon: const Icon(Icons.shopping_bag_outlined),
@@ -4171,185 +4218,206 @@ class _MerchantScreenState extends State<MerchantScreen> {
                     (product) => Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      product['displayName']?.toString() ??
-                                          'Item',
-                                      style: theme.textTheme.titleMedium
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                    ),
-                                    if (product['description'] != null) ...[
-                                      const SizedBox(height: 4),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap:
+                              _addingProductIds.contains(
+                                product['id']?.toString(),
+                              )
+                              ? null
+                              : () => unawaited(_add(product)),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
                                       Text(
-                                        product['description'].toString(),
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.bodySmall
+                                        product['displayName']?.toString() ??
+                                            'Item',
+                                        style: theme.textTheme.titleMedium
                                             ?.copyWith(
-                                              color: const Color(0xFF6B7468),
+                                              fontWeight: FontWeight.w700,
                                             ),
                                       ),
-                                    ],
-                                    const SizedBox(height: 8),
-                                    Row(
-                                      children: [
+                                      if (product['description'] != null) ...[
+                                        const SizedBox(height: 4),
                                         Text(
-                                          money(
-                                            product['basePriceMinor'] as num?,
-                                            product['currency']?.toString(),
-                                          ),
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                          ),
+                                          product['description'].toString(),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: const Color(0xFF6B7468),
+                                              ),
                                         ),
-                                        if (asList(product['optionGroups'])
-                                            .isNotEmpty) ...[
-                                          const SizedBox(width: 6),
-                                          Flexible(
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6,
-                                                    vertical: 2,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: const Color(0xFFF0EBE1),
-                                                borderRadius:
-                                                    BorderRadius.circular(6),
-                                              ),
-                                              child: const Text(
-                                                'Customisable',
-                                                style: TextStyle(
-                                                  fontSize: 9,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: Color(0xFF6B7468),
-                                                ),
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
+                                      ],
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Text(
+                                            money(
+                                              product['basePriceMinor'] as num?,
+                                              product['currency']?.toString(),
+                                            ),
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w800,
                                             ),
                                           ),
-                                        ],
-                                      ],
-                                    ),
-                                    if (product['stockState'] == 'low_stock')
-                                      const Padding(
-                                        padding: EdgeInsets.only(top: 4),
-                                        child: Text(
-                                          'Low stock',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: Color(0xFFB26A00),
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                    if (product['stockState'] ==
-                                            'out_of_stock' ||
-                                        product['isAvailable'] == false)
-                                      const Padding(
-                                        padding: EdgeInsets.only(top: 4),
-                                        child: Text(
-                                          'Out of stock',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: Color(0xFFC62828),
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              SizedBox(
-                                width: 72,
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: product['imageUrl'] != null
-                                      ? Image.network(
-                                          product['imageUrl'].toString(),
-                                          fit: BoxFit.cover,
-                                          errorBuilder:
-                                              (context, error, stack) =>
-                                                  Container(
-                                                    width: 72,
-                                                    color: const Color(
-                                                      0xFFF0EAD9,
+                                          if (asList(product['optionGroups'])
+                                              .isNotEmpty) ...[
+                                            const SizedBox(width: 6),
+                                            Flexible(
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2,
                                                     ),
-                                                    child: const Icon(
-                                                      Icons.local_mall_rounded,
-                                                      color: Color(0xFFE8613D),
-                                                      size: 26,
-                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(
+                                                    0xFFF0EBE1,
                                                   ),
-                                        )
-                                      : Container(
-                                          width: 72,
-                                          color: const Color(0xFFF0EAD9),
-                                          child: const Icon(
-                                            Icons.local_mall_rounded,
-                                            color: Color(0xFFE8613D),
-                                            size: 26,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: const Text(
+                                                  'Customisable',
+                                                  style: TextStyle(
+                                                    fontSize: 9,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: Color(0xFF6B7468),
+                                                  ),
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                      if (product['stockState'] == 'low_stock')
+                                        const Padding(
+                                          padding: EdgeInsets.only(top: 4),
+                                          child: Text(
+                                            'Low stock',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: Color(0xFFB26A00),
+                                              fontWeight: FontWeight.w700,
+                                            ),
                                           ),
                                         ),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              IconButton(
-                                icon: Icon(
-                                  favoriteProducts.contains(
-                                        product['id']?.toString() ?? '',
-                                      )
-                                      ? Icons.favorite_rounded
-                                      : Icons.favorite_border_rounded,
-                                  color:
-                                      favoriteProducts.contains(
-                                        product['id']?.toString() ?? '',
-                                      )
-                                      ? const Color(0xFFE8613D)
-                                      : const Color(0xFF9E9E9E),
-                                  size: 22,
-                                ),
-                                onPressed: () => _toggleFavoriteProduct(
-                                  product['id']?.toString() ?? '',
-                                ),
-                              ),
-                              FilledButton.tonal(
-                                onPressed:
-                                    product['isAvailable'] == true &&
-                                        product['stockState'] !=
-                                            'out_of_stock' &&
-                                        addingId != product['id'] &&
-                                        merchant?['isDeliverable'] != false &&
-                                        merchant?['isOpen'] != false
-                                    ? () => _add(product)
-                                    : null,
-                                style: FilledButton.styleFrom(
-                                  minimumSize: const Size(44, 44),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
+                                      if (product['stockState'] ==
+                                              'out_of_stock' ||
+                                          product['isAvailable'] == false)
+                                        const Padding(
+                                          padding: EdgeInsets.only(top: 4),
+                                          child: Text(
+                                            'Out of stock',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: Color(0xFFC62828),
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                 ),
-                                child: addingId == product['id']
-                                    ? const SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
+                                SizedBox(
+                                  width: 72,
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: product['imageUrl'] != null
+                                        ? Image.network(
+                                            product['imageUrl'].toString(),
+                                            fit: BoxFit.cover,
+                                            errorBuilder:
+                                                (
+                                                  context,
+                                                  error,
+                                                  stack,
+                                                ) => Container(
+                                                  width: 72,
+                                                  color: const Color(
+                                                    0xFFF0EAD9,
+                                                  ),
+                                                  child: const Icon(
+                                                    Icons.local_mall_rounded,
+                                                    color: Color(0xFFE8613D),
+                                                    size: 26,
+                                                  ),
+                                                ),
+                                          )
+                                        : Container(
+                                            width: 72,
+                                            color: const Color(0xFFF0EAD9),
+                                            child: const Icon(
+                                              Icons.local_mall_rounded,
+                                              color: Color(0xFFE8613D),
+                                              size: 26,
+                                            ),
+                                          ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                IconButton(
+                                  icon: Icon(
+                                    favoriteProducts.contains(
+                                          product['id']?.toString() ?? '',
+                                        )
+                                        ? Icons.favorite_rounded
+                                        : Icons.favorite_border_rounded,
+                                    color:
+                                        favoriteProducts.contains(
+                                          product['id']?.toString() ?? '',
+                                        )
+                                        ? const Color(0xFFE8613D)
+                                        : const Color(0xFF9E9E9E),
+                                    size: 22,
+                                  ),
+                                  onPressed: () => _toggleFavoriteProduct(
+                                    product['id']?.toString() ?? '',
+                                  ),
+                                ),
+                                FilledButton.tonal(
+                                  onPressed:
+                                      product['isAvailable'] == true &&
+                                          product['stockState'] !=
+                                              'out_of_stock' &&
+                                          !_addingProductIds.contains(
+                                            product['id']?.toString(),
+                                          ) &&
+                                          merchant?['isDeliverable'] != false &&
+                                          merchant?['isOpen'] != false
+                                      ? () => _add(product)
+                                      : null,
+                                  style: FilledButton.styleFrom(
+                                    minimumSize: const Size(48, 48),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                  ),
+                                  child:
+                                      _addingProductIds.contains(
+                                        product['id']?.toString(),
                                       )
-                                    : const Icon(Icons.add, size: 20),
-                              ),
-                            ],
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.add, size: 20),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
