@@ -1,0 +1,324 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { api, apiBlob } from "../lib/api";
+import { MERCHANT_DOCUMENT_TYPES } from "./merchant-types";
+import type { FulfillmentSettings, MerchantClosure, MerchantDocument, MerchantLocation, MerchantMe } from "./merchant-types";
+
+export function Business({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<void>; notify: (message: string) => void }) {
+  const m = me.merchant;
+  const [displayName, setDisplayName] = useState(m.displayName);
+  const [description, setDescription] = useState(m.description ?? "");
+  const [logoUrl, setLogoUrl] = useState(m.logoUrl ?? "");
+  const [coverImageUrl, setCoverImageUrl] = useState(m.coverImageUrl ?? "");
+  const [legalName, setLegalName] = useState(m.legalName ?? "");
+  const [businessPhone, setBusinessPhone] = useState(m.businessPhone ?? "");
+  const [businessEmail, setBusinessEmail] = useState(m.businessEmail ?? "");
+  const [websiteUrl, setWebsiteUrl] = useState(m.websiteUrl ?? "");
+  const [taxId, setTaxId] = useState(m.taxId ?? "");
+  const [registrationNumber, setRegistrationNumber] = useState(m.registrationNumber ?? "");
+  const [establishedAt, setEstablishedAt] = useState(m.establishedAt ?? "");
+  const [ownerDisplayName, setOwnerDisplayName] = useState(m.ownerDisplayName ?? "");
+  const [verificationNote, setVerificationNote] = useState(m.verificationNote ?? "");
+  const [galleryText, setGalleryText] = useState((m.galleryUrls ?? []).join("\n"));
+  const [commissionBps, setCommissionBps] = useState(String(m.commissionBps ?? 1500));
+  const [deliveryRadiusKm, setDeliveryRadiusKm] = useState(String(m.deliveryRadiusKm ?? 8));
+  const [cancellationPolicy, setCancellationPolicy] = useState(m.cancellationPolicy ?? "");
+  const [refundPolicy, setRefundPolicy] = useState(m.refundPolicy ?? "");
+  const [saving, setSaving] = useState(false);
+
+  const [savingLocationId, setSavingLocationId] = useState<string | null>(null);
+  const [hoursDrafts, setHoursDrafts] = useState<Record<string, string>>({});
+
+  const [documentType, setDocumentType] = useState(MERCHANT_DOCUMENT_TYPES[0]);
+  const [storageKey, setStorageKey] = useState("");
+  const [documents, setDocuments] = useState<MerchantDocument[] | null>(null);
+  const [savingDocument, setSavingDocument] = useState(false);
+
+  const [acceptingOrders, setAcceptingOrders] = useState(m.acceptingOrders);
+  const [availabilityNote, setAvailabilityNote] = useState(m.availabilityNote ?? "");
+  const [closures, setClosures] = useState<MerchantClosure[]>([]);
+  const [closureLocationId, setClosureLocationId] = useState("");
+  const [closureStartsAt, setClosureStartsAt] = useState("");
+  const [closureEndsAt, setClosureEndsAt] = useState("");
+  const [closureReason, setClosureReason] = useState("");
+  const [savingAvailability, setSavingAvailability] = useState(false);
+
+  const loadDocuments = useCallback(async () => {
+    try {
+      const result = await api<{ items: MerchantDocument[] }>("/v1/merchant/documents");
+      setDocuments(result.items);
+    } catch {
+      setDocuments([]);
+    }
+  }, []);
+
+  const loadClosures = useCallback(async () => {
+    try {
+      const result = await api<{ items: MerchantClosure[] }>("/v1/merchant/closures");
+      setClosures(result.items);
+    } catch {
+      setClosures([]);
+    }
+  }, []);
+
+  useEffect(() => { void loadDocuments(); }, [loadDocuments]);
+  useEffect(() => { void loadClosures(); }, [loadClosures]);
+
+  async function saveStore(event: React.FormEvent) {
+    event.preventDefault();
+    const commission = Number(commissionBps);
+    const radius = Number(deliveryRadiusKm);
+    if (!Number.isFinite(commission) || commission < 0 || commission > 10000) return notify("Commission must be between 0 and 10000 basis points.");
+    if (!Number.isFinite(radius) || radius < 0 || radius > 200) return notify("Delivery radius must be between 0 and 200 km.");
+    const galleryUrls = galleryText.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+    setSaving(true);
+    try {
+      await api("/v1/merchant/me", { method: "PATCH", body: JSON.stringify({
+        displayName, description, logoUrl: logoUrl || undefined, coverImageUrl: coverImageUrl || undefined,
+        legalName, businessPhone, businessEmail, websiteUrl,
+        taxId, registrationNumber, establishedAt: establishedAt || undefined, ownerDisplayName, verificationNote,
+        galleryUrls,
+        commissionBps: commission, deliveryRadiusKm: radius,
+        cancellationPolicy, refundPolicy
+      }) });
+      notify("Store profile, contract and commission updated.");
+      await reload();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not update the store.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleLocation(location: MerchantLocation) {
+    setSavingLocationId(location.id);
+    try {
+      await api(`/v1/merchant/locations/${location.id}`, { method: "PATCH", body: JSON.stringify({ active: !location.isActive }) });
+      notify(`${location.name} is now ${location.isActive ? "closed" : "open"}.`);
+      await reload();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not update the location.");
+    } finally {
+      setSavingLocationId(null);
+    }
+  }
+
+  async function saveLocationHours(location: MerchantLocation) {
+    const raw = hoursDrafts[location.id];
+    if (raw === undefined) return;
+    let openingHours: Record<string, unknown>;
+    try {
+      openingHours = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return notify("Opening hours must be valid JSON before saving.");
+    }
+    setSavingLocationId(location.id);
+    try {
+      await api(`/v1/merchant/locations/${location.id}/hours`, { method: "PATCH", body: JSON.stringify({ openingHours }) });
+      notify(`${location.name} opening hours updated.`);
+      await reload();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not update the opening hours.");
+    } finally {
+      setSavingLocationId(null);
+    }
+  }
+
+  async function uploadDocument(event: React.FormEvent) {
+    event.preventDefault();
+    if (!storageKey.trim()) return notify("Storage key is required for document uploads.");
+    setSavingDocument(true);
+    try {
+      await api("/v1/merchant/documents", { method: "POST", body: JSON.stringify({ documentType, storageKey: storageKey.trim() }) });
+      notify("Document uploaded and queued for operator review.");
+      setStorageKey("");
+      await loadDocuments();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not upload the document.");
+    } finally {
+      setSavingDocument(false);
+    }
+  }
+
+  async function saveAvailability(next?: boolean) {
+    const accepting = next ?? acceptingOrders;
+    setSavingAvailability(true);
+    try {
+      const result = await api<FulfillmentSettings>("/v1/merchant/settings/availability", {
+        method: "PATCH",
+        body: JSON.stringify({ acceptingOrders: accepting, note: availabilityNote })
+      });
+      setAcceptingOrders(result.acceptingOrders);
+      setAvailabilityNote(result.availabilityNote ?? "");
+      notify(accepting ? "Store is accepting orders." : "New orders are paused.");
+      await reload();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not update store availability.");
+    } finally {
+      setSavingAvailability(false);
+    }
+  }
+
+  async function createClosure(event: React.FormEvent) {
+    event.preventDefault();
+    if (!closureStartsAt || !closureEndsAt) return notify("Choose the closure start and end times.");
+    try {
+      await api("/v1/merchant/closures", {
+        method: "POST",
+        body: JSON.stringify({
+          locationId: closureLocationId || undefined,
+          startsAt: new Date(closureStartsAt).toISOString(),
+          endsAt: new Date(closureEndsAt).toISOString(),
+          reason: closureReason
+        })
+      });
+      notify("Temporary closure scheduled.");
+      setClosureStartsAt(""); setClosureEndsAt(""); setClosureReason("");
+      await loadClosures();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not schedule the closure.");
+    }
+  }
+
+  async function deleteClosure(closureId: string) {
+    try {
+      await api(`/v1/merchant/closures/${closureId}`, { method: "DELETE" });
+      notify("Closure removed.");
+      await loadClosures();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not remove the closure.");
+    }
+  }
+
+  const canManageSettings = me.membership.role === "owner" || me.membership.permissions.includes("settings:manage");
+
+  return <div className="stack">
+    <section className="panel">
+      <div className="panel-head">
+        <div><p className="eyebrow">ONBOARDING</p><h2>Application & status</h2></div>
+        <span className={`status-pill ${m.status}`}>{m.status}</span>
+      </div>
+      <dl className="detail-list">
+        <div><dt>Application status</dt><dd>{m.status}</dd></div>
+        <div><dt>Commission</dt><dd>{(m.commissionBps / 100).toFixed(1)}%</dd></div>
+        <div><dt>Delivery radius</dt><dd>{m.deliveryRadiusKm} km</dd></div>
+        <div><dt>Schedule lead window</dt><dd>{m.minScheduleLeadMinutes} min · max {m.maxScheduleDays} days</dd></div>
+      </dl>
+      {m.rejectionReason ? <p className="form-error">Rejection reason: {m.rejectionReason}</p> : null}
+      {m.suspensionReason ? <p className="form-error">Suspension reason: {m.suspensionReason}</p> : null}
+      {m.status === "pending" ? <p className="fine-print">Operators review applications and verification documents. No fulfilment actions should be taken before approval.</p> : null}
+    </section>
+
+    <section className="panel stack">
+      <div className="panel-head"><div><p className="eyebrow">STORE</p><h2>Merchant profile, contract & commission</h2></div></div>
+      {!canManageSettings ? <p className="muted">Your role ({me.membership.role}) can view store settings. Only owners and managers can change the profile, contract or commission.</p> : <form className="stack" onSubmit={saveStore}>
+        <div className="form-grid">
+          <label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} minLength={2} maxLength={120} required /></label>
+          <label>Legal / registered name<input value={legalName} onChange={(event) => setLegalName(event.target.value)} maxLength={160} /></label>
+          <label>Owner / contact person<input value={ownerDisplayName} onChange={(event) => setOwnerDisplayName(event.target.value)} maxLength={120} /></label>
+          <label>Established date<input type="date" value={establishedAt} onChange={(event) => setEstablishedAt(event.target.value)} /></label>
+          <label>Business phone<input value={businessPhone} onChange={(event) => setBusinessPhone(event.target.value)} maxLength={40} /></label>
+          <label>Business email<input type="email" value={businessEmail} onChange={(event) => setBusinessEmail(event.target.value)} maxLength={160} /></label>
+          <label>Website<input value={websiteUrl} onChange={(event) => setWebsiteUrl(event.target.value)} maxLength={300} placeholder="https://..." /></label>
+          <label>Tax ID<input value={taxId} onChange={(event) => setTaxId(event.target.value)} maxLength={120} /></label>
+          <label>Registration number<input value={registrationNumber} onChange={(event) => setRegistrationNumber(event.target.value)} maxLength={120} /></label>
+        </div>
+        <label>Description / Our Story<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} maxLength={2000} /></label>
+        <div className="form-grid">
+          <label>Logo URL<input value={logoUrl} onChange={(event) => setLogoUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/logo.png" /></label>
+          <label>Cover image URL<input value={coverImageUrl} onChange={(event) => setCoverImageUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/cover.jpg" /></label>
+        </div>
+        <label>Gallery image or video URLs (one per line)<textarea value={galleryText} onChange={(event) => setGalleryText(event.target.value)} rows={4} maxLength={6000} placeholder="https://..." /><small className="muted">Use HTTPS links where available. MP4, WebM, and OGG videos play in your public storefront.</small></label>
+        <label>Private verification note<textarea value={verificationNote} onChange={(event) => setVerificationNote(event.target.value)} rows={2} maxLength={1000} /><small className="muted">Visible only in your merchant workspace.</small></label>
+        <div className="form-grid">
+          <label>Commission (bps)<input type="number" min={0} max={10000} value={commissionBps} onChange={(event) => setCommissionBps(event.target.value)} /></label>
+          <label>Delivery radius (km)<input type="number" min={0} max={200} value={deliveryRadiusKm} onChange={(event) => setDeliveryRadiusKm(event.target.value)} /></label>
+        </div>
+        <label>Cancellation policy<textarea value={cancellationPolicy} onChange={(event) => setCancellationPolicy(event.target.value)} rows={3} maxLength={1000} placeholder="Free cancellation within 2 minutes of ordering." /></label>
+        <label>Refund policy<textarea value={refundPolicy} onChange={(event) => setRefundPolicy(event.target.value)} rows={3} maxLength={1000} placeholder="Refunds return to the original payment method within 5 business days." /></label>
+        <button disabled={saving}>{saving ? "Saving…" : "Save store profile"}</button>
+      </form>}
+    </section>
+
+    <section className="panel stack">
+      <div className="panel-head"><div><p className="eyebrow">STORE</p><h2>Locations, hours & coverage</h2></div></div>
+      {me.locations.length === 0 ? <p className="muted">No locations have been configured yet.</p> : <div className="location-list">
+        {me.locations.map((location) => (
+          <article key={location.id} className="location-row">
+            <div>
+              <strong>{location.name}</strong>
+              <p>{location.addressLine}</p>
+              <div className="stack" style={{ gap: "0.5rem", marginTop: "0.5rem" }}>
+                <div className="inline-form">
+                  <label className="stack" style={{ gap: "0.3rem" }}><span>Opening hours (JSON)</span>
+                    <textarea rows={4} value={hoursDrafts[location.id] ?? JSON.stringify(location.openingHours ?? {}, null, 2)} onChange={(event) => setHoursDrafts((current) => ({ ...current, [location.id]: event.target.value }))} />
+                  </label>
+                  <button className="ghost" disabled={savingLocationId === location.id} onClick={() => void saveLocationHours(location)}>Save hours</button>
+                </div>
+              </div>
+            </div>
+            <button className={location.isActive ? "toggle on" : "toggle"} disabled={savingLocationId === location.id} onClick={() => void toggleLocation(location)}>
+              {savingLocationId === location.id ? "Saving…" : location.isActive ? "Open" : "Closed"}
+            </button>
+          </article>
+        ))}
+      </div>}
+      <p className="fine-print">Opening hours use the weekly window JSON accepted by the platform, for example {`{ "mon": { "open": "08:00", "close": "17:00" }, "default": { "closed": true } }`}. Closed days and temporary closures use the <code>closed</code> flag.</p>
+    </section>
+
+    <section className="panel stack">
+      <div className="panel-head">
+        <div><p className="eyebrow">AVAILABILITY</p><h2>Order intake & temporary closures</h2></div>
+        <span className={`status-pill ${acceptingOrders ? "active" : "suspended"}`}>{acceptingOrders ? "Accepting orders" : "Paused"}</span>
+      </div>
+      <label className="check-row">
+        <input type="checkbox" checked={acceptingOrders} disabled={!canManageSettings || savingAvailability} onChange={(event) => { setAcceptingOrders(event.target.checked); void saveAvailability(event.target.checked); }} />
+        Accept new orders
+      </label>
+      <label>Availability note (shown to customers when paused)
+        <input value={availabilityNote} onChange={(event) => setAvailabilityNote(event.target.value)} maxLength={300} placeholder="Kitchen is closed for maintenance until 4 PM." disabled={!canManageSettings} />
+      </label>
+      {canManageSettings ? <button className="ghost" disabled={savingAvailability} onClick={() => void saveAvailability()}>{savingAvailability ? "Saving…" : "Save availability note"}</button> : null}
+      <div className="panel-head"><div><h3>Scheduled closures</h3></div></div>
+      {closures.length === 0 ? <p className="muted">No upcoming closures.</p> : <div className="stack">{closures.map((closure) => <div className="flag-row" key={closure.id}>
+        <div><strong>{closure.locationName ?? "All locations"}</strong><p>{new Date(closure.startsAt).toLocaleString()} → {new Date(closure.endsAt).toLocaleString()}{closure.reason ? ` · ${closure.reason}` : ""}</p></div>
+        {canManageSettings ? <button className="ghost danger" onClick={() => void deleteClosure(closure.id)}>Remove</button> : null}
+      </div>)}</div>}
+      {canManageSettings ? <form className="stack" onSubmit={createClosure}>
+        <div className="form-grid">
+          <label>Location<select value={closureLocationId} onChange={(event) => setClosureLocationId(event.target.value)}><option value="">All locations</option>{me.locations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
+          <label>Reason<input value={closureReason} onChange={(event) => setClosureReason(event.target.value)} maxLength={300} placeholder="Public holiday" /></label>
+          <label>Starts<input type="datetime-local" value={closureStartsAt} onChange={(event) => setClosureStartsAt(event.target.value)} required /></label>
+          <label>Ends<input type="datetime-local" value={closureEndsAt} onChange={(event) => setClosureEndsAt(event.target.value)} required /></label>
+        </div>
+        <button>Schedule closure</button>
+      </form> : null}
+    </section>
+
+    <section className="panel stack">
+      <div className="panel-head"><div><p className="eyebrow">VERIFICATION</p><h2>Business documents</h2></div></div>
+      {documents === null ? <p className="muted">Loading documents…</p> : documents.length === 0 ? <p className="muted">No documents uploaded yet.</p> : <div className="stack">
+        {documents.map((document) => <div className="flag-row" key={document.id}>
+          <div>
+            <strong>{document.documentType.replaceAll("_", " ")}</strong>
+            <p><small className="block">{document.storageKey}</small>{document.reviewNotes ? <small className="block">Review: {document.reviewNotes}</small> : null}</p>
+          </div>
+          <span className={`status-pill ${document.status}`}>{document.status}</span>
+        </div>)}
+      </div>}
+      <form className="stack" onSubmit={uploadDocument}>
+        <div className="form-grid">
+          <label>Document type
+            <select value={documentType} onChange={(event) => setDocumentType(event.target.value)}>
+              {MERCHANT_DOCUMENT_TYPES.map((type) => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}
+            </select>
+          </label>
+          <label>Storage key<input value={storageKey} onChange={(event) => setStorageKey(event.target.value)} placeholder="merchants/<merchant-id>/business_registration.pdf" required /></label>
+        </div>
+        <button disabled={savingDocument}>{savingDocument ? "Uploading…" : "Upload for review"}</button>
+      </form>
+    </section>
+  </div>;
+}
+
