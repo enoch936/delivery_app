@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CallHandler, ExecutionContext } from "@nestjs/common";
+import { of } from "rxjs";
 import type { RuntimeConfig } from "../src/config/runtime-config.js";
+import { DiscoveryCacheInvalidationInterceptor } from "../src/common/discovery-cache-invalidation.interceptor.js";
 import { DiscoveryService } from "../src/modules/discovery/discovery.service.js";
+import type { DiscoveryCacheService } from "../src/redis/discovery-cache.service.js";
+import type { RedisService } from "../src/redis/redis.service.js";
 import type {
   DiscoveryHomeRecord,
   DiscoveryRepository,
@@ -251,4 +256,48 @@ test("tracks favorites and recent searches for the signed-in customer", async ()
   assert.equal((await service.listRecentSearches("user-1"))[0]?.term, "teff");
   await service.clearRecentSearches("user-1");
   assert.equal((await service.listRecentSearches("user-1")).length, 0);
+});
+
+test("discovery reads reuse versioned cache entries", async () => {
+  const repository = new MemoryDiscoveryRepository();
+  let loads = 0;
+  const original = repository.listActiveServiceCategories.bind(repository);
+  repository.listActiveServiceCategories = async () => {
+    loads += 1;
+    return original();
+  };
+  const store = new Map<string, unknown>();
+  const redis = {
+    getJson: async (key: string) => store.get(key) ?? null,
+    setJson: async (key: string, value: unknown) => { store.set(key, value); return true; }
+  } as unknown as RedisService;
+  const cache = { version: async () => 42 } as unknown as DiscoveryCacheService;
+  const service = new DiscoveryService(repository, config, redis, cache);
+
+  await service.listServiceCategories();
+  await service.listServiceCategories();
+
+  assert.equal(loads, 1);
+  assert.ok([...store.keys()].some((key) => key.startsWith("discovery:v42:")));
+});
+
+test("successful merchant and admin writes invalidate discovery reads", async () => {
+  let invalidations = 0;
+  const cache = { invalidate: async () => { invalidations += 1; } } as unknown as DiscoveryCacheService;
+  const interceptor = new DiscoveryCacheInvalidationInterceptor(cache);
+  const run = async (method: string, url: string) => {
+    const context = {
+      switchToHttp: () => ({ getRequest: () => ({ method, originalUrl: url }) })
+    } as unknown as ExecutionContext;
+    const next = { handle: () => of({ ok: true }) } as CallHandler;
+    await new Promise<void>((resolve, reject) => {
+      interceptor.intercept(context, next).subscribe({ complete: resolve, error: reject });
+    });
+  };
+  await run("PATCH", "/api/v1/merchant/products/product-1");
+  await run("POST", "/api/v1/admin/catalog-categories");
+  await run("GET", "/api/v1/discovery/home");
+  await run("PATCH", "/api/v1/merchant/orders/order-1/accept");
+
+  assert.equal(invalidations, 3);
 });

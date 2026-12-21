@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, Optional, UnauthorizedException } from "@nestjs/common";
 import { isBusinessKind, type BusinessKind } from "@delivery-app/domain";
 import type { RuntimeConfig } from "../../config/runtime-config.js";
+import { DiscoveryCacheService } from "../../redis/discovery-cache.service.js";
 import { RedisService } from "../../redis/redis.service.js";
 import {
   DISCOVERY_REPOSITORY,
@@ -54,7 +55,8 @@ export class DiscoveryService {
   constructor(
     @Inject(DISCOVERY_REPOSITORY) private readonly repository: DiscoveryRepository,
     @Inject(RUNTIME_CONFIG) private readonly config: RuntimeConfig,
-    @Optional() private readonly redis: RedisService | null = null
+    @Optional() private readonly redis: RedisService | null = null,
+    @Optional() private readonly cache: DiscoveryCacheService | null = null
   ) {}
 
   listServiceCategories() {
@@ -290,10 +292,12 @@ export class DiscoveryService {
 
   private async cached<T>(key: string, load: () => Promise<T>): Promise<T> {
     if (!this.redis) return load();
-    const hit = await this.redis.getJson<T>(key);
+    const version = this.cache ? await this.cache.version() : 0;
+    const versionedKey = `discovery:v${version}:${key}`;
+    const hit = await this.redis.getJson<T>(versionedKey);
     if (hit !== null) return hit;
     const value = await load();
-    void this.redis.setJson(key, value, READ_CACHE_TTL_SECONDS);
+    void this.redis.setJson(versionedKey, value, READ_CACHE_TTL_SECONDS);
     return value;
   }
 }
