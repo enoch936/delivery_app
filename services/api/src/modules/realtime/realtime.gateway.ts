@@ -82,6 +82,22 @@ export function toLightLocationPayload(location: ParsedLocationPayload): LightLo
   };
 }
 
+export function socialPayloadForViewer(payload: unknown, userId: string | null): unknown {
+  const envelope = payload as { type?: unknown; data?: unknown } | null;
+  const data = envelope?.data as Record<string, unknown> | null | undefined;
+  if (envelope?.type !== "social.event" || data?.type !== "follow.changed") return payload;
+  if (userId !== null && data.actorUserId === userId) return payload;
+  return {
+    type: "social.event",
+    data: {
+      type: "follow.counts.changed",
+      accountType: data.accountType,
+      accountId: data.accountId,
+      followerCount: data.followerCount
+    }
+  };
+}
+
 export function startRealtimeGateway(app: NestFastifyApplication): void {
   const authService = app.get(AuthService);
   const events = app.get(SocialEvents);
@@ -116,9 +132,22 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
   };
 
   const broadcastSocial = (payload: unknown): void => {
+    const envelope = payload as { type?: unknown; data?: unknown } | null;
+    const data = envelope?.data as Record<string, unknown> | null | undefined;
+    if (envelope?.type === "social.event" && data?.type === "follow.changed") {
+      const actorUserId = typeof data.actorUserId === "string" ? data.actorUserId : null;
+      const details = JSON.stringify(payload);
+      const counts = JSON.stringify(socialPayloadForViewer(payload, null));
+      for (const [client, state] of clients) {
+        if (state.mode !== "app" || client.readyState !== WebSocket.OPEN) continue;
+        client.send(state.userId === actorUserId ? details : counts);
+      }
+      return;
+    }
     const serialized = JSON.stringify(payload);
     for (const [client, state] of clients) {
-      if (state.mode === "app" && client.readyState === WebSocket.OPEN) client.send(serialized);
+      if (state.mode !== "app" || client.readyState !== WebSocket.OPEN) continue;
+      client.send(serialized);
     }
   };
 

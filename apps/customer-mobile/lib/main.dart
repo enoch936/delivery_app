@@ -2559,12 +2559,14 @@ class MerchantCard extends StatelessWidget {
     required this.onTap,
     required this.isFavorite,
     required this.onFavoriteToggle,
+    this.onProfileTap,
   });
 
   final Map<String, dynamic> merchant;
   final VoidCallback onTap;
   final bool isFavorite;
   final VoidCallback onFavoriteToggle;
+  final VoidCallback? onProfileTap;
 
   @override
   Widget build(BuildContext context) {
@@ -2620,29 +2622,33 @@ class MerchantCard extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 66,
-                    height: 66,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF0EAD9),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: AppNetworkImage(
-                      url: (merchant['logoUrl'] ?? merchant['coverImageUrl'])
-                          ?.toString(),
-                      fit: BoxFit.cover,
-                      cacheWidth: 200,
-                      fallback: Center(
-                        child: Text(
-                          (merchant['displayName']?.toString() ?? 'S')
-                              .characters
-                              .first
-                              .toUpperCase(),
-                          style: const TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFFE8613D),
+                  InkWell(
+                    onTap: onProfileTap,
+                    borderRadius: BorderRadius.circular(16),
+                    child: Container(
+                      width: 66,
+                      height: 66,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0EAD9),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: AppNetworkImage(
+                        url: (merchant['logoUrl'] ?? merchant['coverImageUrl'])
+                            ?.toString(),
+                        fit: BoxFit.cover,
+                        cacheWidth: 200,
+                        fallback: Center(
+                          child: Text(
+                            (merchant['displayName']?.toString() ?? 'S')
+                                .characters
+                                .first
+                                .toUpperCase(),
+                            style: const TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFE8613D),
+                            ),
                           ),
                         ),
                       ),
@@ -2657,13 +2663,25 @@ class MerchantCard extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
-                              child: Text(
-                                merchant['displayName']?.toString() ?? 'Store',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 15,
+                              child: InkWell(
+                                onTap: onProfileTap,
+                                borderRadius: BorderRadius.circular(8),
+                                child: SizedBox(
+                                  height: 48,
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      merchant['displayName']?.toString() ??
+                                          'Store',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.titleMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 15,
+                                          ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),

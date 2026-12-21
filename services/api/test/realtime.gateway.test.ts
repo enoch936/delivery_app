@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shouldPushLocation, toLightLocationPayload, type ParsedLocationPayload } from "../src/modules/realtime/realtime.gateway.js";
+import { shouldPushLocation, socialPayloadForViewer, toLightLocationPayload, type ParsedLocationPayload } from "../src/modules/realtime/realtime.gateway.js";
 
 const ORDER_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORDER_ID = "22222222-2222-4222-8222-222222222222";
@@ -36,5 +36,32 @@ test("light location payload strips courier and order identifiers", () => {
     headingDegrees: 180,
     speedMps: 6.5,
     recordedAt: "2026-12-21T20:00:00.000Z"
+  });
+});
+
+test("follow realtime details are private to the follower while profile counts stay live", () => {
+  const event = {
+    type: "social.event",
+    data: {
+      type: "follow.changed",
+      actorUserId: "viewer-1",
+      accountType: "user",
+      accountId: "private-user-1",
+      following: false,
+      status: "pending",
+      followerCount: 12,
+      followingCount: 4
+    }
+  };
+
+  assert.deepEqual(socialPayloadForViewer(event, "viewer-1"), event);
+  assert.deepEqual(socialPayloadForViewer(event, "another-user"), {
+    type: "social.event",
+    data: {
+      type: "follow.counts.changed",
+      accountType: "user",
+      accountId: "private-user-1",
+      followerCount: 12
+    }
   });
 });

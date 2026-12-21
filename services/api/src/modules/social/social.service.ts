@@ -87,7 +87,8 @@ export class SocialService {
     }>(
       `SELECT u.id AS user_id, u.display_name, sp.handle, sp.bio, COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url, COALESCE(sp.visibility,'public') AS visibility,
          (SELECT count(*)::text FROM social_follows sf WHERE sf.following_user_id = u.id AND sf.status = 'accepted') AS follower_count,
-         (SELECT count(*)::text FROM social_follows sf WHERE sf.follower_user_id = u.id AND sf.status = 'accepted') AS following_count,
+         ((SELECT count(*) FROM social_follows sf WHERE sf.follower_user_id = u.id AND sf.status = 'accepted') +
+          (SELECT count(*) FROM social_entity_follows ef WHERE ef.follower_user_id = u.id AND ef.status = 'accepted'))::text AS following_count,
          EXISTS (SELECT 1 FROM social_follows sf WHERE sf.follower_user_id = $1 AND sf.following_user_id = u.id AND sf.status = 'accepted') AS is_following,
          (SELECT sf.status FROM social_follows sf WHERE sf.follower_user_id = $1 AND sf.following_user_id = u.id) AS follow_status,
          (SELECT count(*)::text FROM social_posts p WHERE p.author_user_id = u.id AND p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND p.is_hidden = false AND p.visibility <> 'private') AS post_count,
@@ -132,8 +133,8 @@ export class SocialService {
     const take = Math.min(Math.max(limit, 1), 30);
     const skip = Math.max(offset, 0);
     const [users, merchants, businesses] = await Promise.all([
-      this.database.query<{ id: string; display_name: string | null; handle: string | null; bio: string | null; follower_count: string; is_following: boolean; follow_status: string | null }>(
-        `SELECT u.id,u.display_name,sp.handle,sp.bio,
+      this.database.query<{ id: string; display_name: string | null; handle: string | null; bio: string | null; avatar_url: string | null; follower_count: string; is_following: boolean; follow_status: string | null }>(
+        `SELECT u.id,u.display_name,sp.handle,sp.bio,COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url,
            (SELECT count(*)::text FROM social_follows f WHERE f.following_user_id=u.id AND f.status='accepted') AS follower_count,
            EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=u.id AND f.status='accepted') AS is_following,
            (SELECT f.status FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=u.id) AS follow_status
@@ -165,7 +166,7 @@ export class SocialService {
       )
     ]);
     return {
-      users: users.rows.map((row) => ({ id: row.id, type: "user", name: row.display_name, handle: row.handle, bio: row.bio, followerCount: Number(row.follower_count), isFollowing: row.is_following, followStatus: row.follow_status })),
+      users: users.rows.map((row) => ({ id: row.id, type: "user", name: row.display_name, handle: row.handle, bio: row.bio, avatarUrl: row.avatar_url, followerCount: Number(row.follower_count), isFollowing: row.is_following, followStatus: row.follow_status })),
       merchants: merchants.rows.map((row) => ({ id: row.id, type: "merchant", name: row.display_name, handle: row.handle, bio: row.bio ?? row.description, avatarUrl: row.logo_url, followerCount: Number(row.follower_count), isFollowing: row.is_following, followStatus: row.follow_status })),
       businesses: businesses.rows.map((row) => ({ id: row.id, type: "business", name: row.display_name, handle: row.handle, bio: row.bio ?? row.public_description, followerCount: Number(row.follower_count), isFollowing: row.is_following, followStatus: row.follow_status }))
     };
@@ -380,8 +381,13 @@ export class SocialService {
       const existing = await query<{ status: string }>("SELECT status FROM social_follows WHERE follower_user_id=$1 AND following_user_id=$2", [followerId, followingId]);
       return { status: existing.rows[0]?.status ?? status, created: false };
     });
-    if (result.created) await this.notifyUser(followingId, result.status === "pending" ? "social.follow_request" : "social.followed", result.status === "pending" ? "New follow request" : "New follower", result.status === "pending" ? "Someone requested to follow your private profile." : "Someone followed your profile.", { userId: followerId });
-    return { status: result.status, following: result.status === "accepted", requested: result.status === "pending" };
+    if (result.created) {
+      await this.invalidateFeedCache();
+      await this.notifyUser(followingId, result.status === "pending" ? "social.follow_request" : "social.followed", result.status === "pending" ? "New follow request" : "New follower", result.status === "pending" ? "Someone requested to follow your private profile." : "Someone followed your profile.", { userId: followerId });
+    }
+    const snapshot = await this.followSnapshot(followerId, "user", followingId);
+    if (result.created) this.publishRealtime({ type: "follow.changed", actorUserId: followerId, accountType: "user", accountId: followingId, following: result.status === "accepted", status: result.status as "pending" | "accepted", ...snapshot });
+    return { status: result.status, following: result.status === "accepted", requested: result.status === "pending", ...snapshot };
   }
 
   async respondFollow(userId: string, followerId: string, decision: "accept" | "decline", requestId: string | null) {
@@ -398,8 +404,98 @@ export class SocialService {
       return updated.rows[0].status;
     });
     const accepted = decision === "accept";
+    await this.invalidateFeedCache();
     await this.notifyUser(followerId, `social.follow_request_${accepted ? "accepted" : "declined"}`, accepted ? "Follow request accepted" : "Follow request declined", accepted ? "Your request was accepted." : "Your request was declined.", { userId });
+    const snapshot = await this.followSnapshot(followerId, "user", userId);
+    this.publishRealtime({ type: "follow.changed", actorUserId: followerId, accountType: "user", accountId: userId, following: accepted, status: result as "accepted" | "declined", ...snapshot });
     return { status: result };
+  }
+
+  async connectionList(viewerId: string, accountType: "user" | "merchant" | "business", accountId: string, kind: "followers" | "following", limit: number, rawCursor?: string) {
+    if (kind === "following" && accountType !== "user") throw new BadRequestException("Following lists are available for user profiles.");
+    if (accountType === "user") {
+      const profile = await this.userProfile(viewerId, accountId);
+      if (!profile.canViewContent) throw new ForbiddenException("This account's connections are private.");
+    } else if (accountType === "merchant") {
+      await this.merchantProfile(viewerId, accountId);
+    } else {
+      await this.businessProfile(viewerId, accountId);
+    }
+
+    const branches: string[] = [];
+    const params: unknown[] = [viewerId, accountId];
+    if (kind === "followers" && accountType === "user") branches.push(
+      `SELECT u.id,'user'::text AS type,u.display_name,COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url,sp.handle,COALESCE(sp.visibility,'public') AS visibility,
+        (SELECT count(*)::text FROM social_follows fs WHERE fs.following_user_id=u.id AND fs.status='accepted') AS follower_count,
+        EXISTS (SELECT 1 FROM social_follows fv WHERE fv.follower_user_id=$1 AND fv.following_user_id=u.id AND fv.status='accepted') AS is_following,
+        (SELECT fv.status FROM social_follows fv WHERE fv.follower_user_id=$1 AND fv.following_user_id=u.id) AS follow_status,f.created_at
+       FROM social_follows f JOIN users u ON u.id=f.follower_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+       WHERE f.following_user_id=$2 AND f.status='accepted'
+        AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR (b.blocker_user_id=u.id AND b.blocked_user_id=$1))`
+    );
+    if (kind === "following") {
+      branches.push(
+        `SELECT u.id,'user'::text AS type,u.display_name,COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url,sp.handle,COALESCE(sp.visibility,'public') AS visibility,
+          (SELECT count(*)::text FROM social_follows fs WHERE fs.following_user_id=u.id AND fs.status='accepted') AS follower_count,
+          EXISTS (SELECT 1 FROM social_follows fv WHERE fv.follower_user_id=$1 AND fv.following_user_id=u.id AND fv.status='accepted') AS is_following,
+          (SELECT fv.status FROM social_follows fv WHERE fv.follower_user_id=$1 AND fv.following_user_id=u.id) AS follow_status,f.created_at
+         FROM social_follows f JOIN users u ON u.id=f.following_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+         WHERE f.follower_user_id=$2 AND f.status='accepted' AND NOT EXISTS (
+           SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR (b.blocker_user_id=u.id AND b.blocked_user_id=$1))`,
+        `SELECT m.id,'merchant'::text AS type,m.display_name,m.logo_url AS avatar_url,sp.handle,COALESCE(sp.visibility,'public') AS visibility,
+          (SELECT count(*)::text FROM social_entity_follows fs WHERE fs.merchant_id=m.id AND fs.status='accepted') AS follower_count,
+          EXISTS (SELECT 1 FROM social_entity_follows fv WHERE fv.follower_user_id=$1 AND fv.merchant_id=m.id AND fv.status='accepted') AS is_following,
+          (SELECT fv.status FROM social_entity_follows fv WHERE fv.follower_user_id=$1 AND fv.merchant_id=m.id) AS follow_status,f.created_at
+         FROM social_entity_follows f JOIN merchants m ON m.id=f.merchant_id LEFT JOIN social_merchant_profiles sp ON sp.merchant_id=m.id
+         WHERE f.follower_user_id=$2 AND f.merchant_id IS NOT NULL AND f.status='accepted' AND m.status='active'
+         UNION ALL
+         SELECT ba.id,'business'::text AS type,ba.display_name,NULL::text AS avatar_url,sp.handle,COALESCE(sp.visibility,'public') AS visibility,
+          (SELECT count(*)::text FROM social_entity_follows fs WHERE fs.business_account_id=ba.id AND fs.status='accepted') AS follower_count,
+          EXISTS (SELECT 1 FROM social_entity_follows fv WHERE fv.follower_user_id=$1 AND fv.business_account_id=ba.id AND fv.status='accepted') AS is_following,
+          (SELECT fv.status FROM social_entity_follows fv WHERE fv.follower_user_id=$1 AND fv.business_account_id=ba.id) AS follow_status,f.created_at
+         FROM social_entity_follows f JOIN business_accounts ba ON ba.id=f.business_account_id LEFT JOIN social_business_profiles sp ON sp.business_account_id=ba.id
+         WHERE f.follower_user_id=$2 AND f.business_account_id IS NOT NULL AND f.status='accepted' AND ba.status='active'`
+      );
+    }
+    if (kind === "followers" && accountType === "merchant") branches.push(
+      `SELECT u.id,'user'::text AS type,u.display_name,COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url,sp.handle,COALESCE(sp.visibility,'public') AS visibility,
+        (SELECT count(*)::text FROM social_follows fs WHERE fs.following_user_id=u.id AND fs.status='accepted') AS follower_count,
+        EXISTS (SELECT 1 FROM social_follows fv WHERE fv.follower_user_id=$1 AND fv.following_user_id=u.id AND fv.status='accepted') AS is_following,
+        (SELECT fv.status FROM social_follows fv WHERE fv.follower_user_id=$1 AND fv.following_user_id=u.id) AS follow_status,f.created_at
+       FROM social_entity_follows f JOIN users u ON u.id=f.follower_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+       WHERE f.merchant_id=$2 AND f.status='accepted'
+        AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR (b.blocker_user_id=u.id AND b.blocked_user_id=$1))`
+    );
+    if (kind === "followers" && accountType === "business") branches.push(
+      `SELECT u.id,'user'::text AS type,u.display_name,COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url,sp.handle,COALESCE(sp.visibility,'public') AS visibility,
+        (SELECT count(*)::text FROM social_follows fs WHERE fs.following_user_id=u.id AND fs.status='accepted') AS follower_count,
+        EXISTS (SELECT 1 FROM social_follows fv WHERE fv.follower_user_id=$1 AND fv.following_user_id=u.id AND fv.status='accepted') AS is_following,
+        (SELECT fv.status FROM social_follows fv WHERE fv.follower_user_id=$1 AND fv.following_user_id=u.id) AS follow_status,f.created_at
+       FROM social_entity_follows f JOIN users u ON u.id=f.follower_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+       WHERE f.business_account_id=$2 AND f.status='accepted'
+        AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR (b.blocker_user_id=u.id AND b.blocked_user_id=$1))`
+    );
+    const cursor = decodeKeysetCursor(rawCursor);
+    let cursorClause = "";
+    if (cursor) {
+      params.push(cursor.createdAt, cursor.id);
+      cursorClause = ` WHERE (connections.created_at,connections.id) < ($${params.length - 1}::timestamptz,$${params.length}::uuid)`;
+    }
+    const take = Math.min(Math.max(limit, 1), 50);
+    params.push(take + 1);
+    const result = await this.database.query<Record<string, unknown>>(
+      `WITH connections AS (${branches.join(" UNION ALL ")})
+       SELECT * FROM connections${cursorClause} ORDER BY created_at DESC,id DESC LIMIT $${params.length}`,
+      params,
+    );
+    const hasMore = result.rows.length > take;
+    const rows = result.rows.slice(0, take);
+    const last = rows[rows.length - 1];
+    return {
+      items: rows.map((row) => ({ id: row.id, type: row.type, displayName: row.display_name, avatarUrl: row.avatar_url, handle: row.handle, visibility: row.visibility,
+        followerCount: Number(row.follower_count), isFollowing: Boolean(row.is_following), followStatus: row.follow_status, createdAt: (row.created_at as Date).toISOString() })),
+      nextCursor: hasMore && last ? encodeKeysetCursor(last) : null,
+    };
   }
 
   async followRequests(userId: string, limit: number, offset: number) {
@@ -440,8 +536,13 @@ export class SocialService {
       );
       return { status: inserted.rows[0]?.status ?? status, created: true };
     });
-    if (result.created) await this.notifyEntityManagers(isMerchant ? "merchant" : "business",id,result.status === "pending" ? "social.follow_request" : "social.followed",result.status === "pending" ? "New follow request" : "New follower",result.status === "pending" ? "A user requested to follow your private business profile." : "A user followed your business profile.");
-    return { status: result.status, following: result.status === "accepted", requested: result.status === "pending" };
+    if (result.created) {
+      await this.invalidateFeedCache();
+      await this.notifyEntityManagers(isMerchant ? "merchant" : "business",id,result.status === "pending" ? "social.follow_request" : "social.followed",result.status === "pending" ? "New follow request" : "New follower",result.status === "pending" ? "A user requested to follow your private business profile." : "A user followed your business profile.");
+    }
+    const snapshot = await this.followSnapshot(userId, kind, id);
+    if (result.created) this.publishRealtime({ type: "follow.changed", actorUserId: userId, accountType: kind, accountId: id, following: result.status === "accepted", status: result.status as "pending" | "accepted", ...snapshot });
+    return { status: result.status, following: result.status === "accepted", requested: result.status === "pending", ...snapshot };
   }
 
   async entityFollowRequests(userId: string, kind: "merchant" | "business", entityId: string, limit: number, offset: number) {
@@ -470,16 +571,44 @@ export class SocialService {
       return updated.rows[0].id as string;
     });
     const accepted = decision === "accept";
+    await this.invalidateFeedCache();
     await this.notifyUser(followerId, `social.${kind}_follow_${decision}`, accepted ? "Business follow request accepted" : "Business follow request declined", accepted ? "Your request was accepted." : "Your request was declined.", { entityId });
+    const snapshot = await this.followSnapshot(followerId, kind, entityId);
+    this.publishRealtime({ type: "follow.changed", actorUserId: followerId, accountType: kind, accountId: entityId, following: accepted, status: accepted ? "accepted" : "declined", ...snapshot });
     return { id: result, status: decision === "accept" ? "accepted" : "declined" };
   }
 
   async unfollow(userId: string, target: Readonly<{ userId?: string; merchantId?: string; businessAccountId?: string }>) {
-    if (target.userId) await this.database.query("DELETE FROM social_follows WHERE follower_user_id=$1 AND following_user_id=$2", [userId, target.userId]);
-    else if (target.merchantId) await this.database.query("DELETE FROM social_entity_follows WHERE follower_user_id=$1 AND merchant_id=$2", [userId, target.merchantId]);
-    else if (target.businessAccountId) await this.database.query("DELETE FROM social_entity_follows WHERE follower_user_id=$1 AND business_account_id=$2", [userId, target.businessAccountId]);
-    else throw new BadRequestException("Choose an account to unfollow.");
-    return { following: false };
+    let accountType: "user" | "merchant" | "business";
+    let accountId: string;
+    let removed: boolean;
+    if (target.userId) {
+      accountType = "user"; accountId = target.userId;
+      removed = ((await this.database.query("DELETE FROM social_follows WHERE follower_user_id=$1 AND following_user_id=$2 RETURNING status", [userId, accountId])).rowCount ?? 0) > 0;
+    } else if (target.merchantId) {
+      accountType = "merchant"; accountId = target.merchantId;
+      removed = ((await this.database.query("DELETE FROM social_entity_follows WHERE follower_user_id=$1 AND merchant_id=$2 RETURNING status", [userId, accountId])).rowCount ?? 0) > 0;
+    } else if (target.businessAccountId) {
+      accountType = "business"; accountId = target.businessAccountId;
+      removed = ((await this.database.query("DELETE FROM social_entity_follows WHERE follower_user_id=$1 AND business_account_id=$2 RETURNING status", [userId, accountId])).rowCount ?? 0) > 0;
+    } else throw new BadRequestException("Choose an account to unfollow.");
+    if (removed) await this.invalidateFeedCache();
+    const snapshot = await this.followSnapshot(userId, accountType, accountId);
+    if (removed) this.publishRealtime({ type: "follow.changed", actorUserId: userId, accountType, accountId, following: false, status: null, ...snapshot });
+    return { following: false, status: null, ...snapshot };
+  }
+
+  private async followSnapshot(actorUserId: string, accountType: "user" | "merchant" | "business", accountId: string) {
+    const column = accountType === "user" ? "following_user_id" : accountType === "merchant" ? "merchant_id" : "business_account_id";
+    const table = accountType === "user" ? "social_follows" : "social_entity_follows";
+    const [followers, following] = await Promise.all([
+      this.database.query<{ count: string }>(`SELECT count(*)::text AS count FROM ${table} WHERE ${column}=$1 AND status='accepted'`, [accountId]),
+      this.database.query<{ count: string }>(
+        `SELECT ((SELECT count(*) FROM social_follows WHERE follower_user_id=$1 AND status='accepted') +
+          (SELECT count(*) FROM social_entity_follows WHERE follower_user_id=$1 AND status='accepted'))::text AS count`, [actorUserId]
+      ),
+    ]);
+    return { followerCount: Number(followers.rows[0]?.count ?? 0), followingCount: Number(following.rows[0]?.count ?? 0) };
   }
 
   async block(blockerId: string, blockedId: string) {
@@ -664,6 +793,17 @@ export class SocialService {
          COALESCE(mp.handle,bp.handle,sp.handle) AS handle,
          CASE WHEN p.author_merchant_id IS NOT NULL THEN 'merchant' WHEN p.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
          COALESCE(p.author_merchant_id,p.author_business_account_id,p.author_user_id) AS author_entity_id,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN m.logo_url WHEN p.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(sp.avatar_url,u.avatar_url) END AS author_avatar_url,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN COALESCE(mp.visibility,'public') WHEN p.author_business_account_id IS NOT NULL THEN COALESCE(bp.visibility,'public') ELSE COALESCE(sp.visibility,'public') END AS author_visibility,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN (SELECT count(*)::text FROM social_entity_follows af WHERE af.merchant_id=p.author_merchant_id AND af.status='accepted')
+              WHEN p.author_business_account_id IS NOT NULL THEN (SELECT count(*)::text FROM social_entity_follows af WHERE af.business_account_id=p.author_business_account_id AND af.status='accepted')
+              ELSE (SELECT count(*)::text FROM social_follows af WHERE af.following_user_id=p.author_user_id AND af.status='accepted') END AS author_follower_count,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN EXISTS (SELECT 1 FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.merchant_id=p.author_merchant_id AND af.status='accepted')
+              WHEN p.author_business_account_id IS NOT NULL THEN EXISTS (SELECT 1 FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.business_account_id=p.author_business_account_id AND af.status='accepted')
+              ELSE EXISTS (SELECT 1 FROM social_follows af WHERE af.follower_user_id=$1 AND af.following_user_id=p.author_user_id AND af.status='accepted') END AS author_is_following,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN (SELECT af.status FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.merchant_id=p.author_merchant_id)
+              WHEN p.author_business_account_id IS NOT NULL THEN (SELECT af.status FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.business_account_id=p.author_business_account_id)
+              ELSE (SELECT af.status FROM social_follows af WHERE af.follower_user_id=$1 AND af.following_user_id=p.author_user_id) END AS author_follow_status,
          p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,
          COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id=pr.id ORDER BY pi.is_primary DESC,pi.sort_order,pi.created_at LIMIT 1),pr.image_url) AS product_image_url,
          COALESCE(p.author_merchant_id,pr.merchant_id) AS merchant_id,COALESCE(m.display_name,pm.display_name) AS merchant_name,
@@ -680,7 +820,9 @@ export class SocialService {
          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url','/v1/social/media/'||mu.id,'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
                    FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
          op.id AS original_id, op.body AS original_body, op.created_at AS original_created_at,
+         op.author_user_id AS original_author_user_id, COALESCE(op.author_merchant_id,op.author_business_account_id,op.author_user_id) AS original_author_entity_id,
          COALESCE(om.display_name,oba.display_name,ou.display_name) AS original_author_name,
+         CASE WHEN op.author_merchant_id IS NOT NULL THEN om.logo_url WHEN op.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(osp.avatar_url,ou.avatar_url) END AS original_author_avatar_url,
          COALESCE(omp.handle,obp.handle,osp.handle) AS original_handle,
          CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS original_author_type,
          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url','/v1/social/media/'||omu.id,'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
@@ -897,6 +1039,17 @@ export class SocialService {
          COALESCE(mp.handle,bp.handle,sp.handle) AS handle,
          CASE WHEN p.author_merchant_id IS NOT NULL THEN 'merchant' WHEN p.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
          COALESCE(p.author_merchant_id,p.author_business_account_id,p.author_user_id) AS author_entity_id,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN m.logo_url WHEN p.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(sp.avatar_url,u.avatar_url) END AS author_avatar_url,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN COALESCE(mp.visibility,'public') WHEN p.author_business_account_id IS NOT NULL THEN COALESCE(bp.visibility,'public') ELSE COALESCE(sp.visibility,'public') END AS author_visibility,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN (SELECT count(*)::text FROM social_entity_follows af WHERE af.merchant_id=p.author_merchant_id AND af.status='accepted')
+              WHEN p.author_business_account_id IS NOT NULL THEN (SELECT count(*)::text FROM social_entity_follows af WHERE af.business_account_id=p.author_business_account_id AND af.status='accepted')
+              ELSE (SELECT count(*)::text FROM social_follows af WHERE af.following_user_id=p.author_user_id AND af.status='accepted') END AS author_follower_count,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN EXISTS (SELECT 1 FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.merchant_id=p.author_merchant_id AND af.status='accepted')
+              WHEN p.author_business_account_id IS NOT NULL THEN EXISTS (SELECT 1 FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.business_account_id=p.author_business_account_id AND af.status='accepted')
+              ELSE EXISTS (SELECT 1 FROM social_follows af WHERE af.follower_user_id=$1 AND af.following_user_id=p.author_user_id AND af.status='accepted') END AS author_is_following,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN (SELECT af.status FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.merchant_id=p.author_merchant_id)
+              WHEN p.author_business_account_id IS NOT NULL THEN (SELECT af.status FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.business_account_id=p.author_business_account_id)
+              ELSE (SELECT af.status FROM social_follows af WHERE af.follower_user_id=$1 AND af.following_user_id=p.author_user_id) END AS author_follow_status,
          p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,
          COALESCE(p.author_merchant_id,pr.merchant_id) AS merchant_id,COALESCE(m.display_name,pm.display_name) AS merchant_name,
          p.promotion_id,promo.display_name AS promotion_name,promo.code AS promotion_code,
@@ -911,7 +1064,9 @@ export class SocialService {
          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url','/v1/social/media/'||mu.id,'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
                    FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
          op.id AS original_id, op.body AS original_body, op.created_at AS original_created_at,
+         op.author_user_id AS original_author_user_id, COALESCE(op.author_merchant_id,op.author_business_account_id,op.author_user_id) AS original_author_entity_id,
          COALESCE(om.display_name,oba.display_name,ou.display_name) AS original_author_name,
+         CASE WHEN op.author_merchant_id IS NOT NULL THEN om.logo_url WHEN op.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(osp.avatar_url,ou.avatar_url) END AS original_author_avatar_url,
          COALESCE(omp.handle,obp.handle,osp.handle) AS original_handle,
          CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS original_author_type,
          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url','/v1/social/media/'||omu.id,'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
@@ -949,14 +1104,16 @@ export class SocialService {
   private mapPostRow(row: Record<string, unknown>) {
     return {
       id: row.id, authorUserId: row.author_user_id, canDelete: Boolean(row.can_delete), authorType: row.author_type, authorEntityId: row.author_entity_id,
-      authorName: row.author_name, authorHandle: row.handle, body: row.body, visibility: row.visibility,
+      authorName: row.author_name, authorHandle: row.handle, authorAvatarUrl: row.author_avatar_url, authorVisibility: row.author_visibility,
+      authorFollowerCount: Number(row.author_follower_count), authorIsFollowing: Boolean(row.author_is_following), authorFollowStatus: row.author_follow_status,
+      body: row.body, visibility: row.visibility,
       createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null,
       likeCount: Number(row.like_count), commentCount: Number(row.comment_count), shareCount: Number(row.share_count), repostCount: Number(row.repost_count),
       viewerLiked: Boolean(row.viewer_liked), viewerBookmarked: Boolean(row.viewer_bookmarked), viewerReposted: Boolean(row.viewer_reposted), media: row.media ?? [],
       product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
       promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, imageUrl: row.merchant_cover_image_url, merchantName: row.merchant_name } : null,
       community: row.community_id ? { id: row.community_id, name: row.community_name } : null,
-      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: row.original_created_at ? (row.original_created_at as Date).toISOString() : null, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
+      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: row.original_created_at ? (row.original_created_at as Date).toISOString() : null, authorUserId: row.original_author_user_id, authorEntityId: row.original_author_entity_id, authorAvatarUrl: row.original_author_avatar_url, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
     };
   }
 
@@ -984,7 +1141,7 @@ export class SocialService {
     await this.requirePostVisible(userId, postId);
     const lim = Math.min(Math.max(limit, 1), 100); const off = Math.max(offset, 0);
     const result = await this.database.query<Record<string, unknown>>(
-      `SELECT c.id,c.author_user_id,c.parent_comment_id,c.body,c.created_at,c.edited_at,u.display_name,sp.handle,
+      `SELECT c.id,c.author_user_id,c.parent_comment_id,c.body,c.created_at,c.edited_at,u.display_name,sp.handle,COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url,
          (SELECT count(*)::text FROM social_comment_reactions r WHERE r.comment_id=c.id) AS reaction_count,
          EXISTS (SELECT 1 FROM social_comment_reactions r WHERE r.comment_id=c.id AND r.user_id=$2) AS viewer_reacted
        FROM social_post_comments c
@@ -993,7 +1150,7 @@ export class SocialService {
          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$2 AND b.blocked_user_id=c.author_user_id) OR (b.blocker_user_id=c.author_user_id AND b.blocked_user_id=$2))
        ORDER BY COALESCE(c.parent_comment_id,c.id), c.created_at ASC,c.id ASC LIMIT $3 OFFSET $4`, [postId,userId,lim,off]
     );
-    return { items: result.rows.map((row) => ({ id: row.id, postId, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, body: row.body, parentCommentId: row.parent_comment_id, createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null, reactionCount: Number(row.reaction_count), viewerReacted: Boolean(row.viewer_reacted) })) };
+    return { items: result.rows.map((row) => ({ id: row.id, postId, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, authorAvatarUrl: row.avatar_url, body: row.body, parentCommentId: row.parent_comment_id, createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null, reactionCount: Number(row.reaction_count), viewerReacted: Boolean(row.viewer_reacted) })) };
   }
 
   async comment(userId: string, postId: string, body: string, parentCommentId: string | null, requestId: string | null) {
@@ -1014,13 +1171,13 @@ export class SocialService {
       if (!row) throw new Error("Comment could not be created.");
       if (post.author_user_id !== userId) await this.notifyUser(post.author_user_id, "social.comment", "New comment", "Someone commented on your post.", { postId, commentId: row.id }, client);
       await this.audit.record({ actorUserId: userId, action: "social.comment_created", entityType: "social_post_comment", entityId: row.id, requestId, metadata: { postId, parentCommentId: parentId } }, client);
-      const author = await query<{ display_name: string | null; handle: string | null }>("SELECT u.display_name, sp.handle FROM users u LEFT JOIN social_profiles sp ON sp.user_id=u.id WHERE u.id=$1", [userId]);
+      const author = await query<{ display_name: string | null; handle: string | null; avatar_url: string | null }>("SELECT u.display_name, sp.handle, COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url FROM users u LEFT JOIN social_profiles sp ON sp.user_id=u.id WHERE u.id=$1", [userId]);
       const a = author.rows[0];
       const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_comments WHERE post_id=$1 AND deleted_at IS NULL AND is_hidden=false", [postId]);
-      return { id: row.id, createdAt: row.created_at.toISOString(), parentCommentId: parentId, commentCount: Number(count.rows[0]?.c ?? 0), authorName: a?.display_name ?? null, authorHandle: a?.handle ?? null, body: text };
+      return { id: row.id, createdAt: row.created_at.toISOString(), parentCommentId: parentId, commentCount: Number(count.rows[0]?.c ?? 0), authorName: a?.display_name ?? null, authorHandle: a?.handle ?? null, authorAvatarUrl: a?.avatar_url ?? null, body: text };
     });
     await this.invalidateFeedCache();
-    this.publishRealtime({ type: "comment.created", postId, actorUserId: userId, comment: { id: result.id, postId, authorUserId: userId, authorName: result.authorName, authorHandle: result.authorHandle, body: result.body, parentCommentId: result.parentCommentId, createdAt: result.createdAt, editedAt: null, reactionCount: 0, viewerReacted: false } });
+    this.publishRealtime({ type: "comment.created", postId, actorUserId: userId, comment: { id: result.id, postId, authorUserId: userId, authorName: result.authorName, authorHandle: result.authorHandle, authorAvatarUrl: result.authorAvatarUrl, body: result.body, parentCommentId: result.parentCommentId, createdAt: result.createdAt, editedAt: null, reactionCount: 0, viewerReacted: false } });
     this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, commentCount: result.commentCount });
     return { id: result.id, createdAt: result.createdAt, parentCommentId: result.parentCommentId };
   }

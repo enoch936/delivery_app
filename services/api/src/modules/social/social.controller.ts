@@ -113,6 +113,16 @@ export class SocialController {
     return this.social.userProfileFeed(requireUser(request).id,userId,query.limit ?? 20,query.offset ?? 0,query.cursor);
   }
 
+  @Get("profiles/:userId/followers")
+  followers(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string, @Query() query: PageQuery) {
+    return this.social.connectionList(requireUser(request).id,"user",userId,"followers",query.limit ?? 30,query.cursor);
+  }
+
+  @Get("profiles/:userId/following")
+  following(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string, @Query() query: PageQuery) {
+    return this.social.connectionList(requireUser(request).id,"user",userId,"following",query.limit ?? 30,query.cursor);
+  }
+
   @Post("profile")
   profileUpdate(@Req() request: AuthenticatedRequest, @Body() body: UpsertProfileDto) {
     return this.social.upsertProfile(requireUser(request).id,body);
@@ -133,6 +143,7 @@ export class SocialController {
   }
 
   @Delete("follow/:userId")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-follow" })
   unfollowUser(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string) {
     return this.social.unfollow(requireUser(request).id,{ userId });
   }
@@ -152,6 +163,11 @@ export class SocialController {
     return this.social.merchantProfileOverview(requireUser(request).id,id);
   }
 
+  @Get("merchants/:merchantId/followers")
+  merchantFollowers(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.connectionList(requireUser(request).id,"merchant",id,"followers",query.limit ?? 30,query.cursor);
+  }
+
   @Get("merchants/:merchantId/studio/profile")
   merchantStudioProfile(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string) {
     return this.social.merchantProfile(requireUser(request).id,id,true);
@@ -163,11 +179,13 @@ export class SocialController {
   }
 
   @Post("merchants/:merchantId/follow")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-follow" })
   followMerchant(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string) {
     return this.social.followEntity(requireUser(request).id,{ merchantId:id });
   }
 
   @Delete("merchants/:merchantId/follow")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-follow" })
   unfollowMerchant(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string) {
     return this.social.unfollow(requireUser(request).id,{ merchantId:id });
   }
@@ -187,6 +205,11 @@ export class SocialController {
     return this.social.businessProfileOverview(requireUser(request).id,id);
   }
 
+  @Get("businesses/:businessAccountId/followers")
+  businessFollowers(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
+    return this.social.connectionList(requireUser(request).id,"business",id,"followers",query.limit ?? 30,query.cursor);
+  }
+
   @Get("businesses/:businessAccountId/studio/profile")
   businessStudioProfile(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
     return this.social.businessProfile(requireUser(request).id,id,true);
@@ -198,11 +221,13 @@ export class SocialController {
   }
 
   @Post("businesses/:businessAccountId/follow")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-follow" })
   followBusiness(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
     return this.social.followEntity(requireUser(request).id,{ businessAccountId:id });
   }
 
   @Delete("businesses/:businessAccountId/follow")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-follow" })
   unfollowBusiness(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
     return this.social.unfollow(requireUser(request).id,{ businessAccountId:id });
   }

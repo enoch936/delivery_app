@@ -169,6 +169,41 @@ Future<void> openNotificationDestination(
   }
 }
 
+Future<void> _startSocialConversation(
+  BuildContext context,
+  ApiClient client,
+  Map<String, dynamic> account,
+) async {
+  final id = account['id']?.toString() ?? '';
+  final type = account['type']?.toString() ?? 'user';
+  if (id.isEmpty) return;
+  final target = switch (type) {
+    'merchant' => {'merchantId': id},
+    'business' => {'businessAccountId': id},
+    _ => {'userId': id},
+  };
+  final result = asMap(
+    await client.post('/v1/social/conversations', {
+      ...target,
+      'body': 'Hello, I found your profile on delivery_app.',
+    }),
+  );
+  if (!context.mounted) return;
+  await Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      builder: (_) => _SocialConversationScreen(
+        client: client,
+        conversation: {
+          'id': result['id'],
+          'status': result['status'],
+          'counterpartName': account['displayName'] ?? account['name'],
+          'createdByMe': true,
+        },
+      ),
+    ),
+  );
+}
+
 class SocialScreen extends StatefulWidget {
   const SocialScreen({
     super.key,
@@ -195,6 +230,367 @@ class _SocialRealtime {
   void dispose() {}
 }
 
+class _FollowEntry {
+  _FollowEntry({
+    required this.following,
+    required this.status,
+    required this.followerCount,
+    required this.hasFollowState,
+    required this.hasFollowerCount,
+  });
+
+  bool following;
+  String? status;
+  int followerCount;
+  bool hasFollowState;
+  bool hasFollowerCount;
+
+  _FollowEntry copy() => _FollowEntry(
+    following: following,
+    status: status,
+    followerCount: followerCount,
+    hasFollowState: hasFollowState,
+    hasFollowerCount: hasFollowerCount,
+  );
+}
+
+class _SocialFollowStore extends ChangeNotifier {
+  _SocialFollowStore._(this.client)
+    : userId =
+          (client.session?.user['id'] ?? client.session?.user['userId'])
+              ?.toString() ??
+          '' {
+    _events = client.realtime.events.listen(_handleEvent);
+  }
+
+  static final Expando<_SocialFollowStore> _stores =
+      Expando<_SocialFollowStore>('social-follow-store');
+
+  static _SocialFollowStore forClient(ApiClient client) =>
+      _stores[client] ??= _SocialFollowStore._(client);
+
+  final ApiClient client;
+  final String userId;
+  final Map<String, _FollowEntry> _entries = {};
+  final Set<String> _busy = {};
+  final Map<String, int> _eventVersions = {};
+  final Map<String, int> _viewerEventVersions = {};
+  late final StreamSubscription<RealtimeEvent> _events;
+  int? followingCount;
+
+  @override
+  void dispose() {
+    _events.cancel();
+    super.dispose();
+  }
+
+  String _key(String type, String id) => '$type:$id';
+
+  void seed(
+    Map<String, dynamic> account, {
+    required String type,
+    required String id,
+  }) {
+    if (id.isEmpty) return;
+    final key = _key(type, id);
+    final existing = _entries[key];
+    if (existing == null) {
+      _entries[key] = _FollowEntry(
+        following: account['isFollowing'] == true,
+        status: account['followStatus']?.toString(),
+        followerCount: (account['followerCount'] as num?)?.toInt() ?? 0,
+        hasFollowState:
+            account.containsKey('isFollowing') ||
+            account.containsKey('followStatus'),
+        hasFollowerCount: account.containsKey('followerCount'),
+      );
+    } else {
+      if (!existing.hasFollowState &&
+          (account.containsKey('isFollowing') ||
+              account.containsKey('followStatus'))) {
+        existing.following = account['isFollowing'] == true;
+        existing.status = account['followStatus']?.toString();
+        existing.hasFollowState = true;
+      }
+      if (!existing.hasFollowerCount && account.containsKey('followerCount')) {
+        existing.followerCount =
+            (account['followerCount'] as num?)?.toInt() ?? 0;
+        existing.hasFollowerCount = true;
+      }
+    }
+    if (type == 'user' && id == userId) seedFollowingCount(account);
+  }
+
+  void seedFollowingCount(Map<String, dynamic> profile) {
+    followingCount ??= (profile['followingCount'] as num?)?.toInt() ?? 0;
+  }
+
+  Map<String, dynamic> read(
+    Map<String, dynamic> account, {
+    String? type,
+    String? id,
+  }) {
+    final accountType =
+        type ??
+        account['type']?.toString() ??
+        account['entityType']?.toString() ??
+        'user';
+    final accountId =
+        id ??
+        account['id']?.toString() ??
+        account['userId']?.toString() ??
+        account['merchantId']?.toString() ??
+        account['businessAccountId']?.toString() ??
+        '';
+    seed(account, type: accountType, id: accountId);
+    final entry = _entries[_key(accountType, accountId)];
+    if (entry == null) return Map<String, dynamic>.from(account);
+    return {
+      ...account,
+      'followerCount': entry.followerCount,
+      'isFollowing': entry.following,
+      'followStatus': entry.status,
+      if (accountType == 'user' &&
+          accountId == userId &&
+          followingCount != null)
+        'followingCount': followingCount,
+    };
+  }
+
+  Future<void> toggle(
+    Map<String, dynamic> account, {
+    String? type,
+    String? id,
+  }) async {
+    final accountType =
+        type ??
+        account['type']?.toString() ??
+        account['entityType']?.toString() ??
+        'user';
+    final accountId =
+        id ??
+        account['id']?.toString() ??
+        account['userId']?.toString() ??
+        account['merchantId']?.toString() ??
+        account['businessAccountId']?.toString() ??
+        '';
+    if (accountId.isEmpty) return;
+    seed(account, type: accountType, id: accountId);
+    final key = _key(accountType, accountId);
+    if (!_busy.add(key)) return;
+    final entry = _entries[key]!;
+    final previous = entry.copy();
+    final previousFollowingCount = followingCount;
+    final startingVersion = _viewerEventVersions[key] ?? 0;
+    final startingFollowerEventVersion = _eventVersions[key] ?? 0;
+    final cancelRequest = entry.status == 'pending';
+    final unfollow = entry.following || cancelRequest;
+    final privateAccount = account['visibility'] == 'private';
+
+    if (unfollow) {
+      entry.following = false;
+      entry.status = null;
+      if (previous.following) {
+        entry.followerCount = (entry.followerCount - 1)
+            .clamp(0, 1 << 30)
+            .toInt();
+        if (followingCount != null) {
+          followingCount = (followingCount! - 1).clamp(0, 1 << 30).toInt();
+        }
+      }
+    } else {
+      entry.following = !privateAccount;
+      entry.status = privateAccount ? 'pending' : 'accepted';
+      if (!privateAccount) {
+        entry.followerCount++;
+        if (followingCount != null) followingCount = followingCount! + 1;
+      }
+    }
+    notifyListeners();
+    unawaited(
+      HapticFeedback.selectionClick().then<void>((_) {}, onError: (_) {}),
+    );
+
+    final path = switch (accountType) {
+      'merchant' => '/v1/social/merchants/$accountId/follow',
+      'business' => '/v1/social/businesses/$accountId/follow',
+      _ => '/v1/social/follow/$accountId',
+    };
+    try {
+      final response = asMap(
+        unfollow ? await client.delete(path) : await client.post(path),
+      );
+      entry.following = response['following'] == true;
+      entry.status = response['status']?.toString();
+      if (response['followerCount'] is num) {
+        entry.followerCount = (response['followerCount'] as num).toInt();
+        entry.hasFollowerCount = true;
+      }
+      entry.hasFollowState = true;
+      if (response['followingCount'] is num) {
+        followingCount = (response['followingCount'] as num).toInt();
+      }
+    } catch (_) {
+      // A realtime event can arrive before a request times out. In that case
+      // its server counts are newer than the optimistic snapshot.
+      if ((_viewerEventVersions[key] ?? 0) == startingVersion) {
+        if ((_eventVersions[key] ?? 0) != startingFollowerEventVersion) {
+          previous.followerCount = entry.followerCount;
+          previous.hasFollowerCount = entry.hasFollowerCount;
+        }
+        _entries[key] = previous;
+        followingCount = previousFollowingCount;
+      }
+      rethrow;
+    } finally {
+      _busy.remove(key);
+      notifyListeners();
+    }
+  }
+
+  void _handleEvent(RealtimeEvent event) {
+    final data = event.data;
+    if (event.type != RealtimeEventType.socialEvent) return;
+    final accountType = data['accountType']?.toString() ?? 'user';
+    final accountId = data['accountId']?.toString() ?? '';
+    if (accountId.isEmpty) return;
+    final key = _key(accountType, accountId);
+    if (data['type'] == 'follow.counts.changed') {
+      if (data['followerCount'] is num) {
+        final entry = _entries.putIfAbsent(
+          key,
+          () => _FollowEntry(
+            following: false,
+            status: null,
+            followerCount: (data['followerCount'] as num).toInt(),
+            hasFollowState: false,
+            hasFollowerCount: true,
+          ),
+        );
+        entry.followerCount = (data['followerCount'] as num).toInt();
+        entry.hasFollowerCount = true;
+        notifyListeners();
+      }
+      return;
+    }
+    if (data['type'] != 'follow.changed') return;
+    final actorIsViewer = data['actorUserId']?.toString() == userId;
+    final entry = _entries.putIfAbsent(
+      key,
+      () => _FollowEntry(
+        following: actorIsViewer && data['following'] == true,
+        status: actorIsViewer ? data['status']?.toString() : null,
+        followerCount: (data['followerCount'] as num?)?.toInt() ?? 0,
+        hasFollowState: actorIsViewer,
+        hasFollowerCount: data['followerCount'] is num,
+      ),
+    );
+    if (data['followerCount'] is num) {
+      entry.followerCount = (data['followerCount'] as num).toInt();
+      entry.hasFollowerCount = true;
+    }
+    if (actorIsViewer) {
+      _viewerEventVersions[key] = (_viewerEventVersions[key] ?? 0) + 1;
+      entry.following = data['following'] == true;
+      entry.status = data['status']?.toString();
+      entry.hasFollowState = true;
+      if (data['followingCount'] is num) {
+        followingCount = (data['followingCount'] as num).toInt();
+      }
+    }
+    _eventVersions[key] = (_eventVersions[key] ?? 0) + 1;
+    notifyListeners();
+  }
+}
+
+class _SocialAvatar extends StatefulWidget {
+  const _SocialAvatar({
+    required this.client,
+    required this.name,
+    required this.radius,
+    this.url,
+  });
+
+  final ApiClient client;
+  final String name;
+  final String? url;
+  final double radius;
+
+  @override
+  State<_SocialAvatar> createState() => _SocialAvatarState();
+}
+
+class _SocialAvatarState extends State<_SocialAvatar> {
+  Future<Uint8List>? _bytes;
+  String? _apiPath;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveImage();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SocialAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) _resolveImage();
+  }
+
+  void _resolveImage() {
+    final value = widget.url?.trim();
+    _apiPath = null;
+    _bytes = null;
+    if (value == null || value.isEmpty) return;
+    if (value.startsWith('/')) {
+      _apiPath = value;
+    } else {
+      final uri = Uri.tryParse(value);
+      final base = Uri.tryParse(apiBaseUrl);
+      if (uri != null && base != null && uri.origin == base.origin) {
+        _apiPath = '${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
+      }
+    }
+    if (_apiPath != null) _bytes = widget.client.getBytes(_apiPath!);
+  }
+
+  Widget _fallbackChild() => Text(
+    widget.name.trim().isEmpty
+        ? '•'
+        : widget.name.characters.first.toUpperCase(),
+  );
+
+  Widget _fallback() =>
+      CircleAvatar(radius: widget.radius, child: _fallbackChild());
+
+  @override
+  Widget build(BuildContext context) {
+    if (_bytes != null) {
+      return FutureBuilder<Uint8List>(
+        future: _bytes,
+        builder: (context, snapshot) => CircleAvatar(
+          radius: widget.radius,
+          backgroundImage: snapshot.hasData
+              ? MemoryImage(snapshot.data!)
+              : null,
+          child: snapshot.hasData ? null : _fallbackChild(),
+        ),
+      );
+    }
+    final value = widget.url?.trim();
+    if (value == null || value.isEmpty) return _fallback();
+    final resolved = _socialAbsoluteUrl(value);
+    return ClipOval(
+      child: Image.network(
+        resolved ?? value,
+        width: widget.radius * 2,
+        height: widget.radius * 2,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _fallback(),
+      ),
+    );
+  }
+}
+
 class _SocialScreenState extends State<SocialScreen> {
   _SocialSection section = _SocialSection.feed;
   List<Map<String, dynamic>> posts = [];
@@ -207,6 +603,7 @@ class _SocialScreenState extends State<SocialScreen> {
   Map<String, dynamic> discoveryHome = {};
   List<Map<String, dynamic>> nearbyBusinesses = [];
   late final DiscoverySharedData _sharedData;
+  late final _SocialFollowStore _followStore;
   late final bool _ownsSharedData;
   bool loading = true;
   bool searching = false;
@@ -233,6 +630,8 @@ class _SocialScreenState extends State<SocialScreen> {
     _sharedData =
         widget.sharedData ?? DiscoverySharedData.forClient(widget.client);
     _sharedData.addListener(_onDiscoveryDataChanged);
+    _followStore = _SocialFollowStore.forClient(widget.client);
+    _followStore.addListener(_onFollowStoreChanged);
     selectedCommunityId = widget.initialCommunityId;
     if (widget.openInbox) section = _SocialSection.inbox;
     _realtime = _SocialRealtime(widget.client)..connect();
@@ -249,6 +648,7 @@ class _SocialScreenState extends State<SocialScreen> {
     _realtimeSub?.cancel();
     _realtime?.dispose();
     _sharedData.removeListener(_onDiscoveryDataChanged);
+    _followStore.removeListener(_onFollowStoreChanged);
     if (_ownsSharedData) _sharedData.dispose();
     _forYouRailController.dispose();
     _nearbyRailController.dispose();
@@ -262,6 +662,10 @@ class _SocialScreenState extends State<SocialScreen> {
       discoveryHome = _sharedData.home;
       nearbyBusinesses = _sharedData.nearby;
     });
+  }
+
+  void _onFollowStoreChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _handleRealtime(Map<String, dynamic> event) async {
@@ -500,21 +904,8 @@ class _SocialScreenState extends State<SocialScreen> {
   Future<void> manageBlockedAccounts() => _manageBlockedAccounts();
 
   Future<void> _follow(Map<String, dynamic> account) async {
-    final id = account['id']?.toString() ?? '';
-    final type = account['type']?.toString() ?? 'user';
-    final root = switch (type) {
-      'merchant' => '/v1/social/merchants/$id/follow',
-      'business' => '/v1/social/businesses/$id/follow',
-      _ => '/v1/social/follow/$id',
-    };
     try {
-      if (account['isFollowing'] == true) {
-        await widget.client.delete(root);
-      } else {
-        await widget.client.post(root);
-      }
-      await _searchPeople();
-      await _load();
+      await _followStore.toggle(account);
     } catch (cause) {
       if (mounted) _showMessage(cause.toString());
     }
@@ -565,7 +956,6 @@ class _SocialScreenState extends State<SocialScreen> {
         ),
       ),
     );
-    await _load();
   }
 
   Future<void> _createCommunity() async {
@@ -1104,6 +1494,13 @@ class _SocialScreenState extends State<SocialScreen> {
                         onFavoriteToggle: () => _toggleDiscoveryFavorite(
                           entry['id']?.toString() ?? '',
                         ),
+                        onProfileTap: () => _openSocialProfile({
+                          'id': entry['id'],
+                          'type': 'merchant',
+                          'name': entry['displayName'],
+                          'avatarUrl':
+                              entry['logoUrl'] ?? entry['coverImageUrl'],
+                        }),
                         onTap: () => _openMerchant(entry['id']?.toString()),
                       )
                     : _discoveryProductCard(entry),
@@ -1406,14 +1803,17 @@ class _SocialScreenState extends State<SocialScreen> {
               ?.copyWith(fontWeight: FontWeight.w800),
         ),
       ),
-      ...items.map(
-        (account) => Column(
+      ...items.map((account) {
+        final followState = _followStore.read(account);
+        return Column(
           children: [
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: CircleAvatar(
-                backgroundColor: const Color(0xFFE8E5DB),
-                child: Icon(icon, color: const Color(0xFF20261F)),
+              leading: _SocialAvatar(
+                client: widget.client,
+                url: account['avatarUrl']?.toString(),
+                name: account['name']?.toString() ?? 'Account',
+                radius: 20,
               ),
               title: Text(
                 account['name']?.toString() ?? 'Account',
@@ -1422,7 +1822,7 @@ class _SocialScreenState extends State<SocialScreen> {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: Text(
-                '@${account['handle'] ?? title.toLowerCase()} · ${account['followerCount'] ?? 0} followers',
+                '@${account['handle'] ?? title.toLowerCase()} · ${followState['followerCount'] ?? 0} followers',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -1435,13 +1835,11 @@ class _SocialScreenState extends State<SocialScreen> {
                     icon: const Icon(Icons.chat_bubble_outline_rounded),
                   ),
                   TextButton(
-                    onPressed: account['followStatus'] == 'pending'
-                        ? null
-                        : () => _follow(account),
+                    onPressed: () => _follow(followState),
                     child: Text(
-                      account['followStatus'] == 'pending'
+                      followState['followStatus'] == 'pending'
                           ? 'Requested'
-                          : account['isFollowing'] == true
+                          : followState['isFollowing'] == true
                           ? 'Following'
                           : 'Follow',
                     ),
@@ -1452,8 +1850,8 @@ class _SocialScreenState extends State<SocialScreen> {
             ),
             const Divider(height: 1),
           ],
-        ),
-      ),
+        );
+      }),
       const SizedBox(height: 12),
     ];
   }
@@ -1945,6 +2343,7 @@ class _SocialProfileScreen extends StatefulWidget {
 class _SocialProfileScreenState extends State<_SocialProfileScreen>
     with SingleTickerProviderStateMixin {
   late final TabController tabs = TabController(length: 3, vsync: this);
+  late final _SocialFollowStore _followStore;
   Map<String, dynamic> profile = {};
   List<Map<String, dynamic>> posts = [];
   List<Map<String, dynamic>> shopProducts = [];
@@ -1966,11 +2365,26 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
   @override
   void initState() {
     super.initState();
+    _followStore = _SocialFollowStore.forClient(widget.client);
+    _followStore.addListener(_onFollowStoreChanged);
     unawaited(_load());
+  }
+
+  void _onFollowStoreChanged() {
+    if (!mounted) return;
+    final following =
+        _followStore.read(profile, type: type, id: id)['isFollowing'] == true;
+    if (profile['visibility'] == 'private' &&
+        following != (profile['isFollowing'] == true) &&
+        !loading) {
+      unawaited(_load());
+    }
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _followStore.removeListener(_onFollowStoreChanged);
     tabs.dispose();
     super.dispose();
   }
@@ -1984,8 +2398,9 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
     try {
       final result = asMap(await widget.client.get(profilePath));
       if (!mounted) return;
+      _followStore.seed(result, type: type, id: id);
       setState(() {
-        profile = result;
+        profile = _followStore.read(result, type: type, id: id);
         posts = asList(result['posts']);
         if (type == 'merchant') {
           merchantDetails = asMap(result['merchantDetails']);
@@ -2008,21 +2423,8 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
   }
 
   Future<void> _toggleFollow() async {
-    final path = type == 'merchant'
-        ? '/v1/social/merchants/$id/follow'
-        : type == 'business'
-        ? '/v1/social/businesses/$id/follow'
-        : '/v1/social/follow/$id';
-    unawaited(
-      HapticFeedback.selectionClick().then<void>((_) {}, onError: (_) {}),
-    );
     try {
-      if (profile['isFollowing'] == true) {
-        await widget.client.delete(path);
-      } else {
-        await widget.client.post(path);
-      }
-      await _load();
+      await _followStore.toggle(profile, type: type, id: id);
     } catch (cause) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -2294,29 +2696,26 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
 
   bool get canViewContent =>
       profile['canViewContent'] != false &&
-      !(profile['visibility'] == 'private' && profile['isFollowing'] != true);
+      !(profile['visibility'] == 'private' &&
+          _followStore.read(profile, type: type, id: id)['isFollowing'] !=
+              true);
 
-  bool get waitingFollow => profile['followStatus'] == 'pending';
+  bool get waitingFollow =>
+      _followStore.read(profile, type: type, id: id)['followStatus'] ==
+      'pending';
 
   Future<void> _openConnections(String kind) async {
-    if (type != 'user') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('$kind list is not available for this account yet.'),
-        ),
-      );
-      return;
-    }
+    if (kind == 'following' && type != 'user') return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => _SocialConnectionListScreen(
           client: widget.client,
-          userId: id,
+          accountId: id,
+          accountType: type,
           kind: kind,
         ),
       ),
     );
-    await _load();
   }
 
   Widget _aboutTab(String name) {
@@ -2461,19 +2860,11 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
       );
 
   Widget _profileAvatar(String name) {
-    final resolvedUrl = _socialAbsoluteUrl(profile['avatarUrl']?.toString());
-    return CircleAvatar(
+    return _SocialAvatar(
+      client: widget.client,
+      url: profile['avatarUrl']?.toString(),
+      name: name,
       radius: 38,
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-      backgroundImage: resolvedUrl != null && resolvedUrl.startsWith('http')
-          ? NetworkImage(resolvedUrl)
-          : null,
-      child: resolvedUrl == null || !resolvedUrl.startsWith('http')
-          ? Text(
-              name.isEmpty ? 'Y' : name.characters.first.toUpperCase(),
-              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
-            )
-          : null,
     );
   }
 
@@ -2494,14 +2885,15 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
 
   @override
   Widget build(BuildContext context) {
+    final currentProfile = _followStore.read(profile, type: type, id: id);
     final name =
-        profile['displayName']?.toString() ??
+        currentProfile['displayName']?.toString() ??
         widget.account['name']?.toString() ??
         'Profile';
     final bio =
         (profile['bio'] ?? profile['description'])?.toString().trim() ?? '';
     final isMerchant = type == 'merchant';
-    final isFollowing = profile['isFollowing'] == true;
+    final isFollowing = currentProfile['isFollowing'] == true;
     final isPending = waitingFollow;
     final avatar = profile['avatarUrl']?.toString();
     return Scaffold(
@@ -2536,18 +2928,14 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
                                   '${profile['postCount'] ?? posts.length}',
                                 ),
                                 _profileStat(
-                                  isMerchant ? 'Products' : 'Followers',
-                                  isMerchant
-                                      ? '${profile['productCount'] ?? shopProductCount}'
-                                      : '${profile['followerCount'] ?? 0}',
-                                  onTap: isMerchant
-                                      ? null
-                                      : () => _openConnections('followers'),
+                                  'Followers',
+                                  '${currentProfile['followerCount'] ?? 0}',
+                                  onTap: () => _openConnections('followers'),
                                 ),
-                                if (!isMerchant)
+                                if (type == 'user')
                                   _profileStat(
                                     'Following',
-                                    '${profile['followingCount'] ?? 0}',
+                                    '${currentProfile['followingCount'] ?? 0}',
                                     onTap: () => _openConnections('following'),
                                   ),
                               ],
@@ -2592,10 +2980,10 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
                         children: [
                           Expanded(
                             child: FilledButton.tonal(
-                              onPressed: isPending ? null : _toggleFollow,
+                              onPressed: _toggleFollow,
                               child: Text(
                                 isPending
-                                    ? 'Request pending'
+                                    ? 'Requested'
                                     : isFollowing
                                     ? 'Following'
                                     : 'Follow',
@@ -3302,6 +3690,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
     with SingleTickerProviderStateMixin {
   late final TabController tabs = TabController(length: 4, vsync: this)
     ..addListener(_onTabChanged);
+  late final _SocialFollowStore _followStore;
   Map<String, dynamic> profile = {};
   List<Map<String, dynamic>> posts = [];
   List<Map<String, dynamic>> savedPosts = [];
@@ -3320,11 +3709,18 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
   @override
   void initState() {
     super.initState();
+    _followStore = _SocialFollowStore.forClient(widget.client);
+    _followStore.addListener(_onFollowStoreChanged);
     unawaited(_load());
+  }
+
+  void _onFollowStoreChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _followStore.removeListener(_onFollowStoreChanged);
     tabs.removeListener(_onTabChanged);
     tabs.dispose();
     super.dispose();
@@ -3344,8 +3740,9 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
     try {
       final result = asMap(await widget.client.get('/v1/social/profile/me'));
       if (!mounted) return;
+      _followStore.seed(result, type: 'user', id: _userId);
       setState(() {
-        profile = result;
+        profile = _followStore.read(result, type: 'user', id: _userId);
         posts = asList(result['posts']);
       });
       if (tabs.index == 2) await _loadSaved();
@@ -3654,23 +4051,11 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
   }
 
   Widget _avatar(String name, {double radius = 38}) {
-    final resolvedUrl = _socialAbsoluteUrl(profile['avatarUrl']?.toString());
-    return CircleAvatar(
+    return _SocialAvatar(
+      client: widget.client,
+      url: profile['avatarUrl']?.toString(),
+      name: name,
       radius: radius,
-      backgroundColor: const Color(0xFFE8613D),
-      backgroundImage: resolvedUrl != null && resolvedUrl.startsWith('http')
-          ? NetworkImage(resolvedUrl)
-          : null,
-      child: resolvedUrl == null || !resolvedUrl.startsWith('http')
-          ? Text(
-              name.isEmpty ? 'Y' : name.characters.first.toUpperCase(),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 26,
-                fontWeight: FontWeight.w900,
-              ),
-            )
-          : null,
     );
   }
 
@@ -3691,12 +4076,18 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
 
   @override
   Widget build(BuildContext context) {
-    final name = profile['displayName']?.toString().trim().isNotEmpty == true
-        ? profile['displayName'].toString()
+    final currentProfile = _followStore.read(
+      profile,
+      type: 'user',
+      id: _userId,
+    );
+    final name =
+        currentProfile['displayName']?.toString().trim().isNotEmpty == true
+        ? currentProfile['displayName'].toString()
         : 'Member';
-    final bio = (profile['bio']?.toString() ?? '').trim();
-    final followers = (profile['followerCount'] as num?)?.toInt() ?? 0;
-    final following = (profile['followingCount'] as num?)?.toInt() ?? 0;
+    final bio = (currentProfile['bio']?.toString() ?? '').trim();
+    final followers = (currentProfile['followerCount'] as num?)?.toInt() ?? 0;
+    final following = (currentProfile['followingCount'] as num?)?.toInt() ?? 0;
     final canvas = Theme.of(context).brightness == Brightness.dark
         ? Theme.of(context).colorScheme.surface
         : Colors.white;
@@ -3917,7 +4308,8 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
       MaterialPageRoute<void>(
         builder: (_) => _SocialConnectionListScreen(
           client: widget.client,
-          userId: _userId,
+          accountId: _userId,
+          accountType: 'user',
           kind: kind,
         ),
       ),
@@ -3928,12 +4320,14 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
 class _SocialConnectionListScreen extends StatefulWidget {
   const _SocialConnectionListScreen({
     required this.client,
-    required this.userId,
+    required this.accountId,
+    required this.accountType,
     required this.kind,
   });
 
   final ApiClient client;
-  final String userId;
+  final String accountId;
+  final String accountType;
   final String kind;
 
   @override
@@ -3943,6 +4337,7 @@ class _SocialConnectionListScreen extends StatefulWidget {
 
 class _SocialConnectionListScreenState
     extends State<_SocialConnectionListScreen> {
+  late final _SocialFollowStore _followStore;
   final ScrollController _scrollController = ScrollController();
   List<Map<String, dynamic>> accounts = [];
   String? nextCursor;
@@ -3950,17 +4345,28 @@ class _SocialConnectionListScreenState
   bool loading = true;
   bool loadingMore = false;
 
-  String get _path => '/v1/social/profiles/${widget.userId}/${widget.kind}';
+  String get _path => switch (widget.accountType) {
+    'merchant' => '/v1/social/merchants/${widget.accountId}/${widget.kind}',
+    'business' => '/v1/social/businesses/${widget.accountId}/${widget.kind}',
+    _ => '/v1/social/profiles/${widget.accountId}/${widget.kind}',
+  };
 
   @override
   void initState() {
     super.initState();
+    _followStore = _SocialFollowStore.forClient(widget.client);
+    _followStore.addListener(_onFollowStoreChanged);
     _scrollController.addListener(_checkPagination);
     unawaited(_load());
   }
 
+  void _onFollowStoreChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    _followStore.removeListener(_onFollowStoreChanged);
     _scrollController.removeListener(_checkPagination);
     _scrollController.dispose();
     super.dispose();
@@ -3992,6 +4398,14 @@ class _SocialConnectionListScreenState
       if (!mounted) return;
       setState(() {
         final items = asList(result['items']);
+        for (final item in items) {
+          final account = asMap(item);
+          _followStore.seed(
+            account,
+            type: account['type']?.toString() ?? 'user',
+            id: account['id']?.toString() ?? '',
+          );
+        }
         accounts = append ? [...accounts, ...items] : items;
         nextCursor = result['nextCursor']?.toString();
       });
@@ -4007,39 +4421,10 @@ class _SocialConnectionListScreenState
   }
 
   Future<void> _toggleFollow(int index) async {
-    final previous = Map<String, dynamic>.from(accounts[index]);
-    final id =
-        previous['id']?.toString() ?? previous['userId']?.toString() ?? '';
-    final type = previous['type']?.toString() ?? 'user';
-    if (id.isEmpty) return;
-    final following = previous['isFollowing'] == true;
-    final root = switch (type) {
-      'merchant' => '/v1/social/merchants/$id/follow',
-      'business' => '/v1/social/businesses/$id/follow',
-      _ => '/v1/social/follow/$id',
-    };
-    setState(() {
-      accounts[index] = {
-        ...previous,
-        'isFollowing': !following,
-        'followStatus': following ? null : 'pending',
-      };
-    });
     try {
-      final result = following
-          ? await widget.client.delete(root)
-          : await widget.client.post(root);
-      if (!mounted) return;
-      setState(() {
-        accounts[index] = {
-          ...accounts[index],
-          'isFollowing': asMap(result)['following'] == true,
-          'followStatus': asMap(result)['status'],
-        };
-      });
+      await _followStore.toggle(asMap(accounts[index]));
     } catch (cause) {
       if (!mounted) return;
-      setState(() => accounts[index] = previous);
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(cause.toString())));
     }
@@ -4054,12 +4439,12 @@ class _SocialConnectionListScreenState
             'id': account['id'] ?? account['userId'],
             'type': account['type'] ?? 'user',
             'name': account['displayName'] ?? account['name'],
+            'avatarUrl': account['avatarUrl'],
           },
           onMessage: _startMessage,
         ),
       ),
     );
-    await _load();
   }
 
   Future<void> _startMessage(Map<String, dynamic> account) async {
@@ -4135,25 +4520,21 @@ class _SocialConnectionListScreenState
                       child: Center(child: CircularProgressIndicator()),
                     );
                   }
-                  final account = accounts[index];
+                  final account = _followStore.read(asMap(accounts[index]));
                   final name =
                       account['displayName']?.toString() ??
                       account['name']?.toString() ??
                       'Account';
-                  final avatarUrl = account['avatarUrl']?.toString();
                   final type = account['type']?.toString() ?? 'user';
                   final following = account['isFollowing'] == true;
                   final requested = account['followStatus'] == 'pending';
                   return ListTile(
                     minVerticalPadding: 8,
-                    leading: CircleAvatar(
-                      backgroundImage:
-                          avatarUrl != null && avatarUrl.startsWith('http')
-                          ? NetworkImage(avatarUrl)
-                          : null,
-                      child: avatarUrl == null || !avatarUrl.startsWith('http')
-                          ? Text(name.characters.first.toUpperCase())
-                          : null,
+                    leading: _SocialAvatar(
+                      client: widget.client,
+                      url: account['avatarUrl']?.toString(),
+                      name: name,
+                      radius: 22,
                     ),
                     title: Text(
                       name,
@@ -4161,7 +4542,11 @@ class _SocialConnectionListScreenState
                       overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: Text(
-                      type == 'merchant' ? 'Merchant' : 'Customer',
+                      type == 'merchant'
+                          ? 'Merchant'
+                          : type == 'business'
+                          ? 'Business'
+                          : 'Customer',
                     ),
                     onTap: () => _openProfile(account),
                     trailing: FilledButton.tonal(
@@ -4402,6 +4787,7 @@ class _SocialPostCard extends StatefulWidget {
 class _SocialPostCardState extends State<_SocialPostCard>
     with SingleTickerProviderStateMixin {
   late Map<String, dynamic> post = Map<String, dynamic>.from(widget.post);
+  late final _SocialFollowStore _followStore;
   bool _likeInFlight = false;
   bool? _queuedLike;
   bool? _likeRollback;
@@ -4415,6 +4801,8 @@ class _SocialPostCardState extends State<_SocialPostCard>
   @override
   void initState() {
     super.initState();
+    _followStore = _SocialFollowStore.forClient(widget.client);
+    _followStore.addListener(_onFollowStoreChanged);
     _likePulseController = AnimationController(
       vsync: this,
       duration: AppMotion.fast,
@@ -4437,8 +4825,13 @@ class _SocialPostCardState extends State<_SocialPostCard>
     ]).animate(_likePulseController);
   }
 
+  void _onFollowStoreChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    _followStore.removeListener(_onFollowStoreChanged);
     _likePulseController.dispose();
     super.dispose();
   }
@@ -4488,6 +4881,52 @@ class _SocialPostCardState extends State<_SocialPostCard>
   Future<void> Function() get onChanged => widget.onChanged;
   Future<void> Function(Map<String, dynamic>) get onMessage => widget.onMessage;
   void Function(String) get onNotice => widget.onNotice;
+
+  Map<String, dynamic> get _authorAccount => {
+    'id': post['authorEntityId'] ?? post['authorUserId'],
+    'type': post['authorType'] ?? 'user',
+    'name': post['authorName'],
+    'avatarUrl': post['authorAvatarUrl'],
+    'followerCount': post['authorFollowerCount'],
+    'isFollowing': post['authorIsFollowing'],
+    'followStatus': post['authorFollowStatus'],
+    'visibility': post['authorVisibility'],
+  };
+
+  Future<void> _toggleAuthorFollow() async {
+    try {
+      await _followStore.toggle(_authorAccount);
+    } catch (cause) {
+      onNotice(cause.toString());
+    }
+  }
+
+  Future<void> _openAccountProfile(Map<String, dynamic> account) async {
+    final type = account['type']?.toString() ?? 'user';
+    final id = account['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => _SocialProfileScreen(
+          client: client,
+          account: {
+            'id': id,
+            'type': type,
+            'name': account['name'],
+            'avatarUrl': account['avatarUrl'],
+          },
+          onMessage: onMessage,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openAuthorProfile() => _openAccountProfile({
+    'id': post['authorEntityId'] ?? post['authorUserId'],
+    'type': post['authorType'] ?? 'user',
+    'name': post['authorName'],
+    'avatarUrl': post['authorAvatarUrl'],
+  });
 
   Future<void> _openComments(BuildContext context) async {
     await showModalBottomSheet<void>(
@@ -4918,6 +5357,11 @@ class _SocialPostCardState extends State<_SocialPostCard>
         post['authorType'] == 'user';
     final own = post['canDelete'] == true || personalPost;
     final authorName = post['authorName']?.toString() ?? 'delivery_app member';
+    final authorState = _followStore.read(_authorAccount);
+    final authorId = post['authorEntityId']?.toString() ?? authorUserId ?? '';
+    final currentUserId = userId ?? '';
+    final followingAuthor = authorState['isFollowing'] == true;
+    final requestedAuthor = authorState['followStatus'] == 'pending';
     final date = DateTime.tryParse(post['createdAt']?.toString() ?? '');
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -4934,102 +5378,124 @@ class _SocialPostCardState extends State<_SocialPostCard>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: CircleAvatar(
-                backgroundColor: const Color(0xFFE8613D),
-                child: Text(
-                  authorName.characters.first.toUpperCase(),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                  ),
+            Material(
+              color: Colors.transparent,
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: _SocialAvatar(
+                  client: client,
+                  url: post['authorAvatarUrl']?.toString(),
+                  name: authorName,
+                  radius: 20,
                 ),
-              ),
-              title: Text(
-                authorName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w800),
-              ),
-              subtitle: Text(
-                '${post['authorType'] == 'merchant'
-                    ? 'Merchant'
-                    : post['authorType'] == 'business'
-                    ? 'Organization'
-                    : '@${post['authorHandle'] ?? 'member'}'} · ${date == null ? 'Recently' : '${date.toLocal().month}/${date.toLocal().day}'}',
-              ),
-              trailing: PopupMenuButton<String>(
-                onSelected: (value) async {
-                  try {
-                    if (value == 'delete') {
-                      await _delete(context);
-                    } else if (value == 'edit') {
-                      await _editPost(context);
-                    } else if (value == 'visibility') {
-                      await _togglePostVisibility();
-                    } else if (value == 'copy') {
-                      await _copyPostLink();
-                    } else if (value == 'report') {
-                      await _report(context);
-                    } else if (value == 'block') {
-                      final authorUserId = post['authorUserId']?.toString();
-                      if (authorUserId != null) {
-                        await client.post('/v1/social/blocks/$authorUserId');
-                        onNotice(
-                          'Account blocked. Their posts and messages are hidden.',
-                        );
-                        await onChanged();
-                      }
-                    } else if (value == 'message') {
-                      await onMessage({
-                        'id': post['authorEntityId'],
-                        'type': post['authorType'],
-                        'name': authorName,
-                      });
-                    }
-                  } catch (cause) {
-                    onNotice(cause.toString());
-                  }
-                },
-                itemBuilder: (_) => [
-                  if (!own)
-                    const PopupMenuItem(
-                      value: 'message',
-                      child: Text('Message author'),
-                    ),
-                  if (own)
-                    const PopupMenuItem(
-                      value: 'delete',
-                      child: Text('Delete post'),
-                    ),
-                  if (own)
-                    const PopupMenuItem(
-                      value: 'edit',
-                      child: Text('Edit post'),
-                    ),
-                  if (personalPost)
-                    PopupMenuItem(
-                      value: 'visibility',
-                      child: Text(
-                        post['visibility'] == 'private'
-                            ? 'Make public'
-                            : 'Make private',
+                title: Text(
+                  authorName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+                subtitle: Text(
+                  '${post['authorType'] == 'merchant'
+                      ? 'Merchant'
+                      : post['authorType'] == 'business'
+                      ? 'Organization'
+                      : '@${post['authorHandle'] ?? 'member'}'} · ${date == null ? 'Recently' : '${date.toLocal().month}/${date.toLocal().day}'}',
+                ),
+                onTap: _openAuthorProfile,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!own && authorId != currentUserId)
+                      TextButton(
+                        onPressed: _toggleAuthorFollow,
+                        child: Text(
+                          requestedAuthor
+                              ? 'Requested'
+                              : followingAuthor
+                              ? 'Following'
+                              : 'Follow',
+                        ),
                       ),
+                    PopupMenuButton<String>(
+                      onSelected: (value) async {
+                        try {
+                          if (value == 'delete') {
+                            await _delete(context);
+                          } else if (value == 'edit') {
+                            await _editPost(context);
+                          } else if (value == 'visibility') {
+                            await _togglePostVisibility();
+                          } else if (value == 'copy') {
+                            await _copyPostLink();
+                          } else if (value == 'report') {
+                            await _report(context);
+                          } else if (value == 'block') {
+                            final authorUserId = post['authorUserId']
+                                ?.toString();
+                            if (authorUserId != null) {
+                              await client.post(
+                                '/v1/social/blocks/$authorUserId',
+                              );
+                              onNotice(
+                                'Account blocked. Their posts and messages are hidden.',
+                              );
+                              await onChanged();
+                            }
+                          } else if (value == 'message') {
+                            await onMessage({
+                              'id': post['authorEntityId'],
+                              'type': post['authorType'],
+                              'name': authorName,
+                            });
+                          }
+                        } catch (cause) {
+                          onNotice(cause.toString());
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (!own)
+                          const PopupMenuItem(
+                            value: 'message',
+                            child: Text('Message author'),
+                          ),
+                        if (own)
+                          const PopupMenuItem(
+                            value: 'delete',
+                            child: Text('Delete post'),
+                          ),
+                        if (own)
+                          const PopupMenuItem(
+                            value: 'edit',
+                            child: Text('Edit post'),
+                          ),
+                        if (personalPost)
+                          PopupMenuItem(
+                            value: 'visibility',
+                            child: Text(
+                              post['visibility'] == 'private'
+                                  ? 'Make public'
+                                  : 'Make private',
+                            ),
+                          ),
+                        if (own)
+                          const PopupMenuItem(
+                            value: 'copy',
+                            child: Text('Copy link'),
+                          ),
+                        if (!own)
+                          const PopupMenuItem(
+                            value: 'report',
+                            child: Text('Report'),
+                          ),
+                        if (!own)
+                          const PopupMenuItem(
+                            value: 'block',
+                            child: Text('Block account'),
+                          ),
+                      ],
                     ),
-                  if (own)
-                    const PopupMenuItem(
-                      value: 'copy',
-                      child: Text('Copy link'),
-                    ),
-                  if (!own)
-                    const PopupMenuItem(value: 'report', child: Text('Report')),
-                  if (!own)
-                    const PopupMenuItem(
-                      value: 'block',
-                      child: Text('Block account'),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             if ((post['body']?.toString() ?? '').isNotEmpty)
@@ -5050,6 +5516,14 @@ class _SocialPostCardState extends State<_SocialPostCard>
                 client: client,
                 original: asMap(post['repostOf']),
                 onTap: () => _openComments(context),
+                onAuthorTap: () => _openAccountProfile({
+                  'id':
+                      asMap(post['repostOf'])['authorEntityId'] ??
+                      asMap(post['repostOf'])['authorUserId'],
+                  'type': asMap(post['repostOf'])['authorType'] ?? 'user',
+                  'name': asMap(post['repostOf'])['authorName'],
+                  'avatarUrl': asMap(post['repostOf'])['authorAvatarUrl'],
+                }),
               ),
             if (product.isNotEmpty)
               Padding(
@@ -5472,10 +5946,12 @@ class _RepostPreview extends StatelessWidget {
     required this.client,
     required this.original,
     required this.onTap,
+    required this.onAuthorTap,
   });
   final ApiClient client;
   final Map<String, dynamic> original;
   final VoidCallback onTap;
+  final VoidCallback onAuthorTap;
   @override
   Widget build(BuildContext context) {
     final media = asList(original['media']);
@@ -5491,9 +5967,29 @@ class _RepostPreview extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              original['authorName']?.toString() ?? 'Original post',
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            InkWell(
+              onTap: onAuthorTap,
+              borderRadius: BorderRadius.circular(12),
+              child: Row(
+                children: [
+                  _SocialAvatar(
+                    client: client,
+                    url: original['authorAvatarUrl']?.toString(),
+                    name: original['authorName']?.toString() ?? 'Member',
+                    radius: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      original['authorName']?.toString() ?? 'Original post',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
             if ((original['body']?.toString() ?? '').isNotEmpty)
               Padding(
@@ -5804,6 +6300,26 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
     }
   }
 
+  Future<void> _openCommentAuthor(Map<String, dynamic> item) async {
+    final id = item['authorUserId']?.toString() ?? '';
+    if (id.isEmpty) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => _SocialProfileScreen(
+          client: widget.client,
+          account: {
+            'id': id,
+            'type': 'user',
+            'name': item['authorName'],
+            'avatarUrl': item['authorAvatarUrl'],
+          },
+          onMessage: (account) =>
+              _startSocialConversation(context, widget.client, account),
+        ),
+      ),
+    );
+  }
+
   Future<void> _send() async {
     final text = controller.text.trim();
     if (text.isEmpty || text.length > 2000 || sending) return;
@@ -5945,18 +6461,22 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              CircleAvatar(
-                                radius: 16,
-                                child: Text(
-                                  (item['authorName']?.toString().isNotEmpty ==
-                                              true
-                                          ? item['authorName']
-                                                .toString()
-                                                .characters
-                                                .first
-                                          : 'M')
-                                      .toUpperCase(),
-                                  style: const TextStyle(fontSize: 12),
+                              SizedBox(
+                                width: 48,
+                                height: 48,
+                                child: InkWell(
+                                  customBorder: const CircleBorder(),
+                                  onTap: () => _openCommentAuthor(item),
+                                  child: Center(
+                                    child: _SocialAvatar(
+                                      client: widget.client,
+                                      url: item['authorAvatarUrl']?.toString(),
+                                      name:
+                                          item['authorName']?.toString() ??
+                                          'Member',
+                                      radius: 16,
+                                    ),
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 10),
@@ -5967,12 +6487,23 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                                     Row(
                                       children: [
                                         Expanded(
-                                          child: Text(
-                                            item['authorName']?.toString() ??
-                                                'Member',
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 13,
+                                          child: InkWell(
+                                            onTap: () =>
+                                                _openCommentAuthor(item),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    vertical: 10,
+                                                  ),
+                                              child: Text(
+                                                item['authorName']
+                                                        ?.toString() ??
+                                                    'Member',
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ),

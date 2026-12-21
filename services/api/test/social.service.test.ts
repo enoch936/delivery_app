@@ -6,6 +6,7 @@ import type { AuditInput } from "../src/common/audit.service.js";
 import type { AuditService } from "../src/common/audit.service.js";
 import type { DatabaseService } from "../src/database/database.service.js";
 import type { NotificationsService } from "../src/modules/notifications/notifications.service.js";
+import { SocialEvents } from "../src/modules/social/social.events.js";
 import { SocialService } from "../src/modules/social/social.service.js";
 
 type QueryResultLike = Readonly<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
@@ -84,19 +85,49 @@ test("private profile follows create a pending approval and notify only the prof
   const statements: string[] = [];
   let insertValues: readonly unknown[] = [];
   const noticeTargets: string[] = [];
+  const events = new SocialEvents();
+  const realtime: unknown[] = [];
+  events.on((event) => realtime.push(event));
   const service = new SocialService(database(async (sql, values = []) => {
     statements.push(sql);
     if (sql.includes("SELECT u.id, COALESCE(sp.visibility")) return { rows: [{ id: "target-1", visibility: "private" }], rowCount: 1 };
     if (sql.includes("INSERT INTO social_follows")) { insertValues = values; return { rows: [{ status: "pending" }], rowCount: 1 }; }
+    if (sql.includes("SELECT count(*)::text AS count FROM social_follows")) return { rows: [{ count: "3" }], rowCount: 1 };
+    if (sql.startsWith("SELECT ((SELECT count(*) FROM social_follows")) return { rows: [{ count: "7" }], rowCount: 1 };
     if (sql.includes("FROM social_follows WHERE follower_user_id")) return { rows: [], rowCount: 0 };
     if (sql.startsWith("SELECT 1 FROM social_blocks")) return { rows: [], rowCount: 0 };
     return { rows: [], rowCount: 1 };
-  }), audit([]), { create: async (input: { userId: string }) => { noticeTargets.push(input.userId); return { id: "n" }; } } as unknown as NotificationsService);
+  }), audit([]), { create: async (input: { userId: string }) => { noticeTargets.push(input.userId); return { id: "n" }; } } as unknown as NotificationsService, events);
 
-  assert.deepEqual(await service.follow("viewer-1", "target-1"), { status: "pending", following: false, requested: true });
+  assert.deepEqual(await service.follow("viewer-1", "target-1"), { status: "pending", following: false, requested: true, followerCount: 3, followingCount: 7 });
   assert.ok(statements.some((sql) => sql.includes("INSERT INTO social_follows")));
   assert.equal(insertValues[2], "pending");
   assert.deepEqual(noticeTargets, ["target-1"]);
+  assert.deepEqual(realtime, [{ type: "follow.changed", actorUserId: "viewer-1", accountType: "user", accountId: "target-1", following: false, status: "pending", followerCount: 3, followingCount: 7 }]);
+});
+
+test("following connections include user, merchant and business accounts with viewer state and keyset paging", async () => {
+  const statements: string[] = [];
+  const service = new SocialService(database(async (sql) => {
+    statements.push(sql);
+    if (sql.includes("AS user_id")) return { rows: [{
+      user_id: "viewer-1", display_name: "Viewer", handle: "viewer", bio: null, avatar_url: null,
+      visibility: "public", follower_count: "0", following_count: "3", is_following: false,
+      follow_status: null, post_count: "0", blocked: false,
+    }], rowCount: 1 };
+    return { rows: [
+      { id: "11111111-1111-4111-8111-111111111111", type: "merchant", display_name: "Store", avatar_url: null, handle: "store", visibility: "public", follower_count: "4", is_following: true, follow_status: "accepted", created_at: new Date("2026-12-12T12:00:00Z") },
+      { id: "22222222-2222-4222-8222-222222222222", type: "business", display_name: "Group", avatar_url: null, handle: "group", visibility: "public", follower_count: "2", is_following: false, follow_status: null, created_at: new Date("2026-12-11T12:00:00Z") },
+    ], rowCount: 2 };
+  }), audit([]), notifications());
+
+  const result = await service.connectionList("viewer-1", "user", "viewer-1", "following", 1);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.type, "merchant");
+  assert.equal(result.items[0]?.isFollowing, true);
+  assert.ok(result.nextCursor);
+  assert.match(statements[1] ?? "", /UNION ALL/);
+  assert.match(statements[1] ?? "", /created_at DESC,id DESC LIMIT \$3/);
 });
 
 test("discovery exposes only public user and entity profiles and excludes blocked users", async () => {
