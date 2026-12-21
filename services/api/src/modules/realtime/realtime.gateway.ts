@@ -1,4 +1,4 @@
-﻿import { HttpException, Logger } from "@nestjs/common";
+import { HttpException, Logger } from "@nestjs/common";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -20,6 +20,32 @@ const LOCATION_PUSH_MIN_MS = 1_000;
 type Viewer = Readonly<{ userId: string; roles: readonly string[] }>;
 type TrackingResource = Readonly<{ kind: "order" | "parcel"; id: string }>;
 
+export type ParsedLocationPayload = Readonly<{
+  courierUserId: string;
+  latitude: number;
+  longitude: number;
+  headingDegrees: number | null;
+  speedMps: number | null;
+  recordedAt: string | null;
+  activeOrderId: string | null;
+}>;
+
+export type LightLocationPayload = Readonly<{
+  latitude: number;
+  longitude: number;
+  headingDegrees: number | null;
+  speedMps: number | null;
+  recordedAt: string | null;
+}>;
+
+type SubscriptionState = {
+  resource: TrackingResource;
+  timer: NodeJS.Timeout | null;
+  lastPayload: string;
+  trackedCourierId: string | null;
+  lastLocationPushAt: number;
+};
+
 type ClientState = {
   userId: string;
   roles: readonly string[];
@@ -33,8 +59,28 @@ type ClientState = {
   timer: NodeJS.Timeout | null;
   heartbeat: NodeJS.Timeout;
   trackedCourierId: string | null;
-  subscriptions: Map<string, NodeJS.Timeout>;
+  subscriptions: Map<string, SubscriptionState>;
 };
+
+export function shouldPushLocation(
+  resource: TrackingResource,
+  trackedCourierId: string | null,
+  location: ParsedLocationPayload
+): boolean {
+  if (!trackedCourierId || trackedCourierId !== location.courierUserId) return false;
+  if (resource.kind === "order") return location.activeOrderId === resource.id;
+  return location.activeOrderId === null;
+}
+
+export function toLightLocationPayload(location: ParsedLocationPayload): LightLocationPayload {
+  return {
+    latitude: location.latitude,
+    longitude: location.longitude,
+    headingDegrees: location.headingDegrees,
+    speedMps: location.speedMps,
+    recordedAt: location.recordedAt
+  };
+}
 
 export function startRealtimeGateway(app: NestFastifyApplication): void {
   const authService = app.get(AuthService);
@@ -61,7 +107,9 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
     state.closed = true;
     if (state.timer) clearInterval(state.timer);
     clearInterval(state.heartbeat);
-    for (const timer of state.subscriptions.values()) clearInterval(timer);
+    for (const sub of state.subscriptions.values()) {
+      if (sub.timer) clearInterval(sub.timer);
+    }
     state.subscriptions.clear();
     clients.delete(client);
     if (client.readyState === WebSocket.OPEN) client.close(code, reason);
@@ -79,6 +127,17 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
     const event = payload as { userId?: unknown; targetRoles?: unknown; type?: unknown; data?: unknown };
     const targetRoles = Array.isArray(event.targetRoles) ? event.targetRoles.filter((role): role is string => typeof role === "string") : [];
     if ((typeof event.userId !== "string" && targetRoles.length === 0) || typeof event.type !== "string") return;
+    if (event.type === "session.revoked" && typeof event.userId === "string") {
+      const revokedSessionId = event.data && typeof event.data === "object"
+        ? (event.data as { sessionId?: unknown }).sessionId
+        : undefined;
+      for (const [client, state] of clients) {
+        if (state.userId !== event.userId) continue;
+        if (typeof revokedSessionId === "string" && state.session.id !== revokedSessionId) continue;
+        closeClient(client, state, 4401, "Session revoked.");
+      }
+      return;
+    }
     if (targetRoles.length > 0 && (event.type === "order.created" || event.type === "order.status.changed") && event.data && typeof event.data === "object") {
       const data = event.data as { orderId?: unknown; status?: unknown };
       if (typeof data.orderId === "string") {
@@ -108,14 +167,23 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
   void redis.subscribe("tracking:courier-location", (payload) => {
     const location = parseLocationPayload(payload);
     if (!location) return;
+    const light = toLightLocationPayload(location);
     const now = Date.now();
     for (const [client, state] of clients) {
-      if (state.mode === "order" && state.trackedCourierId === location.courierUserId) {
+      if (state.closed || client.readyState !== WebSocket.OPEN) continue;
+      if ((state.mode === "order" || state.mode === "parcel") && state.resource) {
+        if (!shouldPushLocation(state.resource, state.trackedCourierId, location)) continue;
         if (now - state.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
         state.lastLocationPushAt = now;
-        send(client, state, { type: "location", data: location });
-      }
-      if (state.mode === "participants") {
+        send(client, state, { type: "location", data: light });
+      } else if (state.mode === "app" && state.subscriptions.size > 0) {
+        for (const sub of state.subscriptions.values()) {
+          if (!shouldPushLocation(sub.resource, sub.trackedCourierId, location)) continue;
+          if (now - sub.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
+          sub.lastLocationPushAt = now;
+          client.send(JSON.stringify({ type: "location", data: { kind: sub.resource.kind, id: sub.resource.id, ...light } }));
+        }
+      } else if (state.mode === "participants") {
         if (now - state.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
         state.lastLocationPushAt = now;
         void refreshParticipants(client, state, tracking, "participants").catch(() => undefined);
@@ -167,19 +235,23 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
         if (client.readyState === WebSocket.OPEN) client.ping();
       }, HEARTBEAT_INTERVAL_MS),
       trackedCourierId: courierUserIdFromSnapshot(context.snapshot),
-      subscriptions: new Map<string, NodeJS.Timeout>()
+      subscriptions: new Map<string, SubscriptionState>()
     };
     clients.set(client, state);
 
     if (state.mode === "app") {
-      client.on("message", (raw) => handleAppMessage(client, state, tracking, raw));
+      client.on("message", (raw) => handleAppMessage(client, state, tracking, redis.configured, raw));
       send(client, state, { type: "ready" }, true);
     } else if (state.mode === "participants") {
       send(client, state, { type: "snapshot", data: context.snapshot }, true);
-      state.timer = setInterval(() => void refreshParticipants(client, state, tracking, "participants"), TRACKING_FALLBACK_MS);
+      if (!redis.configured) {
+        state.timer = setInterval(() => void refreshParticipants(client, state, tracking, "participants"), TRACKING_FALLBACK_MS);
+      }
     } else if (state.resource) {
       send(client, state, { type: "snapshot", data: context.snapshot }, true);
-      state.timer = setInterval(() => void refreshTracking(client, state, tracking, false), TRACKING_FALLBACK_MS);
+      if (!redis.configured) {
+        state.timer = setInterval(() => void refreshTracking(client, state, tracking, false), TRACKING_FALLBACK_MS);
+      }
     }
 
     client.on("pong", () => { state.alive = true; });
@@ -195,7 +267,8 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
   });
   logger.log("Realtime WebSocket gateway attached (app + tracking + participants).");
 }
-function handleAppMessage(client: WebSocket, state: ClientState, tracking: TrackingService, raw: WebSocket.RawData): void {
+
+function handleAppMessage(client: WebSocket, state: ClientState, tracking: TrackingService, redisConfigured: boolean, raw: WebSocket.RawData): void {
   let message: { type?: unknown; data?: unknown };
   try { message = JSON.parse(raw.toString()) as { type?: unknown; data?: unknown }; } catch { return; }
   if (message.type !== "tracking.subscribe" && message.type !== "tracking.unsubscribe") return;
@@ -205,7 +278,7 @@ function handleAppMessage(client: WebSocket, state: ClientState, tracking: Track
   const key = `${resource.kind}:${resource.id}`;
   const existing = state.subscriptions.get(key);
   if (message.type === "tracking.unsubscribe") {
-    if (existing) clearInterval(existing);
+    if (existing?.timer) clearInterval(existing.timer);
     state.subscriptions.delete(key);
     return;
   }
@@ -214,24 +287,35 @@ function handleAppMessage(client: WebSocket, state: ClientState, tracking: Track
     client.send(JSON.stringify({ type: "tracking.error", data: { kind: resource.kind, id: resource.id, message: "Too many active tracking subscriptions." } }));
     return;
   }
-  let lastPayload = "";
+  const sub: SubscriptionState = {
+    resource,
+    timer: null,
+    lastPayload: "",
+    trackedCourierId: null,
+    lastLocationPushAt: 0
+  };
   const sendSnapshot = async () => {
-    if (client.readyState !== WebSocket.OPEN) return;
+    if (state.closed || client.readyState !== WebSocket.OPEN) return;
     if (Date.now() >= state.session.expiresAt.getTime()) return;
     try {
       const snapshot = await trackSnapshot(tracking, resource, viewer(state.session));
+      sub.trackedCourierId = courierUserIdFromSnapshot(snapshot) ?? sub.trackedCourierId;
       const payload = JSON.stringify({ type: "tracking", data: { kind: resource.kind, id: resource.id, snapshot } });
-      if (payload !== lastPayload && client.readyState === WebSocket.OPEN) client.send(payload);
-      lastPayload = payload;
+      if (payload !== sub.lastPayload && client.readyState === WebSocket.OPEN) {
+        sub.lastPayload = payload;
+        client.send(payload);
+      }
     } catch (error) {
       client.send(JSON.stringify({ type: "tracking.error", data: { kind: resource.kind, id: resource.id, message: error instanceof Error ? error.message : "Tracking is unavailable." } }));
-      const timer = state.subscriptions.get(key);
-      if (timer) clearInterval(timer);
+      if (sub.timer) clearInterval(sub.timer);
       state.subscriptions.delete(key);
     }
   };
+  state.subscriptions.set(key, sub);
   void sendSnapshot();
-  state.subscriptions.set(key, setInterval(() => void sendSnapshot(), TRACKING_FALLBACK_MS));
+  if (!redisConfigured) {
+    sub.timer = setInterval(() => void sendSnapshot(), TRACKING_FALLBACK_MS);
+  }
 }
 
 async function refreshTracking(client: WebSocket, state: ClientState, tracking: TrackingService, force: boolean): Promise<void> {
@@ -255,18 +339,16 @@ async function refreshResource(clients: Map<WebSocket, ClientState>, tracking: T
     if (now - state.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
     state.lastLocationPushAt = now;
     void refreshTracking(client, state, tracking, true).catch(() => undefined);
-    continue;
   }
   for (const [client, state] of clients) {
-    const subscription = state.subscriptions.get(key);
-    if (!subscription || state.closed) continue;
-    if (now - state.lastLocationPushAt < LOCATION_PUSH_MIN_MS) continue;
-    state.lastLocationPushAt = now;
+    const sub = state.subscriptions.get(key);
+    if (!sub || state.closed || client.readyState !== WebSocket.OPEN) continue;
     try {
       const snapshot = await trackSnapshot(tracking, resource, viewer(state.session));
+      sub.trackedCourierId = courierUserIdFromSnapshot(snapshot) ?? sub.trackedCourierId;
       const payload = JSON.stringify({ type: "tracking", data: { kind: resource.kind, id: resource.id, snapshot } });
-      if (payload !== state.lastPayload && client.readyState === WebSocket.OPEN) {
-        state.lastPayload = payload;
+      if (payload !== sub.lastPayload && client.readyState === WebSocket.OPEN) {
+        sub.lastPayload = payload;
         client.send(payload);
       }
     } catch {
@@ -318,7 +400,7 @@ function courierUserIdFromSnapshot(snapshot: unknown): string | null {
   return typeof id === "string" && id.length > 0 ? id : null;
 }
 
-function parseLocationPayload(payload: unknown): { courierUserId: string; latitude: number; longitude: number; headingDegrees: number | null; speedMps: number | null; recordedAt: string | null; activeOrderId: string | null } | null {
+function parseLocationPayload(payload: unknown): ParsedLocationPayload | null {
   if (typeof payload !== "object" || payload === null) return null;
   const value = payload as Record<string, unknown>;
   if (typeof value.courierUserId !== "string") return null;
