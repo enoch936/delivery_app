@@ -1,12 +1,18 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
+import { courierAvailabilityKey } from "../../redis/latest-location.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { canCourierTakeDeliveryOrder, hasActiveParcelRequest } from "../dispatch/courier-work.js";
 import { canOperatorAssignCourier } from "../dispatch/dispatch.policy.js";
 
 @Injectable()
 export class OperatorService {
-  constructor(private readonly database: DatabaseService, private readonly audit: AuditService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly audit: AuditService,
+    @Optional() private readonly redis?: RedisService
+  ) {}
 
   /** Live snapshot: active deliveries, unassigned orders, courier fleet, delivery exceptions */
   async liveSnapshot() {
@@ -192,7 +198,11 @@ export class OperatorService {
         actorUserId, action: "operator.manual_assign", entityType: "order", entityId: orderId,
         requestId: reqId, metadata: { courierUserId, assignmentId: assignment.rows[0]?.id, previousStatus: order.status }
       }, client);
-      return { orderId, courierUserId, assignmentId: assignment.rows[0]?.id, assigned: true };
+      return { orderId, courierUserId, assignmentId: assignment.rows[0]?.id, assigned: true, previousCouriers: previousAssignments.rows.map((p) => p.courier_user_id) };
+    }).then(async (assigned) => {
+      const affected = new Set([courierUserId, ...assigned.previousCouriers]);
+      await Promise.all([...affected].map((id) => this.redis?.del(courierAvailabilityKey(id))));
+      return { orderId: assigned.orderId, courierUserId: assigned.courierUserId, assignmentId: assigned.assignmentId, assigned: assigned.assigned };
     });
   }
 
@@ -206,11 +216,12 @@ export class OperatorService {
 
     const result = await this.manualAssign(actorUserId, orderId, newCourierUserId, reqId, true);
 
-    if (oldCourierUserId) {
+    if (oldCourierUserId && oldCourierUserId !== newCourierUserId) {
       await this.database.query(
-        "UPDATE courier_availability SET active_order_id = NULL, accepting_offers = true WHERE courier_user_id = $1 AND active_order_id = $2",
-        [oldCourierUserId, orderId]
+        "UPDATE courier_availability SET active_order_id = NULL, accepting_offers = true WHERE courier_user_id = $1 AND active_order_id = $2 AND courier_user_id <> $3",
+        [oldCourierUserId, orderId, newCourierUserId]
       );
+      await this.redis?.del(courierAvailabilityKey(oldCourierUserId));
     }
     await this.audit.record({ actorUserId, action: "operator.reassign", entityType: "order", entityId: orderId, requestId: reqId, metadata: { oldCourierUserId, newCourierUserId, reason } });
     return result;
@@ -226,7 +237,7 @@ export class OperatorService {
     if (["DELIVERED", "CANCELLED", "FAILED", "REFUNDED"].includes(status)) {
       throw new ForbiddenException(`Cannot cancel order in '${status}' state.`);
     }
-    await this.database.withTransaction(async (client) => {
+    const releasedCouriers = await this.database.withTransaction(async (client) => {
       await client.query(
         "UPDATE orders SET status = 'CANCELLED', cancelled_at = now(), cancellation_reason = $2 WHERE id = $1",
         [orderId, reason]
@@ -239,11 +250,13 @@ export class OperatorService {
         "UPDATE dispatch_offers SET status = 'cancelled' WHERE order_id = $1 AND status = 'pending'",
         [orderId]
       );
-      await client.query(
-        "UPDATE courier_availability SET active_order_id = NULL, accepting_offers = true WHERE active_order_id = $1",
+      const freed = await client.query<{ courier_user_id: string }>(
+        "UPDATE courier_availability SET active_order_id = NULL, accepting_offers = true WHERE active_order_id = $1 RETURNING courier_user_id",
         [orderId]
       );
+      return freed.rows.map((row) => row.courier_user_id);
     });
+    await Promise.all(releasedCouriers.map((id) => this.redis?.del(courierAvailabilityKey(id))));
     await this.audit.record({ actorUserId, action: "operator.cancel_order", entityType: "order", entityId: orderId, requestId: reqId, metadata: { reason, previousStatus: status } });
     return { orderId, cancelled: true };
   }

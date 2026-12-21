@@ -56,6 +56,18 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  async del(key: string): Promise<boolean> {
+    const client = await this.getClient();
+    if (!client) return false;
+    try {
+      await client.del(key);
+      return true;
+    } catch (error) {
+      this.warnOnce(`Redis delete failed: ${messageOf(error)}`);
+      return false;
+    }
+  }
+
   async setIfAbsent(key: string, ttlMilliseconds: number): Promise<boolean | null> {
     const client = await this.getClient();
     if (!client) return null;

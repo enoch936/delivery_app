@@ -13,19 +13,27 @@ export type LatestCourierLocation = Readonly<{
   activeOrderId: string | null;
 }>;
 
+export const COURIER_AVAILABILITY_TTL_SECONDS = 5;
+
+export function courierAvailabilityKey(courierUserId: string): string {
+  return `courier:availability:${courierUserId}`;
+}
+
 @Injectable()
 export class LatestLocationService {
   constructor(private readonly redis: RedisService) {}
 
-  async record(location: LatestCourierLocation): Promise<void> {
+  async record(location: LatestCourierLocation): Promise<boolean> {
     const ttl = readRuntimeConfig().trackingLocationTtlSeconds;
     try {
-      await Promise.all([
+      const [stored] = await Promise.all([
         this.redis.setJson(key(location.courierUserId), location, ttl),
         this.redis.publish("tracking:courier-location", location)
       ]);
+      return stored;
     } catch {
       // Location durability is handled by the database path; realtime publish is best effort.
+      return false;
     }
   }
 

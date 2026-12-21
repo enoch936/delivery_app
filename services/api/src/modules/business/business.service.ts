@@ -1,6 +1,8 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
+import { courierAvailabilityKey } from "../../redis/latest-location.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { canCourierTakeDeliveryOrder, hasActiveParcelRequest } from "../dispatch/courier-work.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 
@@ -9,7 +11,8 @@ export class BusinessService {
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
-    private readonly notifications: NotificationsService
+    private readonly notifications: NotificationsService,
+    @Optional() private readonly redis?: RedisService
   ) {}
 
   async register(userId: string, input: Readonly<{ name: string; billingEmail: string | null; billingPhone: string | null; taxIdentifier: string | null; monthlySpendLimitMinor: number | null; currency: string; businessKind: string }>) {
@@ -600,7 +603,10 @@ export class BusinessService {
         requestId: null,
         metadata: { businessAccountId: accountId, driverUserId: driver.user_id, vehicleId: vehicle.id, deliveryAssignmentId: assignment.rows[0]?.id }
       }, client);
-      return { assignmentId: assignment.rows[0]?.id, orderId: order.id };
+      return { assignmentId: assignment.rows[0]?.id, orderId: order.id, driverUserId: driver.user_id };
+    }).then(async (assigned) => {
+      await this.redis?.del(courierAvailabilityKey(assigned.driverUserId));
+      return { assignmentId: assigned.assignmentId, orderId: assigned.orderId };
     });
   }
 

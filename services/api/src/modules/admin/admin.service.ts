@@ -1,14 +1,21 @@
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
+import { courierAvailabilityKey } from "../../redis/latest-location.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 
 @Injectable()
 export class AdminService {
-  constructor(private readonly database: DatabaseService, private readonly audit: AuditService, private readonly notifications: NotificationsService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly audit: AuditService,
+    private readonly notifications: NotificationsService,
+    @Optional() private readonly redis?: RedisService
+  ) {}
 
   async dashboard() {
     const result = await this.database.query<{
@@ -322,7 +329,10 @@ export class AdminService {
       [courierUserId, status, decision === "approve" || decision === "reactivate" ? null : reason, reason, actorUserId, decision]
     );
     if (result.rowCount === 0) throw new NotFoundException("Courier not found.");
-    if (status !== "approved") await this.database.query("UPDATE courier_availability SET is_online = false, accepting_offers = false WHERE courier_user_id = $1", [courierUserId]);
+    if (status !== "approved") {
+      await this.database.query("UPDATE courier_availability SET is_online = false, accepting_offers = false WHERE courier_user_id = $1", [courierUserId]);
+      await this.redis?.del(courierAvailabilityKey(courierUserId));
+    }
     await this.database.query("INSERT INTO courier_verification_events (courier_user_id, actor_user_id, from_status, to_status, reason, metadata) VALUES ($1,$2,$3,$4,$5,$6)", [courierUserId, actorUserId, fromStatus, status, reason, JSON.stringify({ decision })]);
     await this.audit.record({ actorUserId, action: `admin.courier_${status}`, entityType: "courier", entityId: courierUserId, requestId, metadata: { reason, decision } });
     await this.notifications.create({ userId: courierUserId, type: `courier.${status}`, title: `Courier account ${status}`, body: reason ? `Your courier account was ${status}: ${reason}` : `Your courier account was ${status}.`, data: { status, reason } });

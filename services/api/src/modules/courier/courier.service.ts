@@ -11,7 +11,8 @@ import {
 } from "@delivery-app/domain";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
-import { LatestLocationService } from "../../redis/latest-location.service.js";
+import { haversineMeters } from "../../geo/distance.js";
+import { COURIER_AVAILABILITY_TTL_SECONDS, courierAvailabilityKey, LatestLocationService } from "../../redis/latest-location.service.js";
 import { RedisService } from "../../redis/redis.service.js";
 import { OrdersService } from "../orders/orders.service.js";
 import { SupportService } from "../support/support.service.js";
@@ -46,6 +47,23 @@ type CourierProfileRow = {
 
 const LOCATION_RETENTION_BATCH_SIZE = 1_000;
 const LOCATION_RETENTION_MAX_BATCHES = 100;
+const LOCATION_FLUSH_INTERVAL_MS = 3_000;
+const LOCATION_BUFFER_LIMIT = 2_000;
+const SAMPLE_MIN_INTERVAL_MS = 10_000;
+const SAMPLE_MIN_DISTANCE_METERS = 10;
+
+type CachedCourierAvailability = Readonly<{ isOnline: boolean; activeOrderId: string | null }>;
+type PendingLocationWrite = Readonly<{
+  courierUserId: string;
+  activeOrderId: string | null;
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  headingDegrees: number | null;
+  speedMps: number | null;
+  recordedAt: string;
+  idempotencyKey: string | null;
+}>;
 
 const DELIVERY_SELECT = `
   SELECT da.id AS assignment_id, da.status AS assignment_status, da.accepted_at, da.arrived_at,
@@ -77,6 +95,11 @@ const DELIVERY_SELECT = `
 @Injectable()
 export class CourierService implements OnModuleInit, OnModuleDestroy {
   private retentionTimer: NodeJS.Timeout | undefined;
+  private flushTimer: NodeJS.Timeout | undefined;
+  private flushingLocations = false;
+  private readonly pendingAvailability = new Map<string, PendingLocationWrite>();
+  private readonly pendingSamples: PendingLocationWrite[] = [];
+  private readonly lastBufferedSample = new Map<string, { latitude: number; longitude: number; recordedAtMs: number }>();
 
   constructor(
     private readonly database: DatabaseService,
@@ -89,11 +112,126 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     this.retentionTimer = setInterval(() => { void this.cleanupLocationHistory(); }, 60 * 60 * 1000);
     this.retentionTimer.unref();
+    this.flushTimer = setInterval(() => { void this.flushLocationBuffer(); }, LOCATION_FLUSH_INTERVAL_MS);
+    this.flushTimer.unref();
     void this.cleanupLocationHistory();
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
     if (this.retentionTimer) clearInterval(this.retentionTimer);
+    if (this.flushTimer) clearInterval(this.flushTimer);
+    await this.flushLocationBuffer();
+  }
+
+  private async getCachedAvailability(userId: string): Promise<CachedCourierAvailability> {
+    const cacheKey = courierAvailabilityKey(userId);
+    const cached = await this.redis.getJson<CachedCourierAvailability>(cacheKey);
+    if (cached) return cached;
+    const result = await this.database.query<{ active_order_id: string | null; is_online: boolean }>(
+      "SELECT active_order_id, is_online FROM courier_availability WHERE courier_user_id = $1",
+      [userId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Courier availability not initialized.");
+    const state: CachedCourierAvailability = { isOnline: row.is_online, activeOrderId: row.active_order_id };
+    void this.redis.setJson(cacheKey, state, COURIER_AVAILABILITY_TTL_SECONDS);
+    return state;
+  }
+
+  private bufferLocationWrite(entry: PendingLocationWrite): void {
+    if (this.pendingAvailability.size >= LOCATION_BUFFER_LIMIT && !this.pendingAvailability.has(entry.courierUserId)) {
+      const oldest = this.pendingAvailability.keys().next().value;
+      if (oldest) this.pendingAvailability.delete(oldest);
+    }
+    this.pendingAvailability.set(entry.courierUserId, entry);
+    if (entry.activeOrderId) {
+      const sampleKey = `${entry.courierUserId}:${entry.activeOrderId}`;
+      const recordedAtMs = Date.parse(entry.recordedAt);
+      const prev = this.lastBufferedSample.get(sampleKey);
+      const moved = !prev || haversineMeters({ latitude: prev.latitude, longitude: prev.longitude }, { latitude: entry.latitude, longitude: entry.longitude }) >= SAMPLE_MIN_DISTANCE_METERS;
+      const elapsed = !prev || recordedAtMs - prev.recordedAtMs >= SAMPLE_MIN_INTERVAL_MS;
+      if (entry.idempotencyKey || moved || elapsed) {
+        if (this.pendingSamples.length >= LOCATION_BUFFER_LIMIT) this.pendingSamples.shift();
+        this.pendingSamples.push(entry);
+        this.lastBufferedSample.set(sampleKey, { latitude: entry.latitude, longitude: entry.longitude, recordedAtMs });
+      }
+    }
+    if (this.pendingSamples.length >= 250 || this.pendingAvailability.size >= 250) {
+      void this.flushLocationBuffer();
+    }
+  }
+
+  async flushLocationBuffer(): Promise<void> {
+    if (this.flushingLocations) return;
+    if (this.pendingAvailability.size === 0 && this.pendingSamples.length === 0) return;
+    this.flushingLocations = true;
+    const availabilityBatch = [...this.pendingAvailability.values()];
+    const sampleBatch = this.pendingSamples.splice(0, this.pendingSamples.length);
+    this.pendingAvailability.clear();
+    try {
+      if (availabilityBatch.length > 0) {
+        await this.database.query(
+          `UPDATE courier_availability ca SET
+             last_location = ST_SetSRID(ST_MakePoint(b.lng, b.lat), 4326),
+             last_seen_at = b.recorded_at,
+             location_recorded_at = b.recorded_at,
+             accuracy_meters = b.accuracy_meters,
+             heading_degrees = b.heading_degrees,
+             speed_mps = b.speed_mps,
+             updated_at = now()
+           FROM unnest($1::uuid[], $2::float8[], $3::float8[], $4::float8[], $5::float8[], $6::float8[], $7::timestamptz[])
+             AS b(courier_user_id, lng, lat, accuracy_meters, heading_degrees, speed_mps, recorded_at)
+           WHERE ca.courier_user_id = b.courier_user_id`,
+          [
+            availabilityBatch.map((e) => e.courierUserId),
+            availabilityBatch.map((e) => e.longitude),
+            availabilityBatch.map((e) => e.latitude),
+            availabilityBatch.map((e) => e.accuracyMeters),
+            availabilityBatch.map((e) => e.headingDegrees),
+            availabilityBatch.map((e) => e.speedMps),
+            availabilityBatch.map((e) => e.recordedAt)
+          ]
+        );
+      }
+      if (sampleBatch.length > 0) {
+        await this.database.query(
+          `INSERT INTO courier_location_samples (courier_user_id, order_id, assignment_id, location, accuracy_meters, heading_degrees, speed_mps, client_operation_id, recorded_at)
+           SELECT b.courier_user_id, b.order_id, da.id, ST_SetSRID(ST_MakePoint(b.lng, b.lat), 4326),
+                  b.accuracy_meters, b.heading_degrees, b.speed_mps, b.client_operation_id, b.recorded_at
+           FROM unnest($1::uuid[], $2::uuid[], $3::float8[], $4::float8[], $5::float8[], $6::float8[], $7::float8[], $8::text[], $9::timestamptz[])
+             AS b(courier_user_id, order_id, lng, lat, accuracy_meters, heading_degrees, speed_mps, client_operation_id, recorded_at)
+           LEFT JOIN LATERAL (
+             SELECT id FROM delivery_assignments
+              WHERE order_id = b.order_id AND courier_user_id = b.courier_user_id
+                AND status IN ('accepted','arrived_pickup','picked_up')
+              ORDER BY created_at DESC LIMIT 1
+           ) da ON true
+           ON CONFLICT DO NOTHING`,
+          [
+            sampleBatch.map((e) => e.courierUserId),
+            sampleBatch.map((e) => e.activeOrderId),
+            sampleBatch.map((e) => e.longitude),
+            sampleBatch.map((e) => e.latitude),
+            sampleBatch.map((e) => e.accuracyMeters),
+            sampleBatch.map((e) => e.headingDegrees),
+            sampleBatch.map((e) => e.speedMps),
+            sampleBatch.map((e) => e.idempotencyKey),
+            sampleBatch.map((e) => e.recordedAt)
+          ]
+        );
+      }
+      if (this.lastBufferedSample.size > LOCATION_BUFFER_LIMIT) this.lastBufferedSample.clear();
+    } catch {
+      for (const entry of availabilityBatch) {
+        if (!this.pendingAvailability.has(entry.courierUserId) && this.pendingAvailability.size < LOCATION_BUFFER_LIMIT) {
+          this.pendingAvailability.set(entry.courierUserId, entry);
+        }
+      }
+      const room = Math.max(0, LOCATION_BUFFER_LIMIT - this.pendingSamples.length);
+      if (room > 0) this.pendingSamples.unshift(...sampleBatch.slice(-room));
+    } finally {
+      this.flushingLocations = false;
+    }
   }
 
   private async cleanupLocationHistory(): Promise<void> {
@@ -314,6 +452,7 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
         );
       }
     });
+    await this.redis.del(courierAvailabilityKey(userId));
     return { isOnline: input.isOnline, acceptingOffers: input.acceptingOffers ?? true };
   }
 
@@ -321,73 +460,126 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     if (idempotencyKey && !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) {
       throw new BadRequestException("A valid Idempotency-Key header is required.");
     }
+    const recordedAt = new Date().toISOString();
     const idemRedisKey = idempotencyKey ? `courier:loc:idem:${userId}:${idempotencyKey}` : null;
+    let redisIdemClaimed = false;
     if (idemRedisKey) {
-      const seen = await this.redis.getJson<boolean>(idemRedisKey);
-      if (seen === true) return { recorded: true };
+      const claimed = await this.redis.setIfAbsent(idemRedisKey, 86_400_000);
+      if (claimed === false) return { recorded: true };
+      redisIdemClaimed = claimed === true;
     }
-    const recorded = await this.database.withTransaction(async (client) => {
-      if (idempotencyKey) {
-        const existing = await client.query(
-          "SELECT 1 FROM courier_location_samples WHERE courier_user_id = $1 AND client_operation_id = $2",
-          [userId, idempotencyKey]
-        );
-        if ((existing.rowCount ?? 0) > 0) return { recorded: true, activeOrderId: null, duplicate: true };
-      }
-      const availability = await client.query<{ active_order_id: string | null; is_online: boolean }>("SELECT active_order_id, is_online FROM courier_availability WHERE courier_user_id = $1", [userId]);
-      const state = availability.rows[0];
-      if (!state) throw new NotFoundException("Courier availability not initialized.");
-      if (!state.is_online && !state.active_order_id) {
-        throw new ForbiddenException("Location updates are only accepted while online or on an active delivery.");
-      }
-      await client.query(
-        `UPDATE courier_availability SET
-           last_location = ST_SetSRID(ST_MakePoint($2,$3),4326),
-           last_seen_at = now(),
-           location_recorded_at = now(),
-           accuracy_meters = $4,
-           heading_degrees = $5,
-           speed_mps = $6,
-           updated_at = now()
-         WHERE courier_user_id = $1`,
-        [userId, input.longitude, input.latitude, input.accuracyMeters ?? null, input.headingDegrees ?? null, input.speedMps ?? null]
-      );
-      if (state.active_order_id) {
-        const assignment = await client.query<{ id: string }>(
-          "SELECT id FROM delivery_assignments WHERE order_id = $1 AND courier_user_id = $2 AND status IN ('accepted','arrived_pickup','picked_up') ORDER BY created_at DESC LIMIT 1",
-          [state.active_order_id, userId]
-        );
-        await client.query(
-          `INSERT INTO courier_location_samples (courier_user_id, order_id, assignment_id, location, accuracy_meters, heading_degrees, speed_mps, client_operation_id)
-           SELECT $1,$2,$3,ST_SetSRID(ST_MakePoint($5,$4),4326),$6,$7,$8,$9
-           WHERE $9::text IS NOT NULL
-              OR NOT EXISTS (
-                SELECT 1 FROM courier_location_samples s
-                 WHERE s.courier_user_id = $1
-                   AND s.order_id = $2
-                   AND s.recorded_at > now() - interval '10 seconds'
-                   AND ST_DWithin(s.location::geography, ST_SetSRID(ST_MakePoint($5,$4),4326)::geography, 10)
-              )
-           ON CONFLICT DO NOTHING`,
-          [userId, state.active_order_id, assignment.rows[0]?.id ?? null, input.latitude, input.longitude, input.accuracyMeters ?? null, input.headingDegrees ?? null, input.speedMps ?? null, idempotencyKey ?? null]
-        );
-      }
-      return { recorded: true, activeOrderId: state.active_order_id, duplicate: false };
-    });
 
-    if (idemRedisKey) {
+    // Fast path when Redis is healthy: verify cached availability, publish live
+    // location first, and batch PostgreSQL availability/history writes asynchronously.
+    if (!idemRedisKey || redisIdemClaimed) {
+      try {
+        const state = await this.getCachedAvailability(userId);
+        if (!state.isOnline && !state.activeOrderId) {
+          if (redisIdemClaimed && idemRedisKey) void this.redis.del(idemRedisKey);
+          throw new ForbiddenException("Location updates are only accepted while online or on an active delivery.");
+        }
+        const storedInRedis = await this.latestLocation.record({
+          courierUserId: userId,
+          latitude: input.latitude,
+          longitude: input.longitude,
+          accuracyMeters: input.accuracyMeters ?? null,
+          headingDegrees: input.headingDegrees ?? null,
+          speedMps: input.speedMps ?? null,
+          recordedAt,
+          activeOrderId: state.activeOrderId
+        });
+        if (storedInRedis) {
+          this.bufferLocationWrite({
+            courierUserId: userId,
+            activeOrderId: state.activeOrderId,
+            latitude: input.latitude,
+            longitude: input.longitude,
+            accuracyMeters: input.accuracyMeters ?? null,
+            headingDegrees: input.headingDegrees ?? null,
+            speedMps: input.speedMps ?? null,
+            recordedAt,
+            idempotencyKey: idempotencyKey ?? null
+          });
+          return { recorded: true };
+        }
+      } catch (error) {
+        if (error instanceof ForbiddenException || error instanceof NotFoundException) {
+          if (redisIdemClaimed && idemRedisKey) void this.redis.del(idemRedisKey);
+          throw error;
+        }
+      }
+    }
+
+    let recorded: { recorded: boolean; activeOrderId: string | null; duplicate: boolean };
+    try {
+      recorded = await this.database.withTransaction(async (client) => {
+        if (idempotencyKey) {
+          const existing = await client.query(
+            "SELECT 1 FROM courier_location_samples WHERE courier_user_id = $1 AND client_operation_id = $2",
+            [userId, idempotencyKey]
+          );
+          if ((existing.rowCount ?? 0) > 0) return { recorded: true, activeOrderId: null, duplicate: true };
+        }
+        const availability = await client.query<{ active_order_id: string | null; is_online: boolean }>("SELECT active_order_id, is_online FROM courier_availability WHERE courier_user_id = $1", [userId]);
+        const state = availability.rows[0];
+        if (!state) throw new NotFoundException("Courier availability not initialized.");
+        if (!state.is_online && !state.active_order_id) {
+          throw new ForbiddenException("Location updates are only accepted while online or on an active delivery.");
+        }
+        await client.query(
+          `UPDATE courier_availability SET
+             last_location = ST_SetSRID(ST_MakePoint($2,$3),4326),
+             last_seen_at = now(),
+             location_recorded_at = now(),
+             accuracy_meters = $4,
+             heading_degrees = $5,
+             speed_mps = $6,
+             updated_at = now()
+           WHERE courier_user_id = $1`,
+          [userId, input.longitude, input.latitude, input.accuracyMeters ?? null, input.headingDegrees ?? null, input.speedMps ?? null]
+        );
+        if (state.active_order_id) {
+          const assignment = await client.query<{ id: string }>(
+            "SELECT id FROM delivery_assignments WHERE order_id = $1 AND courier_user_id = $2 AND status IN ('accepted','arrived_pickup','picked_up') ORDER BY created_at DESC LIMIT 1",
+            [state.active_order_id, userId]
+          );
+          await client.query(
+            `INSERT INTO courier_location_samples (courier_user_id, order_id, assignment_id, location, accuracy_meters, heading_degrees, speed_mps, client_operation_id)
+             SELECT $1,$2,$3,ST_SetSRID(ST_MakePoint($5,$4),4326),$6,$7,$8,$9
+             WHERE $9::text IS NOT NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM courier_location_samples s
+                   WHERE s.courier_user_id = $1
+                     AND s.order_id = $2
+                     AND s.recorded_at > now() - interval '10 seconds'
+                     AND ST_DWithin(s.location::geography, ST_SetSRID(ST_MakePoint($5,$4),4326)::geography, 10)
+                )
+             ON CONFLICT DO NOTHING`,
+            [userId, state.active_order_id, assignment.rows[0]?.id ?? null, input.latitude, input.longitude, input.accuracyMeters ?? null, input.headingDegrees ?? null, input.speedMps ?? null, idempotencyKey ?? null]
+          );
+        }
+        return { recorded: true, activeOrderId: state.active_order_id, duplicate: false };
+      });
+    } catch (error) {
+      if (redisIdemClaimed && idemRedisKey) void this.redis.del(idemRedisKey);
+      throw error;
+    }
+
+    if (idemRedisKey && !redisIdemClaimed) {
       void this.redis.setJson(idemRedisKey, true, 86_400);
     }
-    await this.latestLocation.record({
-      courierUserId: userId,
-      latitude: input.latitude,
-      longitude: input.longitude,
-      accuracyMeters: input.accuracyMeters ?? null,
-      headingDegrees: input.headingDegrees ?? null,
-      speedMps: input.speedMps ?? null,
-      recordedAt: new Date().toISOString(),
-      activeOrderId: recorded.activeOrderId
-    });
+    if (!recorded.duplicate) {
+      await this.latestLocation.record({
+        courierUserId: userId,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        accuracyMeters: input.accuracyMeters ?? null,
+        headingDegrees: input.headingDegrees ?? null,
+        speedMps: input.speedMps ?? null,
+        recordedAt,
+        activeOrderId: recorded.activeOrderId
+      });
+    }
     return { recorded: recorded.recorded };
   }
 

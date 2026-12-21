@@ -1,10 +1,12 @@
-import { ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { rankDispatchCandidates, type DispatchCandidate } from "@delivery-app/domain";
 import type { PoolClient } from "pg";
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { haversineMeters } from "../../geo/distance.js";
 import { AuditService } from "../../common/audit.service.js";
+import { courierAvailabilityKey } from "../../redis/latest-location.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import type { UserRole } from "../auth/auth.types.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
@@ -32,7 +34,8 @@ export class DispatchService {
   constructor(
     private readonly database: DatabaseService,
     private readonly notifications: NotificationsService,
-    private readonly audit: AuditService
+    private readonly audit: AuditService,
+    @Optional() private readonly redis?: RedisService
   ) {
     this.config = readRuntimeConfig();
   }
@@ -448,6 +451,9 @@ export class DispatchService {
       await client.query("INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) VALUES ('delivery.assigned','order',$1,$2)", [orderRow.id, JSON.stringify({ orderId: orderRow.id, courierId, assignmentId: offer.assignment_id })]);
       await this.audit.record({ actorUserId: courierId, action: "dispatch.offer_accepted", entityType: "order", entityId: orderRow.id, requestId, metadata: { assignmentId: offer.assignment_id } }, client);
       return { assignmentId: offer.assignment_id, orderId: orderRow.id };
+    }).then(async (accepted) => {
+      await this.redis?.del(courierAvailabilityKey(courierId));
+      return accepted;
     });
   }
 
@@ -498,7 +504,7 @@ export class DispatchService {
       }
       await client.query("UPDATE delivery_assignments SET status = 'cancelled', cancelled_at = now(), cancellation_reason = $2 WHERE order_id = $1 AND status IN ('offered','accepted','arrived_pickup')", [row.id, input.reason]);
       await client.query("UPDATE dispatch_offers SET status = 'cancelled', responded_at = now() WHERE order_id = $1 AND status = 'pending'", [row.id]);
-      await client.query("UPDATE courier_availability SET active_order_id = NULL, accepting_offers = true WHERE active_order_id = $1", [row.id]);
+      const released = await client.query<{ courier_user_id: string }>("UPDATE courier_availability SET active_order_id = NULL, accepting_offers = true WHERE active_order_id = $1 RETURNING courier_user_id", [row.id]);
       const assignment = await client.query<{ id: string }>(
         "INSERT INTO delivery_assignments (order_id, courier_user_id, status, accepted_at) VALUES ($1,$2,'accepted',now()) RETURNING id",
         [row.id, input.courierId]
@@ -508,6 +514,10 @@ export class DispatchService {
       await client.query("INSERT INTO order_status_events (order_id, from_status, to_status, actor_user_id, metadata) VALUES ($1,$2,'COURIER_ASSIGNED',$3,$4)", [row.id, row.status, input.actorUserId, JSON.stringify({ note: `Reassigned: ${input.reason}`, assignmentId: assignment.rows[0]?.id })]);
       await this.notifications.create({ userId: row.user_id, type: "order.courier_reassigned", title: "Courier reassigned", body: "A new courier has been assigned to your order.", data: { orderId: row.id } }, client);
       await this.audit.record({ actorUserId: input.actorUserId, action: "dispatch.reassigned", entityType: "order", entityId: row.id, requestId: input.requestId, metadata: { courierId: input.courierId, reason: input.reason } }, client);
+      return released.rows.map((item) => item.courier_user_id);
+    }).then(async (releasedCouriers) => {
+      const affected = new Set([input.courierId, ...releasedCouriers]);
+      await Promise.all([...affected].map((id) => this.redis?.del(courierAvailabilityKey(id))));
     });
   }
 

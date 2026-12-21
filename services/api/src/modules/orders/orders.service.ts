@@ -5,7 +5,8 @@ import {
   GoneException,
   Inject,
   Injectable,
-  NotFoundException
+  NotFoundException,
+  Optional
 } from "@nestjs/common";
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
@@ -24,6 +25,8 @@ import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-conf
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { decodeKeysetCursor, encodeKeysetCursor } from "../../common/cursor.js";
+import { courierAvailabilityKey } from "../../redis/latest-location.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import type {
@@ -167,7 +170,8 @@ export class OrdersService {
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
-    private readonly ledger: LedgerService
+    private readonly ledger: LedgerService,
+    @Optional() private readonly redis?: RedisService
   ) {
     this.config = readRuntimeConfig();
   }
@@ -1309,6 +1313,11 @@ export class OrdersService {
         );
       }
       return detail;
+    }).then(async (detail) => {
+      if (input.action === "failed" || input.action === "delivered") {
+        await this.redis?.del(courierAvailabilityKey(input.courierUserId));
+      }
+      return detail;
     });
   }
 
@@ -1382,6 +1391,9 @@ export class OrdersService {
       }, client);
       await client.query("INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) VALUES ('order.status_changed','order',$1,$2)", [row.id, JSON.stringify({ orderId: row.id, status: "DELIVERED", confirmedBy: "customer" })]);
       await this.audit.record({ actorUserId: input.userId, action: "customer.confirm_handoff", entityType: "order", entityId: row.id, requestId: input.requestId, ipHash: input.ipHash, metadata: { from: fromStatus, to: "DELIVERED", assignmentId: active.id } }, client);
+      return active.courier_user_id;
+    }).then(async (courierUserId) => {
+      if (courierUserId) await this.redis?.del(courierAvailabilityKey(courierUserId));
     });
     return this.detail(input.orderId, { userId: input.userId, roles: ["customer"] });
   }
