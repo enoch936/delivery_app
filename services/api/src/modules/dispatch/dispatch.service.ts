@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { ConflictException, ForbiddenException, GoneException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { rankDispatchCandidates, type DispatchCandidate } from "@delivery-app/domain";
 import type { PoolClient } from "pg";
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
@@ -10,9 +10,13 @@ import { RedisService } from "../../redis/redis.service.js";
 import type { UserRole } from "../auth/auth.types.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { PushService } from "../push/push.service.js";
 import { canCourierTakeDeliveryOrder, hasActiveParcelRequest } from "./courier-work.js";
 import { canDispatchOrderToCourier } from "./dispatch.policy.js";
 import type { CourierSelection, DispatchOfferRecord, SelectableCourier } from "./dispatch.types.js";
+
+const OFFER_SWEEP_INTERVAL_MS = 5_000;
+const OFFER_REOFFER_LOOKBACK_MINUTES = 10;
 
 type CandidateRow = {
   user_id: string;
@@ -27,21 +31,103 @@ type CandidateRow = {
   capacity_units: number;
 };
 
+type PublishedOffer = Readonly<{
+  offerId: string;
+  assignmentId: string;
+  orderId: string;
+  courierId: string;
+  distanceToPickupMeters: number;
+  expiresAt: string;
+  latencyMs: number;
+}>;
+
 @Injectable()
-export class DispatchService {
+export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly config: RuntimeConfig;
+  private readonly logger = new Logger(DispatchService.name);
+  private sweepTimer: NodeJS.Timeout | undefined;
+  private sweeping = false;
+  private offerTrackingColumns: boolean | null = null;
 
   constructor(
     private readonly database: DatabaseService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
-    @Optional() private readonly redis?: RedisService
+    @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly push?: PushService
   ) {
     this.config = readRuntimeConfig();
   }
 
-  async findCandidates(orderId: string): Promise<DispatchCandidate[]> {
+  onModuleInit(): void {
+    this.sweepTimer = setInterval(() => { void this.sweepExpiredOffers(); }, OFFER_SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref();
+    void this.sweepExpiredOffers();
+  }
+
+  onModuleDestroy(): void {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+  }
+
+  private async hasOfferTrackingColumns(client?: PoolClient): Promise<boolean> {
+    if (this.offerTrackingColumns !== null) return this.offerTrackingColumns;
+    try {
+      const sql = `SELECT EXISTS (
+           SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'dispatch_offers' AND column_name = 'seen_at'
+         ) AS available`;
+      const check = client
+        ? await client.query<{ available: boolean }>(sql)
+        : await this.database.query<{ available: boolean }>(sql);
+      this.offerTrackingColumns = check.rows[0]?.available === true;
+    } catch {
+      this.offerTrackingColumns = false;
+    }
+    return this.offerTrackingColumns;
+  }
+
+  private async publishOfferEvent(status: "sent" | "seen" | "accepted" | "rejected" | "expired", data: Record<string, unknown>, courierId?: string): Promise<void> {
+    if (!this.redis) return;
+    await this.redis.publish("app:realtime", {
+      targetRoles: ["admin", "operations"],
+      type: "dispatch.offer.updated",
+      data: { status, ...data }
+    });
+    if (courierId && (status === "sent" || status === "expired")) {
+      await this.redis.publish("app:realtime", {
+        userId: courierId,
+        type: status === "sent" ? "offer.received" : "offer.expired",
+        data: { status, ...data }
+      });
+    }
+  }
+
+  private async emitCreatedOffers(offers: readonly PublishedOffer[]): Promise<void> {
+    if (offers.length === 0) return;
+    await Promise.all(offers.map((offer) => this.publishOfferEvent("sent", {
+      offerId: offer.offerId,
+      assignmentId: offer.assignmentId,
+      orderId: offer.orderId,
+      courierId: offer.courierId,
+      distanceToPickupMeters: offer.distanceToPickupMeters,
+      expiresAt: offer.expiresAt,
+      latencyMs: offer.latencyMs
+    }, offer.courierId)));
+    for (const offer of offers) {
+      this.logger.log(`Dispatch offer sent: order=${offer.orderId} offer=${offer.offerId} courier=${offer.courierId} latencyMs=${offer.latencyMs}`);
+    }
+    void this.push?.flushPending();
+  }
+
+  async findCandidates(orderId: string, excludeRecentOffers = false): Promise<DispatchCandidate[]> {
     const radius = this.config.dispatchRadiusMeters;
+    const recentExclusion = excludeRecentOffers
+      ? `AND NOT EXISTS (
+           SELECT 1 FROM dispatch_offers prev
+            WHERE prev.order_id = o.id AND prev.courier_user_id = cp.user_id
+              AND prev.created_at > now() - make_interval(mins => ${OFFER_REOFFER_LOOKBACK_MINUTES})
+         )`
+      : "";
     const result = await this.database.query<CandidateRow>(
       `SELECT cp.user_id,
               ST_Y(ca.last_location::geometry) AS courier_latitude,
@@ -67,6 +153,7 @@ export class DispatchService {
          ))
          AND ca.last_location IS NOT NULL AND ml.location IS NOT NULL
          AND ST_DWithin(ca.last_location::geography, ml.location::geography, $2)
+         ${recentExclusion}
          AND (SELECT count(*) FROM dispatch_offers po WHERE po.courier_user_id = cp.user_id AND po.status = 'pending' AND po.expires_at > now()) < $3
        ORDER BY ST_DistanceSphere(ca.last_location::geometry, ml.location::geometry) ASC
        LIMIT 25`,
@@ -138,8 +225,8 @@ export class DispatchService {
     const candidate = available.find((item) => item.courierId === input.courierId);
     if (!candidate) throw new ConflictException("That courier is not available right now. Choose another courier.");
     return this.database.withTransaction(async (client) => {
-      const locked = await client.query<{ id: string; order_number: string; status: string; fulfillment_type: string; merchant_id: string }>(
-        "SELECT id, order_number, status, fulfillment_type, merchant_id FROM orders WHERE id = $1 FOR UPDATE",
+      const locked = await client.query<{ id: string; order_number: string; status: string; fulfillment_type: string; merchant_id: string; created_at?: Date }>(
+        "SELECT id, order_number, status, fulfillment_type, merchant_id, created_at FROM orders WHERE id = $1 FOR UPDATE",
         [order.id]
       );
       const current = locked.rows[0];
@@ -176,11 +263,19 @@ export class DispatchService {
       const assignmentId = assignment.rows[0]?.id;
       if (!assignmentId) throw new Error("Delivery assignment creation failed.");
       const expiresAt = new Date(Date.now() + this.config.courierOfferTimeoutSeconds * 1000);
-      const offer = await client.query<{ id: string }>(
-        `INSERT INTO dispatch_offers (assignment_id, order_id, courier_user_id, status, score, distance_to_pickup_meters, expires_at)
-         VALUES ($1,$2,$3,'pending',0,$4,$5) RETURNING id`,
-        [assignmentId, current.id, input.courierId, Math.round(candidate.distanceToPickupMeters), expiresAt]
-      );
+      const latencyMs = current.created_at ? Math.max(0, Date.now() - current.created_at.getTime()) : 0;
+      const trackOffer = await this.hasOfferTrackingColumns(client);
+      const offer = trackOffer
+        ? await client.query<{ id: string }>(
+            `INSERT INTO dispatch_offers (assignment_id, order_id, courier_user_id, status, score, distance_to_pickup_meters, expires_at, sent_at, offer_latency_ms)
+             VALUES ($1,$2,$3,'pending',0,$4,$5,now(),$6) RETURNING id`,
+            [assignmentId, current.id, input.courierId, Math.round(candidate.distanceToPickupMeters), expiresAt, latencyMs]
+          )
+        : await client.query<{ id: string }>(
+            `INSERT INTO dispatch_offers (assignment_id, order_id, courier_user_id, status, score, distance_to_pickup_meters, expires_at)
+             VALUES ($1,$2,$3,'pending',0,$4,$5) RETURNING id`,
+            [assignmentId, current.id, input.courierId, Math.round(candidate.distanceToPickupMeters), expiresAt]
+          );
       const offerId = offer.rows[0]?.id;
       if (!offerId) throw new Error("Dispatch offer creation failed.");
       await this.notifications.create({
@@ -196,9 +291,20 @@ export class DispatchService {
         entityType: "order",
         entityId: current.id,
         requestId: input.requestId,
-        metadata: { courierId: input.courierId, assignmentId, offerId, requestedAs: input.requestedAs }
+        metadata: { courierId: input.courierId, assignmentId, offerId, requestedAs: input.requestedAs, latencyMs }
       }, client);
-      return { assignmentId, offerId, courierId: input.courierId, expiresAt: expiresAt.toISOString() };
+      return {
+        assignmentId,
+        offerId,
+        courierId: input.courierId,
+        expiresAt: expiresAt.toISOString(),
+        distanceToPickupMeters: Math.round(candidate.distanceToPickupMeters),
+        orderId: current.id,
+        latencyMs
+      };
+    }).then(async (created) => {
+      await this.emitCreatedOffers([created]);
+      return { assignmentId: created.assignmentId, offerId: created.offerId, courierId: created.courierId, expiresAt: created.expiresAt };
     });
   }
 
@@ -296,10 +402,10 @@ export class DispatchService {
     );
   }
 
-  async offerOrder(input: Readonly<{ orderId: string; actorUserId: string | null; requestId: string | null; allowExisting?: boolean }>): Promise<{ assignmentId: string; offersCreated: number; candidatesEvaluated: number }> {
-    return this.database.withTransaction(async (client) => {
-      const order = await client.query<{ id: string; status: string; fulfillment_type: string; delivery_fee_minor: string; tip_minor: string; currency: string; user_id: string }>(
-        "SELECT id, status, fulfillment_type, delivery_fee_minor, tip_minor, currency, user_id FROM orders WHERE id = $1 FOR UPDATE",
+  async offerOrder(input: Readonly<{ orderId: string; actorUserId: string | null; requestId: string | null; allowExisting?: boolean; excludeRecentOffers?: boolean }>): Promise<{ assignmentId: string; offersCreated: number; candidatesEvaluated: number }> {
+    const outcome = await this.database.withTransaction(async (client) => {
+      const order = await client.query<{ id: string; status: string; fulfillment_type: string; delivery_fee_minor: string; tip_minor: string; currency: string; user_id: string; created_at?: Date }>(
+        "SELECT id, status, fulfillment_type, delivery_fee_minor, tip_minor, currency, user_id, created_at FROM orders WHERE id = $1 FOR UPDATE",
         [input.orderId]
       );
       const row = order.rows[0];
@@ -319,10 +425,10 @@ export class DispatchService {
           "SELECT count(*)::text AS count FROM dispatch_offers WHERE assignment_id = $1 AND status IN ('pending','accepted')",
           [active.rows[0].id]
         );
-        return { assignmentId: active.rows[0].id, offersCreated: Number(offerCount.rows[0]?.count ?? 0), candidatesEvaluated: 0 };
+        return { assignmentId: active.rows[0].id, offersCreated: Number(offerCount.rows[0]?.count ?? 0), candidatesEvaluated: 0, publishedOffers: [] as PublishedOffer[] };
       }
-      const candidates = await this.findCandidates(row.id);
-      if (candidates.length === 0) return { assignmentId: "", offersCreated: 0, candidatesEvaluated: 0 };
+      const candidates = await this.findCandidates(row.id, input.excludeRecentOffers === true);
+      if (candidates.length === 0) return { assignmentId: "", offersCreated: 0, candidatesEvaluated: 0, publishedOffers: [] as PublishedOffer[] };
       const assignment = await client.query<{ id: string }>(
         `INSERT INTO delivery_assignments (order_id, courier_user_id, status, distance_to_pickup_meters, estimated_pickup_seconds)
          VALUES ($1, $2, 'offered', $3, $4) RETURNING id`,
@@ -331,16 +437,32 @@ export class DispatchService {
       const assignmentId = assignment.rows[0]?.id;
       if (!assignmentId) throw new Error("Delivery assignment creation failed.");
       const expiresAt = new Date(Date.now() + this.config.courierOfferTimeoutSeconds * 1000);
-      let created = 0;
+      const latencyMs = row.created_at ? Math.max(0, Date.now() - row.created_at.getTime()) : 0;
+      const trackOffer = await this.hasOfferTrackingColumns(client);
+      const publishedOffers: PublishedOffer[] = [];
       for (const candidate of candidates.slice(0, 5)) {
-        const offer = await client.query<{ id: string }>(
-          `INSERT INTO dispatch_offers (assignment_id, order_id, courier_user_id, status, score, distance_to_pickup_meters, expires_at)
-           VALUES ($1,$2,$3,'pending',$4,$5,$6) ON CONFLICT (assignment_id, courier_user_id) DO NOTHING RETURNING id`,
-          [assignmentId, row.id, candidate.courierId, candidate.distanceToPickupMeters, Math.round(candidate.distanceToPickupMeters), expiresAt]
-        );
+        const offer = trackOffer
+          ? await client.query<{ id: string }>(
+              `INSERT INTO dispatch_offers (assignment_id, order_id, courier_user_id, status, score, distance_to_pickup_meters, expires_at, sent_at, offer_latency_ms)
+               VALUES ($1,$2,$3,'pending',$4,$5,$6,now(),$7) ON CONFLICT (assignment_id, courier_user_id) DO NOTHING RETURNING id`,
+              [assignmentId, row.id, candidate.courierId, candidate.distanceToPickupMeters, Math.round(candidate.distanceToPickupMeters), expiresAt, latencyMs]
+            )
+          : await client.query<{ id: string }>(
+              `INSERT INTO dispatch_offers (assignment_id, order_id, courier_user_id, status, score, distance_to_pickup_meters, expires_at)
+               VALUES ($1,$2,$3,'pending',$4,$5,$6) ON CONFLICT (assignment_id, courier_user_id) DO NOTHING RETURNING id`,
+              [assignmentId, row.id, candidate.courierId, candidate.distanceToPickupMeters, Math.round(candidate.distanceToPickupMeters), expiresAt]
+            );
         const offerId = offer.rows[0]?.id;
         if (offerId) {
-          created += 1;
+          publishedOffers.push({
+            offerId,
+            assignmentId,
+            orderId: row.id,
+            courierId: candidate.courierId,
+            distanceToPickupMeters: Math.round(candidate.distanceToPickupMeters),
+            expiresAt: expiresAt.toISOString(),
+            latencyMs
+          });
           await this.notifications.create({
             userId: candidate.courierId, type: "offer.received", title: "New delivery offer",
             body: `A delivery is available ${Math.round(candidate.distanceToPickupMeters / 100) / 10} km from you.`,
@@ -348,10 +470,78 @@ export class DispatchService {
           }, client);
         }
       }
-      if (created === 0) throw new ConflictException("No eligible courier offers could be created.");
-      await this.audit.record({ actorUserId: input.actorUserId, action: "dispatch.offers_created", entityType: "order", entityId: row.id, requestId: input.requestId, metadata: { assignmentId, offersCreated: created, candidates: candidates.length } }, client);
-      return { assignmentId, offersCreated: created, candidatesEvaluated: candidates.length };
+      if (publishedOffers.length === 0) throw new ConflictException("No eligible courier offers could be created.");
+      await this.audit.record({ actorUserId: input.actorUserId, action: "dispatch.offers_created", entityType: "order", entityId: row.id, requestId: input.requestId, metadata: { assignmentId, offersCreated: publishedOffers.length, candidates: candidates.length, latencyMs } }, client);
+      return { assignmentId, offersCreated: publishedOffers.length, candidatesEvaluated: candidates.length, publishedOffers };
     });
+    await this.emitCreatedOffers(outcome.publishedOffers);
+    return { assignmentId: outcome.assignmentId, offersCreated: outcome.offersCreated, candidatesEvaluated: outcome.candidatesEvaluated };
+  }
+
+  async sweepExpiredOffers(): Promise<{ expired: number; reoffered: number }> {
+    if (this.sweeping) return { expired: 0, reoffered: 0 };
+    this.sweeping = true;
+    try {
+      const expired = await this.database.withTransaction(async (client) => {
+        const rows = await client.query<{ id: string; order_id: string; assignment_id: string; courier_user_id: string }>(
+          `UPDATE dispatch_offers
+           SET status = 'expired', responded_at = now()
+           WHERE id IN (
+             SELECT id FROM dispatch_offers
+              WHERE status = 'pending' AND expires_at <= now()
+              ORDER BY expires_at ASC LIMIT 100 FOR UPDATE SKIP LOCKED
+           )
+           RETURNING id, order_id, assignment_id, courier_user_id`
+        );
+        const orderIds = [...new Set(rows.rows.map((r) => r.order_id))];
+        for (const orderId of orderIds) {
+          await this.releaseOrphanedAssignments(client, orderId);
+        }
+        return rows.rows;
+      });
+      if (expired.length === 0) return { expired: 0, reoffered: 0 };
+      await Promise.all(expired.map((row) => this.publishOfferEvent("expired", {
+        offerId: row.id,
+        assignmentId: row.assignment_id,
+        orderId: row.order_id,
+        courierId: row.courier_user_id
+      }, row.courier_user_id)));
+      const affectedOrders = [...new Set(expired.map((r) => r.order_id))];
+      let reoffered = 0;
+      for (const orderId of affectedOrders) {
+        try {
+          const result = await this.offerOrder({ orderId, actorUserId: null, requestId: null, allowExisting: false, excludeRecentOffers: true });
+          if (result.offersCreated > 0) reoffered += 1;
+        } catch {
+          // Order may already be assigned, cancelled, or outside delivery state.
+        }
+      }
+      return { expired: expired.length, reoffered };
+    } catch {
+      return { expired: 0, reoffered: 0 };
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
+  async markOfferSeen(courierId: string, offerId: string): Promise<{ offerId: string; seen: boolean }> {
+    const trackOffer = await this.hasOfferTrackingColumns();
+    const row = trackOffer
+      ? await this.database.query<{ id: string; order_id: string; assignment_id: string }>(
+          `UPDATE dispatch_offers SET seen_at = COALESCE(seen_at, now())
+            WHERE id = $1 AND courier_user_id = $2 AND status = 'pending'
+            RETURNING id, order_id, assignment_id`,
+          [offerId, courierId]
+        )
+      : await this.database.query<{ id: string; order_id: string; assignment_id: string }>(
+          `SELECT id, order_id, assignment_id FROM dispatch_offers
+            WHERE id = $1 AND courier_user_id = $2 AND status = 'pending'`,
+          [offerId, courierId]
+        );
+    const offer = row.rows[0];
+    if (!offer) throw new NotFoundException("Pending offer not found.");
+    await this.publishOfferEvent("seen", { offerId: offer.id, orderId: offer.order_id, assignmentId: offer.assignment_id, courierId });
+    return { offerId: offer.id, seen: true };
   }
 
   async listOffers(courierId: string): Promise<{ items: DispatchOfferRecord[] }> {
@@ -453,20 +643,21 @@ export class DispatchService {
       return { assignmentId: offer.assignment_id, orderId: orderRow.id };
     }).then(async (accepted) => {
       await this.redis?.del(courierAvailabilityKey(courierId));
+      await this.publishOfferEvent("accepted", { offerId, orderId: accepted.orderId, assignmentId: accepted.assignmentId, courierId });
       return accepted;
     });
   }
 
   async rejectOffer(courierId: string, offerId: string, reason: string | undefined, requestId: string | null): Promise<void> {
-    await this.database.withTransaction(async (client) => {
-      const offer = await client.query<{ assignment_id: string; status: string }>(
-        "SELECT assignment_id, status FROM dispatch_offers WHERE id = $1 AND courier_user_id = $2 FOR UPDATE",
+    const rejected = await this.database.withTransaction(async (client) => {
+      const offer = await client.query<{ assignment_id: string; order_id: string; status: string }>(
+        "SELECT assignment_id, order_id, status FROM dispatch_offers WHERE id = $1 AND courier_user_id = $2 FOR UPDATE",
         [offerId, courierId]
       );
       const row = offer.rows[0];
       if (!row || row.status !== "pending") throw new NotFoundException("Pending offer not found.");
       await client.query("UPDATE dispatch_offers SET status = 'rejected', responded_at = now() WHERE id = $1", [offerId]);
-      await client.query(
+      const cancelled = await client.query(
         `UPDATE delivery_assignments da
          SET status = 'cancelled', cancelled_at = now(), cancellation_reason = 'Courier declined'
          WHERE da.id = $1 AND da.status = 'offered'
@@ -477,7 +668,12 @@ export class DispatchService {
         [row.assignment_id]
       );
       await this.audit.record({ actorUserId: courierId, action: "dispatch.offer_rejected", entityType: "dispatch_offer", entityId: offerId, requestId, metadata: { reason: reason ?? null } }, client);
+      return { ...row, assignmentCancelled: (cancelled.rowCount ?? 0) > 0 };
     });
+    await this.publishOfferEvent("rejected", { offerId, orderId: rejected.order_id, assignmentId: rejected.assignment_id, courierId, reason: reason ?? null });
+    if (rejected.assignmentCancelled) {
+      await this.offerOrder({ orderId: rejected.order_id, actorUserId: null, requestId, allowExisting: false, excludeRecentOffers: true }).catch(() => undefined);
+    }
   }
 
   async reassign(input: Readonly<{ orderId: string; courierId: string; actorUserId: string; reason: string; requestId: string | null }>): Promise<void> {

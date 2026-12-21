@@ -80,6 +80,13 @@ export class DispatchController {
     return this.service.listOffers(requireUser(request).id);
   }
 
+  @Post("courier/offers/:offerId/seen")
+  @Roles("courier")
+  async markSeen(@Req() request: AuthenticatedRequest, @Param("offerId", ParseUUIDPipe) offerId: string) {
+    const user = requireUser(request);
+    return this.service.markOfferSeen(user.id, offerId);
+  }
+
   @Post("courier/offers/:offerId/accept")
   @Roles("courier")
   accept(@Req() request: AuthenticatedRequest, @Param("offerId", ParseUUIDPipe) offerId: string) {
