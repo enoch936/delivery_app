@@ -9,6 +9,7 @@ export type RuntimeConfig = Readonly<{
   launchCitySlug: string;
   defaultCurrency: string;
   databaseUrl: string | undefined;
+  mapTilesDatabaseUrl: string | undefined;
   authTokenSecret: string | undefined;
   otpProvider: "disabled" | "development";
   otpDevelopmentCode: string | undefined;
@@ -51,7 +52,6 @@ export type RuntimeConfig = Readonly<{
   publicStorefrontBaseUrl?: string;
   geocodingProvider: "none" | "nominatim_public" | "nominatim_self";
   mapDefaultStyle: "standard";
-  mapPmtilesUrl: string | undefined;
   mapTileServerUrl: string | undefined;
   mapTileSet: string;
   mapGlyphsUrl: string | undefined;
@@ -213,19 +213,26 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
   }
   // Legacy local .env files may still say hybrid/satellite; the only served map is standard.
   const normalizedMapDefaultStyle = "standard" as const;
-  const mapPmtilesUrl = optionalHttpUrl(environment.MAP_PMTILES_URL, "MAP_PMTILES_URL");
+  const mapTilesDatabaseUrl = environment.MAP_TILES_DATABASE_URL?.trim() || undefined;
+  if (mapTilesDatabaseUrl) {
+    try {
+      const url = new URL(mapTilesDatabaseUrl);
+      if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") throw new Error();
+    } catch {
+      throw new Error("MAP_TILES_DATABASE_URL must be a valid PostgreSQL URL.");
+    }
+  }
   const mapTileServerValue = environment.MAP_TILE_SERVER_URL?.trim()
     || (nodeEnv === "development" || nodeEnv === "test" ? "http://localhost:8080" : undefined);
   const mapTileServerUrl = mapTileServerValue ? httpUrl(mapTileServerValue, "", "MAP_TILE_SERVER_URL") : undefined;
   const mapTileSet = environment.MAP_TILE_SET?.trim() || "ethiopia";
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(mapTileSet)) throw new Error("MAP_TILE_SET must be a simple tileset name.");
-  const mapGlyphsUrl = optionalHttpUrl(environment.MAP_GLYPHS_URL, "MAP_GLYPHS_URL")
-    ?? (mapTileServerUrl
-      ? `${mapTileServerUrl}/fonts/{fontstack}/{range}.pbf`
-      : mapPmtilesUrl
-        ? `${new URL(mapPmtilesUrl).origin}/fonts/{fontstack}/{range}.pbf`
-        : undefined);
-  const mapSpriteUrl = optionalHttpUrl(environment.MAP_SPRITE_URL, "MAP_SPRITE_URL");
+  const mapGlyphsUrl = mapTilesDatabaseUrl
+    ? `${publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/fonts/{fontstack}/{range}.pbf`
+    : mapTileServerUrl ? `${mapTileServerUrl}/fonts/{fontstack}/{range}.pbf` : undefined;
+  const mapSpriteUrl = mapTilesDatabaseUrl
+    ? `${publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/sprites/map`
+    : undefined;
   const valhallaUrl = environment.VALHALLA_URL?.trim()
     ? httpUrl(environment.VALHALLA_URL, "", "VALHALLA_URL")
     : undefined;
@@ -255,6 +262,7 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     launchCitySlug,
     defaultCurrency,
     databaseUrl: environment.DATABASE_URL,
+    mapTilesDatabaseUrl,
     authTokenSecret,
     otpProvider,
     otpDevelopmentCode,
@@ -297,7 +305,6 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     publicStorefrontBaseUrl,
     geocodingProvider,
     mapDefaultStyle: normalizedMapDefaultStyle,
-    mapPmtilesUrl,
     mapTileServerUrl,
     mapTileSet,
     mapGlyphsUrl,

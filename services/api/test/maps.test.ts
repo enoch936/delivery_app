@@ -5,9 +5,7 @@ import { decodePolyline } from "../src/modules/maps/polyline.js";
 import type { MapRuntimeSettings } from "../src/modules/maps/maps.types.js";
 
 const settings: MapRuntimeSettings = {
-  pmtilesUrl: "https://maps.example.test/ethiopia.pmtiles",
-  tileServerUrl: "http://tiles.test",
-  tileSet: "ethiopia",
+  tilesUrlTemplate: "https://maps.example.test/api/v1/maps/tiles/{z}/{x}/{y}.pbf",
   glyphsUrl: "http://tiles.test/fonts/{fontstack}/{range}.pbf",
   spriteUrl: undefined,
   attribution: "© OpenStreetMap contributors",
@@ -23,11 +21,11 @@ test("decodes Valhalla polyline shapes into longitude/latitude pairs", () => {
   ]);
 });
 
-test("builds a standard PMTiles style with Amharic labels and an arrowed route layer", () => {
+test("builds a PostgreSQL-backed XYZ style with Amharic labels and an arrowed route layer", () => {
   const style = buildMapStyle(settings, "standard");
   const sources = style.sources as Record<string, Record<string, unknown>>;
   const layers = style.layers as Record<string, unknown>[];
-  assert.equal(sources.base?.url, `pmtiles://${settings.pmtilesUrl}`);
+  assert.deepEqual(sources.base?.tiles, [settings.tilesUrlTemplate]);
   assert.equal(sources.base?.attribution, settings.attribution);
   assert.ok(layers.some((layer) => layer.id === "delivery-route-arrows"));
   assert.ok(layers.some((layer) => layer.id === "participant-points"));

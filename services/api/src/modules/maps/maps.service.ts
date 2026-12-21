@@ -55,7 +55,9 @@ export class MapsService {
 
   config() {
     const config = readRuntimeConfig();
-    const tileSourceUrl = config.mapPmtilesUrl ?? config.mapTileServerUrl;
+    const tileTemplate = config.mapTilesDatabaseUrl
+      ? `${config.publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/tiles/{z}/{x}/{y}.pbf`
+      : config.mapTileServerUrl ? `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}` : undefined;
     return {
       defaultStyle: config.mapDefaultStyle,
       styles: [{ id: "standard", label: "Standard" }],
@@ -63,16 +65,14 @@ export class MapsService {
         standard: "/api/v1/maps/styles/standard/style.json"
       },
       tiles: {
-        url: tileSourceUrl,
-        format: config.mapPmtilesUrl ? "pmtiles" : config.mapTileServerUrl ? "xyz" : null,
+        url: tileTemplate,
+        format: tileTemplate ? "xyz" : null,
         tileset: config.mapTileSet,
-        template: config.mapPmtilesUrl ?? (config.mapTileServerUrl
-          ? `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}`
-          : null),
+        template: tileTemplate ?? null,
         attribution: config.mapAttribution
       },
       capabilities: {
-        tiles: Boolean(tileSourceUrl),
+        tiles: Boolean(tileTemplate),
         search: config.geocodingProvider !== "none",
         routing: Boolean(config.valhallaUrl),
         glyphs: Boolean(config.mapGlyphsUrl)
@@ -98,7 +98,7 @@ export class MapsService {
       throw new NotFoundException("Unknown map style.");
     }
     const config = readRuntimeConfig();
-    if (!config.mapPmtilesUrl && !config.mapTileServerUrl) {
+    if (!config.mapTilesDatabaseUrl && !config.mapTileServerUrl) {
       throw new ServiceUnavailableException("No vector map tiles are configured.");
     }
     if (!config.mapGlyphsUrl) {
@@ -462,9 +462,9 @@ function readStyle(name: MapStyleName): Record<string, unknown> {
 function buildStyle(config: ReturnType<typeof readRuntimeConfig>, name: MapStyleName): Record<string, unknown> {
   return buildMapStyle(
     {
-      pmtilesUrl: config.mapPmtilesUrl,
-      tileServerUrl: config.mapTileServerUrl,
-      tileSet: config.mapTileSet,
+      tilesUrlTemplate: config.mapTilesDatabaseUrl
+        ? `${config.publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/tiles/{z}/{x}/{y}.pbf`
+        : config.mapTileServerUrl ? `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}` : undefined,
       glyphsUrl: config.mapGlyphsUrl,
       spriteUrl: config.mapSpriteUrl,
       attribution: config.mapAttribution,

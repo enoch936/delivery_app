@@ -3,15 +3,19 @@ import {
   Body,
   Controller,
   Get,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Post,
   Query,
   Req,
+  Res,
+  StreamableFile,
   UseGuards
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
+import type { FastifyReply } from "fastify";
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -30,6 +34,7 @@ import { requireUser } from "../../common/auth-context.js";
 import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { MapsService } from "./maps.service.js";
+import { MapTileDatabaseService } from "./map-tile-database.service.js";
 import type { GeoPoint, RouteProfile } from "./maps.types.js";
 
 const PROFILES = ["auto", "motorcycle", "pedestrian", "bicycle"] as const;
@@ -93,7 +98,75 @@ class BuildingsQueryDto {
 @ApiTags("maps")
 @Controller("v1/maps")
 export class MapsController {
-  constructor(private readonly maps: MapsService) {}
+  constructor(private readonly maps: MapsService, private readonly mapTiles: MapTileDatabaseService) {}
+
+  @Get("tiles/:z/:x/:y.pbf")
+  async tile(
+    @Param("z") rawZ: string,
+    @Param("x") rawX: string,
+    @Param("y") rawY: string,
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: FastifyReply
+  ) {
+    const z = Number(rawZ);
+    const x = Number(rawX);
+    const y = Number(rawY);
+    const extent = 2 ** z;
+    if (!Number.isInteger(z) || z < 0 || z > 14 || !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= extent || y >= extent) {
+      throw new BadRequestException("Tile coordinates are out of range.");
+    }
+    const tile = await this.mapTiles.tile(z, x, y);
+    if (!tile) throw new NotFoundException("Map tile was not found.");
+    const etag = `"${tile.etag}"`;
+    response.header("Content-Type", "application/x-protobuf");
+    response.header("Cache-Control", "public, max-age=2592000, immutable");
+    response.header("ETag", etag);
+    response.header("X-Content-Type-Options", "nosniff");
+    if (tile.content[0] === 0x1f && tile.content[1] === 0x8b) response.header("Content-Encoding", "gzip");
+    if (request.headers["if-none-match"] === etag) {
+      response.status(304);
+      return undefined;
+    }
+    return new StreamableFile(tile.content);
+  }
+
+  @Get("fonts/:fontstack/:range.pbf")
+  async glyph(
+    @Param("fontstack") fontstack: string,
+    @Param("range") range: string,
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: FastifyReply
+  ) {
+    if (fontstack !== "Noto Sans Ethiopic Regular" || !/^\d{1,6}-\d{1,6}$/.test(range)) {
+      throw new BadRequestException("Unsupported glyph request.");
+    }
+    return this.mapAsset(`fonts/${fontstack}/${range}.pbf`, request, response);
+  }
+
+  @Get("sprites/:file")
+  async sprite(
+    @Param("file") file: string,
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: FastifyReply
+  ) {
+    if (!/^map(?:@2x)?\.(?:json|png)$/.test(file)) throw new BadRequestException("Unsupported sprite request.");
+    return this.mapAsset(`sprites/${file}`, request, response);
+  }
+
+  private async mapAsset(path: string, request: AuthenticatedRequest, response: FastifyReply) {
+    const asset = await this.mapTiles.asset(path);
+    if (!asset) throw new NotFoundException("Map asset was not found.");
+    const etag = `"${asset.etag}"`;
+    response.header("Content-Type", asset.contentType);
+    response.header("Cache-Control", "public, max-age=2592000, immutable");
+    response.header("ETag", etag);
+    response.header("X-Content-Type-Options", "nosniff");
+    if (request.headers["if-none-match"] === etag) {
+      response.status(304);
+      return undefined;
+    }
+    return new StreamableFile(asset.content);
+  }
 
   @Get("config")
   @ApiOkResponse({ description: "Map, routing, geocoding and tracking client configuration." })

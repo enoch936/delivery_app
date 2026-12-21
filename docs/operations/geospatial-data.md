@@ -6,8 +6,8 @@ The geospatial stack runs from the `geo` Docker Compose profile. It requires a r
 
 - OSM extract: `infrastructure/geo/osm/ethiopia-latest.osm.pbf`
 - Vector tiles: `infrastructure/geo/data/ethiopia.mbtiles`
-- Online map archive: ignored `infrastructure/geo/data/ethiopia.pmtiles`
-- Static glyphs and sprite: ignored `infrastructure/geo/public/`
+- Online map source: dedicated PostgreSQL database, imported from `infrastructure/geo/data/ethiopia.mbtiles`
+- Static glyphs and sprite: generated under ignored `infrastructure/geo/public/` and imported into the same database
 
 Partial downloads must never be treated as valid inputs. Check the PBF header before building:
 
@@ -78,51 +78,34 @@ Geocoding defaults to `GEOCODING_PROVIDER=none`. Set `nominatim_self` to use the
 
 ## Publish the standard online map
 
-The hosted clients use the standard vector style and read the archive directly with HTTP byte-range requests. Web clients register the PMTiles protocol; Flutter MapLibre reads the PMTiles style source natively. Keep the MBTiles, PMTiles, generated glyphs, and sprite out of Git.
+Hosted clients use a standard XYZ tile source served by the API. The API reads the source tiles and Noto Sans Ethiopic glyph/sprite assets from a dedicated PostgreSQL database, separate from delivery data. Keep the MBTiles archive and generated files out of Git.
 
-1. Convert the existing MBTiles archive with the `pmtiles` CLI on `PATH`, or the official pinned Windows CLI. If using the executable directly, set `PMTILES_CLI` to its path; the script uses Docker as a fallback when neither is available.
-
-   ```powershell
-   npm run geo:convert-pmtiles
-   ```
-
-   Protomaps publishes the [PMTiles CLI releases](https://github.com/protomaps/go-pmtiles/releases); use the v1.31.2 Windows x86_64 archive on this workstation.
-
-2. Generate the Noto Sans Ethiopic glyph ranges, sprite atlas, and font license:
+1. Generate the Ethiopic glyph ranges, sprite atlas, and font license:
 
    ```powershell
    npm run geo:build-map-assets
    ```
 
-   The glyph build includes Latin and Ethiopic ranges used by Amharic and Tigrinya labels. The Noto Sans Ethiopic font is distributed under SIL OFL 1.1; its license is uploaded beside the glyph files.
-
-3. In Cloudflare, make the map bucket publicly readable through its custom domain. Set the bucket CORS rules from `infrastructure/geo/r2-cors.json` so browser requests can use `GET`/`HEAD` and `Range`/`If-Range`, and expose range response headers. Wrangler command:
+2. Create the `maps` database, apply the checked-in schema, and import the existing MBTiles and generated assets. Use a direct connection for the import:
 
    ```powershell
-   npx wrangler r2 bucket cors set <bucket-name> --file infrastructure/geo/r2-cors.json
+   psql "$env:MAP_TILES_DATABASE_URL" -f infrastructure/geo/postgres-schema.sql
+   npm run geo:import-map-tiles
    ```
 
-4. Set `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, and `R2_PUBLIC_BASE_URL` in the current secure shell or deployment secret store, then upload:
+   The importer stages both tables and swaps them atomically. Tiles retain the MBTiles `(zoom_level, tile_column, tile_row, tile_data)` structure; the API converts XYZ rows to TMS on lookup. The API should use a separate read-only database role.
 
-   ```powershell
-   npm run geo:upload-map-assets
-   ```
-
-   Objects receive `Cache-Control: public, max-age=86400` so replacements become visible without a long immutable URL cache. The upload script streams the archive with the S3-compatible `PutObject`; no local map files are added to Git.
-
-5. Set these API service variables to the public custom domain in the preview environment:
+3. Configure the preview API with:
 
    ```text
+   MAP_TILES_DATABASE_URL=postgresql://map_reader:...@.../maps?sslmode=require
+   PUBLIC_API_BASE_URL=https://<preview-api-host>
    MAP_DEFAULT_STYLE=standard
-   MAP_PMTILES_URL=https://maps.example.com/ethiopia.pmtiles
-   MAP_GLYPHS_URL=https://maps.example.com/fonts/{fontstack}/{range}.pbf
-   MAP_SPRITE_URL=https://maps.example.com/sprites/map
    MAP_ATTRIBUTION=© OpenStreetMap contributors
+   GEOCODING_PROVIDER=none
    ```
 
-   `MAP_TILE_SERVER_URL` stays unset in a hosted service. It remains a development fallback for the optional local Martin profile. The API reports tile, glyph, geocoding, and routing capabilities in `/api/v1/maps/config`; there are no satellite or hybrid styles.
-
-6. Verify the public domain with a `HEAD` request and a byte-range request. The ranged response must be `206 Partial Content` with `Content-Range`, and the browser origin must be permitted by the bucket CORS policy.
+   Leave `MAP_TILE_SERVER_URL` and `VALHALLA_URL` unset on hosted services. The API reports tile, glyph, geocoding, and routing capabilities in `/api/v1/maps/config`; satellite and hybrid styles are not served.
 
 ## Database targets
 
@@ -158,7 +141,7 @@ Verified full import from `ethiopia-latest.osm.pbf`: `28,702,872` nodes, `3,333,
 
 - PBF starts with `OSMHeader`
 - `ethiopia.mbtiles` exists and is larger than a placeholder. The verified Ethiopia build is `191,291,392` bytes with `259,655` tiles, zoom `0-14`, and metadata format `pbf`/`OpenMapTiles`.
-- `ethiopia.pmtiles` is generated locally, ignored by Git, and responds to HTTP byte-range requests after publication.
+- The map PostgreSQL database contains `259,655` tiles and glyph/sprite assets; the API serves standard XYZ endpoints.
 - Map style labels use Noto Sans Ethiopic glyph PBFs; OpenStreetMap attribution is visible on the map.
 - Martin `/health`, MBTiles tile, and `building_footprints` tile endpoints respond
 - Valhalla route request returns distance/duration

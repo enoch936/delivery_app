@@ -1,9 +1,7 @@
 export type MapStyleName = "standard";
 
 export type MapRuntimeSettings = Readonly<{
-  pmtilesUrl: string | undefined;
-  tileServerUrl: string | undefined;
-  tileSet: string;
+  tilesUrlTemplate: string | undefined;
   glyphsUrl: string | undefined;
   spriteUrl: string | undefined;
   attribution: string;
