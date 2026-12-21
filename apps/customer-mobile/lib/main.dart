@@ -2560,6 +2560,7 @@ class MerchantCard extends StatelessWidget {
     required this.isFavorite,
     required this.onFavoriteToggle,
     this.onProfileTap,
+    this.reasonLabel,
   });
 
   final Map<String, dynamic> merchant;
@@ -2567,6 +2568,7 @@ class MerchantCard extends StatelessWidget {
   final bool isFavorite;
   final VoidCallback onFavoriteToggle;
   final VoidCallback? onProfileTap;
+  final String? reasonLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -2792,6 +2794,28 @@ class MerchantCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (reasonLabel != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.secondaryContainer.withValues(
+                      alpha: .72,
+                    ),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    reasonLabel!,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

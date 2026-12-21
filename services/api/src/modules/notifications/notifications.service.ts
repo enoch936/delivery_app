@@ -16,6 +16,8 @@ export type NotificationInput = Readonly<{
 export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   private offerPushTimer: NodeJS.Timeout | null = null;
   private dispatchingOffers = false;
+  private checkingOfferWindows = false;
+  private activeOfferFingerprint: string | null = null;
   constructor(
     private readonly database: DatabaseService,
     private readonly push: PushService,
@@ -23,9 +25,12 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
-    if (!this.push.enabled) return;
-    this.offerPushTimer = setInterval(() => void this.dispatchOfferPushes(), 60_000);
+    this.offerPushTimer = setInterval(() => {
+      void this.publishOfferWindowChanges();
+      void this.dispatchOfferPushes();
+    }, 60_000);
     this.offerPushTimer.unref();
+    void this.publishOfferWindowChanges();
     void this.dispatchOfferPushes();
   }
 
@@ -220,6 +225,43 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       pushSentAt: row.push_sent_at?.toISOString() ?? null,
       createdAt: row.created_at.toISOString()
     }));
+  }
+
+  private async publishOfferWindowChanges(): Promise<void> {
+    if (this.checkingOfferWindows) return;
+    this.checkingOfferWindows = true;
+    try {
+      const result = await this.database.query<{ fingerprint: string }>(
+        `SELECT COALESCE(string_agg(c.fingerprint, ',' ORDER BY c.fingerprint), '') AS fingerprint
+         FROM (
+           SELECT 'banner:' || b.id::text || ':' || b.updated_at::text AS fingerprint
+           FROM discovery_banners b
+           WHERE b.is_active AND b.starts_at <= now() AND (b.ends_at IS NULL OR b.ends_at > now())
+             AND (b.target_merchant_id IS NULL OR EXISTS (
+               SELECT 1 FROM merchants m WHERE m.id=b.target_merchant_id AND m.status='active' AND m.storefront_enabled=true
+             ))
+           UNION ALL
+           SELECT 'promotion:' || p.id::text || ':' || p.display_name || ':' || p.code AS fingerprint
+           FROM promotions p
+           WHERE p.is_active AND p.starts_at <= now() AND (p.ends_at IS NULL OR p.ends_at > now())
+             AND (p.usage_limit IS NULL OR (SELECT count(*) FROM promotion_redemptions r WHERE r.promotion_id=p.id) < p.usage_limit)
+             AND (p.merchant_id IS NULL OR EXISTS (
+               SELECT 1 FROM merchants m WHERE m.id=p.merchant_id AND m.status='active' AND m.storefront_enabled=true
+             ))
+         ) c`
+      );
+      const fingerprint = result.rows[0]?.fingerprint ?? '';
+      if (this.activeOfferFingerprint === null) {
+        this.activeOfferFingerprint = fingerprint;
+      } else if (this.activeOfferFingerprint !== fingerprint) {
+        this.activeOfferFingerprint = fingerprint;
+        void this.redis.publish("app:realtime", { type: "offers.changed", data: {} });
+      }
+    } catch {
+      // A later bounded pass retries if campaign state could not be read.
+    } finally {
+      this.checkingOfferWindows = false;
+    }
   }
 
   private async dispatchOfferPushes(): Promise<void> {

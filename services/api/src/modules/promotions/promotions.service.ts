@@ -1,5 +1,6 @@
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 
 type PromotionRow = {
   id: string; code: string; display_name: string; kind: "PERCENT" | "FIXED"; value: number; currency: string;
@@ -10,7 +11,14 @@ type PromotionRow = {
 
 @Injectable()
 export class PromotionsService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    @Optional() private readonly redis?: RedisService
+  ) {}
+
+  private publishOfferChange(): void {
+    if (this.redis) void this.redis.publish("app:realtime", { type: "offers.changed", data: {} });
+  }
 
   async listActive(merchantId: string | undefined) {
     const result = await this.database.query<PromotionRow>(
@@ -65,6 +73,7 @@ export class PromotionsService {
       throw cause;
     }
     if (!row) throw new Error("Promotion creation failed.");
+    this.publishOfferChange();
     return this.toView(row);
   }
 
@@ -78,6 +87,7 @@ export class PromotionsService {
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Promotion not found.");
+    this.publishOfferChange();
     return this.toView(row);
   }
 
@@ -92,6 +102,7 @@ export class PromotionsService {
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Promotion not found.");
+    this.publishOfferChange();
     return this.toView(row);
   }
 

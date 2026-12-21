@@ -161,7 +161,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   late final DiscoverySharedData _sharedData;
   late final bool _ownsSharedData;
   final searchController = TextEditingController();
-  final pageController = PageController(viewportFraction: 0.92);
+  final ValueNotifier<String> _browseFilter = ValueNotifier('for_you');
 
   Map<String, dynamic> home = <String, dynamic>{};
   List<Map<String, dynamic>> merchants = [];
@@ -178,7 +178,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   String? selectedCategory;
   String? selectedBusinessKind;
   String searchType = 'all';
-  String browseFilter = 'for_you';
   String sort = 'recommended';
   bool openNow = false;
   bool favoritesOnly = false;
@@ -187,7 +186,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   bool searching = false;
   String? error;
   String? searchError;
-  int promoIndex = 0;
   int _searchGeneration = 0;
   int _suggestionGeneration = 0;
   int _feedGeneration = 0;
@@ -230,6 +228,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
   double get latitude => _latitude ?? _locations[location]?.first ?? 9.0110;
   double get longitude => _longitude ?? _locations[location]?.last ?? 38.7865;
+  String get browseFilter => _browseFilter.value;
 
   @override
   void initState() {
@@ -278,7 +277,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   void dispose() {
     if (_ownsSharedData) _sharedData.dispose();
     searchController.dispose();
-    pageController.dispose();
+    _browseFilter.dispose();
     _debounce?.cancel();
     super.dispose();
   }
@@ -1003,54 +1002,82 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         : width >= 700
         ? 24.0
         : 16.0;
+    final showPinnedFilters =
+        !searching &&
+        !nearbyView &&
+        !(loading && home.isEmpty && merchants.isEmpty) &&
+        error == null;
     return Column(
       children: [
         Padding(
           padding: EdgeInsets.fromLTRB(horizontal, 6, horizontal, 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                child: searching
-                    ? Padding(
-                        key: const ValueKey('search-type-bar'),
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: _floatingSearchTypeBar(),
-                      )
-                    : const SizedBox.shrink(key: ValueKey('search-type-none')),
-              ),
-            ],
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            child: searching
+                ? Padding(
+                    key: const ValueKey('search-type-bar'),
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _floatingSearchTypeBar(),
+                  )
+                : const SizedBox.shrink(key: ValueKey('search-type-none')),
           ),
         ),
         Expanded(
           child: RefreshIndicator.adaptive(
             onRefresh: _refresh,
-            child: ListView(
+            child: CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 28),
-              children: [
-                Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1120),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _locationHeader(),
-                        const SizedBox(height: 12),
-                        _searchBar(),
-                        const SizedBox(height: 8),
-                        if (citywideMode && !searching) ...[
-                          const SizedBox(height: 10),
-                          _citywideBanner(),
-                        ],
-                        AnimatedSwitcher(
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1120),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _locationHeader(),
+                            const SizedBox(height: 12),
+                            _searchBar(),
+                            if (citywideMode && !searching) ...[
+                              const SizedBox(height: 10),
+                              _citywideBanner(),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (showPinnedFilters)
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: _PinnedBrowseFilterDelegate(
+                      height: 50,
+                      color: Theme.of(context).scaffoldBackgroundColor,
+                      horizontalPadding: horizontal,
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1120),
+                          child: _browseFilterRail(),
+                        ),
+                      ),
+                    ),
+                  ),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 28),
+                  sliver: SliverToBoxAdapter(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1120),
+                        child: AnimatedSwitcher(
                           duration: const Duration(milliseconds: 180),
                           child: searching
                               ? KeyedSubtree(
                                   key: const ValueKey('search-body'),
                                   child: Padding(
-                                    padding: const EdgeInsets.only(top: 12),
+                                    padding: const EdgeInsets.only(top: 8),
                                     child: _searchBody(),
                                   ),
                                 )
@@ -1058,13 +1085,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                   key: const ValueKey('discover-body'),
                                   child: Column(
                                     crossAxisAlignment:
-                                        CrossAxisAlignment.start,
+                                        CrossAxisAlignment.stretch,
                                     children: [
                                       if (recentSearches.isNotEmpty) ...[
-                                        const SizedBox(height: 14),
                                         _recentSearches(),
+                                        const SizedBox(height: 12),
                                       ],
-                                      const SizedBox(height: 16),
                                       if (loading &&
                                           home.isEmpty &&
                                           merchants.isEmpty)
@@ -1074,39 +1100,20 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                           merchants.isEmpty)
                                         _errorState()
                                       else ...[
-                                        if (!nearbyView) ...[
-                                          _browseFilterRail(),
-                                          if (recentlyOrdered.isNotEmpty) ...[
-                                            const SizedBox(height: 8),
-                                            _recentOrderRail(),
-                                          ],
-                                        ] else ...[
-                                          _nearbyIntro(),
+                                        if (nearbyView)
+                                          _nearbyIntro()
+                                        else if (recentlyOrdered
+                                            .isNotEmpty) ...[
+                                          _recentOrderRail(),
+                                          const SizedBox(height: 12),
                                         ],
-                                        const SizedBox(height: 12),
-                                        _allMerchantsHeader(),
-                                        const SizedBox(height: 10),
-                                        _merchantsSection(),
-                                        if (merchants.length < merchantTotal &&
-                                            !loadingList) ...[
-                                          const SizedBox(height: 10),
-                                          OutlinedButton.icon(
-                                            onPressed: () =>
-                                                _loadMerchants(append: true),
-                                            icon: const Icon(
-                                              Icons.expand_more_rounded,
-                                            ),
-                                            label: const Text(
-                                              'Load more stores',
-                                            ),
-                                          ),
-                                        ],
+                                        _merchantBrowseContent(),
                                       ],
                                     ],
                                   ),
                                 ),
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -1152,15 +1159,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
-  Widget _nearbyIntro() {
-    return Padding(
-      padding: const EdgeInsets.only(top: 18, bottom: 2),
-      child: _sectionHeader(
-        'Nearby businesses',
-        'Explore what is serving ${location.split(',').first}',
-      ),
-    );
-  }
+  Widget _nearbyIntro() => Padding(
+    padding: const EdgeInsets.only(top: 8, bottom: 4),
+    child: Text(
+      'Nearby businesses · ${location.split(',').first}',
+      style: Theme.of(context).textTheme.titleMedium
+          ?.copyWith(fontWeight: FontWeight.w800),
+    ),
+  );
 
   Future<void> _showNearbyAgain() async {
     setState(() => citywideMode = false);
@@ -1396,45 +1402,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
-  Widget _workWithText(String text) {
-    return Text(
-      text,
-      style: Theme.of(context).textTheme.titleMedium
-          ?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.3),
-    );
-  }
-
-  Widget _sectionHeader(String title, String subtitle) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Container(
-          width: 4,
-          height: 30,
-          margin: const EdgeInsets.only(right: 10),
-          decoration: BoxDecoration(
-            color: const Color(0xFFE8613D),
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _workWithText(title),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: const Color(0xFF6B7468)),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _recentSearches() {
     return Padding(
       padding: const EdgeInsets.only(top: 4),
@@ -1471,72 +1438,94 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   Widget _recentOrderRail() {
-    return SizedBox(
-      height: 86,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: recentlyOrdered.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
-        itemBuilder: (context, index) {
-          final entry = recentlyOrdered[index];
+    final seen = <String>{};
+    final recent = recentlyOrdered
+        .where((entry) {
           final merchant = asMap(entry['merchant'] ?? entry);
-          return SizedBox(
-            width: 230,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () => _openMerchant(merchant['id']?.toString()),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 4,
-                  vertical: 10,
-                ),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      backgroundColor: const Color(0xFFF0EAD9),
-                      child: Text(
-                        (merchant['displayName']?.toString() ?? 'S')
-                            .characters
-                            .first,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFFE8613D),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
+          final id = merchant['id']?.toString() ?? '';
+          return id.isNotEmpty && seen.add(id);
+        })
+        .take(5)
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+            'Order again',
+            style: Theme.of(context).textTheme.labelLarge
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+        ),
+        SizedBox(
+          height: 78,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: recent.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            itemBuilder: (context, index) {
+              final merchant = asMap(
+                recent[index]['merchant'] ?? recent[index],
+              );
+              final name = merchant['displayName']?.toString() ?? 'Merchant';
+              final initial = name.trim().isEmpty
+                  ? 'M'
+                  : name.characters.first.toUpperCase();
+              final image = (merchant['logoUrl'] ?? merchant['coverImageUrl'])
+                  ?.toString();
+              return SizedBox(
+                width: 70,
+                child: Semantics(
+                  button: true,
+                  label: 'Order again from $name',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => _openMerchant(merchant['id']?.toString()),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Text(
-                            merchant['displayName']?.toString() ?? 'Merchant',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
+                          ClipOval(
+                            child: SizedBox(
+                              width: 46,
+                              height: 46,
+                              child: AppNetworkImage(
+                                url: image,
+                                fit: BoxFit.cover,
+                                fallback: ColoredBox(
+                                  color: const Color(0xFFF0EAD9),
+                                  child: Center(
+                                    child: Text(
+                                      initial,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        color: Color(0xFFE8613D),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          const Text(
-                            'Order again',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFF68716B),
-                            ),
+                          const SizedBox(height: 4),
+                          Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.labelSmall,
                           ),
                         ],
                       ),
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-          );
-        },
-      ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
@@ -1600,6 +1589,21 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     }
   }
 
+  String? _reasonForMerchant(Map<String, dynamic> merchant) =>
+      switch (browseFilter) {
+        'featured' => 'Featured',
+        'new' => 'New',
+        'popular' => 'Popular',
+        'order_again' => 'Ordered before',
+        'community_picks' => 'Community pick',
+        _ =>
+          merchant['isFeatured'] == true
+              ? 'Featured'
+              : _orderAgainMerchantIds.contains(merchant['id']?.toString())
+              ? 'Ordered before'
+              : null,
+      };
+
   Widget _browseFilterRail() {
     final available = <(String, String, int)>[
       ('for_you', 'For you', merchants.length),
@@ -1647,27 +1651,26 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             .length,
       ),
     ].where((option) => option.$3 > 0).toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          height: 42,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: available.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 7),
-            itemBuilder: (context, index) {
-              final (key, label, count) = available[index];
-              return ChoiceChip(
-                label: Text('$label · $count'),
-                selected: browseFilter == key,
-                showCheckmark: false,
-                onSelected: (_) => setState(() => browseFilter = key),
-              );
-            },
-          ),
+    return ValueListenableBuilder<String>(
+      valueListenable: _browseFilter,
+      builder: (context, selectedFilter, _) => SizedBox(
+        height: 42,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: available.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 7),
+          itemBuilder: (context, index) {
+            final (key, label, _) = available[index];
+            return ChoiceChip(
+              label: Text(label),
+              selected: selectedFilter == key,
+              showCheckmark: false,
+              onSelected: (_) =>
+                  _browseFilter.value = selectedFilter == key ? 'for_you' : key,
+            );
+          },
         ),
-      ],
+      ),
     );
   }
 
@@ -1696,11 +1699,51 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             ? 'All businesses'
             : 'Businesses in this category',
     };
-    return _sectionHeader(
-      filterLabel,
-      '${_browseMerchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} stores · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          filterLabel,
+          style: Theme.of(context).textTheme.titleSmall
+              ?.copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          '${_browseMerchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} stores · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+      ],
     );
   }
+
+  Widget _merchantBrowseContent() => ValueListenableBuilder<String>(
+    valueListenable: _browseFilter,
+    builder: (context, _, _) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _allMerchantsHeader(),
+        const SizedBox(height: 8),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          child: KeyedSubtree(
+            key: ValueKey(browseFilter),
+            child: _merchantsSection(),
+          ),
+        ),
+        if (merchants.length < merchantTotal && !loadingList) ...[
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: () => _loadMerchants(append: true),
+            icon: const Icon(Icons.expand_more_rounded),
+            label: const Text('Load more stores'),
+          ),
+        ],
+      ],
+    ),
+  );
 
   Widget _merchantGrid(
     List<Map<String, dynamic>> items, {
@@ -1725,6 +1768,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           return MerchantCard(
             key: ValueKey('merchant-$id'),
             merchant: merchant,
+            reasonLabel: _reasonForMerchant(merchant),
             isFavorite: favorites.contains(merchant['id']?.toString()),
             onFavoriteToggle: () =>
                 _toggleFavorite(merchant['id']?.toString() ?? ''),
@@ -1791,8 +1835,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                       selectedBusinessKind = null;
                       openNow = false;
                       favoritesOnly = false;
-                      browseFilter = 'for_you';
                     });
+                    _browseFilter.value = 'for_you';
                     _loadMerchants();
                   },
                   icon: const Icon(Icons.filter_alt_off_rounded),
@@ -1865,27 +1909,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SkeletonBox(
-          width: double.infinity,
-          height: 170,
-          borderRadius: 22,
-        ),
-        const SizedBox(height: 18),
-        const SkeletonBox(width: 180, height: 20),
-        const SizedBox(height: 10),
-        SizedBox(
-          height: 205,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: 3,
-            separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (_, _) =>
-                const SkeletonBox(width: 220, height: 205, borderRadius: 18),
-          ),
-        ),
-        const SizedBox(height: 18),
         ...List.generate(
-          2,
+          3,
           (_) => const Padding(
             padding: EdgeInsets.only(bottom: 10),
             child: MerchantCardSkeleton(),
@@ -2144,4 +2169,49 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         }[value] ??
         'Recommended';
   }
+}
+
+class _PinnedBrowseFilterDelegate extends SliverPersistentHeaderDelegate {
+  const _PinnedBrowseFilterDelegate({
+    required this.height,
+    required this.color,
+    required this.horizontalPadding,
+    required this.child,
+  });
+
+  final double height;
+  final Color color;
+  final double horizontalPadding;
+  final Widget child;
+
+  @override
+  double get minExtent => height;
+
+  @override
+  double get maxExtent => height;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => Container(
+    padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+    decoration: BoxDecoration(
+      color: color,
+      border: Border(
+        bottom: BorderSide(
+          color: Theme.of(context).dividerColor.withValues(alpha: .35),
+        ),
+      ),
+    ),
+    child: child,
+  );
+
+  @override
+  bool shouldRebuild(covariant _PinnedBrowseFilterDelegate oldDelegate) =>
+      height != oldDelegate.height ||
+      color != oldDelegate.color ||
+      horizontalPadding != oldDelegate.horizontalPadding ||
+      child != oldDelegate.child;
 }

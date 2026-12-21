@@ -4,6 +4,7 @@ enum RealtimeEventType {
   connected,
   reconnected,
   notificationCreated,
+  offersChanged,
   notificationRead,
   notificationReadAll,
   messageNew,
@@ -170,6 +171,8 @@ class AppRealtimeService {
       } else if (type == 'message.read' ||
           type.startsWith('notification.read')) {
         unawaited(_refreshSnapshot());
+      } else if (type == 'offers.changed') {
+        unawaited(_refreshSnapshot());
       }
       _events.add(RealtimeEvent(_eventType(type), data));
     } catch (_) {}
@@ -177,6 +180,7 @@ class AppRealtimeService {
 
   RealtimeEventType _eventType(String type) => switch (type) {
     'notification.created' => RealtimeEventType.notificationCreated,
+    'offers.changed' => RealtimeEventType.offersChanged,
     'notification.read' => RealtimeEventType.notificationRead,
     'notification.read-all' => RealtimeEventType.notificationReadAll,
     'message.new' => RealtimeEventType.messageNew,

@@ -25,6 +25,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
   List<Map<String, dynamic>> _items = [];
   _NotificationFilter _filter = _NotificationFilter.all;
   StreamSubscription<RealtimeEvent>? _realtime;
+  Timer? _offerClock;
   bool _loading = true;
   bool _loadingMore = false;
   bool _requestInFlight = false;
@@ -38,21 +39,57 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    _items = _cachedItems(_filter);
+    _loading = _items.isEmpty;
+    _hasMore = _items.length == _pageSize;
+    _offerClock = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
     _realtime = widget.client.realtime.events.listen((event) {
       if (event.type == RealtimeEventType.notificationCreated ||
+          event.type == RealtimeEventType.offersChanged ||
           event.type == RealtimeEventType.reconnected) {
         unawaited(_load());
       }
     });
     unawaited(_load());
+    if (widget.client.storage.readCachedResponse(
+          _requestPath(_NotificationFilter.offers),
+        ) ==
+        null) {
+      unawaited(_warmOfferCache());
+    }
     unawaited(widget.client.realtime.refreshSnapshot());
   }
 
   @override
   void dispose() {
     _realtime?.cancel();
+    _offerClock?.cancel();
     _scroll.dispose();
     super.dispose();
+  }
+
+  String _requestPath(_NotificationFilter filter, {int offset = 0}) {
+    final category = filter == _NotificationFilter.all
+        ? ''
+        : '&category=${filter.name}';
+    return '/v1/notifications?limit=$_pageSize&offset=$offset$category';
+  }
+
+  List<Map<String, dynamic>> _cachedItems(_NotificationFilter filter) {
+    final response = asMap(
+      widget.client.storage.readCachedResponse(_requestPath(filter)),
+    );
+    return asList(response['items']);
+  }
+
+  Future<void> _warmOfferCache() async {
+    try {
+      await widget.client.get(_requestPath(_NotificationFilter.offers));
+    } catch (_) {
+      // The all-notifications request continues to own the visible error state.
+    }
   }
 
   void _onScroll() {
@@ -79,13 +116,8 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       });
     }
     try {
-      final category = _filter == _NotificationFilter.all
-          ? ''
-          : '&category=${_filter.name}';
       final result = asMap(
-        await widget.client.get(
-          '/v1/notifications?limit=$_pageSize&offset=$offset$category',
-        ),
+        await widget.client.get(_requestPath(_filter, offset: offset)),
       );
       final page = asList(result['items']);
       if (!mounted || requestEpoch != _filterEpoch) return;
@@ -241,8 +273,17 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
   }
 
   List<Map<String, dynamic>> get _visibleItems => _items.where((item) {
-    if (_filter == _NotificationFilter.all) return true;
-    return item['category']?.toString() == _filter.name;
+    if (_filter != _NotificationFilter.all &&
+        item['category']?.toString() != _filter.name) {
+      return false;
+    }
+    if (item['category']?.toString() == 'offers') {
+      final expiresAt = DateTime.tryParse(
+        asMap(item['data'])['expiresAt']?.toString() ?? '',
+      );
+      if (expiresAt != null && !expiresAt.isAfter(DateTime.now())) return false;
+    }
+    return true;
   }).toList();
 
   int _unreadTotal(Map<String, int> counts) =>
@@ -250,12 +291,13 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
 
   void _setFilter(_NotificationFilter filter) {
     if (_filter == filter) return;
+    final cached = _cachedItems(filter);
     setState(() {
       _filter = filter;
-      _items = [];
-      _hasMore = true;
+      _items = cached;
+      _hasMore = cached.length == _pageSize;
       _error = null;
-      _loading = true;
+      _loading = cached.isEmpty;
       _filterEpoch++;
     });
     if (_requestInFlight) {
@@ -307,30 +349,53 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
     final read = item['readAt'] != null;
     final category = item['category']?.toString() ?? 'other';
     final color = Theme.of(context).colorScheme;
+    final isOffer = category == 'offers';
     return Dismissible(
       key: ValueKey('notification-${item['id']}'),
-      direction: read ? DismissDirection.none : DismissDirection.startToEnd,
+      direction: isOffer
+          ? DismissDirection.endToStart
+          : read
+          ? DismissDirection.none
+          : DismissDirection.startToEnd,
       confirmDismiss: (_) async {
-        if (category == 'offers') return _dismissOffer(item);
+        if (isOffer) return _dismissOffer(item);
         await _markRead(item);
         return false;
       },
+      onDismissed: (_) {
+        if (isOffer && mounted) {
+          setState(() {
+            _items = _items
+                .where(
+                  (notification) =>
+                      notification['id']?.toString() != item['id']?.toString(),
+                )
+                .toList();
+          });
+        }
+      },
       background: Container(
         margin: const EdgeInsets.only(bottom: 9),
-        alignment: Alignment.centerLeft,
-        padding: const EdgeInsets.only(left: 20),
+        alignment: isOffer ? Alignment.centerRight : Alignment.centerLeft,
+        padding: EdgeInsets.only(
+          left: isOffer ? 0 : 20,
+          right: isOffer ? 20 : 0,
+        ),
         decoration: BoxDecoration(
-          color: color.primary,
+          color: isOffer ? color.error : color.primary,
           borderRadius: BorderRadius.circular(16),
         ),
-        child: const Row(
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.done_rounded, color: Colors.white),
-            SizedBox(width: 8),
+            Icon(
+              isOffer ? Icons.delete_outline_rounded : Icons.done_rounded,
+              color: Colors.white,
+            ),
+            const SizedBox(width: 8),
             Text(
-              'Mark as read',
-              style: TextStyle(
+              isOffer ? 'Dismiss offer' : 'Mark as read',
+              style: const TextStyle(
                 color: Colors.white,
                 fontWeight: FontWeight.w700,
               ),
@@ -338,124 +403,322 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
           ],
         ),
       ),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 9),
-        decoration: BoxDecoration(
+      child: isOffer
+          ? _offerNotificationCard(item, read, color)
+          : _regularNotificationCard(item, read, color),
+    );
+  }
+
+  Widget _regularNotificationCard(
+    Map<String, dynamic> item,
+    bool read,
+    ColorScheme color,
+  ) {
+    final category = item['category']?.toString() ?? 'other';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      decoration: BoxDecoration(
+        color: read
+            ? color.surfaceContainerLow
+            : color.primaryContainer.withValues(alpha: .48),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
           color: read
-              ? color.surfaceContainerLow
-              : color.primaryContainer.withValues(alpha: .48),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: read
-                ? color.outlineVariant.withValues(alpha: .5)
-                : color.primary.withValues(alpha: .16),
-          ),
+              ? color.outlineVariant.withValues(alpha: .5)
+              : color.primary.withValues(alpha: .16),
         ),
-        child: ListTile(
-          onTap: () => unawaited(_open(item)),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 8,
-          ),
-          leading:
-              category == 'offers' && asMap(item['data'])['imageUrl'] != null
-              ? ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Image.network(
-                    _notificationImageUrl(
-                      asMap(item['data'])['imageUrl'].toString(),
-                    ),
-                    width: 52,
-                    height: 52,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => CircleAvatar(
-                      backgroundColor: color.surface,
-                      child: Icon(
-                        _categoryIcon(category),
-                        color: color.primary,
-                        size: 20,
-                      ),
-                    ),
-                  ),
-                )
-              : CircleAvatar(
-                  backgroundColor: color.surface,
-                  child: Icon(
-                    _categoryIcon(category),
-                    color: color.primary,
-                    size: 20,
-                  ),
-                ),
-          title: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  item['title']?.toString() ?? 'Notification',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: read ? FontWeight.w600 : FontWeight.w800,
-                  ),
+      ),
+      child: ListTile(
+        onTap: () => unawaited(_open(item)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        leading: CircleAvatar(
+          backgroundColor: color.surface,
+          child: Icon(_categoryIcon(category), color: color.primary, size: 20),
+        ),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                item['title']?.toString() ?? 'Notification',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: read ? FontWeight.w600 : FontWeight.w800,
                 ),
               ),
+            ),
+            if (!read)
+              Container(
+                width: 8,
+                height: 8,
+                margin: const EdgeInsets.only(left: 8),
+                decoration: BoxDecoration(
+                  color: color.primary,
+                  shape: BoxShape.circle,
+                ),
+              ),
+          ],
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 5),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if ((item['body']?.toString() ?? '').isNotEmpty)
+                Text(
+                  item['body'].toString(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              const SizedBox(height: 5),
+              Text(
+                '${_categoryLabel(category)} · ${_timeLabel(context, item['createdAt']?.toString())}',
+                style: TextStyle(
+                  color: color.onSurfaceVariant,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+        trailing: const Icon(Icons.chevron_right_rounded),
+      ),
+    );
+  }
+
+  Widget _offerNotificationCard(
+    Map<String, dynamic> item,
+    bool read,
+    ColorScheme color,
+  ) {
+    final data = asMap(item['data']);
+    final accent = _offerAccent(data['accentColor']?.toString());
+    final accentIsDark =
+        ThemeData.estimateBrightnessForColor(accent) == Brightness.dark;
+    final accentText = accentIsDark ? accent : color.onSurface;
+    final onAccent = accentIsDark ? Colors.white : color.onSurface;
+    final imageUrl = data['imageUrl']?.toString();
+    final merchantName = data['merchantName']?.toString();
+    final code = data['code']?.toString();
+    final sourceLabel = data['sourceLabel']?.toString() ?? 'Platform offer';
+    final targetMerchant =
+        (data['targetMerchantId']?.toString() ?? '').isNotEmpty;
+    final targetCategory =
+        (data['targetCategorySlug']?.toString() ?? '').isNotEmpty;
+    final ctaLabel = targetMerchant
+        ? 'View store'
+        : targetCategory
+        ? 'Browse category'
+        : (data['code']?.toString() ?? '').isNotEmpty
+        ? 'Copy offer code'
+        : 'View offer';
+    final offerKind = data['offerKind']?.toString();
+    final offerValue = data['offerValue'];
+    final currency = data['currency']?.toString() ?? 'ETB';
+    final discountLabel = offerValue is num
+        ? offerKind == 'PERCENT'
+              ? '${offerValue.toStringAsFixed(0)}% off'
+              : offerKind == 'FIXED'
+              ? '${money(offerValue, currency)} off'
+              : null
+        : null;
+    final minimumOrder = data['minimumOrderMinor'];
+    final expiresAt = data['expiresAt']?.toString();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: color.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: accent.withValues(alpha: .4)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Stack(
+            children: [
+              SizedBox(
+                height: 168,
+                width: double.infinity,
+                child: imageUrl == null || imageUrl.isEmpty
+                    ? ColoredBox(
+                        color: accent.withValues(alpha: .14),
+                        child: Icon(
+                          Icons.local_offer_rounded,
+                          size: 48,
+                          color: accent,
+                        ),
+                      )
+                    : AppNetworkImage(
+                        url: _notificationImageUrl(imageUrl),
+                        fit: BoxFit.cover,
+                        fallback: ColoredBox(
+                          color: accent.withValues(alpha: .14),
+                          child: Icon(
+                            Icons.local_offer_rounded,
+                            size: 48,
+                            color: accent,
+                          ),
+                        ),
+                      ),
+              ),
               if (!read)
-                Container(
-                  width: 8,
-                  height: 8,
-                  margin: const EdgeInsets.only(left: 8),
-                  decoration: BoxDecoration(
-                    color: color.primary,
-                    shape: BoxShape.circle,
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 2),
+                    ),
                   ),
                 ),
             ],
           ),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 5),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if ((item['body']?.toString() ?? '').isNotEmpty)
-                  Text(
-                    item['body'].toString(),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
                   ),
-                const SizedBox(height: 5),
-                Text(
-                  category == 'offers'
-                      ? '${asMap(item['data'])['sourceLabel'] ?? 'Offer'} · ${_timeLabel(context, item['createdAt']?.toString())}'
-                      : '${_categoryLabel(category)} · ${_timeLabel(context, item['createdAt']?.toString())}',
-                  style: TextStyle(
-                    color: color.onSurfaceVariant,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: .12),
+                    borderRadius: BorderRadius.circular(999),
                   ),
-                ),
-                if (category == 'offers' && asMap(item['data'])['code'] != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: ActionChip(
-                      avatar: const Icon(Icons.copy_rounded, size: 16),
-                      label: Text(asMap(item['data'])['code'].toString()),
-                      onPressed: () async {
-                        await Clipboard.setData(
-                          ClipboardData(
-                            text: asMap(item['data'])['code'].toString(),
-                          ),
-                        );
-                        if (mounted)
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Offer code copied')),
-                          );
-                      },
+                  child: Text(
+                    sourceLabel,
+                    style: TextStyle(
+                      color: accentText,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
+                ),
+                const SizedBox(height: 9),
+                Text(
+                  item['title']?.toString() ?? 'Special offer',
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                if (merchantName != null && merchantName.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    merchantName,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: color.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                if ((item['body']?.toString() ?? '').isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    item['body'].toString(),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: color.onSurfaceVariant),
+                  ),
+                ],
+                if (discountLabel != null ||
+                    (code != null && code.isNotEmpty)) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (discountLabel != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: .11),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            discountLabel,
+                            style: TextStyle(
+                              color: accentText,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      if (code != null && code.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(ClipboardData(text: code));
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Offer code copied'),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: Text('Code $code'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: accentText,
+                            side: BorderSide(
+                              color: accent.withValues(alpha: .5),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (minimumOrder is num && minimumOrder > 0) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    'Minimum order ${money(minimumOrder, currency)}',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: color.onSurfaceVariant),
+                  ),
+                ],
+                if (expiresAt != null) ...[
+                  const SizedBox(height: 9),
+                  Row(
+                    children: [
+                      Icon(Icons.schedule_rounded, size: 16, color: accentText),
+                      const SizedBox(width: 5),
+                      Text(
+                        _offerEndsLabel(context, expiresAt),
+                        style: TextStyle(
+                          color: accentText,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 13),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => unawaited(_open(item)),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: onAccent,
+                    ),
+                    icon: const Icon(Icons.arrow_forward_rounded),
+                    label: Text(ctaLabel),
+                  ),
+                ),
               ],
             ),
           ),
-          trailing: const Icon(Icons.chevron_right_rounded),
-        ),
+        ],
       ),
     );
   }
@@ -561,6 +824,32 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       ),
     );
   }
+}
+
+Color _offerAccent(String? raw) {
+  final value = (raw ?? '').trim().replaceFirst('#', '');
+  if (value.length != 6 && value.length != 8) {
+    return const Color(0xFFE8613D);
+  }
+  final parsed = int.tryParse(value, radix: 16);
+  if (parsed == null) return const Color(0xFFE8613D);
+  return Color(value.length == 6 ? 0xFF000000 | parsed : parsed);
+}
+
+String _offerEndsLabel(BuildContext context, String raw) {
+  final expiry = DateTime.tryParse(raw)?.toLocal();
+  if (expiry == null) return '';
+  final remaining = expiry.difference(DateTime.now());
+  if (remaining <= Duration.zero) return 'Offer ended';
+  if (remaining < const Duration(hours: 48)) {
+    if (remaining < const Duration(hours: 1)) {
+      return 'Ends in ${remaining.inMinutes.clamp(1, 59)}m';
+    }
+    final hours = remaining.inHours;
+    final minutes = remaining.inMinutes.remainder(60);
+    return minutes == 0 ? 'Ends in ${hours}h' : 'Ends in ${hours}h ${minutes}m';
+  }
+  return 'Ends ${MaterialLocalizations.of(context).formatMediumDate(expiry)}';
 }
 
 String _dayGroup(String? raw) {

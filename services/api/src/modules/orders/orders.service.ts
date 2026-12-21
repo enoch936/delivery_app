@@ -211,7 +211,8 @@ export class OrdersService {
 
   async create(input: Readonly<{ userId: string; quoteId: string; idempotencyKey: string; requestId: string | null; ipHash: string | null; businessPurchaseOrderId?: string | null }>): Promise<OrderDetailRecord> {
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(input.idempotencyKey)) throw new BadRequestException("A valid Idempotency-Key header is required.");
-    return this.database.withTransaction(async (client): Promise<OrderDetailRecord> => {
+    let redeemedPromotion = false;
+    const detail = await this.database.withTransaction(async (client): Promise<OrderDetailRecord> => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`order:${input.userId}:${input.idempotencyKey}`]);
       const existing = await client.query<{ response_status: number; response_body: OrderDetailRecord }>(
         "SELECT response_status, response_body FROM idempotency_records WHERE user_id = $1 AND idempotency_key = $2",
@@ -513,6 +514,7 @@ export class OrdersService {
           "INSERT INTO promotion_redemptions (promotion_id, user_id, order_id, discount_minor) VALUES ($1,$2,$3,$4)",
           [quote.promotion_id, input.userId, order.id, quote.discount_minor]
         );
+        redeemedPromotion = true;
       }
       await this.notifications.create({
         userId: input.userId, type: "order.created", title: "Order received",
@@ -543,6 +545,14 @@ export class OrdersService {
       );
       return detail;
     });
+    if (redeemedPromotion && this.redis) {
+      void this.redis.publish("app:realtime", {
+        userId: input.userId,
+        type: "offers.changed",
+        data: {}
+      });
+    }
+    return detail;
   }
 
   async list(input: Readonly<{

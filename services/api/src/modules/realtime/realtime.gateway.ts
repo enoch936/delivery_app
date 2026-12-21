@@ -98,6 +98,10 @@ export function socialPayloadForViewer(payload: unknown, userId: string | null):
   };
 }
 
+export function isGlobalRealtimeEvent(type: unknown, userId?: unknown): type is string {
+  return type === "offers.changed" && userId == null;
+}
+
 export function startRealtimeGateway(app: NestFastifyApplication): void {
   const authService = app.get(AuthService);
   const events = app.get(SocialEvents);
@@ -154,6 +158,13 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
   void redis.subscribe("app:realtime", (payload) => {
     if (!payload || typeof payload !== "object") return;
     const event = payload as { userId?: unknown; targetRoles?: unknown; type?: unknown; data?: unknown };
+    if (isGlobalRealtimeEvent(event.type, event.userId)) {
+      const serialized = JSON.stringify({ type: event.type, data: event.data ?? {} });
+      for (const [client, state] of clients) {
+        if (state.mode === "app" && client.readyState === WebSocket.OPEN) client.send(serialized);
+      }
+      return;
+    }
     const targetRoles = Array.isArray(event.targetRoles) ? event.targetRoles.filter((role): role is string => typeof role === "string") : [];
     if ((typeof event.userId !== "string" && targetRoles.length === 0) || typeof event.type !== "string") return;
     if (event.type === "session.revoked" && typeof event.userId === "string") {

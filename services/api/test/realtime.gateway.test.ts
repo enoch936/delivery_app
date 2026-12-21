@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shouldPushLocation, socialPayloadForViewer, toLightLocationPayload, type ParsedLocationPayload } from "../src/modules/realtime/realtime.gateway.js";
+import { isGlobalRealtimeEvent, shouldPushLocation, socialPayloadForViewer, toLightLocationPayload, type ParsedLocationPayload } from "../src/modules/realtime/realtime.gateway.js";
 
 const ORDER_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORDER_ID = "22222222-2222-4222-8222-222222222222";
@@ -64,4 +64,11 @@ test("follow realtime details are private to the follower while profile counts s
       followerCount: 12
     }
   });
+});
+
+test("offer change events are explicitly safe for app-wide realtime delivery", () => {
+  assert.equal(isGlobalRealtimeEvent("offers.changed"), true);
+  assert.equal(isGlobalRealtimeEvent("offers.changed", "user-1"), false);
+  assert.equal(isGlobalRealtimeEvent("notification.created"), false);
+  assert.equal(isGlobalRealtimeEvent(undefined), false);
 });
