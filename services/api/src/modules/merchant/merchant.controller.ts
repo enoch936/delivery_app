@@ -49,6 +49,7 @@ class OrderListQuery {
   @IsOptional() @IsString() status?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
+  @IsOptional() @IsString() @Length(1, 512) cursor?: string;
 }
 
 class RejectOrderDto {
@@ -508,7 +509,7 @@ export class MerchantController {
   @Get("orders")
   @Roles("merchant_staff", "admin")
   orders(@Req() request: AuthenticatedRequest, @Query() query: OrderListQuery) {
-    return this.service.listOrders(requireUser(request).id, query.status, query.limit ?? 50, query.offset ?? 0);
+    return this.service.listOrders(requireUser(request).id, query.status, query.limit ?? 50, query.offset ?? 0, query.cursor);
   }
 
   @Get("orders/:orderId")

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { randomBytes } from "node:crypto";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
+import { decodeKeysetCursor, encodeKeysetCursor } from "../../common/cursor.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { OrdersService } from "../orders/orders.service.js";
 import { PromotionsService } from "../promotions/promotions.service.js";
@@ -700,8 +701,18 @@ export class MerchantService {
     return { locationId, isActive: active };
   }
 
-  async listOrders(userId: string, status: string | undefined, limit: number, offset: number) {
+  async listOrders(userId: string, status: string | undefined, limit: number, offset: number, cursorValue?: string | undefined) {
     const membership = await this.requirePermission(userId, "orders:manage");
+    const cursor = decodeKeysetCursor(cursorValue);
+    const params: unknown[] = [membership.merchantId, status ?? null];
+    let cursorFilter = "";
+    if (cursor) {
+      params.push(cursor.createdAt, cursor.id);
+      const timeParam = params.length - 1;
+      const idParam = params.length;
+      cursorFilter = ` AND (o.created_at < $${timeParam}::timestamptz OR (o.created_at = $${timeParam}::timestamptz AND o.id < $${idParam}::uuid))`;
+    }
+    params.push(Math.min(Math.max(limit, 1), 50), cursor ? 0 : Math.max(offset, 0));
     const result = await this.database.query<Record<string, unknown>>(
       `SELECT o.id, o.order_number, o.status, o.payment_status, o.total_minor, o.currency, o.created_at, o.delivery_estimate_minutes,
               o.fulfillment_type, o.pickup_location_id, COALESCE(to_jsonb(o)->>'checkout_channel', 'app') AS checkout_channel,
@@ -717,9 +728,9 @@ export class MerchantService {
        FROM orders o JOIN merchants m ON m.id = o.merchant_id
        JOIN users u ON u.id = o.user_id
        LEFT JOIN customer_addresses ca ON ca.id = o.delivery_address_id
-       WHERE o.merchant_id = $1 AND ($2::text IS NULL OR o.status = $2)
-       ORDER BY o.created_at DESC LIMIT $3 OFFSET $4`,
-      [membership.merchantId, status ?? null, limit, offset]
+       WHERE o.merchant_id = $1 AND ($2::text IS NULL OR o.status = $2) ${cursorFilter}
+       ORDER BY o.created_at DESC, o.id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params
     );
     const orderIds = result.rows.map((row) => String(row.id));
     const previewResult = orderIds.length > 0
@@ -741,6 +752,7 @@ export class MerchantService {
       previews.set(id, items);
     }
     const total = await this.database.query<{ count: number }>("SELECT count(*)::int AS count FROM orders WHERE merchant_id = $1 AND ($2::text IS NULL OR status = $2)", [membership.merchantId, status ?? null]);
+    const lastRow = result.rows[result.rows.length - 1];
     return {
       items: result.rows.map((row) => {
         const customerName = resolveCustomerName({
@@ -774,7 +786,8 @@ export class MerchantService {
         createdAt: (row.created_at as Date).toISOString()
         };
       }),
-      total: total.rows[0]?.count ?? 0
+      total: total.rows[0]?.count ?? 0,
+      nextCursor: lastRow ? encodeKeysetCursor(lastRow) : null
     };
   }
 

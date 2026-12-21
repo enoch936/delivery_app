@@ -46,6 +46,7 @@ class FollowDecisionDto { @IsIn(["accept", "decline"]) decision!: "accept" | "de
 class PageQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
+  @IsOptional() @IsString() @Length(1, 512) cursor?: string;
   @IsOptional() @IsIn(["open", "resolved", "dismissed"]) status?: "open" | "resolved" | "dismissed";
   @IsOptional() @IsBoolean() mine?: boolean;
   @IsOptional() @IsString() @Length(1, 120) q?: string;
@@ -106,7 +107,7 @@ export class SocialController {
 
   @Get("profiles/:userId/posts")
   profilePosts(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string, @Query() query: PageQuery) {
-    return this.social.userProfileFeed(requireUser(request).id,userId,query.limit ?? 20,query.offset ?? 0);
+    return this.social.userProfileFeed(requireUser(request).id,userId,query.limit ?? 20,query.offset ?? 0,query.cursor);
   }
 
   @Post("profile")
@@ -227,12 +228,12 @@ export class SocialController {
 
   @Get("merchants/:merchantId/posts")
   merchantPosts(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
-    return this.social.publicEntityFeed(requireUser(request).id,{ merchantId:id },query.limit ?? 20,query.offset ?? 0);
+    return this.social.publicEntityFeed(requireUser(request).id,{ merchantId:id },query.limit ?? 20,query.offset ?? 0,query.cursor);
   }
 
   @Get("merchants/:merchantId/studio/posts")
   merchantStudioPosts(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
-    return this.social.entityFeed(requireUser(request).id,{ merchantId:id },query.limit ?? 20,query.offset ?? 0);
+    return this.social.entityFeed(requireUser(request).id,{ merchantId:id },query.limit ?? 20,query.offset ?? 0,query.cursor);
   }
 
   @Delete("merchants/:merchantId/posts/:postId")
@@ -248,12 +249,12 @@ export class SocialController {
 
   @Get("businesses/:businessAccountId/posts")
   businessPosts(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
-    return this.social.publicEntityFeed(requireUser(request).id,{ businessAccountId:id },query.limit ?? 20,query.offset ?? 0);
+    return this.social.publicEntityFeed(requireUser(request).id,{ businessAccountId:id },query.limit ?? 20,query.offset ?? 0,query.cursor);
   }
 
   @Get("businesses/:businessAccountId/studio/posts")
   businessStudioPosts(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
-    return this.social.entityFeed(requireUser(request).id,{ businessAccountId:id },query.limit ?? 20,query.offset ?? 0);
+    return this.social.entityFeed(requireUser(request).id,{ businessAccountId:id },query.limit ?? 20,query.offset ?? 0,query.cursor);
   }
 
   @Delete("businesses/:businessAccountId/posts/:postId")
@@ -263,7 +264,7 @@ export class SocialController {
 
   @Get("feed")
   feed(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
-    return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0);
+    return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0,undefined,undefined,false,undefined,query.cursor);
   }
 
   @Patch("posts/:postId")
@@ -525,7 +526,7 @@ export class PublicSocialController {
   @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
   @RateLimit({ points: 120, durationSeconds: 60, keyPrefix: "social-public-feed" })
   merchantFeed(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: PageQuery) {
-    return this.social.publicMerchantStorefrontFeed(merchantId, query.limit ?? 20, query.offset ?? 0);
+    return this.social.publicMerchantStorefrontFeed(merchantId, query.limit ?? 20, query.offset ?? 0, query.cursor);
   }
 
   @Get("media/:uploadId")

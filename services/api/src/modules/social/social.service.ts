@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { AuditService } from "../../common/audit.service.js";
+import { decodeKeysetCursor, encodeKeysetCursor } from "../../common/cursor.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { RedisService } from "../../redis/redis.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
@@ -8,7 +9,7 @@ import { SocialEvents, type SocialRealtimeEvent } from "./social.events.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
 
 type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
-type SocialFeedResult = Readonly<{ items: readonly Record<string, unknown>[] }>;
+type SocialFeedResult = Readonly<{ items: readonly Record<string, unknown>[]; nextCursor: string | null }>;
 type Actor = Readonly<{ userId?: string; merchantId?: string; businessAccountId?: string }>;
 type PublishInput = Readonly<{
   body?: string | null; visibility?: "public" | "followers" | "private"; merchantId?: string | null;
@@ -511,16 +512,26 @@ export class SocialService {
     return created;
   }
 
-  async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false, authorUserId?: string) {
-    const lim = Math.min(Math.max(limit, 1), 50); const off = Math.max(offset, 0);
+  async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false, authorUserId?: string, cursorValue?: string) {
+    const lim = Math.min(Math.max(limit, 1), 50);
+    const cursor = decodeKeysetCursor(cursorValue);
+    const off = cursor ? 0 : Math.max(offset, 0);
     if (communityId) await this.requireCommunityReadable(userId, communityId);
     const version = await this.feedVersion();
     const cacheKey = !communityId && !entity && !manageEntity && !authorUserId
-      ? `social:feed:v${version}:${cacheKeyPart({ userId, lim, off })}`
+      ? `social:feed:v${version}:${cacheKeyPart({ userId, lim, off, cursor: cursorValue ?? null })}`
       : null;
     if (cacheKey && this.redis) {
       const cached = await this.redis.getJson<SocialFeedResult>(cacheKey);
       if (cached !== null) return cached;
+    }
+    const params: unknown[] = [userId, communityId ?? null, lim, off, entity?.merchantId ?? null, entity?.businessAccountId ?? null, manageEntity, authorUserId ?? null];
+    let cursorFilter = "";
+    if (cursor) {
+      const timeParam = params.length + 1;
+      const idParam = params.length + 2;
+      params.push(cursor.createdAt, cursor.id);
+      cursorFilter = ` AND (p.created_at < $${timeParam}::timestamptz OR (p.created_at = $${timeParam}::timestamptz AND p.id < $${idParam}::uuid))`;
     }
     const result = await this.database.query<Record<string, unknown>>(
       `SELECT p.id,p.author_user_id,
@@ -587,26 +598,43 @@ export class SocialService {
          AND (p.community_id IS NULL OR c.visibility='public' OR EXISTS (
            SELECT 1 FROM social_community_members cm WHERE cm.community_id=p.community_id AND cm.user_id=$1 AND cm.status='active'))
          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id))
-       ORDER BY p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, [userId, communityId ?? null, lim, off,entity?.merchantId ?? null,entity?.businessAccountId ?? null,manageEntity,authorUserId ?? null]
+                 ${cursorFilter}
+        ORDER BY p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, params
     );
-    const value: SocialFeedResult = { items: result.rows.map((row) => this.mapPostRow(row)) };
+    const lastRow = result.rows[result.rows.length - 1];
+    const value: SocialFeedResult = {
+      items: result.rows.map((row) => this.mapPostRow(row)),
+      nextCursor: lastRow ? encodeKeysetCursor(lastRow) : null
+    };
     if (cacheKey && this.redis) void this.redis.setJson(cacheKey, value, READ_CACHE_TTL_SECONDS);
     return value;
   }
 
-  async entityFeed(userId: string, entity: Readonly<{ merchantId?: string; businessAccountId?: string }>, limit: number, offset: number) {
+  async entityFeed(userId: string, entity: Readonly<{ merchantId?: string; businessAccountId?: string }>, limit: number, offset: number, cursor?: string) {
     if (Number(Boolean(entity.merchantId)) + Number(Boolean(entity.businessAccountId)) !== 1) throw new BadRequestException("Choose one business profile.");
     if (entity.merchantId) await this.requireMerchantManager(userId,entity.merchantId);
     if (entity.businessAccountId) await this.requireBusinessAdministrator(userId,entity.businessAccountId);
-    return this.feed(userId,limit,offset,undefined,entity,true);
+    return this.feed(userId,limit,offset,undefined,entity,true,undefined,cursor);
   }
 
-  async publicEntityFeed(userId: string, entity: Readonly<{ merchantId?: string; businessAccountId?: string }>, limit: number, offset: number) {
+  async publicEntityFeed(userId: string, entity: Readonly<{ merchantId?: string; businessAccountId?: string }>, limit: number, offset: number, cursor?: string) {
     if (Number(Boolean(entity.merchantId)) + Number(Boolean(entity.businessAccountId)) !== 1) throw new BadRequestException("Choose one business profile.");
-    return this.feed(userId,limit,offset,undefined,entity,false);
+    return this.feed(userId,limit,offset,undefined,entity,false,undefined,cursor);
   }
 
-  async publicMerchantStorefrontFeed(merchantId: string, limit: number, offset: number) {
+  async publicMerchantStorefrontFeed(merchantId: string, limit: number, offset: number, cursorValue?: string) {
+    const cursor = decodeKeysetCursor(cursorValue);
+    const params: unknown[] = [merchantId];
+    let cursorFilter = "";
+    if (cursor) {
+      const timeParam = params.length + 1;
+      const idParam = params.length + 2;
+      params.push(cursor.createdAt, cursor.id);
+      cursorFilter = ` AND (p.created_at < $${timeParam}::timestamptz OR (p.created_at = $${timeParam}::timestamptz AND p.id < $${idParam}::uuid))`;
+    }
+    params.push(Math.min(Math.max(limit, 1), 30), cursor ? 0 : Math.max(offset, 0));
+    const limitParam = cursor ? 4 : 2;
+    const offsetParam = cursor ? 5 : 3;
     const result = await this.database.query<Record<string, unknown>>(
       `SELECT p.id,p.body,p.created_at,p.edited_at,m.display_name AS merchant_name,m.logo_url,m.cover_image_url,
          (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
@@ -621,10 +649,11 @@ export class SocialService {
        JOIN merchants m ON m.id=p.author_merchant_id AND m.status='active' AND m.storefront_enabled=true
        LEFT JOIN products pr ON pr.id=p.product_id
        LEFT JOIN promotions promo ON promo.id=p.promotion_id
-       WHERE p.author_merchant_id=$1 AND p.visibility='public' AND p.is_hidden=false
-       ORDER BY p.created_at DESC,p.id DESC LIMIT $2 OFFSET $3`,
-      [merchantId, Math.min(Math.max(limit, 1), 30), Math.max(offset, 0)]
+       WHERE p.author_merchant_id=$1 AND p.visibility='public' AND p.is_hidden=false ${cursorFilter}
+       ORDER BY p.created_at DESC,p.id DESC LIMIT $${limitParam} OFFSET $${offsetParam}`,
+      params
     );
+    const lastRow = result.rows[result.rows.length - 1];
     return { items: result.rows.map((row) => ({
       id: row.id,
       body: row.body,
@@ -639,12 +668,12 @@ export class SocialService {
       media: row.media ?? [],
       product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.product_merchant_id, merchantName: row.merchant_name } : null,
       promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, imageUrl: row.cover_image_url, merchantName: row.merchant_name } : null
-    })) };
+    })), nextCursor: lastRow ? encodeKeysetCursor(lastRow) : null };
   }
 
-  async userProfileFeed(viewerId: string, authorUserId: string, limit: number, offset: number) {
+  async userProfileFeed(viewerId: string, authorUserId: string, limit: number, offset: number, cursor?: string) {
     await this.userProfile(viewerId,authorUserId);
-    return this.feed(viewerId,limit,offset,undefined,undefined,false,authorUserId);
+    return this.feed(viewerId,limit,offset,undefined,undefined,false,authorUserId,cursor);
   }
 
   async like(userId: string, postId: string, liked: boolean) {

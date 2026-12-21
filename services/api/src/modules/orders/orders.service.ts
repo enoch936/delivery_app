@@ -23,6 +23,7 @@ import {
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
+import { decodeKeysetCursor, encodeKeysetCursor } from "../../common/cursor.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import type {
@@ -546,19 +547,21 @@ export class OrdersService {
     bucket?: string | undefined;
     limit: number;
     offset: number;
-  }>): Promise<{ items: OrderSummaryRecord[]; total: number; counts: OrderListCounts }> {
+    cursor?: string | undefined;
+  }>): Promise<{ items: OrderSummaryRecord[]; total: number; counts: OrderListCounts; nextCursor: string | null }> {
     const bucket = parseBucket(input.bucket);
-    const params: unknown[] = [input.userId];
-    let filter = "";
+    const cursor = decodeKeysetCursor(input.cursor);
+    const baseParams: unknown[] = [input.userId];
+    let baseFilter = "";
     if (input.status) {
-      params.push(input.status);
-      filter = `AND o.status = $${params.length}`;
+      baseParams.push(input.status);
+      baseFilter = `AND o.status = $${baseParams.length}`;
     } else if (bucket !== "all") {
-      params.push(orderStatusesForBucket(bucket));
-      filter = `AND o.status = ANY($${params.length}::text[])`;
+      baseParams.push(orderStatusesForBucket(bucket));
+      baseFilter = `AND o.status = ANY($${baseParams.length}::text[])`;
     }
     const [count, counts] = await Promise.all([
-      this.database.query<{ count: string }>(`SELECT count(*)::text AS count FROM orders o WHERE o.user_id = $1 ${filter}`, params),
+      this.database.query<{ count: string }>(`SELECT count(*)::text AS count FROM orders o WHERE o.user_id = $1 ${baseFilter}`, baseParams),
       this.database.query<{
         all: string; active: string; past: string; cancelled: string; failed: string;
       }>(
@@ -577,7 +580,15 @@ export class OrdersService {
         ]
       )
     ]);
-    params.push(input.limit, input.offset);
+    const listParams = [...baseParams];
+    let listFilter = baseFilter;
+    if (cursor) {
+      listParams.push(cursor.createdAt, cursor.id);
+      const timeParam = listParams.length - 1;
+      const idParam = listParams.length;
+      listFilter += ` AND (o.created_at < $${timeParam}::timestamptz OR (o.created_at = $${timeParam}::timestamptz AND o.id < $${idParam}::uuid))`;
+    }
+    listParams.push(Math.min(Math.max(input.limit, 1), 50), cursor ? 0 : Math.max(input.offset, 0));
     const result = await this.database.query<{ id: string; order_number: string; status: string; payment_status: string; currency: string; total_minor: string; merchant_name: string; item_count: string; delivery_estimate_minutes: number | null; created_at: Date; updated_at: Date }>(
       `SELECT o.id, o.order_number, o.status, o.payment_status, o.currency, o.total_minor,
               COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name,
@@ -585,11 +596,12 @@ export class OrdersService {
               o.delivery_estimate_minutes,
               o.created_at, o.updated_at
        FROM orders o JOIN merchants m ON m.id = o.merchant_id
-       WHERE o.user_id = $1 ${filter}
-       ORDER BY o.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params
+       WHERE o.user_id = $1 ${listFilter}
+       ORDER BY o.created_at DESC, o.id DESC LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+      listParams
     );
     const countRow = counts.rows[0];
+    const lastRow = result.rows[result.rows.length - 1];
     return {
       items: result.rows.map((row) => ({
         id: row.id, orderNumber: row.order_number, status: row.status, paymentStatus: row.payment_status,
@@ -598,6 +610,7 @@ export class OrdersService {
         createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString()
       })),
       total: Number(count.rows[0]?.count ?? "0"),
+      nextCursor: lastRow ? encodeKeysetCursor(lastRow) : null,
       counts: {
         all: Number(countRow?.all ?? "0"),
         active: Number(countRow?.active ?? "0"),

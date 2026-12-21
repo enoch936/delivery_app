@@ -33,6 +33,7 @@ class ListOrdersQuery {
   @IsOptional() @IsIn(ORDER_BUCKETS) bucket?: (typeof ORDER_BUCKETS)[number];
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
+  @IsOptional() @IsString() @Length(1, 512) cursor?: string;
 }
 
 class CancelOrderDto {
@@ -85,7 +86,8 @@ export class OrdersController {
       status: query.status,
       bucket: query.bucket,
       limit: query.limit ?? 20,
-      offset: query.offset ?? 0
+      offset: query.offset ?? 0,
+      cursor: query.cursor
     });
   }
 
