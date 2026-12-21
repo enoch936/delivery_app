@@ -35,7 +35,7 @@ test("public feed excludes posts from private profiles and either side of a bloc
     queryValues = values;
     return {
       rows: [{
-        id: "post-1",
+        id: "11111111-1111-4111-8111-111111111111",
         author_user_id: "author-1",
         body: "Public update",
         created_at: new Date("2026-12-12T12:00:00Z"),
