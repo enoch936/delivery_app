@@ -1,26 +1,26 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import {
-  api, downloadCsv, loadSession, logout, money, saveSession, shortDate, type Session
-} from "../lib/api";
+import { useCallback, useEffect, useState } from "react";
+import { api, loadSession, logout, saveSession, type Session } from "../lib/api";
 import { AccountPhoto } from "./account-photo";
 import { Login, NoWorkspace } from "./admin-auth";
 import { AdminRealtimeNav } from "./admin-realtime-nav";
 import {
-  ADMIN_NAV, ROLES, STATUS_FILTERS, TABS, USER_STATUSES, canViewTab, dateRange, inputDate, queryRange,
-  type AuditRow, type BusinessAccount, type CodRow, type CourierPayoutRow, type CourierRow, type DailyRow, type Dashboard,
-  type DocumentRow, type Finance, type FlagRow, type LedgerBalance, type LedgerEntryRow, type LiveSnapshot,
-  type MerchantDocumentRow, type MerchantRow, type MerchantSettlementRow, type OperatorRow, type OrderRow,
-  type PayoutAccountRow, type PayoutBatchRow, type ReconciliationSummary, type SettlementPreview,
-  type SubscriptionPlanRow, type SubscriptionRow, type Summary, type SupportStats, type Tab, type TicketDetail,
-  type TicketRow, type UserRow, type WebhookEventRow, type ZoneRow
+  ADMIN_NAV, STATUS_FILTERS, TABS, canViewTab, inputDate, queryRange,
+  type BusinessAccount, type DailyRow, type Dashboard, type Finance, type Tab
 } from "./admin-types";
+import { LiveOperationsPanel } from "./command-section";
 import { FleetWorkspace } from "./fleet-workspace";
 import { FloatingCategoryBar, FloatingDock } from "./floating-bar";
-import { LiveMap } from "./live-map";
-import { Metric, Overview } from "./overview";
+import {
+  CodPanel, LedgerPanel, PayoutBatchesPanel, ReconciliationPanel, SettlementsPanel, SubscriptionsPanel
+} from "./money-section";
+import { OrdersPanel } from "./orders-section";
+import { Overview } from "./overview";
+import { CouriersPanel, MerchantsPanel, UsersPanel } from "./people-section";
 import { SocialModeration } from "./social-moderation";
+import { SupportPanel } from "./support-section";
+import { AuditPanel, ConfigPanel } from "./system-section";
 
 export default function AdminHome() {
   const [session, setSession] = useState<Session | null>(null);
@@ -33,30 +33,30 @@ export default function AdminHome() {
   }, []);
 
   useEffect(() => {
-    const expire = () => setSession(null);
-    window.addEventListener("delivery:session-expired", expire);
-    return () => window.removeEventListener("delivery:session-expired", expire);
-  }, []);
-
-  const staffAccess = session?.user.roles.some((role) => ["admin", "operations", "finance", "support"].includes(role)) ?? false;
-  useEffect(() => {
-    if (!session || staffAccess) {
+    if (!session) {
+      setBusinessMembership(null);
+      return;
+    }
+    if (session.user.roles.some((role) => ["admin", "operations", "finance", "support"].includes(role))) {
       setBusinessMembership(false);
       return;
     }
-    let active = true;
+    let cancelled = false;
     setBusinessMembership(null);
     void api<{ items: BusinessAccount[] }>("/v1/business/accounts")
       .then((result) => {
-        if (active) setBusinessMembership(result.items.some((account) => ["owner", "admin", "driver"].includes(account.role)));
+        if (!cancelled) setBusinessMembership(result.items.length > 0);
       })
-      .catch(() => { if (active) setBusinessMembership(false); });
-    return () => { active = false; };
-  }, [session, staffAccess]);
+      .catch(() => {
+        if (!cancelled) setBusinessMembership(false);
+      });
+    return () => { cancelled = true; };
+  }, [session]);
 
-  if (!ready) return <div className="boot">Loading operations console…</div>;
-  if (!session) return <Login onSignedIn={setSession} />;
-  if (!staffAccess && businessMembership === true) {
+  if (!ready) return <div className="boot">Loading console…</div>;
+  if (!session) return <Login onSignedIn={(next) => { saveSession(next); setSession(next); }} />;
+  const staffAccess = session.user.roles.some((role) => ["admin", "operations", "finance", "support"].includes(role));
+  if (!staffAccess && businessMembership) {
     return <FleetWorkspace session={session} onSignedOut={() => { saveSession(null); setSession(null); }} />;
   }
   if (businessMembership === null && !staffAccess) return <div className="boot">Checking business access…</div>;
@@ -64,538 +64,56 @@ export default function AdminHome() {
   return <Console session={session} onSignedOut={() => { saveSession(null); setSession(null); }} />;
 }
 
-function Console({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
-  const [tab, setTab] = useState<Tab>("overview");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [toast, setToast] = useState("");
+function OverviewTab({ refreshKey, onError }: { refreshKey: number; onError: (message: string) => void }) {
   const [from, setFrom] = useState(inputDate(29));
   const [to, setTo] = useState(inputDate());
-  const [statusFilter, setStatusFilter] = useState("");
-  const [search, setSearch] = useState("");
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [daily, setDaily] = useState<DailyRow[]>([]);
-  const [summary, setSummary] = useState<Summary | null>(null);
   const [finance, setFinance] = useState<Finance | null>(null);
-  const [orders, setOrders] = useState<OrderRow[]>([]);
-  const [merchants, setMerchants] = useState<MerchantRow[]>([]);
-  const [merchantDocuments, setMerchantDocuments] = useState<{ merchant: MerchantRow; items: MerchantDocumentRow[] } | null>(null);
-  const [couriers, setCouriers] = useState<CourierRow[]>([]);
-  const [users, setUsers] = useState<UserRow[]>([]);
-  const [flags, setFlags] = useState<FlagRow[]>([]);
-  const [zones, setZones] = useState<ZoneRow[]>([]);
-  const [audit, setAudit] = useState<AuditRow[]>([]);
-  const [merchantSettlements, setMerchantSettlements] = useState<MerchantSettlementRow[]>([]);
-  const [courierPayouts, setCourierPayouts] = useState<CourierPayoutRow[]>([]);
-  const [merchantPreview, setMerchantPreview] = useState<SettlementPreview | null>(null);
-  const [courierPreview, setCourierPreview] = useState<SettlementPreview | null>(null);
-  const [reconciliation, setReconciliation] = useState<ReconciliationSummary | null>(null);
-  const [webhookEvents, setWebhookEvents] = useState<WebhookEventRow[]>([]);
-  const [documents, setDocuments] = useState<{ courier: CourierRow; items: DocumentRow[] } | null>(null);
-  const [editingUser, setEditingUser] = useState<UserRow | null>(null);
-  const [draftRoles, setDraftRoles] = useState<string[]>([]);
-  const [pricing, setPricing] = useState({
-    baseDeliveryFeeMinor: 0, perKmFeeMinor: 0, minimumDeliveryFeeMinor: 0,
-    maximumDeliveryFeeMinor: 0, serviceFeeMinor: 0, nightSurchargeMinor: 0,
-    commissionBps: 1500, currency: "ETB"
-  });
-  const [payoutAccounts, setPayoutAccounts] = useState<PayoutAccountRow[]>([]);
-  const [payoutBatches, setPayoutBatches] = useState<PayoutBatchRow[]>([]);
-  const [payoutBatchDetail, setPayoutBatchDetail] = useState<PayoutBatchRow | null>(null);
-  const [codRows, setCodRows] = useState<CodRow[]>([]);
-  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlanRow[]>([]);
-  const [subscriptions, setSubscriptions] = useState<SubscriptionRow[]>([]);
-  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryRow[]>([]);
-  const [ledgerBalances, setLedgerBalances] = useState<LedgerBalance[]>([]);
-  const [live, setLive] = useState<LiveSnapshot | null>(null);
-  const [supportTickets, setSupportTickets] = useState<TicketRow[]>([]);
-  const [supportStats, setSupportStats] = useState<SupportStats | null>(null);
-  const [ticketDetail, setTicketDetail] = useState<TicketDetail | null>(null);
-  const [ticketContext, setTicketContext] = useState<any | null>(null);
-  const [ticketReply, setTicketReply] = useState("");
-  useEffect(() => { try { const raw = window.localStorage.getItem("admin-support-reply-draft-v1"); if (raw) setTicketReply((current) => current || raw); } catch {} }, []);
-  useEffect(() => { try { if (ticketReply.trim()) window.localStorage.setItem("admin-support-reply-draft-v1", ticketReply); else window.localStorage.removeItem("admin-support-reply-draft-v1"); } catch {} }, [ticketReply]);
-  const [ticketInternal, setTicketInternal] = useState(false);
-  const TICKET_STATUSES = ["OPEN","ASSIGNED","IN_PROGRESS","WAITING_CUSTOMER","WAITING_MERCHANT","WAITING_COURIER","WAITING_THIRD_PARTY","ESCALATED","RESOLVED","CLOSED","REOPENED","CANCELLED"];
-  const [ticketStatus, setTicketStatus] = useState("OPEN");
-  const [ticketStatusReason, setTicketStatusReason] = useState("");
-  const [ticketPriority, setTicketPriority] = useState("NORMAL");
-  const TICKET_PRIORITIES = ["LOW","NORMAL","HIGH","CRITICAL"];
-  const [ticketCategory, setTicketCategory] = useState("general");
-  const [ticketSubcategory, setTicketSubcategory] = useState("");
-  const [ticketAssignee, setTicketAssignee] = useState("");
-  const [ticketResolution, setTicketResolution] = useState("");
-  const [ticketEvidenceRequest, setTicketEvidenceRequest] = useState("");
-  const [supportQuery, setSupportQuery] = useState("");
-  const [supportStatus, setSupportStatus] = useState("");
-  const [supportPriority, setSupportPriority] = useState("");
-  const [supportCategory, setSupportCategory] = useState("");
-  const [supportRole, setSupportRole] = useState("");
-  const [supportAssignee, setSupportAssignee] = useState("");
-  const [supportUnassigned, setSupportUnassigned] = useState(false);
-  const [supportOverdue, setSupportOverdue] = useState(false);
-  const [supportFrom, setSupportFrom] = useState("");
-  const [supportTo, setSupportTo] = useState("");
-  const [supportCategories, setSupportCategories] = useState<Array<{code:string;label:string;subcategories:string[]}>>([]);
-  const [supportReport, setSupportReport] = useState<any | null>(null);
-  const [supportAgents, setSupportAgents] = useState<OperatorRow[]>([]);
-  const [slaDraft, setSlaDraft] = useState<any | null>(null);
-  const isAdmin = session?.user.roles.includes("admin") ?? false;
-
-  function notify(message: string) {
-    setToast(message);
-    window.setTimeout(() => setToast(""), 4000);
-  }
 
   const load = useCallback(async () => {
-    setLoading(true); setError("");
+    onError("");
     try {
-      if (tab === "overview") {
-        const range = queryRange(from, to);
-        const [dash, days, fin] = await Promise.all([
-          api<Dashboard>("/v1/admin/dashboard"),
-          api<{ items: DailyRow[] }>(`/v1/admin/reports/daily?${range}`),
-          api<Finance>(`/v1/admin/reports/finance?${range}`)
-        ]);
-        setDashboard(dash); setDaily(days.items); setFinance(fin);
-      } else if (tab === "live") {
-        setLive(await api<LiveSnapshot>("/v1/operator/live"));
-      } else if (tab === "orders") {
-        const range = queryRange(from, to);
-        const status = statusFilter ? `&status=${encodeURIComponent(statusFilter)}` : "";
-        const [sum, rows] = await Promise.all([
-          api<Summary>(`/v1/admin/reports/summary?${range}`),
-          api<{ items: OrderRow[] }>(`/v1/admin/reports/orders?${range}${status}&limit=100`)
-        ]);
-        setSummary(sum); setOrders(rows.items);
-      } else if (tab === "merchants") {
-        const status = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
-        setMerchants((await api<{ items: MerchantRow[] }>(`/v1/admin/merchants${status}`)).items);
-      } else if (tab === "couriers") {
-        const status = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
-        setCouriers((await api<{ items: CourierRow[] }>(`/v1/admin/couriers${status}`)).items);
-      } else if (tab === "users") {
-        const term = search ? `?search=${encodeURIComponent(search)}` : "";
-        setUsers((await api<{ items: UserRow[] }>(`/v1/admin/users${term}`)).items);
-      } else if (tab === "settlements") {
-        const range = dateRange(from, to);
-        const status = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
-        const [merchantsResult, couriersResult, merchantPreviewResult, courierPreviewResult] = await Promise.all([
-          api<{ items: MerchantSettlementRow[] }>(`/v1/admin/settlements/merchants${status}`),
-          api<{ items: CourierPayoutRow[] }>(`/v1/admin/settlements/couriers${status}`),
-          api<SettlementPreview>(`/v1/admin/settlements/preview?kind=merchant&from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`),
-          api<SettlementPreview>(`/v1/admin/settlements/preview?kind=courier&from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`)
-        ]);
-        setMerchantSettlements(merchantsResult.items); setCourierPayouts(couriersResult.items);
-        setMerchantPreview(merchantPreviewResult); setCourierPreview(courierPreviewResult);
-      } else if (tab === "payout-batches") {
-        const [accounts, batches] = await Promise.all([
-          api<{ items: PayoutAccountRow[] }>(`/v1/admin/payouts/accounts?ownerType=merchant&ownerId=all`),
-          api<{ items: PayoutBatchRow[] }>("/v1/admin/payouts/batches")
-        ]);
-        setPayoutAccounts(accounts.items ?? []);
-        setPayoutBatches(batches.items ?? []);
-      } else if (tab === "cod") {
-        setCodRows((await api<{ items: CodRow[] }>("/v1/admin/cod")).items ?? []);
-      } else if (tab === "subscriptions") {
-        const [plans, subs] = await Promise.all([
-          api<{ items: SubscriptionPlanRow[] }>("/v1/admin/subscriptions/plans"),
-          api<{ items: SubscriptionRow[] }>("/v1/admin/subscriptions")
-        ]);
-        setSubscriptionPlans(plans.items ?? []);
-        setSubscriptions(subs.items ?? []);
-      } else if (tab === "ledger") {
-        const [balances, entries] = await Promise.all([
-          api<{ items: LedgerBalance[] }>("/v1/admin/ledger/balances"),
-          api<{ items: LedgerEntryRow[] }>("/v1/admin/ledger/entries?limit=100")
-        ]);
-        setLedgerBalances(balances.items ?? []);
-        setLedgerEntries(entries.items ?? []);
-      } else if (tab === "reconciliation") {
-        const [summaryResult, eventsResult] = await Promise.all([
-          api<ReconciliationSummary>("/v1/admin/reconciliation/summary"),
-          api<{ items: WebhookEventRow[] }>("/v1/admin/reconciliation/webhooks?status=failed")
-        ]);
-        setReconciliation(summaryResult); setWebhookEvents(eventsResult.items);
-      } else if (tab === "support") {
-        const qs = new URLSearchParams({ limit: "100" });
-        if (supportStatus) qs.set("status", supportStatus);
-        if (supportPriority) qs.set("priority", supportPriority);
-        if (supportCategory) qs.set("category", supportCategory);
-        if (supportRole) qs.set("requesterRole", supportRole);
-        if (supportAssignee) qs.set("assignedTo", supportAssignee);
-        if (supportUnassigned) qs.set("unassigned", "true");
-        if (supportOverdue) qs.set("overdue", "true");
-        if (supportFrom) qs.set("from", new Date(`${supportFrom}T00:00:00`).toISOString());
-        if (supportTo) qs.set("to", new Date(`${supportTo}T23:59:59`).toISOString());
-        if (supportQuery.trim()) qs.set("q", supportQuery.trim());
-        const [ticketsResult, statsResult, catsResult, reportResult, agentsResult, slaResult] = await Promise.all([
-          api<{ items: TicketRow[] }>(`/v1/admin/support/tickets?${qs.toString()}`),
-          api<SupportStats>("/v1/admin/support/stats"),
-          api<any>("/v1/support/categories").catch(() => ({ items: [] })),
-          api<any>("/v1/admin/support/report").catch(() => null),
-          api<{ items: OperatorRow[] }>("/v1/admin/operators?limit=100").catch(() => ({ items: [] })),
-          api<any>("/v1/admin/support/sla").catch(() => null)
-        ]);
-        setSupportTickets(ticketsResult.items); setSupportStats(statsResult);
-        setSupportCategories((catsResult.items ?? []).map((c: any) => ({ code: c.code, label: c.label, subcategories: (c.subcategories ?? []).map((s: any) => s.code) })));
-        setSupportReport(reportResult); setSupportAgents(agentsResult.items ?? []); if (slaResult) setSlaDraft(slaResult);
-      } else if (tab === "social") {
-        // The moderation panel owns its filtered report loading and review state.
-      } else if (tab === "config") {
-        const [flagResult, zoneResult] = await Promise.all([
-          api<{ items: FlagRow[] }>("/v1/admin/feature-flags"),
-          api<{ items: ZoneRow[] }>("/v1/admin/zones")
-        ]);
-        setFlags(flagResult.items); setZones(zoneResult.items);
-      } else if (tab === "audit") {
-        setAudit((await api<{ items: AuditRow[] }>("/v1/admin/audit-log")).items);
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not load this view.");
-    } finally { setLoading(false); }
-  }, [tab, from, to, statusFilter, search]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  async function setMerchantStatus(merchant: MerchantRow, status: "active" | "suspended" | "closed", reason?: string) {
-    try {
-      await api(`/v1/admin/merchants/${merchant.id}/status`, { method: "PATCH", body: JSON.stringify({ status, reason: reason ?? null }) });
-      notify(`${merchant.displayName} is now ${status}.`); void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update merchant."); }
-  }
-
-  async function rejectMerchant(merchant: MerchantRow) {
-    const reason = window.prompt("Rejection reason for the merchant");
-    if (reason === null) return;
-    try {
-      await api(`/v1/admin/merchants/${merchant.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "closed", reason }) });
-      notify(`${merchant.displayName} rejected.`);
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not reject merchant."); }
-  }
-
-  async function openMerchantDocuments(merchant: MerchantRow) {
-    try {
-      const result = await api<{ items: MerchantDocumentRow[] }>(`/v1/admin/merchants/${merchant.id}/documents`);
-      setMerchantDocuments({ merchant, items: result.items });
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load merchant documents."); }
-  }
-
-  async function reviewMerchantDocument(document: MerchantDocumentRow, status: "approved" | "rejected") {
-    try {
-      await api(`/v1/admin/merchant-documents/${document.id}/review`, { method: "PATCH", body: JSON.stringify({ status, notes: status === "rejected" ? window.prompt("Review notes (optional)") ?? undefined : undefined }) });
-      notify(`Document ${status}.`);
-      if (merchantDocuments) await openMerchantDocuments(merchantDocuments.merchant);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not review merchant document."); }
-  }
-
-  async function reviewCourier(courier: CourierRow, decision: "approve" | "reject" | "suspend") {
-    try {
-      await api(`/v1/admin/couriers/${courier.userId}/review`, { method: "POST", body: JSON.stringify({ decision }) });
-      notify(`${courier.fullName ?? "Courier"} ${decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "suspended"}.`);
-      setDocuments(null); void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not review courier."); }
-  }
-
-  async function openDocuments(courier: CourierRow) {
-    try {
-      const result = await api<{ items: DocumentRow[] }>(`/v1/admin/couriers/${courier.userId}/documents`);
-      setDocuments({ courier, items: result.items });
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load documents."); }
-  }
-
-  async function reviewDocument(document: DocumentRow, status: "approved" | "rejected") {
-    try {
-      await api(`/v1/admin/courier-documents/${document.id}/review`, { method: "PATCH", body: JSON.stringify({ status }) });
-      notify(`Document ${status}.`);
-      if (documents) await openDocuments(documents.courier);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not review document."); }
-  }
-
-  async function setUserStatus(user: UserRow, accountStatus: string) {
-    try {
-      await api(`/v1/admin/users/${user.id}/status`, { method: "PATCH", body: JSON.stringify({ accountStatus }) });
-      notify(`${user.displayName ?? user.phoneE164 ?? "User"} is now ${accountStatus}.`); void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update user."); }
-  }
-
-  async function saveRoles() {
-    if (!editingUser) return;
-    try {
-      await api(`/v1/admin/users/${editingUser.id}/roles`, { method: "PATCH", body: JSON.stringify({ roles: draftRoles }) });
-      notify("Roles updated."); setEditingUser(null); void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update roles."); }
-  }
-
-  async function toggleFlag(flag: FlagRow) {
-    try {
-      await api(`/v1/admin/feature-flags/${encodeURIComponent(flag.key)}`, { method: "PATCH", body: JSON.stringify({ enabled: !flag.enabled }) });
-      notify(`${flag.key} ${flag.enabled ? "disabled" : "enabled"}.`); void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update flag."); }
-  }
-
-  async function toggleZone(zone: ZoneRow) {
-    try {
-      await api(`/v1/admin/zones/${zone.id}/active`, { method: "PATCH", body: JSON.stringify({ isActive: !zone.isActive }) });
-      notify(`${zone.displayName} ${zone.isActive ? "paused" : "activated"}.`); void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update zone."); }
-  }
-
-  async function savePricing(event: FormEvent) {
-    event.preventDefault();
-    try {
-      await api("/v1/admin/pricing-rules", { method: "PUT", body: JSON.stringify({ ...pricing, serviceCategorySlug: null }) });
-      notify("New pricing rule published.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not publish pricing."); }
-  }
-
-  async function exportOrders() {
-    try {
-      await downloadCsv(`/v1/admin/reports/orders.csv?${queryRange(from, to)}`, "orders.csv");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not export orders."); }
-  }
-
-  async function generateSettlements(kind: "merchant" | "courier") {
-    try {
-      const range = dateRange(from, to);
-      const result = await api<{ generated: unknown[]; skipped: unknown[] }>("/v1/admin/settlements/generate", {
-        method: "POST", body: JSON.stringify({ kind, ...range })
-      });
-      notify(`${result.generated.length} ${kind} settlement${result.generated.length === 1 ? "" : "s"} generated${result.skipped.length ? `, ${result.skipped.length} skipped` : ""}.`);
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not generate settlements."); }
-  }
-
-  async function transitionSettlement(kind: "merchant" | "courier", id: string, decision: "approve" | "fail" | "pay") {
-    let paymentReference: string | undefined;
-    if (decision === "pay") {
-      const reference = window.prompt("Bank or wallet payment reference");
-      if (!reference) return;
-      paymentReference = reference;
-    }
-    try {
-      await api(`/v1/admin/settlements/${kind === "merchant" ? "merchants" : "couriers"}/${id}/transition`, {
-        method: "POST", body: JSON.stringify({ decision, paymentReference })
-      });
-      notify(`${kind === "merchant" ? "Settlement" : "Payout"} ${decision === "pay" ? "marked paid" : decision === "approve" ? "approved" : "failed"}.`);
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update settlement."); }
-  }
-
-  async function runReconciliation() {
-    try {
-      const result = await api<{ checked: number; succeeded: number; failed: number; pending: number; errors: number }>(
-        "/v1/admin/reconciliation/payments/run", { method: "POST", body: JSON.stringify({ limit: 100 }) }
-      );
-      notify(`Rechecked ${result.checked}: ${result.succeeded} succeeded, ${result.failed} failed, ${result.pending} pending, ${result.errors} errors.`);
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not run reconciliation."); }
-  }
-
-  async function assignLiveOrder(orderId: string, courierUserId: string, reassign = false) {
-    try {
-      const path = reassign ? `/v1/operator/orders/${orderId}/reassign` : `/v1/operator/orders/${orderId}/assign`;
-      await api(path, { method: "POST", body: JSON.stringify({ courierUserId, ...(reassign ? { reason: "Operator reassignment" } : {}) }) });
-      notify(reassign ? "Delivery reassigned." : "Delivery assigned.");
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not assign delivery."); }
-  }
-
-  async function requestLiveCourier(orderId: string, courierUserId: string) {
-    try {
-      await api(`/v1/orders/${orderId}/courier-requests`, { method: "POST", body: JSON.stringify({ courierId: courierUserId }) });
-      notify("Courier request sent. They can accept or decline.");
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not request the courier."); }
-  }
-
-  async function cancelLiveOrder(orderId: string) {
-    const reason = window.prompt("Cancellation reason");
-    if (!reason) return;
-    try {
-      await api(`/v1/operator/orders/${orderId}/cancel`, { method: "POST", body: JSON.stringify({ reason }) });
-      notify("Order cancelled and audit logged.");
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not cancel order."); }
-  }
-
-  const [supportOffset, setSupportOffset] = useState(0);
-  const [supportHasMore, setSupportHasMore] = useState(false);
-  const [supportLoadingMore, setSupportLoadingMore] = useState(false);
-  async function loadSupportTickets(reset = true) {
-    try {
-      const nextOffset = reset ? 0 : supportOffset;
-      if (!reset) setSupportLoadingMore(true);
-      const qs = new URLSearchParams({ limit: "50", offset: String(nextOffset) });
-      if (supportStatus) qs.set("status", supportStatus);
-      if (supportPriority) qs.set("priority", supportPriority);
-      if (supportCategory) qs.set("category", supportCategory);
-      if (supportRole) qs.set("requesterRole", supportRole);
-      if (supportAssignee) qs.set("assignedTo", supportAssignee);
-      if (supportUnassigned) qs.set("unassigned", "true");
-      if (supportOverdue) qs.set("overdue", "true");
-      if (supportFrom) qs.set("from", new Date(`${supportFrom}T00:00:00`).toISOString());
-      if (supportTo) qs.set("to", new Date(`${supportTo}T23:59:59`).toISOString());
-      if (supportQuery.trim()) qs.set("q", supportQuery.trim());
-      const ticketsResult = await api<{ items: TicketRow[] }>(`/v1/admin/support/tickets?${qs.toString()}`);
-      setSupportTickets((prev) => reset ? ticketsResult.items : [...prev, ...ticketsResult.items.filter((t) => !prev.some((p) => p.id === t.id))]);
-      setSupportOffset(nextOffset + ticketsResult.items.length);
-      setSupportHasMore(ticketsResult.items.length >= 50);
-      if (reset) {
-        const [statsResult, reportResult] = await Promise.all([api<SupportStats>("/v1/admin/support/stats").catch(()=>null), api<any>("/v1/admin/support/report").catch(()=>null)]);
-        if (statsResult) setSupportStats(statsResult); if (reportResult) setSupportReport(reportResult);
-      }
-    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not load support tickets."); }
-    finally { setSupportLoadingMore(false); }
-  }
-  async function updateTicketPriority() {
-    if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/priority`, { method: "PATCH", body: JSON.stringify({ priority: ticketPriority, note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Priority updated."); }
-    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update priority."); }
-  }
-  async function updateTicketCategory() {
-    if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/category`, { method: "PATCH", body: JSON.stringify({ category: ticketCategory, subcategory: ticketSubcategory || undefined, note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Category updated."); }
-    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update category."); }
-  }
-  async function assignTicket() {
-    if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/assignment`, { method: "PATCH", body: JSON.stringify({ assignedTo: ticketAssignee.trim() || null }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Assignment updated."); }
-    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not assign ticket."); }
-  }
-  async function escalateTicket() {
-    if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/escalate`, { method: "POST", body: JSON.stringify({ note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Ticket escalated."); }
-    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not escalate ticket."); }
-  }
-  async function adminReopenTicket() {
-    if (!ticketDetail) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/reopen`, { method: "POST", body: JSON.stringify({ note: ticketResolution.trim() || undefined }) }); await openTicket(ticketDetail.id, ticketMsgLimit >= 500); await loadSupportTickets(true); notify("Ticket reopened."); }
-    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not reopen ticket."); }
-  }
-  async function requestEvidence() {
-    if (!ticketDetail || !ticketEvidenceRequest.trim()) return;
-    try { await api(`/v1/admin/support/tickets/${ticketDetail.id}/request-evidence`, { method: "POST", body: JSON.stringify({ message: ticketEvidenceRequest.trim() }) }); setTicketEvidenceRequest(""); await openTicket(ticketDetail.id); notify("Evidence request sent."); }
-    catch (cause) { notify(cause instanceof Error ? cause.message : "Could not request evidence."); }
-  }
-  async function saveSlaPolicy() {
-    if (!slaDraft) return;
-    try {
-      const payload = { enabled: !!slaDraft.enabled, lowResponseMinutes: Number(slaDraft.firstResponseMinutes?.LOW ?? 1440), normalResponseMinutes: Number(slaDraft.firstResponseMinutes?.NORMAL ?? 480), highResponseMinutes: Number(slaDraft.firstResponseMinutes?.HIGH ?? 120), urgentResponseMinutes: Number(slaDraft.firstResponseMinutes?.URGENT ?? 30), lowResolutionMinutes: Number(slaDraft.resolutionMinutes?.LOW ?? 4320), normalResolutionMinutes: Number(slaDraft.resolutionMinutes?.NORMAL ?? 2880), highResolutionMinutes: Number(slaDraft.resolutionMinutes?.HIGH ?? 1440), urgentResolutionMinutes: Number(slaDraft.resolutionMinutes?.URGENT ?? 480), reopenWindowDays: Number(slaDraft.reopenWindowDays ?? 14), maxReopens: Number(slaDraft.maxReopens ?? 3) };
-      const saved = await api<any>("/v1/admin/support/sla", { method: "PUT", body: JSON.stringify(payload) }); setSlaDraft(saved); notify("SLA policy saved.");
-    } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not save SLA policy."); }
-  }
-  const [ticketMsgLimit, setTicketMsgLimit] = useState(60);
-  const [ticketLoading, setTicketLoading] = useState(false);
-  async function openTicket(ticketId: string, full = false) {
-    setTicketLoading(true);
-    try {
-      const lim = full ? 500 : 60;
-      if (full) setTicketMsgLimit(500); else setTicketMsgLimit(60);
-      const [detail, context] = await Promise.all([
-        api<TicketDetail>(`/v1/admin/support/tickets/${ticketId}?messageLimit=${lim}`),
-        api<any>(`/v1/admin/support/tickets/${ticketId}/context`).catch(() => null)
+      const range = queryRange(from, to);
+      const [dash, days, fin] = await Promise.all([
+        api<Dashboard>("/v1/admin/dashboard"),
+        api<{ items: DailyRow[] }>(`/v1/admin/reports/daily?${range}`),
+        api<Finance>(`/v1/admin/reports/finance?${range}`)
       ]);
-      setTicketDetail(detail); setTicketContext(context);
-      void api(`/v1/admin/support/tickets/${ticketId}/read`, { method: "POST" }).catch(() => undefined);
-      setTicketStatus(detail.status === "OPEN" ? "IN_PROGRESS" : detail.status);
-      setTicketPriority((detail.priority === "URGENT" ? "CRITICAL" : detail.priority) as any);
-      setTicketCategory(detail.category || "general");
-      setTicketSubcategory(detail.subcategory ?? "");
-      setTicketAssignee(detail.assignedTo ?? "");
-      setTicketResolution(detail.resolutionNote ?? "");
+      setDashboard(dash);
+      setDaily(days.items);
+      setFinance(fin);
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not load overview.");
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load ticket."); }
-    finally { setTicketLoading(false); }
-  }
+  }, [from, to, onError]);
 
-  async function replyToTicket(event: FormEvent) {
-    event.preventDefault();
-    if (!ticketDetail || !ticketReply.trim()) return;
-    const wasInternal = ticketInternal;
-    try {
-      await api(`/v1/admin/support/tickets/${ticketDetail.id}/messages`, { method: "POST", body: JSON.stringify({ body: ticketReply.trim(), internal: wasInternal }) });
-      setTicketReply(""); setTicketInternal(false);
-      try { window.localStorage.removeItem("admin-support-reply-draft-v1"); } catch {}
-      await openTicket(ticketDetail.id, ticketMsgLimit >= 500);
-      notify(wasInternal ? "Internal note added." : "Support reply sent.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not reply to ticket."); }
-  }
-  async function openAttachment(attachmentId: string, fileName: string) {
-    try {
-      const base = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
-      const token = loadSession()?.accessToken;
-      const res = await fetch(`${base}/v1/support/attachments/${attachmentId}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-      if (!res.ok) throw new Error(`Download failed (${res.status})`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = fileName || 'attachment'; a.click();
-      URL.revokeObjectURL(url);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not download attachment."); }
-  }
-  async function updateTicketStatus() {
-    if (!ticketDetail) return;
-    try {
-      await api(`/v1/admin/support/tickets/${ticketDetail.id}/status`, { method: "PATCH", body: JSON.stringify({ status: ticketStatus, resolutionNote: (ticketStatusReason || ticketResolution).trim() || undefined }) });
-      setTicketStatusReason("");
-      await openTicket(ticketDetail.id);
-      await load();
-      notify("Ticket updated.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update ticket."); }
-  }
+  useEffect(() => { void load(); }, [load, refreshKey]);
 
-  async function replayWebhook(event: WebhookEventRow) {
-    try {
-      await api(`/v1/admin/reconciliation/webhooks/${event.id}/replay`, { method: "POST" });
-      notify("Webhook replayed.");
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not replay webhook."); }
-  }
+  const maxDaily = Math.max(1, ...daily.map((day) => day.gmvMinor));
+  return <Overview dashboard={dashboard} daily={daily} finance={finance} maxDaily={maxDaily} from={from} to={to} setFrom={setFrom} setTo={setTo} />;
+}
 
-  async function submitPayoutBatch(batchId: string) {
-    try {
-      await api(`/v1/admin/payouts/batches/${batchId}/submit`, { method: "POST" });
-      notify("Payout batch submitted.");
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not submit batch."); }
-  }
+function Console({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
+  const [tab, setTab] = useState<Tab>("overview");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [error, setError] = useState("");
+  const [toast, setToast] = useState("");
 
-  async function completePayoutItem(batchId: string, itemId: string, status: "succeeded" | "failed") {
-    try {
-      const providerReference = status === "succeeded" ? window.prompt("Provider reference") ?? undefined : undefined;
-      const failureReason = status === "failed" ? window.prompt("Failure reason") ?? undefined : undefined;
-      await api(`/v1/admin/payouts/batches/${batchId}/items/${itemId}/complete`, { method: "POST", body: JSON.stringify({ status, providerReference, failureReason }) });
-      notify(`Item ${status}.`);
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not complete item."); }
-  }
-
-  async function viewPayoutBatch(batchId: string) {
-    try {
-      const batch = await api<PayoutBatchRow>(`/v1/admin/payouts/batches/${batchId}`);
-      setPayoutBatchDetail(batch);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load batch."); }
-  }
-
-  async function codAction(orderId: string, action: "collect" | "reconcile", remittanceReference?: string) {
-    try {
-      if (action === "collect") await api(`/v1/admin/cod/${orderId}/collect`, { method: "POST" });
-      if (action === "reconcile") await api(`/v1/admin/cod/${orderId}/reconcile`, { method: "POST" });
-      if (remittanceReference) await api(`/v1/admin/cod/${orderId}/remit`, { method: "POST", body: JSON.stringify({ remittanceReference }) });
-      notify("COD updated.");
-      void load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update COD."); }
-  }
+  const isAdmin = session.user.roles.includes("admin");
+  const visibleNav = ADMIN_NAV.filter((item) => canViewTab(item.value, session.user.roles));
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(""), 4000);
+  }, []);
+  const onError = useCallback((message: string) => setError(message), []);
+  const refresh = useCallback(() => setRefreshKey((current) => current + 1), []);
 
   async function signOut() {
     await logout();
     onSignedOut();
   }
-
-  const maxDaily = Math.max(1, ...daily.map((day) => day.gmvMinor));
-  const visibleNav = ADMIN_NAV.filter((item) => canViewTab(item.value, session.user.roles));
 
   return <div className="app-shell">
     <main className="workspace">
@@ -615,8 +133,11 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
         </div>
       </header>
       <header className="workspace-head">
-        <div><p className="eyebrow">{TABS.find(([key]) => key === tab)?.[1]}</p><h1>{tab === "overview" ? "City pulse" : tab === "config" ? "System controls" : tab === "audit" ? "Audit trail" : TABS.find(([key]) => key === tab)?.[1]}</h1></div>
-        <button className="ghost" onClick={() => void load()} disabled={loading}>{loading ? "Loading…" : "Refresh"}</button>
+        <div>
+          <p className="eyebrow">{TABS.find(([key]) => key === tab)?.[1]}</p>
+          <h1>{tab === "overview" ? "City pulse" : tab === "config" ? "System controls" : tab === "audit" ? "Audit trail" : TABS.find(([key]) => key === tab)?.[1]}</h1>
+        </div>
+        <button className="ghost" onClick={refresh}>Refresh</button>
       </header>
       {STATUS_FILTERS[tab] ? <div className="context-strip">
         <FloatingCategoryBar
@@ -628,559 +149,22 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       </div> : null}
       {error && <p className="form-error">{error}</p>}
 
-      {tab === "overview" && <Overview dashboard={dashboard} daily={daily} finance={finance} maxDaily={maxDaily} from={from} to={to} setFrom={setFrom} setTo={setTo} />}
-
-      {tab === "live" && <section className="stack">
-        <div className="metric-grid">
-          <Metric label="Active deliveries" value={String(live?.activeOrders.length ?? 0)} note="In progress" accent />
-          <Metric label="Unassigned" value={String(live?.unassignedOrders.length ?? 0)} note="Dispatch queue" />
-          <Metric label="Online couriers" value={String(live?.couriers.length ?? 0)} note={`${live?.couriers.filter((courier) => courier.acceptingOffers).length ?? 0} accepting offers`} />
-          <Metric label="Exceptions" value={String(live?.exceptions.length ?? 0)} note="Over delivery estimate" />
-        </div>
-        <div className="panel live-map"><div className="panel-head"><div><p className="eyebrow">LOCATION ACCESS</p><h2>Live delivery map</h2></div><span className="fine-print">Operational view · role-scoped participants</span></div><LiveMap session={session} /></div>
-        <div className="two-column"><div className="panel table-wrap"><div className="panel-head"><div><p className="eyebrow">DISPATCH</p><h2>Unassigned orders</h2></div></div><table><thead><tr><th>Order</th><th>Merchant</th><th>Age</th><th>Courier</th></tr></thead><tbody>{live?.unassignedOrders.map((order) => <tr key={order.id}><td><strong>{order.orderNumber}</strong><small className="block">{order.status}</small></td><td>{order.merchantName}</td><td>{order.ageMinutes} min</td><td><div className="inline-form"><select defaultValue="" aria-label={`Courier for ${order.orderNumber}`}><option value="" disabled>Select</option>{live.couriers.filter((courier) => courier.acceptingOffers && !courier.hasActiveOrder).map((courier) => <option value={courier.userId} key={courier.userId}>{courier.fullName ?? courier.phoneE164}</option>)}</select><button className="ghost" onClick={(event) => { const select = event.currentTarget.previousElementSibling as HTMLSelectElement; if (select.value) void assignLiveOrder(order.id, select.value); }}>Assign</button><button className="ghost" onClick={(event) => { const select = event.currentTarget.parentElement?.querySelector("select") as HTMLSelectElement | null; if (select?.value) void requestLiveCourier(order.id, select.value); }}>Request</button></div></td></tr>)}</tbody></table>{!live?.unassignedOrders.length && <p className="empty">No unassigned orders.</p>}</div><div className="panel table-wrap"><div className="panel-head"><div><p className="eyebrow">EXCEPTIONS</p><h2>Delayed deliveries</h2></div></div><table><thead><tr><th>Order</th><th>Courier</th><th>Age</th><th /></tr></thead><tbody>{live?.exceptions.map((exception) => <tr key={exception.id}><td><strong>{exception.orderNumber}</strong><small className="block">{exception.merchantName}</small></td><td>{exception.courierName ?? "Unassigned"}</td><td>{exception.ageMinutes} min</td><td><button className="ghost danger" onClick={() => void cancelLiveOrder(exception.id)}>Cancel</button></td></tr>)}</tbody></table>{!live?.exceptions.length && <p className="empty">No delayed deliveries.</p>}</div></div>
-      </section>}
-
-      {tab === "orders" && <section className="stack">
-        <div className="panel">
-          <div className="panel-head">
-            <div><p className="eyebrow">REPORT WINDOW</p><h2>Orders & revenue</h2></div>
-            <button className="ghost" onClick={() => void exportOrders()}>Export CSV</button>
-          </div>
-          <div className="toolbar">
-            <label>From<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
-            <label>To<input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
-          </div>
-        </div>
-        {summary && <div className="metric-grid">
-          <Metric label="GMV" value={money(summary.gmvMinor)} note={`${summary.orders} orders`} accent />
-          <Metric label="Delivered" value={String(summary.delivered)} note={`${summary.cancelled} cancelled`} />
-          <Metric label="Commission" value={money(summary.commissionMinor)} note={`Tips ${money(summary.tipsMinor)}`} />
-          <Metric label="Refunded" value={money(summary.refundedMinor)} note={`Avg order ${money(summary.averageOrderMinor)}`} />
-        </div>}
-        <div className="panel table-wrap">
-          <table><thead><tr><th>Order</th><th>Merchant</th><th>Customer</th><th>Courier</th><th>Status</th><th>Total</th><th>Created</th></tr></thead>
-            <tbody>{orders.map((order) => <tr key={order.id}>
-              <td><strong>{order.orderNumber}</strong></td><td>{order.merchantName}</td>
-              <td>{order.customerPhone ?? "—"}</td><td>{order.courierPhone ?? "—"}</td>
-              <td><span className={`status-text ${order.status.toLowerCase()}`}>{order.status.replaceAll("_", " ")}</span><small className="block">{order.paymentStatus}</small></td>
-              <td>{money(order.totalMinor, order.currency)}</td><td>{shortDate(order.createdAt)}</td>
-            </tr>)}</tbody>
-          </table>
-          {orders.length === 0 && <p className="empty">No orders in this window.</p>}
-        </div>
-      </section>}
-
-      {tab === "merchants" && <section className="stack">
-        <div className="panel table-wrap">
-          <table><thead><tr><th>Merchant</th><th>Owner</th><th>Orders</th><th>Rating</th><th>Status</th><th>Joined</th><th /></tr></thead>
-            <tbody>{merchants.map((merchant) => <tr key={merchant.id}>
-              <td><strong>{merchant.displayName}</strong><small className="block">{merchant.slug}</small></td>
-              <td>{merchant.ownerPhone ?? "—"}</td><td>{merchant.orderCount}</td>
-              <td>{merchant.rating.toFixed(1)} <small>({merchant.ratingCount})</small></td>
-              <td><span className={`status-pill ${merchant.status}`}>{merchant.status}</span>{merchant.rejectionReason ? <small className="block">{merchant.rejectionReason}</small> : null}{merchant.suspensionReason ? <small className="block">{merchant.suspensionReason}</small> : null}</td>
-              <td>{shortDate(merchant.createdAt)}</td>
-              <td className="actions">
-                {merchant.status === "pending" && <button className="ghost" onClick={() => void setMerchantStatus(merchant, "active")}>Approve</button>}
-                {merchant.status === "pending" && <button className="ghost danger" onClick={() => void rejectMerchant(merchant)}>Reject</button>}
-                {merchant.status === "suspended" && <button className="ghost" onClick={() => void setMerchantStatus(merchant, "active")}>Reactivate</button>}
-                {merchant.status !== "closed" && <button className="ghost danger" onClick={() => void setMerchantStatus(merchant, "suspended")}>Suspend</button>}
-                <button className="ghost" onClick={() => void openMerchantDocuments(merchant)}>{merchant.pendingDocuments} docs</button>
-              </td>
-            </tr>)}</tbody>
-          </table>
-          {merchants.length === 0 && <p className="empty">No merchants match this filter.</p>}
-        </div>
-        {merchantDocuments && <div className="panel">
-          <div className="panel-head">
-            <div><p className="eyebrow">MERCHANT DOCUMENTS</p><h2>{merchantDocuments.merchant.displayName}</h2></div>
-            <button className="ghost" onClick={() => setMerchantDocuments(null)}>Close</button>
-          </div>
-          {merchantDocuments.items.length === 0 ? <p className="muted">No documents uploaded.</p> : <div className="stack">
-            {merchantDocuments.items.map((document) => <div className="document-row" key={document.id}>
-              <div><strong>{document.documentType.replaceAll("_", " ")}</strong><small className="block">{document.storageKey}</small>{document.reviewNotes ? <small className="block">Review: {document.reviewNotes}</small> : null}</div>
-              <span className={`status-pill ${document.status}`}>{document.status}</span>
-              <div className="actions">
-                <button className="ghost" onClick={() => void reviewMerchantDocument(document, "approved")}>Approve</button>
-                <button className="ghost danger" onClick={() => void reviewMerchantDocument(document, "rejected")}>Reject</button>
-              </div>
-            </div>)}
-          </div>}
-        </div>}
-      </section>}
-
-      {tab === "couriers" && <section className="stack">
-        <div className="panel table-wrap">
-          <table><thead><tr><th>Courier</th><th>Vehicle</th><th>Rating</th><th>Deliveries</th><th>Docs</th><th>Status</th><th /></tr></thead>
-            <tbody>{couriers.map((courier) => <tr key={courier.userId}>
-              <td><strong>{courier.fullName ?? "Unnamed courier"}</strong><small className="block">{courier.phoneE164}{courier.isOnline ? " · online" : ""}</small></td>
-              <td>{courier.vehicleType ?? "—"}<small className="block">{courier.vehiclePlate ?? ""}</small></td>
-              <td>{courier.rating.toFixed(1)}</td><td>{courier.completedDeliveries}</td>
-              <td><button className="ghost" onClick={() => void openDocuments(courier)}>{courier.pendingDocuments} pending</button></td>
-              <td><span className={`status-pill ${courier.status}`}>{courier.status}</span></td>
-              <td className="actions">
-                {courier.status !== "approved" && <button className="ghost" onClick={() => void reviewCourier(courier, "approve")}>Approve</button>}
-                {courier.status === "pending" && <button className="ghost danger" onClick={() => void reviewCourier(courier, "reject")}>Reject</button>}
-                {courier.status === "approved" && <button className="ghost danger" onClick={() => void reviewCourier(courier, "suspend")}>Suspend</button>}
-              </td>
-            </tr>)}</tbody>
-          </table>
-          {couriers.length === 0 && <p className="empty">No couriers match this filter.</p>}
-        </div>
-        {documents && <div className="panel">
-          <div className="panel-head">
-            <div><p className="eyebrow">DOCUMENT REVIEW</p><h2>{documents.courier.fullName ?? "Courier"}</h2></div>
-            <button className="ghost" onClick={() => setDocuments(null)}>Close</button>
-          </div>
-          {documents.items.length === 0 ? <p className="muted">No documents uploaded.</p> : <div className="stack">
-            {documents.items.map((document) => <div className="document-row" key={document.id}>
-              <div><strong>{document.document_type.replaceAll("_", " ")}</strong><small className="block">{document.storage_key}</small></div>
-              <span className={`status-pill ${document.status}`}>{document.status}</span>
-              <div className="actions">
-                <button className="ghost" onClick={() => void reviewDocument(document, "approved")}>Approve</button>
-                <button className="ghost danger" onClick={() => void reviewDocument(document, "rejected")}>Reject</button>
-              </div>
-            </div>)}
-          </div>}
-        </div>}
-      </section>}
-
-      {tab === "users" && <section className="stack">
-        <form className="toolbar-inline" onSubmit={(event) => { event.preventDefault(); void load(); }}>
-          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search phone, email or name" />
-          <button>Search</button>
-        </form>
-        {editingUser && <div className="panel">
-          <div className="panel-head"><div><p className="eyebrow">ROLE ASSIGNMENT</p><h2>{editingUser.displayName ?? editingUser.phoneE164}</h2></div><button className="ghost" onClick={() => setEditingUser(null)}>Cancel</button></div>
-          <div className="role-grid">{ROLES.map((role) => <label className="check" key={role}><input type="checkbox" checked={draftRoles.includes(role)} onChange={(event) => setDraftRoles((current) => event.target.checked ? [...current, role] : current.filter((item) => item !== role))} /> {role.replaceAll("_", " ")}</label>)}</div>
-          <button onClick={() => void saveRoles()}>Save roles</button>
-        </div>}
-        <div className="panel table-wrap">
-          <table><thead><tr><th>User</th><th>Contact</th><th>Roles</th><th>Status</th><th>Joined</th><th /></tr></thead>
-            <tbody>{users.map((user) => <tr key={user.id}>
-              <td><strong>{user.displayName ?? "Unnamed"}</strong></td><td>{user.phoneE164 ?? "—"}<small className="block">{user.email ?? ""}</small></td>
-              <td>{Array.isArray(user.roles) ? user.roles.join(", ") || "—" : "—"}</td>
-              <td><select value={user.accountStatus} onChange={(event) => void setUserStatus(user, event.target.value)}>{USER_STATUSES.map((status) => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}</select></td>
-              <td>{shortDate(user.createdAt)}</td>
-              <td><button className="ghost" onClick={() => { setEditingUser(user); setDraftRoles(user.roles); }}>Edit roles</button></td>
-            </tr>)}</tbody>
-          </table>
-          {users.length === 0 && <p className="empty">No users found.</p>}
-        </div>
-      </section>}
-
-      {tab === "settlements" && <section className="stack">
-        <div className="panel">
-          <div className="panel-head">
-            <div><p className="eyebrow">SETTLEMENT RUN</p><h2>Close the period, pay the partners</h2></div>
-            <button className="ghost" onClick={() => void load()} disabled={loading}>{loading ? "Loading…" : "Refresh"}</button>
-          </div>
-          <div className="toolbar">
-            <label>From<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
-            <label>To<input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
-          </div>
-          <div className="metric-grid">
-            <Metric label="Merchant payable" value={money(merchantPreview?.items.reduce((sum, item) => sum + item.netPayableMinor, 0) ?? 0)} note={`${merchantPreview?.items.length ?? 0} merchants ready`} accent />
-            <Metric label="Courier payable" value={money(courierPreview?.items.reduce((sum, item) => sum + item.netPayableMinor, 0) ?? 0)} note={`${courierPreview?.items.length ?? 0} couriers ready`} />
-            <Metric label="Merchant settlements" value={String(merchantSettlements.length)} note={`${merchantSettlements.filter((row) => row.status === "PENDING").length} pending`} />
-            <Metric label="Courier payouts" value={String(courierPayouts.length)} note={`${courierPayouts.filter((row) => row.status === "PENDING").length} pending`} />
-          </div>
-          <div className="actions">
-            <button onClick={() => void generateSettlements("merchant")}>Generate merchant settlements</button>
-            <button className="ghost" onClick={() => void generateSettlements("courier")}>Generate courier payouts</button>
-          </div>
-          <p className="fine-print">Only delivered orders paid through the platform are included. Each order can be settled once; pending periods can be topped up before approval.</p>
-        </div>
-
-        <div className="panel table-wrap">
-          <div className="panel-head"><div><p className="eyebrow">MERCHANTS</p><h2>Settlement batches</h2></div></div>
-          <table><thead><tr><th>Period</th><th>Merchant</th><th>Orders</th><th>Gross</th><th>Commission</th><th>Net</th><th>Status</th><th /></tr></thead>
-            <tbody>{merchantSettlements.map((row) => <tr key={row.id}>
-              <td>{new Date(row.periodStart).toLocaleDateString()} → {new Date(row.periodEnd).toLocaleDateString()}</td>
-              <td><strong>{row.merchantName}</strong>{row.paymentReference ? <small className="block">{row.paymentReference}</small> : null}</td>
-              <td>{row.orderCount}</td><td>{money(row.grossMinor, row.currency)}</td><td>{money(row.commissionMinor, row.currency)}</td>
-              <td><strong>{money(row.netPayableMinor, row.currency)}</strong></td>
-              <td><span className={`status-pill ${row.status.toLowerCase()}`}>{row.status}</span></td>
-              <td className="actions">
-                {row.status === "PENDING" && <button className="ghost" onClick={() => void transitionSettlement("merchant", row.id, "approve")}>Approve</button>}
-                {row.status === "APPROVED" && <button onClick={() => void transitionSettlement("merchant", row.id, "pay")}>Mark paid</button>}
-                {(row.status === "PENDING" || row.status === "APPROVED") && <button className="ghost danger" onClick={() => void transitionSettlement("merchant", row.id, "fail")}>Fail</button>}
-              </td>
-            </tr>)}</tbody>
-          </table>
-          {merchantSettlements.length === 0 && <p className="empty">No merchant settlements in this filter.</p>}
-        </div>
-
-        <div className="panel table-wrap">
-          <div className="panel-head"><div><p className="eyebrow">COURIERS</p><h2>Payout batches</h2></div></div>
-          <table><thead><tr><th>Period</th><th>Courier</th><th>Orders</th><th>Earnings</th><th>Tips</th><th>Net</th><th>Status</th><th /></tr></thead>
-            <tbody>{courierPayouts.map((row) => <tr key={row.id}>
-              <td>{new Date(row.periodStart).toLocaleDateString()} → {new Date(row.periodEnd).toLocaleDateString()}</td>
-              <td><strong>{row.courierName ?? "Unnamed courier"}</strong><small className="block">{row.courierPhone ?? ""}{row.paymentReference ? ` · ${row.paymentReference}` : ""}</small></td>
-              <td>{row.orderCount}</td><td>{money(row.grossMinor, row.currency)}</td><td>{money(row.tipsMinor, row.currency)}</td>
-              <td><strong>{money(row.netPayableMinor, row.currency)}</strong></td>
-              <td><span className={`status-pill ${row.status.toLowerCase()}`}>{row.status}</span></td>
-              <td className="actions">
-                {row.status === "PENDING" && <button className="ghost" onClick={() => void transitionSettlement("courier", row.id, "approve")}>Approve</button>}
-                {row.status === "APPROVED" && <button onClick={() => void transitionSettlement("courier", row.id, "pay")}>Mark paid</button>}
-                {(row.status === "PENDING" || row.status === "APPROVED") && <button className="ghost danger" onClick={() => void transitionSettlement("courier", row.id, "fail")}>Fail</button>}
-              </td>
-            </tr>)}</tbody>
-          </table>
-          {courierPayouts.length === 0 && <p className="empty">No courier payouts in this filter.</p>}
-        </div>
-      </section>}
-
-      {tab === "reconciliation" && <section className="stack">
-        <div className="panel">
-          <div className="panel-head">
-            <div><p className="eyebrow">RECONCILIATION</p><h2>Match the ledger to the providers</h2></div>
-            <button onClick={() => void runReconciliation()}>Run payment reconciliation</button>
-          </div>
-          <div className="metric-grid">
-            <Metric label="Pending payments" value={String(reconciliation?.counts.pendingPayments ?? 0)} note={`${reconciliation?.counts.expiredPayments ?? 0} past expiry`} accent />
-            <Metric label="Failed webhooks" value={String(reconciliation?.counts.failedWebhooks ?? 0)} note={`${reconciliation?.counts.invalidWebhooks ?? 0} invalid signatures`} />
-            <Metric label="Payment / order drift" value={String((reconciliation?.counts.succeededUnreflected ?? 0) + (reconciliation?.counts.paidWithoutPayment ?? 0))} note="Needs manual review" />
-            <Metric label="Open settlements" value={String((reconciliation?.counts.pendingMerchantSettlements ?? 0) + (reconciliation?.counts.pendingCourierPayouts ?? 0))} note={`${reconciliation?.counts.pendingMerchantSettlements ?? 0} merchant · ${reconciliation?.counts.pendingCourierPayouts ?? 0} courier`} />
-          </div>
-          <p className="fine-print">Reconciliation asks Chapa and Stripe for the current status of pending payments older than two minutes. Amount mismatches and provider errors are left untouched for manual review.</p>
-        </div>
-
-        <div className="panel table-wrap">
-          <div className="panel-head"><div><p className="eyebrow">WEBHOOKS</p><h2>Failed events</h2></div></div>
-          <table><thead><tr><th>When</th><th>Provider</th><th>Event</th><th>Error</th><th /></tr></thead>
-            <tbody>{webhookEvents.map((event) => <tr key={event.id}>
-              <td>{shortDate(event.createdAt)}</td><td>{event.provider}</td>
-              <td><small>{event.providerEventId}</small></td>
-              <td>{event.processingError ?? "—"}</td>
-              <td className="actions">{event.replayable && <button className="ghost" onClick={() => void replayWebhook(event)}>Replay</button>}</td>
-            </tr>)}</tbody>
-          </table>
-          {webhookEvents.length === 0 && <p className="empty">No failed webhook events. Good.</p>}
-        </div>
-
-        <div className="two-column">
-          <div className="panel table-wrap">
-            <div className="panel-head"><div><p className="eyebrow">PAYMENTS</p><h2>Provider paid, order not marked</h2></div></div>
-            <table><thead><tr><th>Order</th><th>Provider</th><th>Payment</th><th>Order</th></tr></thead>
-              <tbody>{reconciliation?.issues.succeededWithoutOrderPaid.map((issue) => <tr key={issue.payment_id}>
-                <td>{issue.order_number}</td><td>{issue.provider}</td><td>{issue.payment_status}</td><td>{issue.order_payment_status}</td>
-              </tr>)}</tbody>
-            </table>
-            {!reconciliation?.issues.succeededWithoutOrderPaid.length && <p className="empty">No drift found.</p>}
-          </div>
-          <div className="panel table-wrap">
-            <div className="panel-head"><div><p className="eyebrow">ORDERS</p><h2>Paid without a payment</h2></div></div>
-            <table><thead><tr><th>Order</th><th>Status</th><th>Payment</th></tr></thead>
-              <tbody>{reconciliation?.issues.paidWithoutSucceededPayment.map((issue) => <tr key={issue.order_id}>
-                <td>{issue.order_number}</td><td>{issue.status}</td><td>{issue.payment_status}</td>
-              </tr>)}</tbody>
-            </table>
-            {!reconciliation?.issues.paidWithoutSucceededPayment.length && <p className="empty">No drift found.</p>}
-          </div>
-        </div>
-      </section>}
-
-      {tab === "support" && <section className="stack">
-        <div className="panel"><div className="panel-head"><div><p className="eyebrow">SUPPORT OPERATIONS</p><h2>Advanced support dashboard</h2><p className="muted">Role-gated case management with SLA, audit trail, internal notes, and evidence review. Admin/support actions are server-validated.</p></div><span className="status-pill active">{supportStats?.open ?? 0} open · {supportStats?.critical ?? supportStats?.urgent ?? 0} critical</span></div>
-          <div className="metric-grid">
-            <Metric label="Total tickets" value={String(supportStats?.total ?? 0)} note="All cases" />
-            <Metric label="Open tickets" value={String(supportStats?.open ?? 0)} note="Needs action" accent />
-            <Metric label="Unassigned" value={String(supportStats?.unassigned ?? 0)} note="Queue risk" />
-            <Metric label="Critical tickets" value={String(supportStats?.critical ?? supportStats?.urgent ?? 0)} note="High impact" />
-            <Metric label="Overdue tickets" value={String(supportStats?.overdue ?? 0)} note="SLA breached / due" />
-            <Metric label="Awaiting response" value={String(supportStats?.awaitingResponse ?? ((supportStats?.waitingCustomer ?? 0)+(supportStats?.waitingMerchant ?? 0)+(supportStats?.waitingCourier ?? 0)+(supportStats?.waitingThirdParty ?? 0)))} note="Waiting parties" />
-            <Metric label="Resolved tickets" value={String(supportStats?.resolved ?? 0)} note={`${supportStats?.closed ?? 0} closed`} />
-            <Metric label="SLA compliance" value={`${supportStats?.slaCompliancePct ?? 100}%`} note={`Avg first response ${(supportStats?.avgFirstResponseMinutes ?? 0)}m`} />
-          </div>
-        </div>
-
-        <div className="panel"><div className="panel-head"><div><p className="eyebrow">SEARCH & FILTERS</p><h2>Ticket queue</h2></div><button className="ghost" onClick={() => void loadSupportTickets(true)}>Refresh</button></div>
-          <div className="inline-form" style={{marginBottom:12, flexWrap:'wrap', gap:8}}>
-            <input defaultValue={supportQuery} onChange={(e) => { const v = e.target.value; window.clearTimeout((window as any).__adminSupportSearchT); (window as any).__adminSupportSearchT = window.setTimeout(() => setSupportQuery(v), 300); }} placeholder="Search subject/order/phone/category/ticket #" style={{minWidth:260}} />
-            <select value={supportRole} onChange={(e)=>setSupportRole(e.target.value)}><option value="">All roles</option>{['customer','merchant','courier','admin','support','operations'].map(r=><option key={r} value={r}>{r}</option>)}</select>
-            <select value={supportCategory} onChange={(e) => setSupportCategory(e.target.value)}><option value="">All categories</option>{supportCategories.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}</select>
-            <select value={supportPriority} onChange={(e) => setSupportPriority(e.target.value)}><option value="">All priorities</option>{['LOW','NORMAL','HIGH','CRITICAL','URGENT'].map((s) => <option key={s} value={s}>{s}</option>)}</select>
-            <select value={supportStatus} onChange={(e) => setSupportStatus(e.target.value)}><option value="">All statuses</option>{TICKET_STATUSES.map((s) => <option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select>
-            <select value={supportAssignee} onChange={(e)=>setSupportAssignee(e.target.value)}><option value="">All agents</option>{supportAgents.map(a=><option key={a.id} value={a.id}>{a.displayName ?? a.phoneE164 ?? a.id.slice(0,8)}</option>)}</select>
-            <label className="check-row"><input type="checkbox" checked={supportUnassigned} onChange={(e)=>setSupportUnassigned(e.target.checked)} /> Unassigned</label>
-            <label className="check-row"><input type="checkbox" checked={supportOverdue} onChange={(e)=>setSupportOverdue(e.target.checked)} /> Overdue</label>
-            <label>From<input type="date" value={supportFrom} onChange={(e)=>setSupportFrom(e.target.value)} /></label>
-            <label>To<input type="date" value={supportTo} onChange={(e)=>setSupportTo(e.target.value)} /></label>
-            <button type="button" onClick={() => void loadSupportTickets(true)}>Apply</button>
-          </div>
-          <div className="table-wrap"><table><thead><tr><th>Ticket</th><th>Role</th><th>Category</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Updated</th></tr></thead><tbody>{supportTickets.map((ticket) => <tr key={ticket.id} onClick={() => void openTicket(ticket.id)} className="clickable-row"><td><strong>{ticket.ticketNumber ? `${ticket.ticketNumber} · ` : ""}{ticket.subject}</strong><small className="block">{ticket.requesterName ?? ticket.requesterPhone ?? "Unknown"} · {ticket.orderNumber ?? "No order"}</small></td><td>{ticket.requesterRole ?? "—"}</td><td>{ticket.category}{ticket.subcategory ? `/${ticket.subcategory}` : ""}</td><td><span className={`status-pill ${ticket.priority === 'CRITICAL' || ticket.priority === 'URGENT' || ticket.priority === 'HIGH' ? 'urgent' : ''}`}>{ticket.priority}</span></td><td><span className="status-text">{ticket.status.replaceAll('_',' ')}</span></td><td>{ticket.assigneeName ?? (ticket.assignedTo ? ticket.assignedTo.slice(0,8) : 'Unassigned')}</td><td>{ticket.overdue ? <span className="status-pill danger">Overdue</span> : <span className="status-pill">On track</span>}</td><td>{shortDate(ticket.updatedAt)}</td></tr>)}</tbody></table>{!supportTickets.length && <p className="empty">No support cases match these filters.</p>}{supportHasMore ? <div style={{padding:'8px 0'}}><button type="button" className="ghost" disabled={supportLoadingMore} onClick={() => void loadSupportTickets(false)}>{supportLoadingMore ? 'Loading…' : 'Load more'}</button></div> : null}</div>
-        </div>
-
-        <div className="two-column">
-        <div className="panel stack">{ticketDetail ? <><div className="panel-head"><div><p className="eyebrow">CASE {ticketDetail.ticketNumber ?? ticketDetail.id.slice(0, 8)}</p><h2>{ticketDetail.subject}</h2><p className="muted">{ticketDetail.requesterName ?? ticketDetail.requesterPhone ?? "Unknown requester"}{ticketDetail.requesterRole ? ` · ${ticketDetail.requesterRole}` : ""} · {ticketDetail.category}{ticketDetail.subcategory ? ` / ${ticketDetail.subcategory}` : ""}</p>{ticketDetail.orderNumber ? <p className="muted">Order {ticketDetail.orderNumber}</p> : <p className="muted">No linked order</p>}{ticketDetail.description ? <p className="muted">{ticketDetail.description}</p> : null}</div><span className={`status-pill ${ticketDetail.overdue ? 'danger' : ''}`}>{ticketDetail.status.replaceAll('_',' ')}</span></div>
-          <div className="form-grid">
-            <label>Status<select value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)}>{TICKET_STATUSES.map((s) => <option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label>
-            <label>Priority<select value={ticketPriority} onChange={(e) => setTicketPriority(e.target.value)}>{['LOW','NORMAL','HIGH','CRITICAL'].map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
-            <label>Category<select value={ticketCategory} onChange={(e) => { setTicketCategory(e.target.value); setTicketSubcategory(''); }}>{supportCategories.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}</select></label>
-            <label>Subcategory<select value={ticketSubcategory} onChange={(e) => setTicketSubcategory(e.target.value)}><option value="">(none)</option>{(supportCategories.find((c)=>c.code===ticketCategory)?.subcategories ?? []).map((s) => <option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label>
-            <label>Assign agent<select value={ticketAssignee} onChange={(e) => setTicketAssignee(e.target.value)}><option value="">Unassigned</option>{supportAgents.map(a=><option key={a.id} value={a.id}>{(a.displayName ?? a.phoneE164 ?? a.id.slice(0,8)) + ` (${a.roles.join('/')})`}</option>)}</select></label>
-            <label>Resolution / action note<input value={ticketResolution} onChange={(e) => setTicketResolution(e.target.value)} placeholder="Required for resolve/escalate/waiting states" maxLength={2000} /></label>
-          </div>
-          <div className="toolbar-inline" style={{flexWrap:'wrap', gap:8}}>
-            <button type="button" onClick={() => void updateTicketStatus()}>Update status</button>
-            <button type="button" className="ghost" onClick={() => void updateTicketPriority()}>Update priority</button>
-            <button type="button" className="ghost" onClick={() => void updateTicketCategory()}>Update category</button>
-            <button type="button" className="ghost" onClick={() => void assignTicket()}>Assign</button>
-            <button type="button" className="ghost" onClick={() => void escalateTicket()}>Escalate</button>
-            <button type="button" className="ghost" onClick={() => void adminReopenTicket()}>Reopen</button>
-          </div>
-          <div className="inline-form"><input value={ticketEvidenceRequest} onChange={(e)=>setTicketEvidenceRequest(e.target.value)} placeholder="Request more evidence / info from requester" maxLength={2000} /><button type="button" className="ghost" onClick={() => void requestEvidence()}>Request evidence</button></div>
-          <div className="stack"><p className="eyebrow">CONVERSATION / INTERNAL NOTES</p>{ticketMsgLimit < 500 && ticketDetail.messages.length >= 60 ? <button type="button" className="ghost" disabled={ticketLoading} onClick={() => void openTicket(ticketDetail.id, true)}>{ticketLoading ? 'Loading…' : 'Load earlier messages'}</button> : null}<div className="message-list">{ticketDetail.messages.map((message) => <article className="message" key={message.id}><strong>{message.isInternal ? "Internal note" : (message.senderName ?? (message.senderRole === 'CUSTOMER' ? 'Customer' : 'Support/Staff'))}</strong><p>{message.body}</p>{(ticketDetail.attachments ?? []).filter((a) => a.messageId === message.id).map((a) => <small key={a.id} className="block">Evidence: <button type="button" className="link-button" onClick={() => void openAttachment(a.id, a.fileName)}>{a.fileName}</button> <span className="muted">({a.contentType}, {Math.max(1, Math.round(a.sizeBytes/1024))} KB)</span></small>)}<small>{shortDate(message.createdAt)}</small></article>)}{!ticketDetail.messages.length && <p className="empty">No messages yet.</p>}</div></div>
-          <form className="inline-form" onSubmit={replyToTicket}><input value={ticketReply} onChange={(event) => setTicketReply(event.target.value)} placeholder="Reply to requester / add internal note" maxLength={4000} required /><label className="check-row"><input type="checkbox" checked={ticketInternal} onChange={(e)=>setTicketInternal(e.target.checked)} /> Internal note</label><button>Send</button></form>
-        </> : <div className="empty"><h3>Select a case</h3><p>Open a support ticket to investigate, reply, escalate, or resolve.</p></div>}</div>
-
-        <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">INVESTIGATION CONTEXT</p><h2>Order, payment, delivery, dispute</h2></div></div>
-          {ticketContext ? <>
-            <div className="stack"><strong>Requester</strong><small className="block">{ticketContext.requester?.displayName ?? ticketDetail?.requesterName ?? "—"} · {ticketContext.requester?.phoneE164 ?? ticketDetail?.requesterPhone ?? "—"}</small><small className="block">Role: {ticketContext.ticket?.requesterRole ?? ticketDetail?.requesterRole ?? "—"} · User: {ticketContext.requester?.id ?? "—"}</small></div>
-            <div className="stack"><strong>Order / payment</strong>{ticketContext.order ? <><small className="block">Order {(ticketContext.order as any).order_number} · {(ticketContext.order as any).status} · payment {(ticketContext.order as any).payment_status ?? "—"}</small><small className="block">Merchant: {(ticketContext.order as any).merchant_name ?? "—"} · Customer: {(ticketContext.order as any).customer_name ?? "—"} {(ticketContext.order as any).customer_phone ?? ""}</small><small className="block">Total: {(ticketContext.order as any).total_minor ?? 0} {(ticketContext.order as any).currency ?? ""}</small></> : <small className="block">No linked order.</small>}</div>
-            <div className="stack"><strong>Payments</strong>{((ticketContext.payments as any[]) ?? []).length ? (ticketContext.payments as any[]).slice(0,5).map((p:any)=><small key={p.id} className="block">{p.provider} · {p.status} · {p.amountMinor} {p.currency} {p.failureReason ? `· ${p.failureReason}` : ""}</small>) : <small className="block">No payments.</small>}</div>
-            <div className="stack"><strong>Refunds</strong>{((ticketContext.refunds as any[]) ?? []).length ? (ticketContext.refunds as any[]).slice(0,5).map((r:any)=><small key={r.id} className="block">{r.status} · {r.amountMinor} {r.currency} {r.reason ? `· ${r.reason}` : ""}</small>) : <small className="block">No refunds.</small>}</div>
-            <div className="stack"><strong>Deliveries / courier</strong>{((ticketContext.deliveries as any[]) ?? []).length ? (ticketContext.deliveries as any[]).slice(0,5).map((d:any)=><small key={d.id} className="block">{d.status} · {d.courierName ?? d.courierUserId ?? "Courier"} {d.courierPhone ?? ""}</small>) : <small className="block">No delivery assignment.</small>}</div>
-            <div className="stack"><strong>Related tickets (dispute context)</strong>{((ticketContext.relatedTickets as any[]) ?? []).length ? (ticketContext.relatedTickets as any[]).slice(0,6).map((t:any)=><small key={t.id} className="block">{t.ticketNumber ?? t.id.slice(0,8)} · {t.status} · {t.priority} · {t.subject}</small>) : <small className="block">No related tickets.</small>}</div>
-            <div className="stack"><strong>Timeline / audit</strong>{(ticketDetail?.events ?? []).length ? (ticketDetail?.events ?? []).slice().reverse().slice(0,12).map((ev) => <small key={ev.id} className="block">{shortDate(ev.createdAt)} · {ev.actorName ?? "System"} · {ev.eventType}{ev.fromStatus || ev.toStatus ? ` (${ev.fromStatus ?? "—"} → ${ev.toStatus ?? "—"})` : ""}{ev.note ? ` · ${ev.note}` : ""}</small>) : <small className="block">No timeline events.</small>}</div>
-          </> : <p className="muted">Select a ticket to load investigation context.</p>}
-        </div>
-        </div>
-
-        <div className="two-column">
-          <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">SLA POLICY</p><h2>Response & resolution targets</h2></div>{!isAdmin ? <span className="status-pill">Admin only</span> : null}</div>
-            {slaDraft ? <><div className="form-grid">
-              <label className="check-row"><input type="checkbox" checked={!!slaDraft.enabled} onChange={(e)=>setSlaDraft({...slaDraft, enabled:e.target.checked})} /> SLA enabled</label>
-              <label>Timezone<input value={slaDraft.timezone ?? "Africa/Addis_Ababa"} onChange={(e)=>setSlaDraft({...slaDraft, timezone:e.target.value})} /></label>
-              <label>Reopen window (days)<input type="number" value={slaDraft.reopenWindowDays ?? 14} onChange={(e)=>setSlaDraft({...slaDraft, reopenWindowDays:Number(e.target.value)})} /></label>
-              <label>Max reopens<input type="number" value={slaDraft.maxReopens ?? 3} onChange={(e)=>setSlaDraft({...slaDraft, maxReopens:Number(e.target.value)})} /></label>
-            </div><small className="muted">Auto-escalation: overdue {String(slaDraft.autoEscalateOverdue ?? true)} · critical {String(slaDraft.autoEscalateCritical ?? true)} (configured via API policy).</small><button type="button" disabled={!isAdmin} onClick={()=>void saveSlaPolicy()}>Save SLA policy</button></> : <p className="muted">Loading SLA…</p>}
-          </div>
-          <div className="panel stack"><div className="panel-head"><div><p className="eyebrow">SUPPORT PERFORMANCE</p><h2>Analytics</h2></div></div>
-            {supportReport ? <div className="stack">
-              <small className="block">Avg first response: {supportReport.metrics?.avgFirstResponseMinutes ?? 0} min · Avg resolution: {supportReport.metrics?.avgResolutionMinutes ?? 0} min · Overdue: {supportReport.metrics?.overdueCount ?? 0} · Reopened: {supportReport.metrics?.reopenedCount ?? 0} ({supportReport.metrics?.reopenedRatePct ?? 0}%) · Rating: {supportReport.metrics?.avgRating ?? 0} ({supportReport.metrics?.ratedCount ?? 0})</small>
-              <small className="block">By status: {(supportReport.byStatus ?? []).map((r:any)=>`${r.status}:${r.count}`).join(" · ") || "—"}</small>
-              <small className="block">By priority: {(supportReport.byPriority ?? []).map((r:any)=>`${r.priority}:${r.count}`).join(" · ") || "—"}</small>
-              <small className="block">By role: {(supportReport.byRole ?? []).map((r:any)=>`${r.role}:${r.count}`).join(" · ") || "—"}</small>
-              <small className="block">Top categories: {(supportReport.byCategory ?? []).slice(0,6).map((r:any)=>`${r.category}:${r.count}`).join(" · ") || "—"}</small>
-              <div className="two-column">
-                <div className="table-wrap"><table><thead><tr><th>Agent workload</th><th>Active</th><th>Resolved</th></tr></thead><tbody>{(supportReport.agentWorkload ?? []).slice(0,6).map((r:any)=><tr key={r.userId}><td>{r.name}</td><td>{r.activeCount}</td><td>{r.resolvedCount}</td></tr>)}</tbody></table>{!(supportReport.agentWorkload ?? []).length && <p className="empty">No assignments yet.</p>}</div>
-                <div className="table-wrap"><table><thead><tr><th>Day</th><th>Created</th><th>Resolved</th></tr></thead><tbody>{(supportReport.byDay ?? []).slice(-7).map((r:any)=><tr key={r.day}><td>{r.day}</td><td>{r.created}</td><td>{r.resolved}</td></tr>)}</tbody></table>{!(supportReport.byDay ?? []).length && <p className="empty">No recent volume.</p>}</div>
-              </div>
-              <div className="table-wrap"><table><thead><tr><th>Overdue case</th><th>Priority</th><th>Status</th><th>Due</th></tr></thead><tbody>{(supportReport.overdue ?? []).slice(0,6).map((t:any)=><tr key={t.id} className="clickable-row" onClick={()=>void openTicket(t.id)}><td>{t.ticketNumber ?? t.id.slice(0,8)} · {t.subject}</td><td>{t.priority}</td><td>{String(t.status).replaceAll('_',' ')}</td><td>{shortDate(t.resolutionDueAt ?? t.firstResponseDueAt ?? t.createdAt)}</td></tr>)}</tbody></table>{!(supportReport.overdue ?? []).length && <p className="empty">No overdue cases.</p>}</div>
-            </div> : <p className="muted">No report yet.</p>}
-          </div>
-        </div>
-      </section>}
-
+      {tab === "overview" && <OverviewTab refreshKey={refreshKey} onError={onError} />}
+      {tab === "live" && <LiveOperationsPanel session={session} refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "orders" && <OrdersPanel statusFilter={statusFilter} refreshKey={refreshKey} onError={onError} />}
+      {tab === "merchants" && <MerchantsPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "couriers" && <CouriersPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "users" && <UsersPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "settlements" && <SettlementsPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "reconciliation" && <ReconciliationPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "support" && <SupportPanel isAdmin={isAdmin} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "social" && <SocialModeration notify={notify} />}
-
-      {tab === "config" && <section className="stack">
-        <div className="two-column">
-          <div className="panel">
-            <p className="eyebrow">FEATURE FLAGS</p><h2>Release controls</h2>
-            <div className="stack">{flags.map((flag) => <div className="flag-row" key={flag.key}>
-              <div><strong>{flag.key}</strong><p>{flag.description}</p></div>
-              <button className={flag.enabled ? "toggle on" : "toggle"} onClick={() => void toggleFlag(flag)}>{flag.enabled ? "Enabled" : "Disabled"}</button>
-            </div>)}</div>
-            {flags.length === 0 && <p className="muted">No flags configured.</p>}
-          </div>
-          <form className="panel stack" onSubmit={(event) => void savePricing(event)}>
-            <div><p className="eyebrow">PRICING</p><h2>Publish a pricing rule</h2><p className="muted">Publishing deactivates the current default rule for your launch city.</p></div>
-            <div className="form-grid">
-              <label>Base fee (minor)<input type="number" min={0} value={pricing.baseDeliveryFeeMinor} onChange={(event) => setPricing({ ...pricing, baseDeliveryFeeMinor: Number(event.target.value) })} /></label>
-              <label>Per km (minor)<input type="number" min={0} value={pricing.perKmFeeMinor} onChange={(event) => setPricing({ ...pricing, perKmFeeMinor: Number(event.target.value) })} /></label>
-              <label>Minimum fee (minor)<input type="number" min={0} value={pricing.minimumDeliveryFeeMinor} onChange={(event) => setPricing({ ...pricing, minimumDeliveryFeeMinor: Number(event.target.value) })} /></label>
-              <label>Maximum fee (minor)<input type="number" min={0} value={pricing.maximumDeliveryFeeMinor} onChange={(event) => setPricing({ ...pricing, maximumDeliveryFeeMinor: Number(event.target.value) })} /></label>
-              <label>Service fee (minor)<input type="number" min={0} value={pricing.serviceFeeMinor} onChange={(event) => setPricing({ ...pricing, serviceFeeMinor: Number(event.target.value) })} /></label>
-              <label>Night surcharge (minor)<input type="number" min={0} value={pricing.nightSurchargeMinor} onChange={(event) => setPricing({ ...pricing, nightSurchargeMinor: Number(event.target.value) })} /></label>
-              <label>Commission (bps)<input type="number" min={0} max={10000} value={pricing.commissionBps} onChange={(event) => setPricing({ ...pricing, commissionBps: Number(event.target.value) })} /></label>
-              <label>Currency<input value={pricing.currency} maxLength={3} onChange={(event) => setPricing({ ...pricing, currency: event.target.value.toUpperCase() })} /></label>
-            </div>
-            <button>Publish pricing rule</button>
-          </form>
-        </div>
-        <div className="panel">
-          <div className="panel-head"><div><p className="eyebrow">SERVICE ZONES</p><h2>Delivery boundaries</h2></div></div>
-          <div className="stack">{zones.map((zone) => <div className="flag-row" key={zone.id}>
-            <div><strong>{zone.displayName}</strong><p>{zone.cityName} · {zone.slug}</p></div>
-            <button className={zone.isActive ? "toggle on" : "toggle"} onClick={() => void toggleZone(zone)}>{zone.isActive ? "Active" : "Paused"}</button>
-          </div>)}</div>
-          {zones.length === 0 && <p className="muted">No service zones configured.</p>}
-        </div>
-      </section>}
-
-      {tab === "payout-batches" && <section className="stack">
-        <div className="panel">
-          <div className="panel-head"><div><p className="eyebrow">PAYOUTS</p><h2>Payout accounts & batches</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
-          <div className="metric-grid">
-            <Metric label="Accounts" value={String(payoutAccounts.length)} note="Configured payout accounts" />
-            <Metric label="Batches" value={String(payoutBatches.length)} note={`${payoutBatches.filter((b) => b.status === "PENDING").length} pending`} />
-          </div>
-        </div>
-        <div className="panel table-wrap">
-          <div className="panel-head"><div><p className="eyebrow">ACCOUNTS</p><h2>Payout accounts</h2></div></div>
-          <table><thead><tr><th>Owner</th><th>Provider</th><th>Account</th><th>Currency</th><th>Status</th><th>Verified</th></tr></thead>
-            <tbody>{payoutAccounts.map((account) => <tr key={account.id}>
-              <td><strong>{account.ownerType}</strong><small className="block">{account.ownerId}</small></td>
-              <td>{account.provider}</td>
-              <td>{account.accountName}{account.accountNumberLast4 ? <small className="block">****{account.accountNumberLast4}</small> : null}</td>
-              <td>{account.currency}</td>
-              <td><span className={`status-pill ${account.status.toLowerCase()}`}>{account.status}</span></td>
-              <td>{account.verifiedAt ? shortDate(account.verifiedAt) : "—"}</td>
-            </tr>)}</tbody>
-          </table>
-          {payoutAccounts.length === 0 && <p className="empty">No payout accounts configured.</p>}
-        </div>
-        <div className="panel table-wrap">
-          <div className="panel-head"><div><p className="eyebrow">BATCHES</p><h2>Payout batches</h2></div></div>
-          <table><thead><tr><th>Batch</th><th>Provider</th><th>Items</th><th>Total</th><th>Status</th><th>Created</th><th /></tr></thead>
-            <tbody>{payoutBatches.map((batch) => <tr key={batch.id}>
-              <td><small>{batch.id.slice(0, 8)}…</small></td>
-              <td>{batch.provider}</td>
-              <td>{batch.itemCount}</td>
-              <td><strong>{money(batch.totalAmountMinor, batch.currency)}</strong></td>
-              <td><span className={`status-pill ${batch.status.toLowerCase()}`}>{batch.status}</span></td>
-              <td>{shortDate(batch.createdAt)}</td>
-              <td className="actions">
-                <button className="ghost" onClick={() => void viewPayoutBatch(batch.id)}>View</button>
-                {batch.status === "PENDING" && <button onClick={() => void submitPayoutBatch(batch.id)}>Submit</button>}
-              </td>
-            </tr>)}</tbody>
-          </table>
-          {payoutBatches.length === 0 && <p className="empty">No payout batches.</p>}
-        </div>
-        {payoutBatchDetail && <div className="panel table-wrap">
-          <div className="panel-head"><div><p className="eyebrow">BATCH ITEMS</p><h2>{payoutBatchDetail.id.slice(0, 8)}… · {payoutBatchDetail.status}</h2></div><button className="ghost" onClick={() => setPayoutBatchDetail(null)}>Close</button></div>
-          <table><thead><tr><th>Kind</th><th>Settlement</th><th>Account</th><th>Amount</th><th>Status</th><th>Reference</th><th /></tr></thead>
-            <tbody>{(payoutBatchDetail.items ?? []).map((item) => <tr key={item.id}>
-              <td>{item.settlementKind}</td>
-              <td><small>{item.settlementId.slice(0, 8)}…</small></td>
-              <td><small>{item.payoutAccountId.slice(0, 8)}…</small></td>
-              <td>{money(item.amountMinor, item.currency)}</td>
-              <td><span className={`status-pill ${item.status.toLowerCase()}`}>{item.status}</span></td>
-              <td>{item.providerReference ?? item.failureReason ?? "—"}</td>
-              <td className="actions">
-                {item.status === "QUEUED" && <><button className="ghost" onClick={() => void completePayoutItem(payoutBatchDetail.id, item.id, "succeeded")}>Mark succeeded</button><button className="ghost danger" onClick={() => void completePayoutItem(payoutBatchDetail.id, item.id, "failed")}>Mark failed</button></>}
-              </td>
-            </tr>)}</tbody>
-          </table>
-        </div>}
-      </section>}
-
-      {tab === "cod" && <section className="stack">
-        <div className="panel">
-          <div className="panel-head"><div><p className="eyebrow">COD</p><h2>Cash on delivery</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
-          <div className="metric-grid">
-            <Metric label="Entries" value={String(codRows.length)} note={`${codRows.filter((c) => c.status === "PENDING").length} pending`} />
-            <Metric label="Collected" value={String(codRows.filter((c) => c.status === "COLLECTED" || c.status === "REMITTED" || c.status === "RECONCILED").length)} note="Cash collected" />
-            <Metric label="Remitted" value={String(codRows.filter((c) => c.status === "REMITTED" || c.status === "RECONCILED").length)} note="Cash remitted" />
-          </div>
-        </div>
-        <div className="panel table-wrap">
-          <table><thead><tr><th>Order</th><th>Amount</th><th>Status</th><th>Collected</th><th>Remitted</th><th>Ref</th><th /></tr></thead>
-            <tbody>{codRows.map((row) => <tr key={row.id}>
-              <td><small>{row.orderId.slice(0, 8)}…</small></td>
-              <td><strong>{money(row.amountMinor, row.currency)}</strong></td>
-              <td><span className={`status-pill ${row.status.toLowerCase()}`}>{row.status}</span></td>
-              <td>{row.collectedAt ? shortDate(row.collectedAt) : "—"}</td>
-              <td>{row.remittedAt ? shortDate(row.remittedAt) : "—"}</td>
-              <td>{row.remittanceReference ?? "—"}</td>
-              <td className="actions">
-                {row.status === "PENDING" && <button className="ghost" onClick={() => void codAction(row.orderId, "collect")}>Collect</button>}
-                {row.status === "COLLECTED" && <button onClick={() => { const ref = window.prompt("Remittance reference"); if (ref) void codAction(row.orderId, "collect", ref); }}>Remit</button>}
-                {(row.status === "REMITTED") && <button className="ghost" onClick={() => void codAction(row.orderId, "reconcile")}>Reconcile</button>}
-              </td>
-            </tr>)}</tbody>
-          </table>
-          {codRows.length === 0 && <p className="empty">No COD entries.</p>}
-        </div>
-      </section>}
-
-      {tab === "subscriptions" && <section className="stack">
-        <div className="panel">
-          <div className="panel-head"><div><p className="eyebrow">SUBSCRIPTIONS</p><h2>Plans & subscriptions</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
-          <div className="metric-grid">
-            <Metric label="Plans" value={String(subscriptionPlans.length)} note="Configured plans" />
-            <Metric label="Subscriptions" value={String(subscriptions.length)} note={`${subscriptions.filter((s) => s.status === "ACTIVE").length} active`} />
-          </div>
-        </div>
-        <div className="two-column">
-          <div className="panel table-wrap">
-            <div className="panel-head"><div><p className="eyebrow">PLANS</p><h2>Subscription plans</h2></div></div>
-            <table><thead><tr><th>Plan</th><th>Amount</th><th>Interval</th><th>Active</th></tr></thead>
-              <tbody>{subscriptionPlans.map((plan) => <tr key={plan.id}>
-                <td><strong>{plan.name}</strong><small className="block">{plan.slug}</small></td>
-                <td>{money(plan.amountMinor, plan.currency)}</td>
-                <td>{plan.billingInterval}</td>
-                <td>{plan.isActive ? "Yes" : "No"}</td>
-              </tr>)}</tbody>
-            </table>
-            {subscriptionPlans.length === 0 && <p className="empty">No plans.</p>}
-          </div>
-          <div className="panel table-wrap">
-            <div className="panel-head"><div><p className="eyebrow">SUBSCRIPTIONS</p><h2>User subscriptions</h2></div></div>
-            <table><thead><tr><th>User</th><th>Plan</th><th>Status</th><th>Starts</th><th>Ends</th></tr></thead>
-              <tbody>{subscriptions.map((sub) => <tr key={sub.id}>
-                <td><small>{sub.userId.slice(0, 8)}…</small></td>
-                <td><small>{sub.planId.slice(0, 8)}…</small></td>
-                <td><span className={`status-pill ${sub.status.toLowerCase()}`}>{sub.status}</span></td>
-                <td>{shortDate(sub.startsAt)}</td>
-                <td>{sub.endsAt ? shortDate(sub.endsAt) : "—"}</td>
-              </tr>)}</tbody>
-            </table>
-            {subscriptions.length === 0 && <p className="empty">No subscriptions.</p>}
-          </div>
-        </div>
-      </section>}
-
-      {tab === "ledger" && <section className="stack">
-        <div className="panel">
-          <div className="panel-head"><div><p className="eyebrow">LEDGER</p><h2>Double-entry ledger</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
-          <div className="metric-grid">
-            <Metric label="Accounts" value={String(ledgerBalances.length)} note="Ledger accounts" />
-          </div>
-        </div>
-        <div className="panel table-wrap">
-          <div className="panel-head"><div><p className="eyebrow">BALANCES</p><h2>Account balances</h2></div></div>
-          <table><thead><tr><th>Account</th><th>Type</th><th>Debit</th><th>Credit</th><th>Net</th></tr></thead>
-            <tbody>{ledgerBalances.map((bal) => <tr key={bal.accountCode}>
-              <td><strong>{bal.accountCode}</strong></td>
-              <td>{bal.accountType}</td>
-              <td>{money(bal.debitMinor)}</td>
-              <td>{money(bal.creditMinor)}</td>
-              <td><strong>{money(bal.netMinor)}</strong></td>
-            </tr>)}</tbody>
-          </table>
-          {ledgerBalances.length === 0 && <p className="empty">No balances.</p>}
-        </div>
-        <div className="panel table-wrap">
-          <div className="panel-head"><div><p className="eyebrow">ENTRIES</p><h2>Recent ledger entries</h2></div></div>
-          <table><thead><tr><th>When</th><th>Account</th><th>Description</th><th>Debit</th><th>Credit</th><th>Ref</th></tr></thead>
-            <tbody>{ledgerEntries.map((entry) => <tr key={entry.id}>
-              <td>{shortDate(entry.occurredAt)}</td>
-              <td><strong>{entry.accountCode}</strong><small className="block">{entry.accountType}</small></td>
-              <td>{entry.description ?? "—"}</td>
-              <td>{entry.debitMinor ? money(entry.debitMinor, entry.currency) : "—"}</td>
-              <td>{entry.creditMinor ? money(entry.creditMinor, entry.currency) : "—"}</td>
-              <td>{entry.referenceType ? <small>{entry.referenceType}/{entry.referenceId?.slice(0, 8)}</small> : "—"}</td>
-            </tr>)}</tbody>
-          </table>
-          {ledgerEntries.length === 0 && <p className="empty">No ledger entries.</p>}
-        </div>
-      </section>}
-
-      {tab === "audit" && <div className="panel table-wrap">
-        <table><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Request</th></tr></thead>
-          <tbody>{audit.map((entry) => <tr key={entry.id}>
-            <td>{shortDate(entry.createdAt)}</td><td>{entry.actorUserId ?? "system"}</td>
-            <td><strong>{entry.action}</strong></td><td>{entry.entityType}{entry.entityId ? <small className="block">{entry.entityId}</small> : null}</td>
-            <td>{entry.requestId ?? "—"}</td>
-          </tr>)}</tbody>
-        </table>
-        {audit.length === 0 && <p className="empty">No audit entries yet.</p>}
-      </div>}
+      {tab === "config" && <ConfigPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "payout-batches" && <PayoutBatchesPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "cod" && <CodPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "subscriptions" && <SubscriptionsPanel refreshKey={refreshKey} onError={onError} />}
+      {tab === "ledger" && <LedgerPanel refreshKey={refreshKey} onError={onError} />}
+      {tab === "audit" && <AuditPanel refreshKey={refreshKey} onError={onError} />}
     </main>
 
     <FloatingDock>
@@ -1191,12 +175,10 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
         onChange={(value) => { setTab(value as Tab); setStatusFilter(""); setError(""); }}
         label="Operations sections"
         onNewOrder={() => notify("New order received")}
-        onOrderChange={() => void load()}
+        onOrderChange={refresh}
       />
     </FloatingDock>
 
     {toast && <div className="toast">{toast}</div>}
   </div>;
 }
-
-
