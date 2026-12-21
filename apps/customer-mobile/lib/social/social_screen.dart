@@ -2,6 +2,11 @@ part of '../main.dart';
 
 enum _SocialSection { feed, discover, communities, inbox }
 
+String? _socialAbsoluteUrl(String? url) {
+  if (url == null || url.isEmpty) return null;
+  return url.startsWith('/') ? '$apiBaseUrl$url' : url;
+}
+
 Future<void> openNotificationDestination(
   BuildContext context,
   ApiClient client,
@@ -205,6 +210,7 @@ class _SocialScreenState extends State<SocialScreen> {
   late final bool _ownsSharedData;
   bool loading = true;
   bool searching = false;
+  bool homeScrolled = false;
   String? error;
   String? selectedCommunityId;
   final searchController = TextEditingController();
@@ -839,45 +845,57 @@ class _SocialScreenState extends State<SocialScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final selectedIndex = section.index;
+    final scheme = Theme.of(context).colorScheme;
+    final canvas = Theme.of(context).scaffoldBackgroundColor;
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+        Material(
+          color: canvas,
           child: ValueListenableBuilder<int>(
             valueListenable: widget.client.realtime.unreadMessages,
-            builder: (context, unreadMessages, _) => FloatingCategoryBar(
-              semanticsLabel: 'Social sections',
-              selectedIndex: selectedIndex,
-              onSelected: (value) => unawaited(_selectSection(value)),
-              items: [
-                FloatingBarItem(
-                  icon: Icons.dynamic_feed_outlined,
-                  selectedIcon: Icons.dynamic_feed,
-                  label: 'Feed',
-                ),
-                FloatingBarItem(
-                  icon: Icons.travel_explore_outlined,
-                  selectedIcon: Icons.travel_explore,
-                  label: 'Discover',
-                ),
-                FloatingBarItem(
-                  icon: Icons.groups_outlined,
-                  selectedIcon: Icons.groups_rounded,
-                  label: 'Communities',
-                ),
-                FloatingBarItem(
-                  icon: Icons.mark_unread_chat_alt_outlined,
-                  selectedIcon: Icons.mark_unread_chat_alt,
-                  label: 'Messages',
-                  badge: unreadMessages > 0
-                      ? (unreadMessages > 99 ? '99+' : '$unreadMessages')
-                      : null,
-                ),
-              ],
+            builder: (context, unreadMessages, _) => Padding(
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
+              child: Row(
+                children: [
+                  _sectionIcon(
+                    0,
+                    Icons.dynamic_feed_outlined,
+                    Icons.dynamic_feed_rounded,
+                    'Feed',
+                    unreadMessages,
+                  ),
+                  _sectionIcon(
+                    1,
+                    Icons.travel_explore_outlined,
+                    Icons.travel_explore_rounded,
+                    'Discover',
+                    unreadMessages,
+                  ),
+                  _sectionIcon(
+                    2,
+                    Icons.groups_outlined,
+                    Icons.groups_rounded,
+                    'Communities',
+                    unreadMessages,
+                  ),
+                  _sectionIcon(
+                    3,
+                    Icons.mark_unread_chat_alt_outlined,
+                    Icons.mark_unread_chat_alt,
+                    'Messages',
+                    unreadMessages,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
+        if (homeScrolled)
+          Divider(
+            height: 1,
+            thickness: 1,
+            color: scheme.outlineVariant.withValues(alpha: .55),
+          ),
         if (error != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -899,8 +917,75 @@ class _SocialScreenState extends State<SocialScreen> {
               ),
             ),
           ),
-        Expanded(child: _sectionBody()),
+        Expanded(
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification.metrics.axis == Axis.vertical) {
+                final next = notification.metrics.pixels > 2;
+                if (next != homeScrolled) setState(() => homeScrolled = next);
+              }
+              return false;
+            },
+            child: _sectionBody(),
+          ),
+        ),
       ],
+    );
+  }
+
+  Widget _sectionIcon(
+    int index,
+    IconData icon,
+    IconData selectedIcon,
+    String label,
+    int unreadMessages,
+  ) {
+    final selected = section.index == index;
+    final display = index == 3 && unreadMessages > 0
+        ? Badge(
+            label: Text(unreadMessages > 99 ? '99+' : '$unreadMessages'),
+            child: Icon(selected ? selectedIcon : icon),
+          )
+        : Icon(selected ? selectedIcon : icon);
+    return Expanded(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            height: 48,
+            child: Semantics(
+              button: true,
+              selected: selected,
+              label: label,
+              child: Tooltip(
+                message: label,
+                child: IconButton(
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: () => unawaited(_selectSection(index)),
+                  color: selected
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                  icon: display,
+                ),
+              ),
+            ),
+          ),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            width: selected ? 18 : 4,
+            height: 3,
+            decoration: BoxDecoration(
+              color: selected
+                  ? Theme.of(context).colorScheme.primary
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -926,7 +1011,9 @@ class _SocialScreenState extends State<SocialScreen> {
         if (followRequests.isNotEmpty) _followRequestsCard(),
         if (selectedCommunityId == null && trending.isNotEmpty)
           _trendingStrip(),
-        if (posts.isEmpty)
+        if (loading && posts.isEmpty)
+          ...List.generate(2, (_) => _socialPostSkeleton(context)),
+        if (!loading && posts.isEmpty)
           _emptyState(
             'Your feed is ready for new stories.',
             'Follow people and businesses or publish your first update.',
@@ -1621,6 +1708,9 @@ class _SocialProfileEditor extends StatefulWidget {
 }
 
 class _SocialProfileEditorState extends State<_SocialProfileEditor> {
+  late final displayName = TextEditingController(
+    text: widget.profile['displayName']?.toString() ?? '',
+  );
   late final handle = TextEditingController(
     text: widget.profile['handle']?.toString() ?? '',
   );
@@ -1628,22 +1718,91 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
     text: widget.profile['bio']?.toString() ?? '',
   );
   late String visibility = widget.profile['visibility']?.toString() ?? 'public';
+  XFile? avatarFile;
+  Uint8List? avatarBytes;
   bool busy = false;
 
   @override
   void dispose() {
+    displayName.dispose();
     handle.dispose();
     bio.dispose();
     super.dispose();
   }
 
+  Future<void> _pickAvatar() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Take a photo'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    final picked = await ImagePicker().pickImage(
+      source: source,
+      maxWidth: 1024,
+      maxHeight: 1024,
+      imageQuality: 85,
+    );
+    if (picked == null || !mounted) return;
+    final bytes = await picked.readAsBytes();
+    if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Choose a photo smaller than 2 MB.')),
+      );
+      return;
+    }
+    setState(() {
+      avatarFile = picked;
+      avatarBytes = bytes;
+    });
+  }
+
+  String _mimeForName(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  String? get _profileAvatarUrl {
+    return _socialAbsoluteUrl(widget.profile['avatarUrl']?.toString());
+  }
+
   Future<void> _save() async {
     setState(() => busy = true);
     try {
+      final name = displayName.text.trim();
+      final previousName = widget.profile['displayName']?.toString() ?? '';
+      if (name.isNotEmpty && name != previousName) {
+        await widget.client.patch('/v1/users/me', {'displayName': name});
+      }
+      if (avatarFile != null && avatarBytes != null) {
+        await widget.client.post('/v1/users/me/avatar', {
+          'fileName': avatarFile!.name,
+          'contentType': _mimeForName(avatarFile!.name),
+          'dataBase64': base64Encode(avatarBytes!),
+        });
+      }
       await widget.client.post('/v1/social/profile', {
         'handle': handle.text.trim().isEmpty ? null : handle.text.trim(),
         'bio': bio.text.trim(),
         'visibility': visibility,
+        if (avatarFile != null) 'avatarUrl': null,
       });
       if (mounted) Navigator.pop(context, true);
     } catch (cause) {
@@ -1670,11 +1829,60 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Your profile',
+            'Edit profile',
             style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 14),
+          Align(
+            alignment: Alignment.center,
+            child: Column(
+              children: [
+                CircleAvatar(
+                  radius: 48,
+                  backgroundColor: Theme.of(context)
+                      .colorScheme
+                      .primaryContainer,
+                  backgroundImage: avatarBytes != null
+                      ? MemoryImage(avatarBytes!)
+                      : _profileAvatarUrl != null
+                      ? NetworkImage(_profileAvatarUrl!)
+                      : null,
+                  child: avatarBytes == null && _profileAvatarUrl == null
+                      ? Text(
+                          displayName.text.trim().isEmpty
+                              ? 'M'
+                              : displayName.text
+                                    .trim()
+                                    .characters
+                                    .first
+                                    .toUpperCase(),
+                          style: const TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        )
+                      : null,
+                ),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  onPressed: busy ? null : _pickAvatar,
+                  icon: const Icon(Icons.photo_camera_outlined),
+                  label: Text(
+                    avatarBytes == null
+                        ? 'Change photo'
+                        : 'Change selected photo',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextField(
+            controller: displayName,
+            maxLength: 80,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Name'),
+          ),
           TextField(
             controller: handle,
             maxLength: 30,
@@ -1734,10 +1942,18 @@ class _SocialProfileScreen extends StatefulWidget {
   State<_SocialProfileScreen> createState() => _SocialProfileScreenState();
 }
 
-class _SocialProfileScreenState extends State<_SocialProfileScreen> {
+class _SocialProfileScreenState extends State<_SocialProfileScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController tabs = TabController(length: 3, vsync: this);
   Map<String, dynamic> profile = {};
   List<Map<String, dynamic>> posts = [];
+  List<Map<String, dynamic>> shopProducts = [];
+  List<Map<String, dynamic>> shopCategories = [];
+  int shopProductCount = 0;
+  Map<String, dynamic> merchantDetails = {};
+  String? selectedShopCategoryId;
   bool loading = true;
+  bool shopLoading = false;
   String? error;
 
   String get id => widget.account['id']?.toString() ?? '';
@@ -1747,37 +1963,47 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen> {
       : type == 'business'
       ? '/v1/social/businesses/$id/profile'
       : '/v1/social/profiles/$id';
-  String get postsPath => type == 'merchant'
-      ? '/v1/social/merchants/$id/posts?limit=30'
-      : type == 'business'
-      ? '/v1/social/businesses/$id/posts?limit=30'
-      : '/v1/social/profiles/$id/posts?limit=30';
-
   @override
   void initState() {
     super.initState();
     unawaited(_load());
   }
 
+  @override
+  void dispose() {
+    tabs.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
     setState(() {
       loading = true;
+      shopLoading = type == 'merchant';
       error = null;
     });
     try {
-      final results = await Future.wait<dynamic>([
-        widget.client.get(profilePath),
-        widget.client.get(postsPath),
-      ]);
+      final result = asMap(await widget.client.get(profilePath));
       if (!mounted) return;
       setState(() {
-        profile = asMap(results[0]);
-        posts = asList(asMap(results[1])['items']);
+        profile = result;
+        posts = asList(result['posts']);
+        if (type == 'merchant') {
+          merchantDetails = asMap(result['merchantDetails']);
+          final shop = asMap(result['shop']);
+          shopCategories = asList(shop['categories']);
+          shopProducts = asList(shop['topProducts']);
+          shopProductCount =
+              (shop['productCount'] as num?)?.toInt() ?? shopProducts.length;
+        }
       });
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted)
+        setState(() {
+          loading = false;
+          shopLoading = false;
+        });
     }
   }
 
@@ -1787,6 +2013,9 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen> {
         : type == 'business'
         ? '/v1/social/businesses/$id/follow'
         : '/v1/social/follow/$id';
+    unawaited(
+      HapticFeedback.selectionClick().then<void>((_) {}, onError: (_) {}),
+    );
     try {
       if (profile['isFollowing'] == true) {
         await widget.client.delete(path);
@@ -1802,171 +2031,635 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen> {
     }
   }
 
+  Future<void> _openMerchantProduct(Map<String, dynamic> product) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MerchantScreen(
+          client: widget.client,
+          merchantId: id,
+          initialProductId: product['id']?.toString(),
+        ),
+      ),
+    );
+  }
+
+  Widget _shopTab() {
+    if (type != 'merchant') {
+      final shop = asMap(profile['shop']);
+      if (shop.isEmpty) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'This business does not have a customer shop catalog yet.',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+        );
+      }
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.storefront_rounded),
+              title: const Text('Business shop'),
+              subtitle: const Text('Browse products shared by this business.'),
+            ),
+          ),
+        ],
+      );
+    }
+    if (shopLoading && shopProducts.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final parentCategories = shopCategories
+        .where((category) => category['parentId'] == null)
+        .toList();
+    final children = shopCategories
+        .where(
+          (category) =>
+              category['parentId']?.toString() == selectedShopCategoryId,
+        )
+        .toList();
+    final childIds = children
+        .map((category) => category['id']?.toString())
+        .toSet();
+    final visibleProducts = selectedShopCategoryId == null
+        ? shopProducts
+        : shopProducts.where((product) {
+            final categoryId = product['categoryId']?.toString();
+            return categoryId == selectedShopCategoryId ||
+                childIds.contains(categoryId);
+          }).toList();
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          FilledButton.icon(
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    MerchantScreen(client: widget.client, merchantId: id),
+              ),
+            ),
+            icon: const Icon(Icons.storefront_rounded),
+            label: const Text('Order from this store'),
+          ),
+          if (shopCategories.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 42,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: parentCategories.length + 1,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return ChoiceChip(
+                      label: const Text('All'),
+                      selected: selectedShopCategoryId == null,
+                      onSelected: (_) =>
+                          setState(() => selectedShopCategoryId = null),
+                    );
+                  }
+                  final category = parentCategories[index - 1];
+                  final categoryId = category['id']?.toString();
+                  return ChoiceChip(
+                    label: Text(
+                      category['displayName']?.toString() ?? 'Category',
+                    ),
+                    selected: selectedShopCategoryId == categoryId,
+                    onSelected: (_) => setState(
+                      () => selectedShopCategoryId =
+                          selectedShopCategoryId == categoryId
+                          ? null
+                          : categoryId,
+                    ),
+                  );
+                },
+              ),
+            ),
+            if (children.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 42,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: children.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    final category = children[index];
+                    final categoryId = category['id']?.toString();
+                    return ChoiceChip(
+                      label: Text(
+                        category['displayName']?.toString() ?? 'Category',
+                      ),
+                      selected: selectedShopCategoryId == categoryId,
+                      onSelected: (_) => setState(
+                        () => selectedShopCategoryId =
+                            selectedShopCategoryId == categoryId
+                            ? category['parentId']?.toString()
+                            : categoryId,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+          const SizedBox(height: 12),
+          for (final product in visibleProducts)
+            Card(
+              child: ListTile(
+                leading: SizedBox(
+                  width: 54,
+                  height: 54,
+                  child: AppNetworkImage(
+                    url: product['imageUrl']?.toString(),
+                    fit: BoxFit.cover,
+                    fallback: const ColoredBox(
+                      color: Color(0xFFF0EAD9),
+                      child: Icon(Icons.shopping_bag_outlined),
+                    ),
+                  ),
+                ),
+                title: Text(
+                  product['displayName']?.toString() ?? 'Product',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${money(product['basePriceMinor'] as num?, product['currency']?.toString())}${product['description'] == null ? '' : ' · ${product['description']}'}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.add_circle_outline_rounded),
+                onTap: () => _openMerchantProduct(product),
+              ),
+            ),
+          if (visibleProducts.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 32),
+              child: Center(
+                child: Text('No products are available right now.'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _postsTab({bool mediaOnly = false}) {
+    final visible = mediaOnly
+        ? posts.where((post) => asList(post['media']).isNotEmpty).toList()
+        : posts;
+    if (loading && posts.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: List.generate(2, (_) => _socialPostSkeleton(context)),
+      );
+    }
+    if (error != null && posts.isEmpty) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          Icon(
+            Icons.cloud_off_outlined,
+            size: 42,
+            color: Theme.of(context).colorScheme.error,
+          ),
+          const SizedBox(height: 10),
+          Text(error!, textAlign: TextAlign.center),
+          Center(
+            child: OutlinedButton.icon(
+              onPressed: _load,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Try again'),
+            ),
+          ),
+        ],
+      );
+    }
+    if (!canViewContent) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.lock_outline_rounded, size: 38),
+              const SizedBox(height: 10),
+              const Text('This profile is private.'),
+              const SizedBox(height: 6),
+              Text(
+                waitingFollow
+                    ? 'Your follow request is waiting for approval.'
+                    : 'Follow this account to see its posts.',
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          if (visible.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 38),
+              child: Center(child: Text('No updates have been shared yet.')),
+            ),
+          ...visible.map(
+            (post) => _SocialPostCard(
+              key: ValueKey(post['id']),
+              client: widget.client,
+              post: post,
+              onChanged: _load,
+              onMessage: widget.onMessage,
+              onNotice: (message) =>
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(SnackBar(content: Text(message))),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool get canViewContent =>
+      profile['canViewContent'] != false &&
+      !(profile['visibility'] == 'private' && profile['isFollowing'] != true);
+
+  bool get waitingFollow => profile['followStatus'] == 'pending';
+
+  Future<void> _openConnections(String kind) async {
+    if (type != 'user') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$kind list is not available for this account yet.'),
+        ),
+      );
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => _SocialConnectionListScreen(
+          client: widget.client,
+          userId: id,
+          kind: kind,
+        ),
+      ),
+    );
+    await _load();
+  }
+
+  Widget _aboutTab(String name) {
+    final isMerchant = type == 'merchant';
+    final description =
+        (profile['bio'] ??
+                merchantDetails['description'] ??
+                profile['description'])
+            ?.toString();
+    final hours = asList(
+      isMerchant ? merchantDetails['weeklyHours'] : profile['weeklyHours'],
+    );
+    final latitude = (merchantDetails['latitude'] as num?)?.toDouble();
+    final longitude = (merchantDetails['longitude'] as num?)?.toDouble();
+    final mapStyleUrl = Uri.parse(apiBaseUrl)
+        .replace(
+          path: '/api/v1/maps/styles/standard/style.json',
+          query: null,
+          fragment: null,
+        )
+        .toString();
+    final address =
+        merchantDetails['addressLine'] ??
+        merchantDetails['primaryLocationName'] ??
+        profile['address'] ??
+        profile['locationName'];
+    final phone = merchantDetails['businessPhone']?.toString();
+    final email = merchantDetails['businessEmail']?.toString();
+    final website = merchantDetails['websiteUrl']?.toString();
+    final rating = merchantDetails['rating'] ?? profile['rating'];
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if ((description ?? '').trim().isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.info_outline_rounded),
+            title: Text(description!),
+          ),
+        if (rating != null)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.star_rounded),
+            title: Text('$rating rating'),
+            subtitle: merchantDetails['ratingCount'] == null
+                ? null
+                : Text('${merchantDetails['ratingCount']} reviews'),
+          ),
+        if (address != null)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.location_on_outlined),
+            title: Text(address.toString()),
+          ),
+        if (latitude != null && longitude != null)
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: SizedBox(
+              height: 150,
+              child: Stack(
+                children: [
+                  IgnorePointer(
+                    child: MapLibreMap(
+                      styleString: mapStyleUrl,
+                      initialCameraPosition: CameraPosition(
+                        target: LatLng(latitude, longitude),
+                        zoom: 14,
+                      ),
+                      rotateGesturesEnabled: false,
+                      scrollGesturesEnabled: false,
+                      tiltGesturesEnabled: false,
+                      zoomGesturesEnabled: false,
+                    ),
+                  ),
+                  const Center(
+                    child: Icon(
+                      Icons.location_on_rounded,
+                      color: Color(0xFFE8613D),
+                      size: 34,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if ((phone ?? '').isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.call_outlined),
+            title: Text(phone!),
+            onTap: () => launchUrl(Uri(scheme: 'tel', path: phone)),
+          ),
+        if ((email ?? '').isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.email_outlined),
+            title: Text(email!),
+            onTap: () => launchUrl(Uri(scheme: 'mailto', path: email)),
+          ),
+        if ((website ?? '').isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.open_in_new_rounded),
+            title: Text(website!),
+            onTap: () => launchUrl(Uri.parse(website)),
+          ),
+        if (hours.isNotEmpty)
+          ...hours.map(
+            (entry) => ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.schedule_outlined),
+              title: Text('${entry['label'] ?? entry['day'] ?? ''}'),
+              subtitle: Text(
+                entry['closed'] == true
+                    ? 'Closed'
+                    : '${entry['open'] ?? ''} – ${entry['close'] ?? ''}',
+              ),
+            ),
+          ),
+        if ((description ?? '').trim().isEmpty &&
+            hours.isEmpty &&
+            address == null)
+          Center(child: Text('More information about $name is coming soon.')),
+      ],
+    );
+  }
+
+  Widget _profileStat(String label, String count, {VoidCallback? onTap}) =>
+      InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(count, style: const TextStyle(fontWeight: FontWeight.w800)),
+              Text(label, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        ),
+      );
+
+  Widget _profileAvatar(String name) {
+    final resolvedUrl = _socialAbsoluteUrl(profile['avatarUrl']?.toString());
+    return CircleAvatar(
+      radius: 38,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+      backgroundImage: resolvedUrl != null && resolvedUrl.startsWith('http')
+          ? NetworkImage(resolvedUrl)
+          : null,
+      child: resolvedUrl == null || !resolvedUrl.startsWith('http')
+          ? Text(
+              name.isEmpty ? 'Y' : name.characters.first.toUpperCase(),
+              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
+            )
+          : null,
+    );
+  }
+
+  Tab _iconTab(IconData icon, String label) => Tab(
+    child: Tooltip(
+      message: label,
+      child: Semantics(
+        label: label,
+        button: true,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(child: Icon(icon)),
+        ),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final name =
         profile['displayName']?.toString() ??
         widget.account['name']?.toString() ??
         'Profile';
-    final isPrivate = profile['visibility'] == 'private';
-    final waiting = profile['followStatus'] == 'pending';
-    final canView =
-        profile['canViewContent'] != false &&
-        !(isPrivate && profile['isFollowing'] != true);
+    final bio =
+        (profile['bio'] ?? profile['description'])?.toString().trim() ?? '';
+    final isMerchant = type == 'merchant';
+    final isFollowing = profile['isFollowing'] == true;
+    final isPending = waitingFollow;
+    final avatar = profile['avatarUrl']?.toString();
     return Scaffold(
       appBar: AppBar(
-        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
+          IconButton(
+            tooltip: 'Refresh profile',
+            onPressed: _load,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF27392E), Color(0xFF20261F)],
-                ),
-                borderRadius: BorderRadius.circular(22),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+      body: loading && profile.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      CircleAvatar(
-                        radius: 28,
-                        backgroundColor: const Color(0xFFE8613D),
-                        child: Text(
-                          name.characters.first.toUpperCase(),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w900,
+                      Row(
+                        children: [
+                          _profileAvatar(name),
+                          const SizedBox(width: 18),
+                          Expanded(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                              children: [
+                                _profileStat(
+                                  'Posts',
+                                  '${profile['postCount'] ?? posts.length}',
+                                ),
+                                _profileStat(
+                                  isMerchant ? 'Products' : 'Followers',
+                                  isMerchant
+                                      ? '${profile['productCount'] ?? shopProductCount}'
+                                      : '${profile['followerCount'] ?? 0}',
+                                  onTap: isMerchant
+                                      ? null
+                                      : () => _openConnections('followers'),
+                                ),
+                                if (!isMerchant)
+                                  _profileStat(
+                                    'Following',
+                                    '${profile['followingCount'] ?? 0}',
+                                    onTap: () => _openConnections('following'),
+                                  ),
+                              ],
+                            ),
                           ),
-                        ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 19,
-                                fontWeight: FontWeight.w800,
+                      const SizedBox(height: 10),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        children: [
+                          Text(
+                            name,
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w800),
+                          ),
+                          if (profile['isVerified'] == true ||
+                              profile['verified'] == true ||
+                              merchantDetails['isVerified'] == true)
+                            Icon(
+                              Icons.verified_rounded,
+                              size: 18,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                          if (isMerchant ||
+                              type == 'business' ||
+                              profile['isBusinessAccount'] == true)
+                            const Icon(Icons.storefront_rounded, size: 18),
+                          if (profile['visibility'] == 'private')
+                            const Icon(Icons.lock_outline_rounded, size: 17),
+                        ],
+                      ),
+                      if ((profile['handle']?.toString() ?? '').isNotEmpty)
+                        Text('@${profile['handle']}'),
+                      if (bio.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Text(bio, maxLines: 3, overflow: TextOverflow.ellipsis),
+                      ],
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.tonal(
+                              onPressed: isPending ? null : _toggleFollow,
+                              child: Text(
+                                isPending
+                                    ? 'Request pending'
+                                    : isFollowing
+                                    ? 'Following'
+                                    : 'Follow',
                               ),
                             ),
-                            Text(
-                              profile['handle'] == null
-                                  ? type
-                                  : '@${profile['handle']}',
-                              style: const TextStyle(color: Colors.white70),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => widget.onMessage({
+                                'id': id,
+                                'type': type,
+                                'name': name,
+                                'avatarUrl': avatar,
+                              }),
+                              icon: const Icon(
+                                Icons.chat_bubble_outline_rounded,
+                              ),
+                              label: const Text('Message'),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      Icon(
-                        isPrivate ? Icons.lock_outline : Icons.public,
-                        color: Colors.white70,
-                      ),
-                    ],
-                  ),
-                  if ((profile['bio'] ?? profile['description'])
-                          ?.toString()
-                          .isNotEmpty ==
-                      true)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        (profile['bio'] ?? profile['description']).toString(),
-                        style: const TextStyle(color: Colors.white),
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '${profile['followerCount'] ?? 0} followers · ${profile['postCount'] ?? 0} posts',
-                    style: const TextStyle(color: Colors.white70),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonal(
-                          onPressed: waiting ? null : _toggleFollow,
+                      if (error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
                           child: Text(
-                            waiting
-                                ? 'Request pending'
-                                : profile['isFollowing'] == true
-                                ? 'Following'
-                                : 'Follow',
+                            error!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () => widget.onMessage({
-                            'id': id,
-                            'type': type,
-                            'name': name,
-                          }),
-                          icon: const Icon(Icons.chat_bubble_outline_rounded),
-                          label: const Text('Message'),
-                        ),
-                      ),
                     ],
                   ),
-                ],
-              ),
+                ),
+                TabBar(
+                  controller: tabs,
+                  tabs: isMerchant || type == 'business'
+                      ? [
+                          _iconTab(Icons.storefront_outlined, 'Shop'),
+                          _iconTab(Icons.grid_on_rounded, 'Posts'),
+                          _iconTab(Icons.info_outline_rounded, 'About'),
+                        ]
+                      : [
+                          _iconTab(Icons.grid_on_rounded, 'Posts'),
+                          _iconTab(Icons.video_library_outlined, 'Media'),
+                          _iconTab(Icons.info_outline_rounded, 'About'),
+                        ],
+                ),
+                Expanded(
+                  child: TabBarView(
+                    controller: tabs,
+                    children: isMerchant || type == 'business'
+                        ? [_shopTab(), _postsTab(), _aboutTab(name)]
+                        : [
+                            _postsTab(),
+                            _postsTab(mediaOnly: true),
+                            _aboutTab(name),
+                          ],
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 14),
-            if (error != null)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.error_outline),
-                title: Text(error!),
-              ),
-            if (loading && posts.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(30),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-            if (!canView)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.lock_outline),
-                title: const Text('This profile is private'),
-                subtitle: Text(
-                  waiting ? 'Your follow request is waiting for approval.' : 'Follow this account and wait for approval to see posts.',
-                ),
-              ),
-            if (canView && posts.isEmpty && !loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 30),
-                child: Center(child: Text('No updates have been shared yet.')),
-              ),
-            if (canView)
-              ...posts.map(
-                (post) => _SocialPostCard(
-                  key: ValueKey(post['id']),
-                  client: widget.client,
-                  post: post,
-                  onChanged: _load,
-                  onMessage: widget.onMessage,
-                  onNotice: (message) =>
-                      ScaffoldMessenger.of(context)
-                          .showSnackBar(SnackBar(content: Text(message))),
-                ),
-              ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -1976,10 +2669,14 @@ class _PickedSocialMedia {
     required this.file,
     required this.contentType,
     required this.sizeBytes,
+    required this.sourceContentType,
+    this.preparedBytes,
   });
   final XFile file;
   final String contentType;
   final int sizeBytes;
+  final String sourceContentType;
+  final Uint8List? preparedBytes;
 }
 
 class _SocialComposer extends StatefulWidget {
@@ -2003,7 +2700,17 @@ class _SocialComposerState extends State<_SocialComposer> {
   String identity = 'user';
   String visibility = 'public';
   bool busy = false;
+  bool loadingTagProducts = false;
+  List<Map<String, dynamic>> tagProducts = [];
+  String? productId;
   String? progress;
+  int _tagProductsRequest = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadTagProducts());
+  }
 
   @override
   void dispose() {
@@ -2029,10 +2736,71 @@ class _SocialComposerState extends State<_SocialComposer> {
     ),
   ];
 
-  Future<void> _addImage() async {
+  Future<void> _loadTagProducts() async {
+    final request = ++_tagProductsRequest;
+    if (mounted) setState(() => loadingTagProducts = true);
+    try {
+      final selected = _identities.firstWhere(
+        (row) => row['id'] == identity,
+        orElse: () => _identities.first,
+      );
+      List<Map<String, dynamic>> products;
+      if (selected['type'] == 'merchant') {
+        final merchantId = identity.substring('merchant:'.length);
+        final result = asMap(
+          await widget.client.get(
+            '/v1/merchants/$merchantId/products?limit=30',
+          ),
+        );
+        products = asList(result['items']);
+      } else if (selected['type'] == 'user') {
+        final result = asMap(await widget.client.get('/v1/discovery/home'));
+        products = [
+          ...asList(result['recentlyOrderedProducts']),
+          ...asList(result['popularProducts']),
+        ];
+      } else {
+        products = [];
+      }
+      final seen = <String>{};
+      products = products.where((product) {
+        final id = product['id']?.toString();
+        return id != null && seen.add(id);
+      }).toList();
+      if (mounted && request == _tagProductsRequest) {
+        setState(() {
+          tagProducts = products;
+          if (!products.any(
+            (product) => product['id']?.toString() == productId,
+          )) {
+            productId = null;
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted && request == _tagProductsRequest) {
+        setState(() => tagProducts = []);
+      }
+    } finally {
+      if (mounted && request == _tagProductsRequest) {
+        setState(() => loadingTagProducts = false);
+      }
+    }
+  }
+
+  void _changeIdentity(String? value) {
+    setState(() {
+      identity = value ?? 'user';
+      productId = null;
+      tagProducts = [];
+    });
+    unawaited(_loadTagProducts());
+  }
+
+  Future<void> _addImage(ImageSource source) async {
     if (media.length >= 5) return;
     final file = await picker.pickImage(
-      source: ImageSource.gallery,
+      source: source,
       imageQuality: 85,
       maxWidth: 1920,
       maxHeight: 1920,
@@ -2047,6 +2815,93 @@ class _SocialComposerState extends State<_SocialComposer> {
       maxDuration: const Duration(minutes: 2),
     );
     if (file != null) await _addFile(file, 'video/mp4');
+  }
+
+  Future<void> _cropImage(int index) async {
+    final item = media[index];
+    if (item.contentType.startsWith('video/')) return;
+    final ratio = await showModalBottomSheet<double>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(title: Text('Crop image')),
+            ListTile(
+              leading: const Icon(Icons.crop_original_rounded),
+              title: const Text('Original shape'),
+              onTap: () => Navigator.pop(context, 0),
+            ),
+            ListTile(
+              leading: const Icon(Icons.crop_square_rounded),
+              title: const Text('Square'),
+              onTap: () => Navigator.pop(context, 1),
+            ),
+            ListTile(
+              leading: const Icon(Icons.crop_portrait_rounded),
+              title: const Text('Portrait 4:5'),
+              onTap: () => Navigator.pop(context, 0.8),
+            ),
+            ListTile(
+              leading: const Icon(Icons.crop_16_9_rounded),
+              title: const Text('Landscape 16:9'),
+              onTap: () => Navigator.pop(context, 16 / 9),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ratio == null || !mounted) return;
+    if (ratio == 0) {
+      final length = await item.file.length();
+      setState(() {
+        media[index] = _PickedSocialMedia(
+          file: item.file,
+          contentType: item.sourceContentType,
+          sizeBytes: length,
+          sourceContentType: item.sourceContentType,
+        );
+      });
+      return;
+    }
+    try {
+      final sourceBytes = await item.file.readAsBytes();
+      final source = img.decodeImage(sourceBytes);
+      if (source == null) throw const FormatException('Could not read image.');
+      final sourceRatio = source.width / source.height;
+      final cropWidth = sourceRatio > ratio
+          ? (source.height * ratio).round()
+          : source.width;
+      final cropHeight = sourceRatio > ratio
+          ? source.height
+          : (source.width / ratio).round();
+      final cropped = img.copyCrop(
+        source,
+        x: (source.width - cropWidth) ~/ 2,
+        y: (source.height - cropHeight) ~/ 2,
+        width: cropWidth,
+        height: cropHeight,
+      );
+      final bytes = Uint8List.fromList(img.encodeJpg(cropped, quality: 88));
+      if (bytes.length > 8 * 1024 * 1024) {
+        throw const FormatException('Cropped image must be 8 MB or smaller.');
+      }
+      setState(() {
+        media[index] = _PickedSocialMedia(
+          file: item.file,
+          contentType: 'image/jpeg',
+          sizeBytes: bytes.length,
+          sourceContentType: item.sourceContentType,
+          preparedBytes: bytes,
+        );
+      });
+    } catch (cause) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not crop this image: $cause')),
+        );
+      }
+    }
   }
 
   Future<void> _addFile(XFile file, String fallbackType) async {
@@ -2087,17 +2942,25 @@ class _SocialComposerState extends State<_SocialComposer> {
     if (mounted) {
       setState(
         () => media.add(
-          _PickedSocialMedia(file: file, contentType: type, sizeBytes: length),
+          _PickedSocialMedia(
+            file: file,
+            contentType: type,
+            sizeBytes: length,
+            sourceContentType: type,
+          ),
         ),
       );
     }
   }
 
   Future<String> _upload(_PickedSocialMedia item, int index) async {
-    final bytes = await item.file.readAsBytes();
+    final bytes = item.preparedBytes ?? await item.file.readAsBytes();
+    final fileName = item.preparedBytes == null
+        ? item.file.name
+        : '${item.file.name.replaceFirst(RegExp(r'\.[^.]+$'), '')}.jpg';
     final started = asMap(
       await widget.client.post('/v1/social/media/uploads', {
-        'fileName': item.file.name,
+        'fileName': fileName,
         'contentType': item.contentType,
         'sizeBytes': bytes.length,
         'checksumSha256': sha256.convert(bytes).toString(),
@@ -2137,7 +3000,7 @@ class _SocialComposerState extends State<_SocialComposer> {
 
   Future<void> _publish() async {
     final text = body.text.trim();
-    if (text.isEmpty && media.isEmpty) return;
+    if (text.isEmpty && media.isEmpty && productId == null) return;
     if (text.length > 2000) return;
     setState(() {
       busy = true;
@@ -2160,6 +3023,7 @@ class _SocialComposerState extends State<_SocialComposer> {
       await widget.client.post(route, {
         'body': text,
         'visibility': visibility,
+        if (productId != null) 'productId': productId,
         if (uploadIds.isNotEmpty) 'mediaUploadIds': uploadIds,
         if (widget.communityId != null) 'communityId': widget.communityId,
       });
@@ -2209,18 +3073,48 @@ class _SocialComposerState extends State<_SocialComposer> {
                   ),
                 )
                 .toList(),
-            onChanged: busy
-                ? null
-                : (value) => setState(() => identity = value ?? 'user'),
+            onChanged: busy ? null : _changeIdentity,
           ),
           const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: busy || media.length >= 5
+                    ? null
+                    : () => _addImage(ImageSource.camera),
+                icon: const Icon(Icons.camera_alt_outlined),
+                label: const Text('Take photo'),
+              ),
+              OutlinedButton.icon(
+                onPressed: busy || media.length >= 5
+                    ? null
+                    : () => _addImage(ImageSource.gallery),
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                label: const Text('Choose from gallery'),
+              ),
+              OutlinedButton.icon(
+                onPressed:
+                    busy ||
+                        media.length >= 5 ||
+                        media.any(
+                          (entry) => entry.contentType.startsWith('video/'),
+                        )
+                    ? null
+                    : _addVideo,
+                icon: const Icon(Icons.video_library_outlined),
+                label: const Text('Video'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           TextField(
             controller: body,
             maxLength: 2000,
             maxLines: 5,
             minLines: 3,
             decoration: const InputDecoration(
-              hintText: 'What would you like to share?',
+              hintText: 'Write a post…',
               border: OutlineInputBorder(),
             ),
           ),
@@ -2241,6 +3135,46 @@ class _SocialComposerState extends State<_SocialComposer> {
                 ? null
                 : (value) => setState(() => visibility = value ?? 'public'),
           ),
+          if (loadingTagProducts)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: LinearProgressIndicator(),
+            )
+          else if (tagProducts.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: DropdownButtonFormField<String?>(
+                initialValue: productId,
+                decoration: const InputDecoration(
+                  labelText: 'Tag a product (optional)',
+                  prefixIcon: Icon(Icons.shopping_bag_outlined),
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('No product tag'),
+                  ),
+                  ...tagProducts.map(
+                    (product) => DropdownMenuItem<String?>(
+                      value: product['id']?.toString(),
+                      child: Text(
+                        product['displayName']?.toString() ?? 'Product',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+                onChanged: busy
+                    ? null
+                    : (value) => setState(() => productId = value),
+              ),
+            )
+          else
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('No products are available to tag right now.'),
+            ),
           if (media.isNotEmpty) ...[
             const SizedBox(height: 10),
             Wrap(
@@ -2258,9 +3192,13 @@ class _SocialComposerState extends State<_SocialComposer> {
                         size: 18,
                       ),
                       label: Text(
-                        entry.value.file.name,
+                        '${entry.value.preparedBytes == null ? 'Crop' : 'Edit crop'}: ${entry.value.file.name}',
                         overflow: TextOverflow.ellipsis,
                       ),
+                      onPressed:
+                          busy || entry.value.contentType.startsWith('video/')
+                          ? null
+                          : () => _cropImage(entry.key),
                       onDeleted: busy
                           ? null
                           : () => setState(() => media.removeAt(entry.key)),
@@ -2269,29 +3207,6 @@ class _SocialComposerState extends State<_SocialComposer> {
                   .toList(),
             ),
           ],
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: busy || media.length >= 5 ? null : _addImage,
-                icon: const Icon(Icons.add_photo_alternate_outlined),
-                label: const Text('Photo'),
-              ),
-              OutlinedButton.icon(
-                onPressed:
-                    busy ||
-                        media.length >= 5 ||
-                        media.any(
-                          (entry) => entry.contentType.startsWith('video/'),
-                        )
-                    ? null
-                    : _addVideo,
-                icon: const Icon(Icons.video_library_outlined),
-                label: const Text('Video'),
-              ),
-            ],
-          ),
           if (progress != null)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -2369,8 +3284,15 @@ class _SocialComposerPageState extends State<SocialComposerPage> {
 }
 
 class MySocialProfileScreen extends StatefulWidget {
-  const MySocialProfileScreen({super.key, required this.client});
+  const MySocialProfileScreen({
+    super.key,
+    required this.client,
+    this.onSettings,
+    this.onCompose,
+  });
   final ApiClient client;
+  final VoidCallback? onSettings;
+  final Future<void> Function()? onCompose;
 
   @override
   State<MySocialProfileScreen> createState() => _MySocialProfileScreenState();
@@ -2386,6 +3308,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
   bool loading = true;
   bool loadingSaved = false;
   bool savedLoaded = false;
+  bool bioExpanded = false;
   String? error;
 
   String get _userId =>
@@ -2419,14 +3342,11 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
         error = null;
       });
     try {
-      final results = await Future.wait<dynamic>([
-        widget.client.get('/v1/social/profile/me'),
-        widget.client.get('/v1/social/profiles/$_userId/posts?limit=50'),
-      ]);
+      final result = asMap(await widget.client.get('/v1/social/profile/me'));
       if (!mounted) return;
       setState(() {
-        profile = asMap(results[0]);
-        posts = asList(asMap(results[1])['items']);
+        profile = result;
+        posts = asList(result['posts']);
       });
       if (tabs.index == 2) await _loadSaved();
     } catch (cause) {
@@ -2466,12 +3386,16 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
     if (saved == true) await _load();
   }
 
-  Future<void> _openPost(Map<String, dynamic> post) async {
+  Future<void> _openPost(
+    List<Map<String, dynamic>> visiblePosts,
+    int index,
+  ) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => _SocialPostDetailScreen(
+        builder: (_) => _SocialPostViewerScreen(
           client: widget.client,
-          post: post,
+          posts: visiblePosts,
+          initialIndex: index,
           onChanged: _load,
           onMessage: _startMessage,
         ),
@@ -2532,8 +3456,42 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
   Widget _grid(int index) {
     final isLoading = index == 2 ? loadingSaved : loading;
     final items = _postsFor(index);
-    if (isLoading) return const Center(child: CircularProgressIndicator());
-    if (error != null && index != 2) return Center(child: Text(error!));
+    if (isLoading)
+      return GridView.builder(
+        itemCount: 9,
+        padding: const EdgeInsets.all(2),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 3,
+          crossAxisSpacing: 2,
+          mainAxisSpacing: 2,
+        ),
+        itemBuilder: (_, _) => const SkeletonBox(
+          width: double.infinity,
+          height: double.infinity,
+          borderRadius: 2,
+        ),
+      );
+    if (error != null && index != 2)
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          const SizedBox(height: 48),
+          Icon(
+            Icons.cloud_off_outlined,
+            size: 42,
+            color: Theme.of(context).colorScheme.error,
+          ),
+          const SizedBox(height: 10),
+          Text(error!, textAlign: TextAlign.center),
+          Center(
+            child: OutlinedButton.icon(
+              onPressed: _load,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Try again'),
+            ),
+          ),
+        ],
+      );
     if (items.isEmpty) {
       final emptyText = switch (index) {
         1 => 'Your photos and videos will appear here.',
@@ -2571,7 +3529,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
         final isVideo = (firstMedia['contentType']?.toString() ?? '')
             .startsWith('video/');
         return GestureDetector(
-          onTap: () => _openPost(post),
+          onTap: () => _openPost(items, itemIndex),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -2594,15 +3552,21 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                   ),
                 )
               else if (isVideo)
-                _SocialGridVideoThumb(
-                  client: widget.client,
-                  path: firstMedia['url']?.toString() ?? '',
+                Hero(
+                  tag: 'social-post-${post['id']}',
+                  child: _SocialGridVideoThumb(
+                    client: widget.client,
+                    path: firstMedia['url']?.toString() ?? '',
+                  ),
                 )
               else
-                _SocialImage(
-                  client: widget.client,
-                  path: firstMedia['url']?.toString() ?? '',
-                  height: 220,
+                Hero(
+                  tag: 'social-post-${post['id']}',
+                  child: _SocialImage(
+                    client: widget.client,
+                    path: firstMedia['url']?.toString() ?? '',
+                    height: 220,
+                  ),
                 ),
               if (media.length > 1)
                 const Positioned(
@@ -2690,26 +3654,14 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
   }
 
   Widget _avatar(String name, {double radius = 38}) {
-    final url = profile['avatarUrl']?.toString();
-    if (url != null && url.startsWith('/')) {
-      return ClipOval(
-        child: SizedBox.square(
-          dimension: radius * 2,
-          child: _SocialImage(
-            client: widget.client,
-            path: url,
-            height: radius * 2,
-          ),
-        ),
-      );
-    }
+    final resolvedUrl = _socialAbsoluteUrl(profile['avatarUrl']?.toString());
     return CircleAvatar(
       radius: radius,
       backgroundColor: const Color(0xFFE8613D),
-      backgroundImage: url != null && url.startsWith('http')
-          ? NetworkImage(url)
+      backgroundImage: resolvedUrl != null && resolvedUrl.startsWith('http')
+          ? NetworkImage(resolvedUrl)
           : null,
-      child: url == null || !url.startsWith('http')
+      child: resolvedUrl == null || !resolvedUrl.startsWith('http')
           ? Text(
               name.isEmpty ? 'Y' : name.characters.first.toUpperCase(),
               style: const TextStyle(
@@ -2722,123 +3674,197 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
     );
   }
 
+  Tab _profileIconTab(IconData icon, String label) => Tab(
+    child: Tooltip(
+      message: label,
+      child: Semantics(
+        label: label,
+        button: true,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(child: Icon(icon)),
+        ),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final name = profile['displayName']?.toString().trim().isNotEmpty == true
         ? profile['displayName'].toString()
-        : 'Your profile';
+        : 'Member';
+    final bio = (profile['bio']?.toString() ?? '').trim();
+    final followers = (profile['followerCount'] as num?)?.toInt() ?? 0;
+    final following = (profile['followingCount'] as num?)?.toInt() ?? 0;
+    final canvas = Theme.of(context).brightness == Brightness.dark
+        ? Theme.of(context).colorScheme.surface
+        : Colors.white;
     return Scaffold(
-      appBar: AppBar(title: const Text('My Profile')),
+      backgroundColor: canvas,
+      appBar: AppBar(
+        title: null,
+        backgroundColor: canvas,
+        surfaceTintColor: Colors.transparent,
+        leading: const BackButton(),
+        actions: [
+          if (widget.onCompose != null)
+            IconButton(
+              tooltip: 'Create a post',
+              onPressed: () async {
+                await widget.onCompose?.call();
+                await _load();
+              },
+              icon: const Icon(Icons.add_rounded),
+            ),
+          IconButton(
+            tooltip: 'Profile settings',
+            onPressed: widget.onSettings,
+            icon: const Icon(Icons.settings_outlined),
+          ),
+        ],
+      ),
       body: Column(
         children: [
-          Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Container(
-                height: 112,
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [Color(0xFF344E3F), Color(0xFF18251F)],
-                  ),
-                ),
-                child: const Align(
-                  alignment: Alignment.topRight,
-                  child: Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Icon(
-                      Icons.auto_awesome_rounded,
-                      color: Colors.white24,
-                      size: 48,
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: 18,
-                bottom: -42,
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    shape: BoxShape.circle,
-                  ),
-                  child: _avatar(name),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 46),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18),
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    GestureDetector(
+                      onTap: _editProfile,
+                      child: Stack(
+                        clipBehavior: Clip.none,
                         children: [
-                          Text(
-                            name,
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w900),
-                          ),
-                          if ((profile['handle']?.toString() ?? '').isNotEmpty)
-                            Text(
-                              '@${profile['handle']}',
-                              style: const TextStyle(color: Color(0xFF68716B)),
+                          _avatar(name, radius: 48),
+                          Positioned(
+                            right: -1,
+                            bottom: -1,
+                            child: Material(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHighest
+                                  .withValues(alpha: .78),
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: _editProfile,
+                                child: const SizedBox(
+                                  width: 36,
+                                  height: 36,
+                                  child: Icon(Icons.edit_rounded, size: 18),
+                                ),
+                              ),
                             ),
+                          ),
                         ],
                       ),
                     ),
-                    OutlinedButton.icon(
-                      onPressed: _editProfile,
-                      icon: const Icon(Icons.edit_outlined, size: 17),
-                      label: const Text('Edit profile'),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _profileStat(
+                              (profile['postCount'] as num?)?.toInt() ??
+                                  posts.length,
+                              'Posts',
+                              () => tabs.animateTo(0),
+                            ),
+                          ),
+                          Expanded(
+                            child: _profileStat(
+                              followers,
+                              'Followers',
+                              () => _openConnections('followers'),
+                            ),
+                          ),
+                          Expanded(
+                            child: _profileStat(
+                              following,
+                              'Following',
+                              () => _openConnections('following'),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
-                if ((profile['bio']?.toString() ?? '').trim().isNotEmpty) ...[
-                  const SizedBox(height: 7),
-                  Text(
-                    profile['bio'].toString(),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Row(
+                const SizedBox(height: 14),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
                   children: [
                     Text(
-                      '${posts.length} posts',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                      name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w900),
                     ),
-                    const SizedBox(width: 18),
-                    Text(
-                      '${profile['followerCount'] ?? 0} followers',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(width: 18),
-                    Text(
-                      '${profile['followingCount'] ?? 0} following',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
+                    if (profile['isVerified'] == true ||
+                        profile['verified'] == true)
+                      Icon(
+                        Icons.verified_rounded,
+                        size: 19,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    if (profile['isBusinessAccount'] == true)
+                      const Icon(Icons.storefront_rounded, size: 18),
                   ],
                 ),
-                const SizedBox(height: 10),
+                if ((profile['handle']?.toString() ?? '').isNotEmpty)
+                  Text(
+                    '@${profile['handle']}',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                if (bio.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    bio,
+                    maxLines: bioExpanded ? null : 3,
+                    overflow: bioExpanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                  ),
+                  if (bio.length > 140)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: () =>
+                            setState(() => bioExpanded = !bioExpanded),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                          padding: EdgeInsets.zero,
+                        ),
+                        child: Text(bioExpanded ? 'less' : 'more'),
+                      ),
+                    ),
+                ],
               ],
             ),
+          ),
+          Divider(
+            height: 1,
+            color: Theme.of(context).colorScheme.outlineVariant,
           ),
           TabBar(
             controller: tabs,
             isScrollable: false,
             labelColor: Theme.of(context).colorScheme.primary,
-            tabs: const [
-              Tab(text: 'Posts'),
-              Tab(text: 'Media'),
-              Tab(text: 'Saved'),
-              Tab(text: 'Private'),
+            indicatorSize: TabBarIndicatorSize.label,
+            dividerColor: Colors.transparent,
+            tabs: [
+              _profileIconTab(Icons.grid_on_rounded, 'Posts'),
+              _profileIconTab(Icons.play_circle_outline_rounded, 'Media'),
+              _profileIconTab(Icons.bookmark_border_rounded, 'Saved'),
+              _profileIconTab(Icons.lock_outline_rounded, 'Private'),
             ],
           ),
           Expanded(
@@ -2857,6 +3883,359 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
       ),
     );
   }
+
+  Widget _profileStat(int count, String label, VoidCallback onTap) => Semantics(
+    button: true,
+    label: '$count $label',
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '$count',
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w900),
+            ),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _openConnections(String kind) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => _SocialConnectionListScreen(
+          client: widget.client,
+          userId: _userId,
+          kind: kind,
+        ),
+      ),
+    );
+  }
+}
+
+class _SocialConnectionListScreen extends StatefulWidget {
+  const _SocialConnectionListScreen({
+    required this.client,
+    required this.userId,
+    required this.kind,
+  });
+
+  final ApiClient client;
+  final String userId;
+  final String kind;
+
+  @override
+  State<_SocialConnectionListScreen> createState() =>
+      _SocialConnectionListScreenState();
+}
+
+class _SocialConnectionListScreenState
+    extends State<_SocialConnectionListScreen> {
+  final ScrollController _scrollController = ScrollController();
+  List<Map<String, dynamic>> accounts = [];
+  String? nextCursor;
+  String? error;
+  bool loading = true;
+  bool loadingMore = false;
+
+  String get _path => '/v1/social/profiles/${widget.userId}/${widget.kind}';
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_checkPagination);
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_checkPagination);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _checkPagination() {
+    if (_scrollController.position.extentAfter < 240 &&
+        nextCursor != null &&
+        !loadingMore) {
+      unawaited(_load(append: true));
+    }
+  }
+
+  Future<void> _load({bool append = false}) async {
+    if (append) {
+      setState(() => loadingMore = true);
+    } else {
+      setState(() {
+        loading = true;
+        error = null;
+        nextCursor = null;
+      });
+    }
+    try {
+      final query = <String, String>{'limit': '30'};
+      if (append && nextCursor != null) query['cursor'] = nextCursor!;
+      final suffix = Uri(queryParameters: query).query;
+      final result = asMap(await widget.client.get('$_path?$suffix'));
+      if (!mounted) return;
+      setState(() {
+        final items = asList(result['items']);
+        accounts = append ? [...accounts, ...items] : items;
+        nextCursor = result['nextCursor']?.toString();
+      });
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted)
+        setState(() {
+          loading = false;
+          loadingMore = false;
+        });
+    }
+  }
+
+  Future<void> _toggleFollow(int index) async {
+    final previous = Map<String, dynamic>.from(accounts[index]);
+    final id =
+        previous['id']?.toString() ?? previous['userId']?.toString() ?? '';
+    final type = previous['type']?.toString() ?? 'user';
+    if (id.isEmpty) return;
+    final following = previous['isFollowing'] == true;
+    final root = switch (type) {
+      'merchant' => '/v1/social/merchants/$id/follow',
+      'business' => '/v1/social/businesses/$id/follow',
+      _ => '/v1/social/follow/$id',
+    };
+    setState(() {
+      accounts[index] = {
+        ...previous,
+        'isFollowing': !following,
+        'followStatus': following ? null : 'pending',
+      };
+    });
+    try {
+      final result = following
+          ? await widget.client.delete(root)
+          : await widget.client.post(root);
+      if (!mounted) return;
+      setState(() {
+        accounts[index] = {
+          ...accounts[index],
+          'isFollowing': asMap(result)['following'] == true,
+          'followStatus': asMap(result)['status'],
+        };
+      });
+    } catch (cause) {
+      if (!mounted) return;
+      setState(() => accounts[index] = previous);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
+    }
+  }
+
+  Future<void> _openProfile(Map<String, dynamic> account) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => _SocialProfileScreen(
+          client: widget.client,
+          account: {
+            'id': account['id'] ?? account['userId'],
+            'type': account['type'] ?? 'user',
+            'name': account['displayName'] ?? account['name'],
+          },
+          onMessage: _startMessage,
+        ),
+      ),
+    );
+    await _load();
+  }
+
+  Future<void> _startMessage(Map<String, dynamic> account) async {
+    final id = account['id']?.toString() ?? '';
+    final type = account['type']?.toString() ?? 'user';
+    final target = switch (type) {
+      'merchant' => {'merchantId': id},
+      'business' => {'businessAccountId': id},
+      _ => {'userId': id},
+    };
+    try {
+      final result = asMap(
+        await widget.client.post('/v1/social/conversations', {
+          ...target,
+          'body': 'Hello, I found your profile on delivery_app.',
+        }),
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => _SocialConversationScreen(
+            client: widget.client,
+            conversation: {
+              'id': result['id'],
+              'status': result['status'],
+              'counterpartName': account['displayName'] ?? account['name'],
+              'createdByMe': true,
+            },
+          ),
+        ),
+      );
+    } catch (cause) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = widget.kind == 'followers' ? 'Followers' : 'Following';
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: loading && accounts.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : error != null && accounts.isEmpty
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(error!, textAlign: TextAlign.center),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: () => _load(),
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('Try again'),
+                  ),
+                ],
+              ),
+            )
+          : accounts.isEmpty
+          ? Center(child: Text('No ${title.toLowerCase()} yet.'))
+          : RefreshIndicator(
+              onRefresh: () => _load(),
+              child: ListView.builder(
+                controller: _scrollController,
+                itemCount: accounts.length + (loadingMore ? 1 : 0),
+                itemBuilder: (context, index) {
+                  if (index >= accounts.length) {
+                    return const Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Center(child: CircularProgressIndicator()),
+                    );
+                  }
+                  final account = accounts[index];
+                  final name =
+                      account['displayName']?.toString() ??
+                      account['name']?.toString() ??
+                      'Account';
+                  final avatarUrl = account['avatarUrl']?.toString();
+                  final type = account['type']?.toString() ?? 'user';
+                  final following = account['isFollowing'] == true;
+                  final requested = account['followStatus'] == 'pending';
+                  return ListTile(
+                    minVerticalPadding: 8,
+                    leading: CircleAvatar(
+                      backgroundImage:
+                          avatarUrl != null && avatarUrl.startsWith('http')
+                          ? NetworkImage(avatarUrl)
+                          : null,
+                      child: avatarUrl == null || !avatarUrl.startsWith('http')
+                          ? Text(name.characters.first.toUpperCase())
+                          : null,
+                    ),
+                    title: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      type == 'merchant' ? 'Merchant' : 'Customer',
+                    ),
+                    onTap: () => _openProfile(account),
+                    trailing: FilledButton.tonal(
+                      onPressed: () => _toggleFollow(index),
+                      child: Text(
+                        requested
+                            ? 'Requested'
+                            : following
+                            ? 'Following'
+                            : 'Follow',
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+    );
+  }
+}
+
+class _SocialPostViewerScreen extends StatefulWidget {
+  const _SocialPostViewerScreen({
+    required this.client,
+    required this.posts,
+    required this.initialIndex,
+    required this.onChanged,
+    required this.onMessage,
+  });
+
+  final ApiClient client;
+  final List<Map<String, dynamic>> posts;
+  final int initialIndex;
+  final Future<void> Function() onChanged;
+  final Future<void> Function(Map<String, dynamic>) onMessage;
+
+  @override
+  State<_SocialPostViewerScreen> createState() =>
+      _SocialPostViewerScreenState();
+}
+
+class _SocialPostViewerScreenState extends State<_SocialPostViewerScreen> {
+  late final PageController _controller = PageController(
+    initialPage: widget.initialIndex,
+  );
+  late int _index = widget.initialIndex;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text('${_index + 1} / ${widget.posts.length}')),
+    body: PageView.builder(
+      controller: _controller,
+      itemCount: widget.posts.length,
+      onPageChanged: (index) => setState(() => _index = index),
+      itemBuilder: (context, index) => SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: _SocialPostCard(
+          key: ValueKey(widget.posts[index]['id']),
+          client: widget.client,
+          post: widget.posts[index],
+          onChanged: widget.onChanged,
+          onMessage: widget.onMessage,
+          onNotice: (message) =>
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(message))),
+        ),
+      ),
+    ),
+  );
 }
 
 class _SocialPostDetailScreen extends StatelessWidget {
@@ -2950,6 +4329,53 @@ class _SocialGridVideoThumbState extends State<_SocialGridVideoThumb> {
       ],
     );
   }
+}
+
+Widget _socialPostSkeleton(BuildContext context) {
+  final outline = Theme.of(context).colorScheme.outlineVariant;
+  return Container(
+    margin: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      border: Border.all(color: outline.withValues(alpha: .65)),
+      borderRadius: BorderRadius.circular(16),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const SkeletonBox(width: 42, height: 42, borderRadius: 24),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SkeletonBox(width: 132, height: 14, borderRadius: 8),
+                  SizedBox(height: 7),
+                  SkeletonBox(width: 84, height: 10, borderRadius: 8),
+                ],
+              ),
+            ),
+            SkeletonBox(width: 26, height: 26, borderRadius: 20),
+          ],
+        ),
+        const SizedBox(height: 14),
+        const SkeletonBox(width: double.infinity, height: 14, borderRadius: 8),
+        const SizedBox(height: 8),
+        const SkeletonBox(width: 210, height: 14, borderRadius: 8),
+        const SizedBox(height: 14),
+        const SkeletonBox(
+          width: double.infinity,
+          height: 178,
+          borderRadius: 12,
+        ),
+        const SizedBox(height: 14),
+        const SkeletonBox(width: 150, height: 14, borderRadius: 8),
+      ],
+    ),
+  );
 }
 
 class _SocialPostCard extends StatefulWidget {
@@ -3493,255 +4919,277 @@ class _SocialPostCardState extends State<_SocialPostCard>
     final own = post['canDelete'] == true || personalPost;
     final authorName = post['authorName']?.toString() ?? 'delivery_app member';
     final date = DateTime.tryParse(post['createdAt']?.toString() ?? '');
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: CircleAvatar(
-              backgroundColor: const Color(0xFFE8613D),
-              child: Text(
-                authorName.characters.first.toUpperCase(),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w800,
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: Theme.of(context).colorScheme.outlineVariant
+              .withValues(alpha: .55),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(
+                backgroundColor: const Color(0xFFE8613D),
+                child: Text(
+                  authorName.characters.first.toUpperCase(),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
-            ),
-            title: Text(
-              authorName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w800),
-            ),
-            subtitle: Text(
-              '${post['authorType'] == 'merchant'
-                  ? 'Merchant'
-                  : post['authorType'] == 'business'
-                  ? 'Organization'
-                  : '@${post['authorHandle'] ?? 'member'}'} · ${date == null ? 'Recently' : '${date.toLocal().month}/${date.toLocal().day}'}',
-            ),
-            trailing: PopupMenuButton<String>(
-              onSelected: (value) async {
-                try {
-                  if (value == 'delete') {
-                    await _delete(context);
-                  } else if (value == 'edit') {
-                    await _editPost(context);
-                  } else if (value == 'visibility') {
-                    await _togglePostVisibility();
-                  } else if (value == 'copy') {
-                    await _copyPostLink();
-                  } else if (value == 'report') {
-                    await _report(context);
-                  } else if (value == 'block') {
-                    final authorUserId = post['authorUserId']?.toString();
-                    if (authorUserId != null) {
-                      await client.post('/v1/social/blocks/$authorUserId');
-                      onNotice(
-                        'Account blocked. Their posts and messages are hidden.',
-                      );
-                      await onChanged();
+              title: Text(
+                authorName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              subtitle: Text(
+                '${post['authorType'] == 'merchant'
+                    ? 'Merchant'
+                    : post['authorType'] == 'business'
+                    ? 'Organization'
+                    : '@${post['authorHandle'] ?? 'member'}'} · ${date == null ? 'Recently' : '${date.toLocal().month}/${date.toLocal().day}'}',
+              ),
+              trailing: PopupMenuButton<String>(
+                onSelected: (value) async {
+                  try {
+                    if (value == 'delete') {
+                      await _delete(context);
+                    } else if (value == 'edit') {
+                      await _editPost(context);
+                    } else if (value == 'visibility') {
+                      await _togglePostVisibility();
+                    } else if (value == 'copy') {
+                      await _copyPostLink();
+                    } else if (value == 'report') {
+                      await _report(context);
+                    } else if (value == 'block') {
+                      final authorUserId = post['authorUserId']?.toString();
+                      if (authorUserId != null) {
+                        await client.post('/v1/social/blocks/$authorUserId');
+                        onNotice(
+                          'Account blocked. Their posts and messages are hidden.',
+                        );
+                        await onChanged();
+                      }
+                    } else if (value == 'message') {
+                      await onMessage({
+                        'id': post['authorEntityId'],
+                        'type': post['authorType'],
+                        'name': authorName,
+                      });
                     }
-                  } else if (value == 'message') {
-                    await onMessage({
-                      'id': post['authorEntityId'],
-                      'type': post['authorType'],
-                      'name': authorName,
-                    });
+                  } catch (cause) {
+                    onNotice(cause.toString());
                   }
-                } catch (cause) {
-                  onNotice(cause.toString());
-                }
-              },
-              itemBuilder: (_) => [
-                if (!own)
-                  const PopupMenuItem(
-                    value: 'message',
-                    child: Text('Message author'),
-                  ),
-                if (own)
-                  const PopupMenuItem(
-                    value: 'delete',
-                    child: Text('Delete post'),
-                  ),
-                if (own)
-                  const PopupMenuItem(value: 'edit', child: Text('Edit post')),
-                if (personalPost)
-                  PopupMenuItem(
-                    value: 'visibility',
-                    child: Text(
-                      post['visibility'] == 'private'
-                          ? 'Make public'
-                          : 'Make private',
+                },
+                itemBuilder: (_) => [
+                  if (!own)
+                    const PopupMenuItem(
+                      value: 'message',
+                      child: Text('Message author'),
                     ),
-                  ),
-                if (own)
-                  const PopupMenuItem(value: 'copy', child: Text('Copy link')),
-                if (!own)
-                  const PopupMenuItem(value: 'report', child: Text('Report')),
-                if (!own)
-                  const PopupMenuItem(
-                    value: 'block',
-                    child: Text('Block account'),
-                  ),
-              ],
-            ),
-          ),
-          if ((post['body']?.toString() ?? '').isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Text(
-                post['body'].toString(),
-                style: const TextStyle(fontSize: 15, height: 1.4),
-              ),
-            ),
-          if (media.isNotEmpty)
-            _SocialMediaCollage(client: client, media: media),
-          if (asMap(post['repostOf']).isNotEmpty)
-            _RepostPreview(
-              client: client,
-              original: asMap(post['repostOf']),
-              onTap: () => _openComments(context),
-            ),
-          if (product.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF3F1E9),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: ListTile(
-                  leading: const Icon(Icons.shopping_bag_outlined),
-                  title: Text(
-                    product['name']?.toString() ?? 'Featured product',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  subtitle: Text(
-                    '${product['merchantName'] ?? 'Merchant'} · ${money(product['priceMinor'] as num?, product['currency']?.toString())}',
-                  ),
-                  trailing: const Icon(Icons.arrow_forward_rounded),
-                  onTap: () => _openMerchant(
-                    context,
-                    product['merchantId']?.toString(),
-                    initialProductId: product['id']?.toString(),
-                  ),
-                ),
-              ),
-            ),
-          if (promotion.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF1E8),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.sell_outlined, color: Color(0xFFE8613D)),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            promotion['name']?.toString() ?? 'Special offer',
-                            style: const TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                          Text(
-                            '${promotion['merchantName'] ?? ''}${promotion['code'] == null ? '' : ' · code ${promotion['code']}'}',
-                          ),
-                        ],
+                  if (own)
+                    const PopupMenuItem(
+                      value: 'delete',
+                      child: Text('Delete post'),
+                    ),
+                  if (own)
+                    const PopupMenuItem(
+                      value: 'edit',
+                      child: Text('Edit post'),
+                    ),
+                  if (personalPost)
+                    PopupMenuItem(
+                      value: 'visibility',
+                      child: Text(
+                        post['visibility'] == 'private'
+                            ? 'Make public'
+                            : 'Make private',
                       ),
                     ),
-                  ],
-                ),
+                  if (own)
+                    const PopupMenuItem(
+                      value: 'copy',
+                      child: Text('Copy link'),
+                    ),
+                  if (!own)
+                    const PopupMenuItem(value: 'report', child: Text('Report')),
+                  if (!own)
+                    const PopupMenuItem(
+                      value: 'block',
+                      child: Text('Block account'),
+                    ),
+                ],
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-            child: Row(
-              children: [
-                Text(
-                  '${post['likeCount'] ?? 0} likes ? ${post['commentCount'] ?? 0} comments ? ${post['shareCount'] ?? 0} shares ? ${post['repostCount'] ?? 0} reposts',
-                  style: const TextStyle(
-                    color: Color(0xFF6B7468),
-                    fontSize: 12,
+            if ((post['body']?.toString() ?? '').isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text(
+                  post['body'].toString(),
+                  style: const TextStyle(fontSize: 15, height: 1.4),
+                ),
+              ),
+            if (media.isNotEmpty)
+              Hero(
+                tag: 'social-post-${post['id']}',
+                child: _SocialMediaCollage(client: client, media: media),
+              ),
+            if (asMap(post['repostOf']).isNotEmpty)
+              _RepostPreview(
+                client: client,
+                original: asMap(post['repostOf']),
+                onTap: () => _openComments(context),
+              ),
+            if (product.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF3F1E9),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: ListTile(
+                    leading: const Icon(Icons.shopping_bag_outlined),
+                    title: Text(
+                      product['name']?.toString() ?? 'Featured product',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    subtitle: Text(
+                      '${product['merchantName'] ?? 'Merchant'} · ${money(product['priceMinor'] as num?, product['currency']?.toString())}',
+                    ),
+                    trailing: const Icon(Icons.arrow_forward_rounded),
+                    onTap: () => _openMerchant(
+                      context,
+                      product['merchantId']?.toString(),
+                      initialProductId: product['id']?.toString(),
+                    ),
                   ),
                 ),
-                const Spacer(),
-                if (post['editedAt'] != null)
-                  const Text(
-                    'Edited',
-                    style: TextStyle(color: Color(0xFF8A8F86), fontSize: 11),
+              ),
+            if (promotion.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF1E8),
+                    borderRadius: BorderRadius.circular(16),
                   ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.sell_outlined, color: Color(0xFFE8613D)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              promotion['name']?.toString() ?? 'Special offer',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              '${promotion['merchantName'] ?? ''}${promotion['code'] == null ? '' : ' · code ${promotion['code']}'}',
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+              child: Row(
+                children: [
+                  Text(
+                    '${post['likeCount'] ?? 0} likes ? ${post['commentCount'] ?? 0} comments ? ${post['shareCount'] ?? 0} shares ? ${post['repostCount'] ?? 0} reposts',
+                    style: const TextStyle(
+                      color: Color(0xFF6B7468),
+                      fontSize: 12,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (post['editedAt'] != null)
+                    const Text(
+                      'Edited',
+                      style: TextStyle(color: Color(0xFF8A8F86), fontSize: 11),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton.icon(
+                    key: ValueKey('social-like-${post['id']}'),
+                    onPressed: _toggleLike,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      tapTargetSize: MaterialTapTargetSize.padded,
+                    ),
+                    icon: AnimatedBuilder(
+                      animation: _likePulseController,
+                      builder: (context, child) => Transform.scale(
+                        scale: reduceMotionOf(context) ? 1 : _likePulse.value,
+                        child: child,
+                      ),
+                      child: Icon(
+                        post['viewerLiked'] == true
+                            ? Icons.favorite_rounded
+                            : Icons.favorite_border_rounded,
+                        color: post['viewerLiked'] == true
+                            ? const Color(0xFFE8613D)
+                            : null,
+                      ),
+                    ),
+                    label: Text('${post['likeCount'] ?? 0}'),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () => _openComments(context),
+                    icon: const Icon(Icons.mode_comment_outlined),
+                    label: Text('${post['commentCount'] ?? 0}'),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: busyShare ? null : _share,
+                    icon: Icon(
+                      post['viewerReposted'] == true
+                          ? Icons.repeat_on_rounded
+                          : Icons.repeat_rounded,
+                    ),
+                    label: Text('${post['shareCount'] ?? 0}'),
+                  ),
+                ),
+                IconButton(
+                  tooltip: post['viewerBookmarked'] == true ? 'Saved' : 'Save',
+                  onPressed: busyBookmark ? null : _toggleBookmark,
+                  icon: Icon(
+                    post['viewerBookmarked'] == true
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_border_rounded,
+                  ),
+                ),
               ],
             ),
-          ),
-          const Divider(height: 1),
-          Row(
-            children: [
-              Expanded(
-                child: TextButton.icon(
-                  key: ValueKey('social-like-${post['id']}'),
-                  onPressed: _toggleLike,
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                    tapTargetSize: MaterialTapTargetSize.padded,
-                  ),
-                  icon: AnimatedBuilder(
-                    animation: _likePulseController,
-                    builder: (context, child) => Transform.scale(
-                      scale: reduceMotionOf(context) ? 1 : _likePulse.value,
-                      child: child,
-                    ),
-                    child: Icon(
-                      post['viewerLiked'] == true
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      color: post['viewerLiked'] == true
-                          ? const Color(0xFFE8613D)
-                          : null,
-                    ),
-                  ),
-                  label: Text('${post['likeCount'] ?? 0}'),
-                ),
-              ),
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: () => _openComments(context),
-                  icon: const Icon(Icons.mode_comment_outlined),
-                  label: Text('${post['commentCount'] ?? 0}'),
-                ),
-              ),
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: busyShare ? null : _share,
-                  icon: Icon(
-                    post['viewerReposted'] == true
-                        ? Icons.repeat_on_rounded
-                        : Icons.repeat_rounded,
-                  ),
-                  label: Text('${post['shareCount'] ?? 0}'),
-                ),
-              ),
-              IconButton(
-                tooltip: post['viewerBookmarked'] == true ? 'Saved' : 'Save',
-                onPressed: busyBookmark ? null : _toggleBookmark,
-                icon: Icon(
-                  post['viewerBookmarked'] == true
-                      ? Icons.bookmark_rounded
-                      : Icons.bookmark_border_rounded,
-                ),
-              ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

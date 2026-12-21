@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
+import 'package:image/image.dart' as img;
 import 'package:video_player/video_player.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -1514,7 +1515,14 @@ class _CustomerHomeState extends State<CustomerHome> {
   Future<void> openMyProfile() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => MySocialProfileScreen(client: widget.client),
+        builder: (_) => MySocialProfileScreen(
+          client: widget.client,
+          onSettings: () {
+            Navigator.of(context).pop();
+            _onTabTapped(4);
+          },
+          onCompose: composeSocialPost,
+        ),
       ),
     );
   }

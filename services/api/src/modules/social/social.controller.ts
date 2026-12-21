@@ -98,11 +98,14 @@ export class SocialController {
   constructor(private readonly social: SocialService, private readonly media: SocialMediaService) {}
 
   @Get("profile/me")
-  me(@Req() request: AuthenticatedRequest) { return this.social.getProfile(requireUser(request).id); }
+  me(@Req() request: AuthenticatedRequest) {
+    const userId = requireUser(request).id;
+    return this.social.profileOverview(userId,userId);
+  }
 
   @Get("profiles/:userId")
   profile(@Req() request: AuthenticatedRequest, @Param("userId", ParseUUIDPipe) userId: string) {
-    return this.social.userProfile(requireUser(request).id,userId);
+    return this.social.profileOverview(requireUser(request).id,userId);
   }
 
   @Get("profiles/:userId/posts")
@@ -146,7 +149,7 @@ export class SocialController {
 
   @Get("merchants/:merchantId/profile")
   merchantProfile(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) id: string) {
-    return this.social.merchantProfile(requireUser(request).id,id);
+    return this.social.merchantProfileOverview(requireUser(request).id,id);
   }
 
   @Get("merchants/:merchantId/studio/profile")
@@ -181,7 +184,7 @@ export class SocialController {
 
   @Get("businesses/:businessAccountId/profile")
   businessProfile(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) id: string) {
-    return this.social.businessProfile(requireUser(request).id,id);
+    return this.social.businessProfileOverview(requireUser(request).id,id);
   }
 
   @Get("businesses/:businessAccountId/studio/profile")

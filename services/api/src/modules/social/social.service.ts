@@ -71,7 +71,13 @@ export class SocialService {
     return this.userProfile(userId, userId);
   }
 
-  async getProfile(userId: string) { return this.userProfile(userId, userId); }
+  async profileOverview(viewerId: string, userId: string) {
+    const [profile, feed] = await Promise.all([
+      this.userProfile(viewerId, userId),
+      this.feed(viewerId, 30, 0, undefined, undefined, false, userId),
+    ]);
+    return { ...profile, posts: feed.items, postsNextCursor: feed.nextCursor };
+  }
 
   async userProfile(viewerId: string, userId: string) {
     const result = await this.database.query<{
@@ -79,7 +85,7 @@ export class SocialService {
       visibility: string; follower_count: string; following_count: string; is_following: boolean; follow_status: string | null;
       post_count: string; blocked: boolean;
     }>(
-      `SELECT u.id AS user_id, u.display_name, sp.handle, sp.bio, sp.avatar_url, COALESCE(sp.visibility,'public') AS visibility,
+      `SELECT u.id AS user_id, u.display_name, sp.handle, sp.bio, COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url, COALESCE(sp.visibility,'public') AS visibility,
          (SELECT count(*)::text FROM social_follows sf WHERE sf.following_user_id = u.id AND sf.status = 'accepted') AS follower_count,
          (SELECT count(*)::text FROM social_follows sf WHERE sf.follower_user_id = u.id AND sf.status = 'accepted') AS following_count,
          EXISTS (SELECT 1 FROM social_follows sf WHERE sf.follower_user_id = $1 AND sf.following_user_id = u.id AND sf.status = 'accepted') AS is_following,
@@ -186,6 +192,22 @@ export class SocialService {
       followerCount: Number(row.follower_count), postCount: Number(row.post_count), isFollowing: row.is_following, followStatus: row.follow_status };
   }
 
+  async merchantProfileOverview(viewerId: string, merchantId: string) {
+    const [profile, shop, merchantDetails, feed] = await Promise.all([
+      this.merchantProfile(viewerId, merchantId),
+      this.merchantShopSummary(merchantId),
+      this.merchantPublicDetails(merchantId),
+      this.feed(viewerId, 30, 0, undefined, { merchantId }, false),
+    ]);
+    return {
+      ...profile,
+      shop,
+      merchantDetails,
+      posts: feed.items,
+      postsNextCursor: feed.nextCursor,
+    };
+  }
+
   async businessProfile(viewerId: string, businessAccountId: string, manage = false) {
     if (manage) await this.requireBusinessAdministrator(viewerId, businessAccountId);
     const result = await this.database.query<{
@@ -205,6 +227,105 @@ export class SocialService {
     return { entityType: "business", id: row.id, displayName: row.display_name, description: row.public_description,
       handle: row.handle, bio: manage || row.visibility === "public" || row.is_following ? row.bio : null, visibility: row.visibility, followerCount: Number(row.follower_count),
       postCount: Number(row.post_count), isFollowing: row.is_following, followStatus: row.follow_status };
+  }
+
+  async businessProfileOverview(viewerId: string, businessAccountId: string) {
+    const [profile, feed] = await Promise.all([
+      this.businessProfile(viewerId, businessAccountId),
+      this.feed(viewerId, 30, 0, undefined, { businessAccountId }, false),
+    ]);
+    return { ...profile, posts: feed.items, postsNextCursor: feed.nextCursor };
+  }
+
+  private async merchantShopSummary(merchantId: string) {
+    const result = await this.database.query<{
+      categories: unknown;
+      top_products: unknown;
+      product_count: string;
+    }>(
+      `SELECT
+         COALESCE((SELECT jsonb_agg(jsonb_build_object(
+           'id',c.id,'displayName',c.display_name,'parentId',c.parent_id,'sortOrder',c.sort_order
+         ) ORDER BY c.sort_order,c.display_name)
+           FROM product_categories c WHERE c.merchant_id=$1 AND c.archived_at IS NULL),'[]'::jsonb) AS categories,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object(
+           'id',p.id,'merchantId',p.merchant_id,'displayName',p.display_name,'description',p.description,
+           'imageUrl',p.image_url,'basePriceMinor',p.base_price_minor,'currency',p.currency,'categoryId',p.category_id
+         ) ORDER BY p.created_at DESC)
+           FROM (SELECT id,merchant_id,display_name,description,image_url,base_price_minor,currency,category_id,created_at
+                 FROM products WHERE merchant_id=$1 AND is_available=true AND archived_at IS NULL
+                 ORDER BY created_at DESC,id LIMIT 8) p),'[]'::jsonb) AS top_products,
+         (SELECT count(*)::text FROM products p WHERE p.merchant_id=$1 AND p.is_available=true AND p.archived_at IS NULL) AS product_count`,
+      [merchantId],
+    );
+    const row = result.rows[0];
+    return {
+      categories: row?.categories ?? [],
+      topProducts: row?.top_products ?? [],
+      productCount: Number(row?.product_count ?? 0),
+    };
+  }
+
+  private async merchantPublicDetails(merchantId: string) {
+    const result = await this.database.query<{
+      description: string | null;
+      logo_url: string | null;
+      rating: number | string | null;
+      rating_count: number | string | null;
+      is_verified: boolean;
+      business_phone: string | null;
+      business_email: string | null;
+      website_url: string | null;
+      location_name: string | null;
+      address_line: string | null;
+      latitude: number | string | null;
+      longitude: number | string | null;
+      opening_hours: Record<string, unknown> | null;
+    }>(
+      `SELECT m.description,m.logo_url,m.rating,m.rating_count,m.is_verified,m.business_phone,m.business_email,m.website_url,
+              ml.name AS location_name,ml.address_line,
+              ST_Y(ml.location::geometry) AS latitude,ST_X(ml.location::geometry) AS longitude,ml.opening_hours
+       FROM merchants m
+       LEFT JOIN LATERAL (
+         SELECT name,address_line,location,opening_hours FROM merchant_locations
+         WHERE merchant_id=m.id AND is_active=true
+         ORDER BY created_at ASC NULLS LAST LIMIT 1
+       ) ml ON true
+       WHERE m.id=$1 AND m.status='active'`,
+      [merchantId],
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Merchant profile not found.");
+    const days = [
+      ["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"],
+      ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"],
+    ] as const;
+    const openingHours = row.opening_hours ?? {};
+    return {
+      description: row.description,
+      logoUrl: row.logo_url,
+      rating: row.rating === null ? null : Number(row.rating),
+      ratingCount: row.rating_count === null ? 0 : Number(row.rating_count),
+      isVerified: row.is_verified,
+      businessPhone: row.business_phone,
+      businessEmail: row.business_email,
+      websiteUrl: row.website_url,
+      primaryLocationName: row.location_name,
+      addressLine: row.address_line,
+      latitude: row.latitude === null ? null : Number(row.latitude),
+      longitude: row.longitude === null ? null : Number(row.longitude),
+      openingHours,
+      weeklyHours: days.map(([day, label]) => {
+        const hours = (openingHours[day] ?? openingHours.default) as Record<string, unknown> | undefined;
+        return {
+          day,
+          label,
+          open: typeof hours?.open === "string" ? hours.open.slice(0, 5) : null,
+          close: typeof hours?.close === "string" ? hours.close.slice(0, 5) : null,
+          closed: hours?.closed === true,
+        };
+      }),
+    };
   }
 
   async upsertEntityProfile(userId: string, input: Readonly<{
