@@ -30,15 +30,13 @@ const COLORS = {
 
 export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName): Record<string, unknown> {
   const sources: Record<string, unknown> = {
-    base: settings.pmtilesUrl
-      ? { type: "vector", url: `pmtiles://${settings.pmtilesUrl}`, attribution: settings.attribution }
-      : {
-          type: "vector",
-          tiles: [`${settings.tileServerUrl ?? ""}/${settings.tileSet}/{z}/{x}/{y}`],
-          minzoom: 0,
-          maxzoom: 14,
-          attribution: settings.attribution
-        },
+    base: {
+      type: "vector",
+      tiles: settings.tilesUrlTemplate ? [settings.tilesUrlTemplate] : [],
+      minzoom: 0,
+      maxzoom: 14,
+      attribution: settings.attribution
+    },
     participants: {
       type: "geojson",
       data: EMPTY_COLLECTION,
@@ -401,9 +399,9 @@ export class MapStyleService {
   get(name: MapStyleName): Record<string, unknown> {
     const config = readRuntimeConfig();
     const settings: MapRuntimeSettings = {
-      pmtilesUrl: config.mapPmtilesUrl,
-      tileServerUrl: config.mapTileServerUrl,
-      tileSet: config.mapTileSet,
+      tilesUrlTemplate: config.mapTilesDatabaseUrl
+        ? `${config.publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/tiles/{z}/{x}/{y}.pbf`
+        : config.mapTileServerUrl ? `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}` : undefined,
       glyphsUrl: config.mapGlyphsUrl,
       spriteUrl: config.mapSpriteUrl,
       attribution: config.mapAttribution,

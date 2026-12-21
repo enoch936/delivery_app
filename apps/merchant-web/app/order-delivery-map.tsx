@@ -1,7 +1,6 @@
 "use client";
 
 import * as maplibregl from "maplibre-gl";
-import { Protocol } from "pmtiles";
 import { useEffect, useRef, useState } from "react";
 import type { FeatureCollection, LineString, Point } from "geojson";
 import type { Map as MapLibreMap } from "maplibre-gl";
@@ -23,7 +22,6 @@ type DeliveryRoute = Readonly<{
 type MapConfig = Readonly<{ styleUrls: Readonly<{ standard: string }> }>;
 
 const EMPTY_POINTS: FeatureCollection<Point> = { type: "FeatureCollection", features: [] };
-let pmtilesProtocol: Protocol | null = null;
 
 export function OrderDeliveryMap({ orderId }: { orderId: string }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -47,10 +45,6 @@ export function OrderDeliveryMap({ orderId }: { orderId: string }) {
 
       const styleUrl = absoluteStyleUrl(config.styleUrls.standard);
       if (!styleUrl || !containerRef.current) return;
-      if (!pmtilesProtocol) {
-        pmtilesProtocol = new Protocol();
-        maplibregl.addProtocol("pmtiles", pmtilesProtocol.tile);
-      }
       const map = new maplibregl.Map({
         container: containerRef.current,
         style: styleUrl,

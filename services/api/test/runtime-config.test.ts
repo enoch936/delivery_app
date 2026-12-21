@@ -100,6 +100,18 @@ test("derives self-hosted map endpoints and validates map configuration", () => 
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", ROUTE_AVERAGE_SPEED_KPH_AUTO: "fast" }));
 });
 
+test("derives tile, glyph and sprite URLs from the dedicated map PostgreSQL connection", () => {
+  const config = readRuntimeConfig({
+    NODE_ENV: "test",
+    PUBLIC_API_BASE_URL: "https://api.example.test/",
+    MAP_TILES_DATABASE_URL: "postgresql://map:pass@db.example.test/maps?sslmode=require"
+  });
+  assert.equal(config.mapTilesDatabaseUrl, "postgresql://map:pass@db.example.test/maps?sslmode=require");
+  assert.equal(config.mapGlyphsUrl, "https://api.example.test/api/v1/maps/fonts/{fontstack}/{range}.pbf");
+  assert.equal(config.mapSpriteUrl, "https://api.example.test/api/v1/maps/sprites/map");
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_TILES_DATABASE_URL: "https://db.example.test" }));
+});
+
 test("uses no geocoder by default and validates public Nominatim safeguards", () => {
   const disabled = readRuntimeConfig({ NODE_ENV: "test" });
   assert.equal(disabled.geocodingProvider, "none");

@@ -28,7 +28,7 @@ If a migration is marked `running` or `failed`, stop further deploys and inspect
 | Merchant portal | https://delivery-merchant-azure.vercel.app |
 | Admin portal | https://delivery-admin-kappa.vercel.app |
 
-Hosted Neon was verified against migrations `0001`–`0031` and demo seeds `0001`–`0005` on 2026-11-11. The geospatial migration created `building_footprints`, access points, caches and address/availability metadata, but `building_footprints` is intentionally empty online until a licensed dataset is imported. The current feature branch prepares the API for PMTiles, optional geocoding, and Haversine estimates; the existing Render and Vercel production deployments still use `main`. No map archive has been uploaded to R2 and no preview API has been deployed, so the production URLs below are not yet verified with this map setup. Stripe test checkout was previously verified end-to-end: the hosted checkout completed, the signed webhook was accepted, the payment became `SUCCEEDED`, and the order became `CONFIRMED`/`PAID`.
+Hosted Neon was verified against migrations `0001`–`0031` and demo seeds `0001`–`0005` on 2026-11-11. The geospatial migration created `building_footprints`, access points, caches and address/availability metadata, but `building_footprints` is intentionally empty online until a licensed dataset is imported. The feature branch serves XYZ map tiles and glyph/sprite assets from a dedicated PostgreSQL database, separate from delivery data. It does not use Cloudflare R2. Existing Render and Vercel production deployments still use `main`; this map setup is not yet live. Stripe test checkout was previously verified end-to-end: the hosted checkout completed, the signed webhook was accepted, the payment became `SUCCEEDED`, and the order became `CONFIRMED`/`PAID`.
 
 The 2026-11-11 verification above is historical. On 2026-12-20, the `maps-and-online-deploy-20261220` Neon Free test branch was cloned from `production`; `npm run db:migrate:plan` reported no pending migrations through `0067`. A read-only schema check on that clone confirmed `orders`, product option groups/options, social posts, QR menu codes, building footprints/matches, and delivery access points. No migration was applied to the production branch. Migrations `0041`–`0043` add QR pickup checkout, parcel lifecycle fields, and social safety tables; migration `0035` defaults existing merchant rows to `restaurant`, so verify and correct that taxonomy before enabling business-kind discovery.
 
@@ -58,6 +58,7 @@ OTP_PROVIDER=development
 OTP_DEVELOPMENT_CODE=123456
 OTP_REQUEST_LIMIT=100
 DATABASE_URL=postgresql://...neon.tech/neondb?sslmode=require
+MAP_TILES_DATABASE_URL=postgresql://map_reader:...@.../maps?sslmode=require
 AUTH_TOKEN_SECRET=<at-least-32-random-characters>
 PAYMENTS_PROVIDER=stripe
 STRIPE_SECRET_KEY=rk_test_...
@@ -84,22 +85,18 @@ For a preview, set the same variable in the **Preview** environment to the previ
 
 ## Map preview setup
 
-The feature branch serves one standard street style at `/api/v1/maps/styles/standard/style.json`. Older mobile style paths remain aliases to that standard style. The web portals register the PMTiles protocol; the installed Flutter `maplibre_gl` 0.28 package supports PMTiles directly on Android and iOS, so no tile proxy Worker is needed. See the [Flutter MapLibre PMTiles guide](https://github.com/maplibre/flutter-maplibre-gl/blob/main/website/docs/advanced/pmtiles.md).
-
-Convert and build the static assets from the repository root, then upload them to a public Cloudflare R2 bucket with the CORS rule in `infrastructure/geo/r2-cors.json`:
+The feature branch serves one standard street style at `/api/v1/maps/styles/standard/style.json`. Older mobile style paths remain aliases to that style. The API reads the existing MBTiles rows and generated glyph/sprite assets from a dedicated Neon PostgreSQL project. Build the assets, apply `infrastructure/geo/postgres-schema.sql`, then run `npm run geo:import-map-tiles` using the direct map database connection. Give the API a separate read-only role via `MAP_TILES_DATABASE_URL`.
 
 ```text
-npm run geo:convert-pmtiles
 npm run geo:build-map-assets
-npm run geo:upload-map-assets
+npm run geo:import-map-tiles
 ```
 
-The upload script reads `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, and `R2_PUBLIC_BASE_URL` from the shell. Keep these values out of Git and logs. The preview API needs these public URLs:
+The preview API needs the dedicated map database connection and its own public API URL:
 
 ```text
-MAP_PMTILES_URL=https://<r2-public-host>/ethiopia.pmtiles
-MAP_GLYPHS_URL=https://<r2-public-host>/fonts/{fontstack}/{range}.pbf
-MAP_SPRITE_URL=https://<r2-public-host>/sprites/map
+MAP_TILES_DATABASE_URL=postgresql://map_reader:...@.../maps?sslmode=require
+PUBLIC_API_BASE_URL=https://<preview-api-host>
 MAP_ATTRIBUTION=© OpenStreetMap contributors
 GEOCODING_PROVIDER=none
 ```
@@ -112,4 +109,4 @@ Build a test APK only after the preview API is available. Both Flutter apps acce
 flutter build apk --debug --dart-define=API_BASE_URL=https://<preview-api-host>/api
 ```
 
-The feature branch is not online yet: the R2 public URL and upload credentials are not configured, and the preview API has not been provisioned. Do not point preview portals or test APKs at the production API while smoke tests can create or modify data.
+The dedicated map project and code are being prepared on this feature branch. The preview API is not yet deployed. Do not point preview portals or test APKs at the production API while smoke tests can create or modify data.

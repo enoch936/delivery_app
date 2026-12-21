@@ -1,7 +1,6 @@
 "use client";
 
 import * as maplibregl from "maplibre-gl";
-import { Protocol } from "pmtiles";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { FeatureCollection } from "geojson";
@@ -45,7 +44,6 @@ type GeocodeResult = {
 };
 
 const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
-let pmtilesProtocol: Protocol | null = null;
 const LAYERS: readonly { kind: Participant["kind"]; label: string }[] = [
   { kind: "courier", label: "Couriers" },
   { kind: "merchant", label: "Merchants" },
@@ -91,10 +89,6 @@ export function LiveMap({ session }: { session: Session }) {
     if (!styleUrl) {
       setError("Map style is not configured.");
       return;
-    }
-    if (!pmtilesProtocol) {
-      pmtilesProtocol = new Protocol();
-      maplibregl.addProtocol("pmtiles", pmtilesProtocol.tile);
     }
     maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
     const map = new maplibregl.Map({
