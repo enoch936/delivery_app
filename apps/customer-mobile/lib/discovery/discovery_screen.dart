@@ -10,19 +10,156 @@ class DiscoveryScreen extends StatefulWidget {
   const DiscoveryScreen({
     super.key,
     required this.client,
-    this.onOpenSocial,
+    this.sharedData,
     this.initialCategorySlug,
   });
 
   final ApiClient client;
-  final VoidCallback? onOpenSocial;
+  final DiscoverySharedData? sharedData;
   final String? initialCategorySlug;
 
   @override
   State<DiscoveryScreen> createState() => _DiscoveryScreenState();
 }
 
+/// Shares the discovery payload between Home and Discover so the app makes
+/// one request for recommendations, featured stores, and nearby stores.
+class DiscoverySharedData extends ChangeNotifier {
+  static const locations = <String, List<double>>{
+    'Bole, Addis Ababa': [9.0110, 38.7865],
+    'Kazanchis, Addis Ababa': [9.0186, 38.7801],
+    'CMC, Addis Ababa': [9.0269, 38.7991],
+    'Sarbet, Addis Ababa': [9.0083, 38.7712],
+    'Old Airport, Addis Ababa': [8.9972, 38.7889],
+    'Piassa, Addis Ababa': [9.0340, 38.7590],
+    'Megenagna, Addis Ababa': [9.0148, 38.7661],
+  };
+
+  DiscoverySharedData._(this.client, this.latitude, this.longitude)
+    : homePath = _homePath(latitude, longitude),
+      nearbyPath = _nearbyPath(latitude, longitude);
+
+  factory DiscoverySharedData.forClient(ApiClient client) {
+    final storedLocation = client.storage.selectedLocation;
+    final fallback = locations[storedLocation] ?? locations.values.first;
+    return DiscoverySharedData._(
+      client,
+      client.storage.selectedLatitude ?? fallback.first,
+      client.storage.selectedLongitude ?? fallback.last,
+    );
+  }
+
+  final ApiClient client;
+  final double latitude;
+  final double longitude;
+  final Map<String, Future<Map<String, dynamic>>> _homeRequests = {};
+  final Map<String, Future<Map<String, dynamic>>> _nearbyRequests = {};
+  final Map<String, Map<String, dynamic>> _homeCache = {};
+  final Map<String, Map<String, dynamic>> _nearbyCache = {};
+  bool _disposed = false;
+
+  String homePath;
+  String nearbyPath;
+  Map<String, dynamic> home = {};
+  List<Map<String, dynamic>> nearby = [];
+
+  static String _homePath(double latitude, double longitude) =>
+      '/v1/discovery/home?lat=$latitude&lng=$longitude';
+
+  static String _nearbyPath(double latitude, double longitude) =>
+      '/v1/merchants?sort=recommended&lat=$latitude&lng=$longitude';
+
+  String homePathFor(double latitude, double longitude) =>
+      _homePath(latitude, longitude);
+
+  String nearbyPathFor(double latitude, double longitude) =>
+      _nearbyPath(latitude, longitude);
+
+  Future<Map<String, dynamic>> loadHome(String path, {bool refresh = false}) {
+    _selectPaths(home: path);
+    final cached = _homeCache[path];
+    if (!refresh && cached != null) return Future.value(cached);
+    final pending = _homeRequests[path];
+    if (pending != null) return pending;
+    final request = client.get(path).then((value) => asMap(value)).then((
+      value,
+    ) {
+      _homeCache[path] = value;
+      if (!_disposed && homePath == path) {
+        home = value;
+        notifyListeners();
+      }
+      return value;
+    });
+    _homeRequests[path] = request;
+    unawaited(
+      request.then<void>(
+        (_) {
+          _homeRequests.remove(path);
+        },
+        onError: (Object _) {
+          _homeRequests.remove(path);
+        },
+      ),
+    );
+    return request;
+  }
+
+  Future<Map<String, dynamic>> loadNearby(String path, {bool refresh = false}) {
+    _selectPaths(nearby: path);
+    final cached = _nearbyCache[path];
+    if (!refresh && cached != null) return Future.value(cached);
+    final pending = _nearbyRequests[path];
+    if (pending != null) return pending;
+    final request = client.get(path).then((value) => asMap(value)).then((
+      value,
+    ) {
+      _nearbyCache[path] = value;
+      if (!_disposed && nearbyPath == path) {
+        nearby = asList(value['items']);
+        notifyListeners();
+      }
+      return value;
+    });
+    _nearbyRequests[path] = request;
+    unawaited(
+      request.then<void>(
+        (_) {
+          _nearbyRequests.remove(path);
+        },
+        onError: (Object _) {
+          _nearbyRequests.remove(path);
+        },
+      ),
+    );
+    return request;
+  }
+
+  void _selectPaths({String? home, String? nearby}) {
+    var changed = false;
+    if (home != null && homePath != home) {
+      homePath = home;
+      this.home = _homeCache[home] ?? {};
+      changed = true;
+    }
+    if (nearby != null && nearbyPath != nearby) {
+      nearbyPath = nearby;
+      this.nearby = asList(_nearbyCache[nearby]?['items']);
+      changed = true;
+    }
+    if (changed && !_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
 class _DiscoveryScreenState extends State<DiscoveryScreen> {
+  late final DiscoverySharedData _sharedData;
+  late final bool _ownsSharedData;
   final searchController = TextEditingController();
   final pageController = PageController(viewportFraction: 0.92);
 
@@ -64,15 +201,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   double? _longitude;
 
   Timer? _debounce;
-  static const _locations = <String, List<double>>{
-    'Bole, Addis Ababa': [9.0110, 38.7865],
-    'Kazanchis, Addis Ababa': [9.0186, 38.7801],
-    'CMC, Addis Ababa': [9.0269, 38.7991],
-    'Sarbet, Addis Ababa': [9.0083, 38.7712],
-    'Old Airport, Addis Ababa': [8.9972, 38.7889],
-    'Piassa, Addis Ababa': [9.0340, 38.7590],
-    'Megenagna, Addis Ababa': [9.0148, 38.7661],
-  };
+  static const _locations = DiscoverySharedData.locations;
 
   static const _categoryIcons = <String, IconData>{
     'restaurant': Icons.restaurant_rounded,
@@ -105,6 +234,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   @override
   void initState() {
     super.initState();
+    _ownsSharedData = widget.sharedData == null;
+    _sharedData =
+        widget.sharedData ?? DiscoverySharedData.forClient(widget.client);
     selectedCategory = widget.initialCategorySlug;
     favorites = widget.client.storage.favoriteMerchantIds.toSet();
     recentSearches = widget.client.storage.recentSearches;
@@ -144,13 +276,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
   @override
   void dispose() {
+    if (_ownsSharedData) _sharedData.dispose();
     searchController.dispose();
     pageController.dispose();
     _debounce?.cancel();
     super.dispose();
   }
 
-  Future<void> _bootstrap() async {
+  Future<void> _bootstrap({bool refreshDiscovery = false}) async {
     final generation = ++_feedGeneration;
     final listGeneration = ++_listGeneration;
     final hasContent = home.isNotEmpty || merchants.isNotEmpty;
@@ -162,8 +295,18 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       Future<dynamic> safeGet(String path) =>
           widget.client.get(path).catchError((_) => <String, dynamic>{});
       final results = await Future.wait<dynamic>([
-        safeGet('/v1/discovery/home?lat=$latitude&lng=$longitude'),
-        safeGet('/v1/merchants?${_merchantQuery()}'),
+        _sharedData
+            .loadHome(
+              _sharedData.homePathFor(latitude, longitude),
+              refresh: refreshDiscovery,
+            )
+            .catchError((_) => <String, dynamic>{}),
+        _sharedData
+            .loadNearby(
+              _sharedData.nearbyPathFor(latitude, longitude),
+              refresh: refreshDiscovery,
+            )
+            .catchError((_) => <String, dynamic>{}),
       ]);
       var feed = asMap(results[0]);
       var merchantPayload = asMap(results[1]);
@@ -171,7 +314,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (_feedIsEmpty(feed) && _listIsEmpty(merchantPayload)) {
         if (!mounted || generation != _feedGeneration) return;
         final cityResults = await Future.wait<dynamic>([
-          safeGet('/v1/discovery/home'),
+          _sharedData
+              .loadHome('/v1/discovery/home')
+              .catchError((_) => <String, dynamic>{}),
           safeGet('/v1/merchants?${_merchantQuery(withLocation: false)}'),
         ]);
         final cityFeed = asMap(cityResults[0]);
@@ -254,7 +399,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       ]);
       return;
     }
-    await Future.wait([_bootstrap(), _loadCommunityPicks()]);
+    await Future.wait([
+      _bootstrap(refreshDiscovery: true),
+      _loadCommunityPicks(),
+    ]);
   }
 
   int _communityGeneration = 0;
@@ -995,19 +1143,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
-  void _openSocial() {
-    final openSocial = widget.onOpenSocial;
-    if (openSocial != null) {
-      openSocial();
-      return;
-    }
-    Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => SocialScreen(client: widget.client),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
@@ -1680,15 +1815,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             },
           ),
         ),
-        if (_communityMerchantIds.isEmpty && widget.onOpenSocial != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _openSocial,
-              icon: const Icon(Icons.forum_outlined, size: 17),
-              label: const Text('Explore community posts'),
-            ),
-          ),
       ],
     );
   }

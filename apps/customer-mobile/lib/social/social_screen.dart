@@ -168,10 +168,12 @@ class SocialScreen extends StatefulWidget {
   const SocialScreen({
     super.key,
     required this.client,
+    this.sharedData,
     this.initialCommunityId,
     this.openInbox = false,
   });
   final ApiClient client;
+  final DiscoverySharedData? sharedData;
   final String? initialCommunityId;
   final bool openInbox;
 
@@ -195,23 +197,36 @@ class _SocialScreenState extends State<SocialScreen> {
   List<Map<String, dynamic>> communities = [];
   List<Map<String, dynamic>> conversations = [];
   List<Map<String, dynamic>> followRequests = [];
-  Map<String, dynamic> profile = {};
   Map<String, dynamic> actors = {};
   Map<String, dynamic> discovery = {};
+  Map<String, dynamic> discoveryHome = {};
+  List<Map<String, dynamic>> nearbyBusinesses = [];
+  late final DiscoverySharedData _sharedData;
+  late final bool _ownsSharedData;
   bool loading = true;
   bool searching = false;
   String? error;
   String? selectedCommunityId;
   final searchController = TextEditingController();
+  final PageController _forYouRailController = PageController(
+    viewportFraction: .82,
+  );
+  final PageController _nearbyRailController = PageController(
+    viewportFraction: .82,
+  );
   _SocialRealtime? _realtime;
   StreamSubscription<RealtimeEvent>? _realtimeSub;
 
-  Future<void> refreshPosts() => _load();
+  Future<void> refreshPosts() => _load(refreshDiscovery: true);
   String? get composeCommunityId => selectedCommunityId;
 
   @override
   void initState() {
     super.initState();
+    _ownsSharedData = widget.sharedData == null;
+    _sharedData =
+        widget.sharedData ?? DiscoverySharedData.forClient(widget.client);
+    _sharedData.addListener(_onDiscoveryDataChanged);
     selectedCommunityId = widget.initialCommunityId;
     if (widget.openInbox) section = _SocialSection.inbox;
     _realtime = _SocialRealtime(widget.client)..connect();
@@ -227,8 +242,20 @@ class _SocialScreenState extends State<SocialScreen> {
   void dispose() {
     _realtimeSub?.cancel();
     _realtime?.dispose();
+    _sharedData.removeListener(_onDiscoveryDataChanged);
+    if (_ownsSharedData) _sharedData.dispose();
+    _forYouRailController.dispose();
+    _nearbyRailController.dispose();
     searchController.dispose();
     super.dispose();
+  }
+
+  void _onDiscoveryDataChanged() {
+    if (!mounted) return;
+    setState(() {
+      discoveryHome = _sharedData.home;
+      nearbyBusinesses = _sharedData.nearby;
+    });
   }
 
   Future<void> _handleRealtime(Map<String, dynamic> event) async {
@@ -301,7 +328,10 @@ class _SocialScreenState extends State<SocialScreen> {
     }
   }
 
-  Future<void> _load({bool first = false}) async {
+  Future<void> _load({
+    bool first = false,
+    bool refreshDiscovery = false,
+  }) async {
     if (mounted) {
       setState(() {
         loading = first || posts.isEmpty;
@@ -317,9 +347,14 @@ class _SocialScreenState extends State<SocialScreen> {
         widget.client.get('/v1/social/trending?limit=12'),
         widget.client.get('/v1/social/communities?limit=30'),
         widget.client.get('/v1/social/conversations?limit=30'),
-        widget.client.get('/v1/social/profile/me'),
         widget.client.get('/v1/social/actors/me'),
         widget.client.get('/v1/social/follow-requests?limit=20'),
+        _sharedData
+            .loadHome(_sharedData.homePath, refresh: refreshDiscovery)
+            .catchError((_) => <String, dynamic>{}),
+        _sharedData
+            .loadNearby(_sharedData.nearbyPath, refresh: refreshDiscovery)
+            .catchError((_) => <String, dynamic>{}),
       ]);
       if (!mounted) return;
       setState(() {
@@ -327,9 +362,10 @@ class _SocialScreenState extends State<SocialScreen> {
         trending = asList(asMap(results[1])['items']);
         communities = asList(asMap(results[2])['items']);
         conversations = asList(asMap(results[3])['items']);
-        profile = asMap(results[4]);
-        actors = asMap(results[5]);
-        followRequests = asList(asMap(results[6])['items']);
+        actors = asMap(results[4]);
+        followRequests = asList(asMap(results[5])['items']);
+        discoveryHome = asMap(results[6]);
+        nearbyBusinesses = asList(asMap(results[7])['items']);
       });
       widget.client.realtime.seedPostStats([...posts, ...trending]);
       if (section == _SocialSection.discover) await _searchPeople();
@@ -367,13 +403,12 @@ class _SocialScreenState extends State<SocialScreen> {
     }
   }
 
-  Future<void> _openMyProfile() async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => MySocialProfileScreen(client: widget.client),
-      ),
-    );
-    await _load();
+  Future<void> openInbox() async {
+    await _selectSection(_SocialSection.inbox.index);
+  }
+
+  Future<void> openPeopleSearch() async {
+    await _selectSection(_SocialSection.discover.index);
   }
 
   Future<void> _manageBlockedAccounts() async {
@@ -455,6 +490,8 @@ class _SocialScreenState extends State<SocialScreen> {
       if (mounted) _showMessage(cause.toString());
     }
   }
+
+  Future<void> manageBlockedAccounts() => _manageBlockedAccounts();
 
   Future<void> _follow(Map<String, dynamic> account) async {
     final id = account['id']?.toString() ?? '';
@@ -806,15 +843,7 @@ class _SocialScreenState extends State<SocialScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-          child: _ProfileSummary(
-            profile: profile,
-            onOpenProfile: _openMyProfile,
-            onBlocked: _manageBlockedAccounts,
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
           child: ValueListenableBuilder<int>(
             valueListenable: widget.client.realtime.unreadMessages,
             builder: (context, unreadMessages, _) => FloatingCategoryBar(
@@ -888,10 +917,11 @@ class _SocialScreenState extends State<SocialScreen> {
   }
 
   Widget _feedBody() => RefreshIndicator(
-    onRefresh: () => _load(),
+    onRefresh: () => _load(refreshDiscovery: true),
     child: ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
       children: [
+        if (selectedCommunityId == null) _discoveryRails(),
         if (selectedCommunityId != null) _communityFilterHeader(),
         if (followRequests.isNotEmpty) _followRequestsCard(),
         if (selectedCommunityId == null && trending.isNotEmpty)
@@ -916,6 +946,177 @@ class _SocialScreenState extends State<SocialScreen> {
       ],
     ),
   );
+
+  Widget _discoveryRails() {
+    final featured = asList(discoveryHome['featured']).map(asMap).toList();
+    final recommendations = asList(discoveryHome['recommendations'])
+        .map(asMap)
+        .toList();
+    final products = [
+      ...asList(discoveryHome['recentlyOrderedProducts']),
+      ...asList(discoveryHome['popularProducts']),
+    ].map(asMap).toList();
+    final productIds = <String>{};
+    final uniqueProducts = products
+        .where((product) {
+          final id = product['id']?.toString();
+          return id != null && productIds.add(id);
+        })
+        .take(8)
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _discoveryRail('For You', _forYouRailController, [
+          ...featured.map((item) => {'_kind': 'business', ...item}),
+          ...recommendations.map((item) => {'_kind': 'business', ...item}),
+          ...uniqueProducts.map((item) => {'_kind': 'product', ...item}),
+        ]),
+        _discoveryRail('Nearby', _nearbyRailController, [
+          ...nearbyBusinesses.map((item) => {'_kind': 'business', ...item}),
+          ...asList(discoveryHome['popularProducts'])
+              .map(asMap)
+              .take(8)
+              .map((item) => {'_kind': 'product', ...item}),
+        ]),
+      ],
+    );
+  }
+
+  Widget _discoveryRail(
+    String title,
+    PageController controller,
+    List<Map<String, dynamic>> entries,
+  ) {
+    if (entries.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(2, 12, 2, 7),
+          child: Text(
+            title,
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+        ),
+        SizedBox(
+          height: 184,
+          child: PageView.builder(
+            controller: controller,
+            itemCount: entries.length,
+            itemBuilder: (context, index) {
+              final entry = entries[index];
+              return Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: entry['_kind'] == 'business'
+                    ? MerchantCard(
+                        merchant: entry,
+                        isFavorite: widget.client.storage.favoriteMerchantIds
+                            .contains(entry['id']?.toString()),
+                        onFavoriteToggle: () => _toggleDiscoveryFavorite(
+                          entry['id']?.toString() ?? '',
+                        ),
+                        onTap: () => _openMerchant(entry['id']?.toString()),
+                      )
+                    : _discoveryProductCard(entry),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _discoveryProductCard(Map<String, dynamic> product) {
+    final merchant = asMap(product['merchant']);
+    final merchantId =
+        merchant['id']?.toString() ?? product['merchantId']?.toString();
+    final name = product['displayName']?.toString() ?? 'Popular item';
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openMerchant(
+          merchantId,
+          initialProductId: product['id']?.toString(),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  AppNetworkImage(
+                    url: product['imageUrl']?.toString(),
+                    fit: BoxFit.cover,
+                    cacheWidth: 420,
+                    fallback: const ColoredBox(
+                      color: Color(0xFFF0EAD9),
+                      child: Icon(Icons.shopping_bag_outlined, size: 36),
+                    ),
+                  ),
+                  Positioned(
+                    right: 8,
+                    bottom: 8,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () => _openMerchant(
+                        merchantId,
+                        initialProductId: product['id']?.toString(),
+                      ),
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('Add'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(11, 8, 11, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${merchant['displayName'] ?? product['merchantName'] ?? 'Local business'} · ${money(product['basePriceMinor'] as num?, product['currency']?.toString())}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleDiscoveryFavorite(String merchantId) async {
+    if (merchantId.isEmpty) return;
+    final added = await widget.client.storage.toggleFavoriteMerchant(
+      merchantId,
+    );
+    if (mounted) setState(() {});
+    if (widget.client.session == null) return;
+    try {
+      if (added) {
+        await widget.client.post('/v1/favorites/$merchantId');
+      } else {
+        await widget.client.delete('/v1/favorites/$merchantId');
+      }
+    } catch (_) {
+      await widget.client.storage.toggleFavoriteMerchant(merchantId);
+      if (mounted) setState(() {});
+      if (mounted) _showMessage('Could not sync favorites. Try again.');
+    }
+  }
 
   Widget _communityFilterHeader() {
     final selected = communities
@@ -1404,90 +1605,6 @@ class _SocialScreenState extends State<SocialScreen> {
           client: widget.client,
           merchantId: id,
           initialProductId: initialProductId,
-        ),
-      ),
-    );
-  }
-}
-
-class _ProfileSummary extends StatelessWidget {
-  const _ProfileSummary({
-    required this.profile,
-    required this.onOpenProfile,
-    required this.onBlocked,
-  });
-  final Map<String, dynamic> profile;
-  final VoidCallback onOpenProfile;
-  final VoidCallback onBlocked;
-
-  @override
-  Widget build(BuildContext context) {
-    final name = profile['displayName']?.toString().trim().isNotEmpty == true
-        ? profile['displayName'].toString()
-        : 'Your social profile';
-    return InkWell(
-      onTap: onOpenProfile,
-      borderRadius: BorderRadius.circular(22),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [Color(0xFF27392E), Color(0xFF20261F)],
-          ),
-          borderRadius: BorderRadius.circular(22),
-        ),
-        child: Row(
-          children: [
-            CircleAvatar(
-              radius: 24,
-              backgroundColor: const Color(0xFFE8613D),
-              child: Text(
-                name.characters.first.toUpperCase(),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 16,
-                    ),
-                  ),
-                  Text(
-                    profile['handle'] == null
-                        ? 'Set a handle and share what you love'
-                        : '@${profile['handle']} · ${profile['visibility'] ?? 'public'}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              tooltip: 'My profile',
-              color: Colors.white,
-              onPressed: onOpenProfile,
-              icon: const Icon(Icons.arrow_forward_ios_rounded, size: 17),
-            ),
-            IconButton(
-              tooltip: 'Manage blocked accounts',
-              color: Colors.white,
-              onPressed: onBlocked,
-              icon: const Icon(Icons.person_off_outlined),
-            ),
-          ],
         ),
       ),
     );

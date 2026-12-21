@@ -1474,6 +1474,9 @@ class CustomerHome extends StatefulWidget {
 class _CustomerHomeState extends State<CustomerHome> {
   int index = 0;
   late final PageController _pageController;
+  late final DiscoverySharedData _discoveryData = DiscoverySharedData.forClient(
+    widget.client,
+  );
   final GlobalKey<_SocialScreenState> _socialKey =
       GlobalKey<_SocialScreenState>();
 
@@ -1487,6 +1490,7 @@ class _CustomerHomeState extends State<CustomerHome> {
   @override
   void dispose() {
     widget.client.disposeRealtime();
+    _discoveryData.dispose();
     _pageController.dispose();
     super.dispose();
   }
@@ -1516,17 +1520,29 @@ class _CustomerHomeState extends State<CustomerHome> {
   }
 
   Future<void> composeSocialPost() async {
-    final published = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
-        fullscreenDialog: true,
-        builder: (_) => SocialComposerPage(
-          client: widget.client,
-          communityId: _socialKey.currentState?.composeCommunityId,
+    final published = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => FractionallySizedBox(
+        heightFactor: .94,
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          child: SocialComposerPage(
+            client: widget.client,
+            communityId: _socialKey.currentState?.composeCommunityId,
+          ),
         ),
       ),
     );
     if (published == true) await _socialKey.currentState?.refreshPosts();
   }
+
+  void openHomeInbox() => _socialKey.currentState?.openInbox();
+
+  void openPeopleSearch() => _socialKey.currentState?.openPeopleSearch();
 
   Future<void> _scanMenuQr() async {
     final raw = await Navigator.of(context).push<String>(
@@ -1599,13 +1615,7 @@ class _CustomerHomeState extends State<CustomerHome> {
   Widget build(BuildContext context) {
     final user = widget.client.session?.user ?? <String, dynamic>{};
     final l10n = AppLocalizations.of(context);
-    final titles = [
-      l10n.discover,
-      l10n.orders,
-      'Parcel',
-      'Social',
-      l10n.profile,
-    ];
+    final titles = ['Home', l10n.discover, l10n.orders, 'Parcel', l10n.profile];
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -1638,24 +1648,44 @@ class _CustomerHomeState extends State<CustomerHome> {
         ),
         title: Text(titles[index]),
         actions: [
-          ValueListenableBuilder<int>(
-            valueListenable: widget.client.pendingSync,
-            builder: (context, pending, _) {
-              if (pending == 0) return const SizedBox.shrink();
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Tooltip(
-                    message: '${l10n.pendingSync}: $pending',
-                    child: Badge(
-                      label: Text('$pending'),
-                      child: const Icon(Icons.cloud_upload_outlined),
+          if (index != 0)
+            ValueListenableBuilder<int>(
+              valueListenable: widget.client.pendingSync,
+              builder: (context, pending, _) {
+                if (pending == 0) return const SizedBox.shrink();
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Tooltip(
+                      message: '${l10n.pendingSync}: $pending',
+                      child: Badge(
+                        label: Text('$pending'),
+                        child: const Icon(Icons.cloud_upload_outlined),
+                      ),
                     ),
                   ),
+                );
+              },
+            ),
+          if (index == 0)
+            IconButton(
+              tooltip: 'Find people and businesses',
+              onPressed: openPeopleSearch,
+              icon: const Icon(Icons.search_rounded),
+            ),
+          if (index == 0)
+            IconButton(
+              tooltip: 'Messages',
+              onPressed: openHomeInbox,
+              icon: ValueListenableBuilder<int>(
+                valueListenable: widget.client.realtime.unreadMessages,
+                builder: (context, unread, _) => Badge(
+                  isLabelVisible: unread > 0,
+                  label: Text(unread > 99 ? '99+' : '$unread'),
+                  child: const Icon(Icons.mark_unread_chat_alt_outlined),
                 ),
-              );
-            },
-          ),
+              ),
+            ),
           IconButton(
             tooltip: 'Notifications',
             onPressed: openNotifications,
@@ -1689,46 +1719,58 @@ class _CustomerHomeState extends State<CustomerHome> {
               },
             ),
           ),
-          IconButton(
-            tooltip: 'Scan pickup menu',
-            onPressed: _scanMenuQr,
-            icon: const Icon(Icons.qr_code_scanner_rounded),
-          ),
-          IconButton(
-            tooltip: l10n.cart,
-            onPressed: openCart,
-            icon: const Icon(Icons.shopping_bag_outlined),
-          ),
-          IconButton(
-            tooltip: l10n.signOut,
-            onPressed: signOut,
-            icon: const Icon(Icons.logout),
-          ),
+          if (index != 0) ...[
+            IconButton(
+              tooltip: 'Scan pickup menu',
+              onPressed: _scanMenuQr,
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+            ),
+            IconButton(
+              tooltip: l10n.cart,
+              onPressed: openCart,
+              icon: const Icon(Icons.shopping_bag_outlined),
+            ),
+            IconButton(
+              tooltip: l10n.signOut,
+              onPressed: signOut,
+              icon: const Icon(Icons.logout),
+            ),
+          ],
         ],
       ),
       body: PageView(
         controller: _pageController,
         onPageChanged: (value) => setState(() => index = value),
         children: [
-          DiscoveryScreen(
-            client: widget.client,
-            onOpenSocial: () => _onTabTapped(3),
+          _KeptAlivePage(
+            child: SocialScreen(
+              key: _socialKey,
+              client: widget.client,
+              sharedData: _discoveryData,
+            ),
           ),
-          OrdersScreen(client: widget.client),
-          ParcelScreen(client: widget.client),
-          SocialScreen(key: _socialKey, client: widget.client),
-          AccountScreen(
-            user: user,
-            client: widget.client,
-            onSignOut: signOut,
-            onLocaleChanged: widget.onLocaleChanged,
-            onOpenCart: openCart,
-            themeMode: widget.themeMode,
-            onThemeModeChanged: widget.onThemeModeChanged,
+          _KeptAlivePage(
+            child: DiscoveryScreen(
+              client: widget.client,
+              sharedData: _discoveryData,
+            ),
+          ),
+          _KeptAlivePage(child: OrdersScreen(client: widget.client)),
+          _KeptAlivePage(child: ParcelScreen(client: widget.client)),
+          _KeptAlivePage(
+            child: AccountScreen(
+              user: user,
+              client: widget.client,
+              onSignOut: signOut,
+              onLocaleChanged: widget.onLocaleChanged,
+              onOpenCart: openCart,
+              themeMode: widget.themeMode,
+              onThemeModeChanged: widget.onThemeModeChanged,
+            ),
           ),
         ],
       ),
-      floatingActionButton: index == 3
+      floatingActionButton: index == 0
           ? FloatingActionButton.extended(
               onPressed: composeSocialPost,
               icon: const Icon(Icons.add_rounded),
@@ -1737,45 +1779,78 @@ class _CustomerHomeState extends State<CustomerHome> {
           : null,
       bottomNavigationBar: ValueListenableBuilder<int>(
         valueListenable: widget.client.realtime.unreadMessages,
-        builder: (context, unreadMessages, _) => FloatingBarDock(
-          primary: FloatingNavigationBar(
-            semanticsLabel: 'Customer sections',
-            selectedIndex: index,
-            onSelected: _onTabTapped,
-            items: [
-              FloatingBarItem(
-                icon: Icons.explore_outlined,
-                selectedIcon: Icons.explore,
-                label: l10n.discover,
-              ),
-              FloatingBarItem(
-                icon: Icons.receipt_long_outlined,
-                selectedIcon: Icons.receipt_long,
-                label: l10n.orders,
-              ),
-              FloatingBarItem(
-                icon: Icons.local_shipping_outlined,
-                selectedIcon: Icons.local_shipping,
-                label: 'Parcel',
-              ),
-              FloatingBarItem(
-                icon: Icons.forum_outlined,
-                selectedIcon: Icons.forum_rounded,
-                label: 'Social',
-                badge: unreadMessages > 0
-                    ? (unreadMessages > 99 ? '99+' : '$unreadMessages')
-                    : null,
-              ),
-              FloatingBarItem(
-                icon: Icons.person_outline,
-                selectedIcon: Icons.person,
-                label: l10n.profile,
-              ),
-            ],
-          ),
-        ),
+        builder: (context, unreadMessages, _) =>
+            ValueListenableBuilder<Map<String, int>>(
+              valueListenable:
+                  widget.client.realtime.unreadNotificationsByCategory,
+              builder: (context, notificationCounts, _) {
+                final unreadHome =
+                    unreadMessages +
+                    notificationCounts.values.fold<int>(
+                      0,
+                      (sum, count) => sum + count,
+                    );
+                return FloatingBarDock(
+                  primary: FloatingNavigationBar(
+                    semanticsLabel: 'Customer sections',
+                    selectedIndex: index,
+                    onSelected: _onTabTapped,
+                    items: [
+                      FloatingBarItem(
+                        icon: Icons.home_outlined,
+                        selectedIcon: Icons.home_rounded,
+                        label: 'Home',
+                        badge: unreadHome > 0
+                            ? (unreadHome > 99 ? '99+' : '$unreadHome')
+                            : null,
+                      ),
+                      FloatingBarItem(
+                        icon: Icons.explore_outlined,
+                        selectedIcon: Icons.explore,
+                        label: l10n.discover,
+                      ),
+                      FloatingBarItem(
+                        icon: Icons.receipt_long_outlined,
+                        selectedIcon: Icons.receipt_long,
+                        label: l10n.orders,
+                      ),
+                      FloatingBarItem(
+                        icon: Icons.local_shipping_outlined,
+                        selectedIcon: Icons.local_shipping,
+                        label: 'Parcel',
+                      ),
+                      FloatingBarItem(
+                        icon: Icons.person_outline,
+                        selectedIcon: Icons.person,
+                        label: l10n.profile,
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
       ),
     );
+  }
+}
+
+class _KeptAlivePage extends StatefulWidget {
+  const _KeptAlivePage({required this.child});
+  final Widget child;
+
+  @override
+  State<_KeptAlivePage> createState() => _KeptAlivePageState();
+}
+
+class _KeptAlivePageState extends State<_KeptAlivePage>
+    with AutomaticKeepAliveClientMixin<_KeptAlivePage> {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }
 
