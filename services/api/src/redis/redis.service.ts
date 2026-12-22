@@ -13,6 +13,17 @@ export class RedisService implements OnModuleDestroy {
     return Boolean(readRuntimeConfig().redisUrl);
   }
 
+  async isReady(): Promise<boolean> {
+    if (!this.configured) return false;
+    const client = await this.getClient();
+    if (!client) return false;
+    try {
+      return (await client.ping()) === "PONG";
+    } catch {
+      return false;
+    }
+  }
+
   async getJson<T>(key: string): Promise<T | null> {
     const client = await this.getClient();
     if (!client) return null;

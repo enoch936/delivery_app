@@ -6,6 +6,7 @@ import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import { randomUUID } from "node:crypto";
 import { AppModule } from "./app.module.js";
 import { GlobalHttpExceptionFilter } from "./common/http-exception.filter.js";
+import { registerHttpPerformanceHooks } from "./common/http-performance.js";
 import { readRuntimeConfig, type RuntimeConfig } from "./config/runtime-config.js";
 
 export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Promise<NestFastifyApplication> {
@@ -13,7 +14,8 @@ export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Pr
     logger: config.nodeEnv === "production" ? { level: "info" } : false,
     bodyLimit: 1_048_576,
     trustProxy: true,
-    requestIdHeader: "x-request-id"
+    requestIdHeader: "x-request-id",
+    keepAliveTimeout: 65_000
   });
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, adapter, { bufferLogs: true, rawBody: true });
   app.setGlobalPrefix("api");
@@ -36,7 +38,7 @@ export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Pr
     reply.header("x-request-id", id);
     done();
   });
-  instance.addHook("onSend", (_request, reply, payload, done) => {
+  instance.addHook("onSend", (request, reply, payload, done) => {
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("X-Frame-Options", "DENY");
     reply.header("Referrer-Policy", "no-referrer");
@@ -44,8 +46,10 @@ export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Pr
     // Keep the safe default, but let deliberately cacheable media routes opt in.
     if (!reply.hasHeader("Cache-Control")) reply.header("Cache-Control", "no-store");
     if (config.nodeEnv === "production") reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+
     done(null, payload);
   });
+  registerHttpPerformanceHooks(instance);
 
   if (config.nodeEnv !== "production") {
     const document = SwaggerModule.createDocument(
