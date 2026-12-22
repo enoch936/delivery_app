@@ -1478,7 +1478,7 @@ class _SocialScreenState extends State<SocialScreen> {
           ),
         ),
         SizedBox(
-          height: 184,
+          height: 330,
           child: PageView.builder(
             controller: controller,
             itemCount: entries.length,
@@ -1489,6 +1489,9 @@ class _SocialScreenState extends State<SocialScreen> {
                 child: entry['_kind'] == 'business'
                     ? MerchantCard(
                         merchant: entry,
+                        reasonLabel: entry['isFeatured'] == true
+                            ? 'Featured'
+                            : null,
                         isFavorite: widget.client.storage.favoriteMerchantIds
                             .contains(entry['id']?.toString()),
                         onFavoriteToggle: () => _toggleDiscoveryFavorite(

@@ -2592,9 +2592,15 @@ class MerchantCard extends StatelessWidget {
         .map((value) => label(value.toString()))
         .take(2)
         .join(' · ');
-    final isOpen = merchant['isOpen'] == true || merchant['status'] == 'active';
+    final isOpen = merchant['isOpen'] is bool
+        ? merchant['isOpen'] as bool
+        : merchant['acceptingOrders'] == true || merchant['status'] == 'open';
     final deliverable = merchant['isDeliverable'] != false;
-    final rating = merchant['rating']?.toString() ?? '4.8';
+    final ratingCount = (merchant['ratingCount'] as num?)?.toInt() ?? 0;
+    final ratingValue = (merchant['rating'] as num?)?.toDouble();
+    final rating = ratingCount > 0 && ratingValue != null
+        ? ratingValue.toStringAsFixed(1)
+        : 'New';
     final etaMin = merchant['etaMinMinutes'];
     final etaMax = merchant['etaMaxMinutes'];
     final estTime = etaMin != null && etaMax != null
@@ -2603,17 +2609,12 @@ class MerchantCard extends StatelessWidget {
     final deliveryFeeMinor = merchant['deliveryFeeMinor'];
     final fee = deliveryFeeMinor is num
         ? money(deliveryFeeMinor, merchant['currency']?.toString() ?? 'ETB')
-        : merchant['deliveryFee']?.toString() ?? 'ETB 50';
-    final distance = merchant['distanceKm'];
-    final tags = (merchant['tags'] as List? ?? const [])
-        .whereType<String>()
-        .take(2)
-        .toList();
-    final subtitle = [
-      if (categoryList.isNotEmpty) categoryList,
-      if (merchant['primaryLocationName'] != null)
-        merchant['primaryLocationName'].toString(),
-    ].join(' · ');
+        : merchant['deliveryFee']?.toString() ?? 'Fee varies';
+    final category = categoryList.isNotEmpty
+        ? categoryList
+        : merchant['categoryName']?.toString() ??
+              merchant['businessKind']?.toString() ??
+              'Local business';
 
     final statusColor = !deliverable
         ? const Color(0xFF6B7468)
@@ -2627,181 +2628,217 @@ class MerchantCard extends StatelessWidget {
         : const Color(0xFFFFEBEE);
 
     return Material(
-      color: Colors.transparent,
+      color: theme.colorScheme.surface,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
+      ),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
+          padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              Stack(
+                clipBehavior: Clip.none,
                 children: [
-                  InkWell(
-                    onTap: onProfileTap,
-                    borderRadius: BorderRadius.circular(16),
-                    child: Container(
-                      width: 66,
-                      height: 66,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF0EAD9),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: AppNetworkImage(
-                        url: (merchant['logoUrl'] ?? merchant['coverImageUrl'])
-                            ?.toString(),
-                        fit: BoxFit.cover,
-                        cacheWidth: 200,
-                        fallback: Center(
-                          child: Text(
-                            (merchant['displayName']?.toString() ?? 'S')
-                                .characters
-                                .first
-                                .toUpperCase(),
-                            style: const TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFFE8613D),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: SizedBox(
+                      height: 134,
+                      width: double.infinity,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          AppNetworkImage(
+                            url: merchant['coverImageUrl']?.toString(),
+                            fit: BoxFit.cover,
+                            cacheWidth: 900,
+                            fallback: Container(
+                              decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                  colors: [
+                                    Color(0xFFF4D7BF),
+                                    Color(0xFFECA88D),
+                                  ],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                ),
+                              ),
+                              child: const Center(
+                                child: Icon(
+                                  Icons.storefront_rounded,
+                                  size: 42,
+                                  color: Colors.white70,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [Colors.transparent, Color(0xB3000000)],
+                              ),
+                            ),
+                          ),
+                          if (reasonLabel != null)
+                            Positioned(
+                              top: 9,
+                              left: 9,
+                              child: Container(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 170,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.surface.withValues(
+                                    alpha: .94,
+                                  ),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  reasonLabel!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            right: 9,
+                            bottom: 9,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: statusBackground,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                !deliverable
+                                    ? 'Unavailable'
+                                    : isOpen
+                                    ? 'Open now'
+                                    : 'Closed',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: statusColor,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: InkWell(
-                                onTap: onProfileTap,
-                                borderRadius: BorderRadius.circular(8),
-                                child: SizedBox(
-                                  height: 48,
-                                  child: Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Text(
-                                      merchant['displayName']?.toString() ??
-                                          'Store',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.titleMedium
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 15,
-                                          ),
+                  Positioned(
+                    left: 12,
+                    bottom: -20,
+                    child: Material(
+                      color: theme.colorScheme.surface,
+                      borderRadius: BorderRadius.circular(18),
+                      elevation: 2,
+                      child: InkWell(
+                        onTap: onProfileTap,
+                        borderRadius: BorderRadius.circular(18),
+                        child: Padding(
+                          padding: const EdgeInsets.all(3),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(15),
+                            child: SizedBox(
+                              width: 52,
+                              height: 52,
+                              child: AppNetworkImage(
+                                url: merchant['logoUrl']?.toString(),
+                                fit: BoxFit.cover,
+                                cacheWidth: 200,
+                                fallback: Container(
+                                  color: const Color(0xFFF0EAD9),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    (merchant['displayName']?.toString() ?? 'S')
+                                        .characters
+                                        .first
+                                        .toUpperCase(),
+                                    style: const TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFFE8613D),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                            Semantics(
-                              button: true,
-                              label: isFavorite
-                                  ? 'Remove from favorites'
-                                  : 'Add to favorites',
-                              child: IconButton(
-                                constraints: const BoxConstraints(
-                                  minWidth: 34,
-                                  minHeight: 34,
-                                ),
-                                padding: EdgeInsets.zero,
-                                visualDensity: VisualDensity.compact,
-                                tooltip: isFavorite
-                                    ? 'Remove from favorites'
-                                    : 'Add to favorites',
-                                icon: Icon(
-                                  isFavorite
-                                      ? Icons.favorite_rounded
-                                      : Icons.favorite_border_rounded,
-                                  color: isFavorite
-                                      ? const Color(0xFFE8613D)
-                                      : const Color(0xFF9E9E9E),
-                                  size: 20,
-                                ),
-                                onPressed: onFavoriteToggle,
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (subtitle.isNotEmpty)
-                          Text(
-                            subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: const Color(0xFF6B7468),
-                            ),
                           ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            _MetaPill(
-                              label: !deliverable
-                                  ? 'Unavailable'
-                                  : isOpen
-                                  ? 'Open'
-                                  : 'Closed',
-                              background: statusBackground,
-                              foreground: statusColor,
-                              icon: Icons.circle,
-                              iconSize: 7,
-                            ),
-                            _MetaPill(
-                              label: rating,
-                              icon: Icons.star_rounded,
-                              foreground: const Color(0xFFB26500),
-                              background: const Color(0xFFFFF4E0),
-                            ),
-                            _MetaPill(
-                              label: estTime,
-                              icon: Icons.schedule_rounded,
-                            ),
-                            if (distance is num)
-                              _MetaPill(
-                                label: '${distance.toStringAsFixed(1)} km',
-                                icon: Icons.near_me_outlined,
-                              ),
-                          ],
                         ),
-                      ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 4,
+                    top: 4,
+                    child: Material(
+                      color: theme.colorScheme.surface.withValues(alpha: .94),
+                      shape: const CircleBorder(),
+                      child: Semantics(
+                        button: true,
+                        label: isFavorite
+                            ? 'Remove from favorites'
+                            : 'Add to favorites',
+                        child: IconButton(
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          tooltip: isFavorite
+                              ? 'Remove from favorites'
+                              : 'Add to favorites',
+                          icon: Icon(
+                            isFavorite
+                                ? Icons.favorite_rounded
+                                : Icons.favorite_border_rounded,
+                            color: isFavorite
+                                ? const Color(0xFFE8613D)
+                                : theme.colorScheme.onSurfaceVariant,
+                            size: 21,
+                          ),
+                          onPressed: onFavoriteToggle,
+                        ),
+                      ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 24),
               Row(
                 children: [
-                  _MetaPill(
-                    label: fee,
-                    icon: Icons.delivery_dining_rounded,
-                    foreground: const Color(0xFFE8613D),
-                    background: const Color(0xFFFBEAE7),
-                  ),
-                  const SizedBox(width: 6),
-                  if (tags.isNotEmpty)
-                    Expanded(
+                  Expanded(
+                    child: InkWell(
+                      onTap: onProfileTap,
+                      borderRadius: BorderRadius.circular(8),
                       child: Text(
-                        tags.join(' · '),
-                        maxLines: 1,
+                        merchant['displayName']?.toString() ?? 'Store',
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: const Color(0xFF6B7468),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          height: 1.15,
                         ),
                       ),
-                    )
-                  else
-                    const Spacer(),
+                    ),
+                  ),
                   const Icon(
                     Icons.chevron_right_rounded,
                     size: 20,
@@ -2809,28 +2846,36 @@ class MerchantCard extends StatelessWidget {
                   ),
                 ],
               ),
-              if (reasonLabel != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.secondaryContainer.withValues(
-                      alpha: .72,
-                    ),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    reasonLabel!,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSecondaryContainer,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+              const SizedBox(height: 3),
+              Text(
+                category,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
-              ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _MetaPill(
+                    label: rating,
+                    icon: Icons.star_rounded,
+                    foreground: const Color(0xFFB26500),
+                    background: const Color(0xFFFFF4E0),
+                  ),
+                  _MetaPill(label: estTime, icon: Icons.schedule_rounded),
+                  _MetaPill(
+                    label: fee,
+                    icon: Icons.delivery_dining_rounded,
+                    foreground: const Color(0xFFE8613D),
+                    background: const Color(0xFFFBEAE7),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -2845,14 +2890,12 @@ class _MetaPill extends StatelessWidget {
     required this.icon,
     this.foreground = const Color(0xFF6B7468),
     this.background = const Color(0xFFF4F1E7),
-    this.iconSize = 13,
   });
 
   final String label;
   final IconData icon;
   final Color foreground;
   final Color background;
-  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
@@ -2865,7 +2908,7 @@ class _MetaPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: iconSize, color: foreground),
+          Icon(icon, size: 13, color: foreground),
           const SizedBox(width: 3),
           Text(
             label,

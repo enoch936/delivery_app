@@ -1748,6 +1748,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   Widget _merchantGrid(
     List<Map<String, dynamic>> items, {
     bool skeleton = false,
+    bool showReasonLabels = true,
   }) {
     if (items.isEmpty) return const SizedBox.shrink();
     return LayoutBuilder(
@@ -1768,7 +1769,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           return MerchantCard(
             key: ValueKey('merchant-$id'),
             merchant: merchant,
-            reasonLabel: _reasonForMerchant(merchant),
+            reasonLabel: showReasonLabels ? _reasonForMerchant(merchant) : null,
             isFavorite: favorites.contains(merchant['id']?.toString()),
             onFavoriteToggle: () =>
                 _toggleFavorite(merchant['id']?.toString() ?? ''),
@@ -2038,7 +2039,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                   ?.copyWith(fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
-            _merchantGrid(merchantsResult),
+            _merchantGrid(merchantsResult, showReasonLabels: false),
             const SizedBox(height: 8),
           ],
           if (productsResult.isNotEmpty) ...[
