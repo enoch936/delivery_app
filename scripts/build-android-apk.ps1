@@ -6,7 +6,12 @@ param(
   [int]$BuildNumber = 2,
 
   [ValidatePattern('^https://[^/]+(?:/.*)?$')]
-  [string]$ApiBaseUrl = 'https://delivery-app-api-v2i0.onrender.com/api'
+  [string]$ApiBaseUrl = 'https://delivery-app-api-v2i0.onrender.com/api',
+
+  [ValidateSet('android-arm64', 'android-arm32', 'android-x64', 'android-x86', 'all')]
+  [string]$TargetPlatform = 'android-arm64',
+
+  [switch]$Overwrite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,6 +44,14 @@ $apps = @(
   }
 )
 
+$apkFileNameByPlatform = @{
+  'android-arm64' = 'app-arm64-v8a-release.apk'
+  'android-arm32' = 'app-armeabi-v7a-release.apk'
+  'android-x64' = 'app-x86_64-release.apk'
+  'android-x86' = 'app-x86-release.apk'
+  'all' = 'app-release.apk'
+}
+
 New-Item -ItemType Directory -Force -Path $artifactRoot | Out-Null
 foreach ($app in $apps) {
   foreach ($variableName in @($app.KeystorePath, $app.StorePassword, $app.KeyAlias, $app.KeyPassword)) {
@@ -50,8 +63,8 @@ foreach ($app in $apps) {
     throw "Keystore file for $($app.Name) was not found."
   }
   $output = Join-Path $artifactRoot $app.FileName
-  if (Test-Path -LiteralPath $output) {
-    throw "Refusing to overwrite the existing APK: $($app.FileName)"
+  if ((Test-Path -LiteralPath $output) -and -not $Overwrite) {
+    throw "Refusing to overwrite the existing APK: $($app.FileName). Pass -Overwrite to replace it."
   }
 }
 
@@ -66,13 +79,21 @@ foreach ($app in $apps) {
     $previousErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-      $buildOutput = & flutter build apk `
-        --release `
-        --obfuscate `
-        "--split-debug-info=$symbolPath" `
-        "--build-name=$BuildName" `
-        "--build-number=$BuildNumber" `
-        "--dart-define=API_BASE_URL=$ApiBaseUrl" 2>&1 | Tee-Object -Variable buildOutput
+      $flutterArgs = @(
+        'build', 'apk',
+        '--release',
+        '--obfuscate',
+        '--tree-shake-icons',
+        "--split-debug-info=$symbolPath",
+        "--build-name=$BuildName",
+        "--build-number=$BuildNumber",
+        "--dart-define=API_BASE_URL=$ApiBaseUrl"
+      )
+      if ($TargetPlatform -ne 'all') {
+        $flutterArgs += '--split-per-abi'
+        $flutterArgs += "--target-platform=$TargetPlatform"
+      }
+      $buildOutput = & flutter @flutterArgs 2>&1 | Tee-Object -Variable buildOutput
       $buildExitCode = $LASTEXITCODE
     } finally {
       $ErrorActionPreference = $previousErrorActionPreference
@@ -81,9 +102,9 @@ foreach ($app in $apps) {
       throw "Flutter release APK build failed for $($app.Name)."
     }
 
-    $builtApk = Join-Path $appRoot 'build\app\outputs\flutter-apk\app-release.apk'
+    $builtApk = Join-Path $appRoot (Join-Path 'build\app\outputs\flutter-apk' $apkFileNameByPlatform[$TargetPlatform])
     if (-not (Test-Path -LiteralPath $builtApk -PathType Leaf)) {
-      throw "Flutter did not produce the expected APK for $($app.Name)."
+      throw "Flutter did not produce the expected $TargetPlatform APK for $($app.Name)."
     }
     Copy-Item -LiteralPath $builtApk -Destination $outputPath
 
