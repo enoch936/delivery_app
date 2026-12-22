@@ -88,12 +88,16 @@ export function subscribeRealtime(listener: Listener): () => void {
   return () => listeners.delete(listener);
 }
 
+let orderAlertAudioContext: AudioContext | null = null;
+
 export function playNewOrderAlert(): void {
   if (typeof window === "undefined") return;
   try {
     const AudioContextClass = window.AudioContext;
     if (!AudioContextClass) return;
-    const context = new AudioContextClass();
+    orderAlertAudioContext ??= new AudioContextClass();
+    const context = orderAlertAudioContext;
+    if (context.state === "suspended") void context.resume();
     const now = context.currentTime;
     for (const [offset, frequency] of [[0, 880], [0.14, 660]] as const) {
       const oscillator = context.createOscillator();
@@ -108,7 +112,6 @@ export function playNewOrderAlert(): void {
       oscillator.start(now + offset);
       oscillator.stop(now + offset + 0.19);
     }
-    window.setTimeout(() => void context.close(), 500);
   } catch {
     // Sound is best effort; the in-app alert remains available.
   }

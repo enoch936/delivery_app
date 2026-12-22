@@ -189,14 +189,6 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
         <span><strong>{me?.merchant.displayName ?? session.user.displayName ?? session.user.phoneE164}</strong><small>{role}</small></span>
       </div>
     </aside>
-    <MerchantRealtimeNav
-      items={navGroups}
-      value={activeGroup ?? ""}
-      onChange={activateGroup}
-      label="Merchant sections"
-      onNewOrder={() => setToast("New order received")}
-      onOrderChange={() => void refresh()}
-    />
     <main className="workspace">
       <header className="workspace-topbar">
         <div className="workspace-context">
@@ -221,6 +213,14 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
           </details>
         </div>
       </header>
+      <MerchantRealtimeNav
+        items={navGroups}
+        value={activeGroup ?? ""}
+        onChange={activateGroup}
+        label="Merchant sections"
+        onNewOrder={() => setToast("New order received")}
+        onOrderChange={() => void refresh()}
+      />
       <header className="workspace-head">
         <div>
           <p className="eyebrow">{tab.toUpperCase()}</p>
