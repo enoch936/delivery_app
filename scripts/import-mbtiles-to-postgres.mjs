@@ -8,8 +8,8 @@ import pg from "pg";
 
 const { Pool } = pg;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const mbtiles = path.join(root, "infrastructure", "geo", "data", "ethiopia.mbtiles");
-const assetRoot = path.join(root, "infrastructure", "geo", "public");
+const mbtiles = path.resolve(process.env.MBTILES_PATH ?? path.join(root, "infrastructure", "geo", "data", "ethiopia.mbtiles"));
+const assetRoot = path.resolve(process.env.MAP_ASSETS_DIRECTORY ?? path.join(root, "infrastructure", "geo", "public"));
 const connectionString = process.env.MAP_TILES_DATABASE_URL;
 if (!connectionString) throw new Error("Set MAP_TILES_DATABASE_URL to the dedicated map database direct connection string.");
 
@@ -18,8 +18,6 @@ const client = await pool.connect();
 let transactionStarted = false;
 try {
   await client.query(await readFile(path.join(root, "infrastructure", "geo", "postgres-schema.sql"), "utf8"));
-  await client.query("BEGIN");
-  transactionStarted = true;
   await client.query("DROP TABLE IF EXISTS map_tiles_import; CREATE TABLE map_tiles_import (LIKE map_tiles INCLUDING ALL)");
   await client.query("DROP TABLE IF EXISTS map_assets_import; CREATE TABLE map_assets_import (LIKE map_assets INCLUDING ALL)");
 
@@ -42,17 +40,18 @@ try {
   const python = process.env.PYTHON ?? "python";
   const pythonCode = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); q=c.execute('SELECT zoom_level,tile_column,tile_row,tile_data FROM tiles ORDER BY zoom_level,tile_column,tile_row'); [sys.stdout.write(f'{r[0]}\\t{r[1]}\\t{r[2]}\\t{bytes(r[3]).hex()}\\n') for r in q]";
   const child = spawn(python, ["-u", "-c", pythonCode, mbtiles], { stdio: ["ignore", "pipe", "inherit"] });
+  const pythonExit = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
   const lines = createInterface({ input: child.stdout });
   for await (const line of lines) {
     const [z, x, tmsY, hex] = line.split("\t");
     if (!hex || !/^\d+$/.test(z) || !/^\d+$/.test(x) || !/^\d+$/.test(tmsY)) throw new Error("Invalid MBTiles export row.");
     batch.push({ z: Number(z), x: Number(x), tmsY: Number(tmsY), data: Buffer.from(hex, "hex") });
-    if (batch.length === 250) await flushTiles();
+    if (batch.length === 1_000) await flushTiles();
   }
-  const exitCode = await new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", resolve);
-  });
+  const exitCode = await pythonExit;
   if (exitCode !== 0) throw new Error(`Python MBTiles reader exited with status ${exitCode}.`);
   await flushTiles();
 
@@ -72,6 +71,8 @@ try {
     await client.query(`INSERT INTO map_assets_import (asset_path, content_type, content, etag) VALUES ${tuples.join(",")}`, values);
   }
 
+  await client.query("BEGIN");
+  transactionStarted = true;
   await client.query("DROP TABLE map_tiles; ALTER TABLE map_tiles_import RENAME TO map_tiles; DROP TABLE map_assets; ALTER TABLE map_assets_import RENAME TO map_assets");
   await client.query("COMMIT");
   transactionStarted = false;
