@@ -165,6 +165,33 @@ test("rejects inactive delivery types before quote creation", async () => {
   );
 });
 
+test("returns a server priced parcel estimate without creating a request", async () => {
+  const statements: string[] = [];
+  const { parcel } = service(async (sql) => {
+    statements.push(sql);
+    if (sql.includes("FROM pricing_rules")) return { rows: [], rowCount: 0 };
+    return { rows: [], rowCount: 0 };
+  });
+
+  const quote = await parcel.estimateQuote({
+    pickupLatitude: 9.01,
+    pickupLongitude: 38.76,
+    dropoffLatitude: 9.02,
+    dropoffLongitude: 38.77,
+    deliveryTypeSlug: "parcel"
+  });
+
+  assert.deepEqual(quote, {
+    deliveryTypeSlug: "parcel",
+    distanceMeters: 3_000,
+    distanceIsRoadNetwork: false,
+    distanceProvider: "estimate",
+    estimatedPriceMinor: 5_300,
+    currency: "ETB"
+  });
+  assert.equal(statements.some((sql) => sql.includes("INSERT INTO parcel_requests")), false);
+});
+
 test("courier service scopes accept legacy general, universal and exact categories", () => {
   assert.equal(courierCanServe(null, "documents"), true);
   assert.equal(courierCanServe("courier", "documents"), true);

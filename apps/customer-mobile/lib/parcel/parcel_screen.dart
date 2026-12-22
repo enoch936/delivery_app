@@ -11,6 +11,14 @@ import 'package:url_launcher/url_launcher.dart';
 import '../account/address_map_picker.dart';
 import '../main.dart';
 
+String _parcelPaymentLabel(String method) => switch (method) {
+  'stripe' => 'Card',
+  'telebirr' => 'Telebirr',
+  'chapa' => 'Chapa',
+  'sandbox' => 'Test payment',
+  _ => label(method),
+};
+
 class ParcelScreen extends StatefulWidget {
   const ParcelScreen({super.key, required this.client});
 
@@ -31,6 +39,13 @@ class _ParcelScreenState extends State<ParcelScreen> {
   String _deliveryType = 'parcel';
   List<Map<String, dynamic>> _deliveryTypes = const [{'slug': 'parcel', 'displayName': 'Parcel'}];
   final List<String> _packagePhotoUploadIds = [];
+  int _step = 0;
+  int _quoteSequence = 0;
+  Map<String, dynamic>? _quote;
+  List<Map<String, dynamic>> _paymentOptions = const [];
+  String? _selectedPaymentMethod;
+  String? _quoteError;
+  bool _quoteLoading = false;
   bool _uploadingPhoto = false;
   bool _busy = false;
   String? _error;
@@ -45,6 +60,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
     super.initState();
     _loadRecent();
     _loadDeliveryTypes();
+    _loadPaymentOptions();
     _realtime = widget.client.realtime.events.listen((event) {
       if (event.type == RealtimeEventType.reconnected ||
           (event.type == RealtimeEventType.notificationCreated &&
@@ -58,12 +74,107 @@ class _ParcelScreenState extends State<ParcelScreen> {
     try {
       final types = await widget.client.listParcelDeliveryTypes();
       if (!mounted || types.isEmpty) return;
+      var typeChanged = false;
       setState(() {
         _deliveryTypes = types;
-        if (!types.any((item) => item['slug'] == _deliveryType)) _deliveryType = types.first['slug']?.toString() ?? 'parcel';
+        if (!types.any((item) => item['slug'] == _deliveryType)) {
+          _deliveryType = types.first['slug']?.toString() ?? 'parcel';
+          typeChanged = true;
+        }
       });
+      if (typeChanged) unawaited(_estimateQuote());
     } catch (_) {
       // Keep the request flow available if categories are temporarily unavailable.
+    }
+  }
+
+  Future<void> _loadPaymentOptions() async {
+    try {
+      final result = asMap(await widget.client.get('/v1/payments/parcels/methods'));
+      final methods = asList(result['items']);
+      if (!mounted) return;
+      setState(() {
+        _paymentOptions = methods;
+        if (!methods.any((item) => item['method'] == _selectedPaymentMethod)) {
+          _selectedPaymentMethod = methods.isEmpty
+              ? null
+              : methods.first['method']?.toString();
+        }
+      });
+    } catch (_) {
+      // Payment setup can be retried from the request details after quoting.
+    }
+  }
+
+  Future<void> _estimateQuote() async {
+    final pickup = _pickup;
+    final dropoff = _dropoff;
+    final sequence = ++_quoteSequence;
+    if (pickup == null || dropoff == null) {
+      setState(() {
+        _quote = null;
+        _quoteLoading = false;
+        _quoteError = null;
+      });
+      return;
+    }
+    setState(() {
+      _quote = null;
+      _quoteLoading = true;
+      _quoteError = null;
+    });
+    try {
+      final quote = asMap(await widget.client.post('/v1/parcel-requests/quote', {
+        'pickupLatitude': pickup.latitude,
+        'pickupLongitude': pickup.longitude,
+        'dropoffLatitude': dropoff.latitude,
+        'dropoffLongitude': dropoff.longitude,
+        'deliveryTypeSlug': _deliveryType,
+      }));
+      if (!mounted || sequence != _quoteSequence) return;
+      setState(() => _quote = quote);
+    } catch (cause) {
+      if (!mounted || sequence != _quoteSequence) return;
+      setState(() => _quoteError = _message(cause));
+    } finally {
+      if (mounted && sequence == _quoteSequence) {
+        setState(() => _quoteLoading = false);
+      }
+    }
+  }
+
+  void _continueStep() {
+    if (_step == 0 && _pickup == null) {
+      setState(() => _error = 'Pin the pickup location to continue.');
+      return;
+    }
+    if (_step == 1) {
+      final phone = _recipientPhone.text.trim().replaceAll(RegExp(r'[\s()-]'), '');
+      if (_dropoff == null || _recipientName.text.trim().length < 2 ||
+          !RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(phone)) {
+        setState(() => _error = 'Pin the drop-off and add the recipient name and international phone number.');
+        return;
+      }
+    }
+    if (_step == 2 && _description.text.trim().length < 3) {
+      setState(() => _error = 'Describe the parcel in at least 3 characters.');
+      return;
+    }
+    if (_step == 3 && _quote == null) {
+      setState(() => _error = _quoteError ?? 'Wait for the delivery estimate before requesting a courier.');
+      return;
+    }
+    if (_step == 3 && _paymentOptions.isNotEmpty && _selectedPaymentMethod == null) {
+      setState(() => _error = 'Choose a payment method to continue.');
+      return;
+    }
+    if (_step < 3) {
+      setState(() {
+        _error = null;
+        _step++;
+      });
+    } else {
+      unawaited(_submit());
     }
   }
 
@@ -149,6 +260,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
       }
       _error = null;
     });
+    unawaited(_estimateQuote());
   }
 
   Future<void> _cancelParcel(String id) async {
@@ -248,6 +360,9 @@ class _ParcelScreenState extends State<ParcelScreen> {
         _pendingRequestFingerprint = null;
         _pickup = null;
         _dropoff = null;
+        _quote = null;
+        _quoteSequence++;
+        _step = 0;
       });
       _recipientName.clear();
       _recipientPhone.text = '+251';
@@ -256,7 +371,9 @@ class _ParcelScreenState extends State<ParcelScreen> {
       _packagePhotoUploadIds.clear();
       await _loadRecent();
       final id = created['id']?.toString();
-      if (id != null && id.isNotEmpty && mounted) await _openDetails(id);
+      if (id != null && id.isNotEmpty && mounted) {
+        await _openDetails(id, initialPaymentMethod: _selectedPaymentMethod);
+      }
     } catch (cause) {
       if (mounted) setState(() => _error = _message(cause));
     } finally {
@@ -276,14 +393,175 @@ class _ParcelScreenState extends State<ParcelScreen> {
       ? cause.message
       : cause.toString().replaceFirst('Exception: ', '');
 
-  Future<void> _openDetails(String id) async {
+  Future<void> _openDetails(String id, {String? initialPaymentMethod}) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => ParcelDetailsSheet(client: widget.client, id: id),
+      builder: (_) => ParcelDetailsSheet(
+        client: widget.client,
+        id: id,
+        initialPaymentMethod: initialPaymentMethod,
+      ),
     );
     await _loadRecent();
+  }
+
+  Widget _buildStepContent(ThemeData theme) {
+    switch (_step) {
+      case 0:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Pickup point', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            _LocationPickerTile(
+              title: 'From', value: _pickup, icon: Icons.upload_rounded,
+              onTap: () => _pickLocation(pickup: true),
+            ),
+          ],
+        );
+      case 1:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Delivery destination', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            _LocationPickerTile(
+              title: 'To', value: _dropoff, icon: Icons.flag_rounded,
+              onTap: () => _pickLocation(pickup: false),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _recipientName,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Recipient name'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _recipientPhone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone number',
+                helperText: 'Use international format, for example +251…',
+              ),
+            ),
+          ],
+        );
+      case 2:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: _deliveryTypes.any((item) => item['slug'] == _deliveryType)
+                  ? _deliveryType
+                  : _deliveryTypes.first['slug']?.toString() ?? 'parcel',
+              decoration: const InputDecoration(labelText: 'Courier service'),
+              items: _deliveryTypes.map((item) => DropdownMenuItem<String>(
+                value: item['slug']?.toString() ?? 'parcel',
+                child: Text(item['displayName']?.toString() ?? 'Parcel'),
+              )).toList(),
+              onChanged: (value) {
+                setState(() => _deliveryType = value ?? 'parcel');
+                unawaited(_estimateQuote());
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _size,
+              decoration: const InputDecoration(labelText: 'Package size'),
+              items: const [
+                DropdownMenuItem(value: 'xs', child: Text('Extra small')),
+                DropdownMenuItem(value: 'small', child: Text('Small')),
+                DropdownMenuItem(value: 'medium', child: Text('Medium')),
+                DropdownMenuItem(value: 'large', child: Text('Large')),
+                DropdownMenuItem(value: 'xl', child: Text('Extra large')),
+              ],
+              onChanged: (value) => setState(() => _size = value ?? 'small'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _description,
+              decoration: const InputDecoration(labelText: 'What are you sending?'),
+              maxLines: 2,
+              maxLength: 500,
+            ),
+            OutlinedButton.icon(
+              onPressed: _uploadingPhoto || _packagePhotoUploadIds.length >= 3
+                  ? null
+                  : _addPackagePhoto,
+              icon: _uploadingPhoto
+                  ? const SizedBox(width: 16, height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.add_a_photo_outlined),
+              label: Text(_uploadingPhoto
+                  ? 'Uploading photo…'
+                  : 'Add package photo (${_packagePhotoUploadIds.length}/3)'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _notes,
+              decoration: const InputDecoration(labelText: 'Courier instructions (optional)'),
+              maxLines: 2,
+            ),
+          ],
+        );
+      default:
+        final quote = _quote;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Delivery estimate', style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 6),
+                    if (_quoteLoading)
+                      const LinearProgressIndicator()
+                    else if (quote != null) ...[
+                      Text(
+                        money(quote['estimatedPriceMinor'] as num?, quote['currency']?.toString()),
+                        style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        '${(((quote['distanceMeters'] as num?)?.toDouble() ?? 0) / 1000).toStringAsFixed(1)} km \u00B7 ${quote['distanceProvider'] == 'valhalla' ? 'road route' : 'distance estimate'}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ] else
+                      Text(_quoteError ?? 'Set both locations to calculate your delivery price.'),
+                  ],
+                ),
+              ),
+            ),
+            if (_paymentOptions.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('Payment method', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              RadioGroup<String>(
+                groupValue: _selectedPaymentMethod,
+                onChanged: (value) => setState(() => _selectedPaymentMethod = value),
+                child: Column(
+                  children: [
+                    for (final option in _paymentOptions)
+                      RadioListTile<String>(
+                        value: option['method']?.toString() ?? '',
+                        title: Text(_parcelPaymentLabel(option['method']?.toString() ?? '')),
+                        secondary: const Icon(Icons.lock_outline_rounded),
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                  ],
+                ),
+              ),
+            ] else
+              const Text('Payment methods are unavailable right now. You can still save the quote and retry payment from its details.'),
+            const SizedBox(height: 8),
+            const Text('Your courier request is dispatched after the payment provider confirms payment.'),
+          ],
+        );
+    }
   }
 
   @override
@@ -292,7 +570,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Parcel & courier')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
         children: [
           if (widget.client.session == null) ...[
             const ErrorBanner(
@@ -312,6 +590,24 @@ class _ParcelScreenState extends State<ParcelScreen> {
             'A local courier picks up your parcel and delivers it to the recipient. Pin both locations for an accurate quote.',
           ),
           const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Step ${_step + 1} of 4 \u00B7 ${const ['From', 'To', 'Package details', 'Price & payment'][_step]}',
+                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(value: (_step + 1) / 4, minHeight: 5),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           if (_error != null) ...[
             ErrorBanner(message: _error!),
             const SizedBox(height: 12),
@@ -329,102 +625,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
             ),
             const SizedBox(height: 12),
           ],
-          _LocationPickerTile(
-            title: 'Pickup',
-            value: _pickup,
-            icon: Icons.upload_rounded,
-            onTap: () => _pickLocation(pickup: true),
-          ),
-          const SizedBox(height: 10),
-          _LocationPickerTile(
-            title: 'Drop-off',
-            value: _dropoff,
-            icon: Icons.flag_rounded,
-            onTap: () => _pickLocation(pickup: false),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            'Recipient',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _recipientName,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Recipient name'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _recipientPhone,
-            keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(
-              labelText: 'Phone number',
-              helperText: 'Use international format, for example +251…',
-            ),
-          ),
-          const SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            initialValue: _deliveryTypes.any((item) => item['slug'] == _deliveryType)
-                ? _deliveryType
-                : _deliveryTypes.first['slug']?.toString() ?? 'parcel',
-            decoration: const InputDecoration(labelText: 'Courier service'),
-            items: _deliveryTypes.map((item) => DropdownMenuItem<String>(
-              value: item['slug']?.toString() ?? 'parcel',
-              child: Text(item['displayName']?.toString() ?? 'Parcel'),
-            )).toList(),
-            onChanged: (value) => setState(() => _deliveryType = value ?? 'parcel'),
-          ),
-          const SizedBox(height: 10),
-          DropdownButtonFormField<String>(
-            initialValue: _size,
-            decoration: const InputDecoration(labelText: 'Package size'),
-            items: const [
-              DropdownMenuItem(value: 'xs', child: Text('Extra small')),
-              DropdownMenuItem(value: 'small', child: Text('Small')),
-              DropdownMenuItem(value: 'medium', child: Text('Medium')),
-              DropdownMenuItem(value: 'large', child: Text('Large')),
-              DropdownMenuItem(value: 'xl', child: Text('Extra large')),
-            ],
-            onChanged: (v) => setState(() => _size = v ?? 'small'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _description,
-            decoration: const InputDecoration(
-              labelText: 'What are you sending?',
-            ),
-            maxLines: 2,
-            maxLength: 500,
-          ),
-          OutlinedButton.icon(
-            onPressed: _uploadingPhoto || _packagePhotoUploadIds.length >= 3 ? null : _addPackagePhoto,
-            icon: _uploadingPhoto
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.add_a_photo_outlined),
-            label: Text(_uploadingPhoto ? 'Uploading photo…' : 'Add package photo (${_packagePhotoUploadIds.length}/3)'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _notes,
-            decoration: const InputDecoration(
-              labelText: 'Courier instructions (optional)',
-            ),
-            maxLines: 2,
-          ),
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            onPressed: _busy ? null : _submit,
-            icon: _busy
-                ? const SizedBox(
-                    height: 18,
-                    width: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.local_shipping_outlined),
-            label: Text(_busy ? 'Requesting courier…' : 'Request courier'),
-          ),
+          _buildStepContent(theme),
           const SizedBox(height: 24),
           Text(
             'Recent requests',
@@ -477,6 +678,50 @@ class _ParcelScreenState extends State<ParcelScreen> {
             }),
         ],
       ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface,
+            border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Estimated fee', style: TextStyle(fontSize: 12)),
+                    Text(
+                      _quoteLoading
+                          ? 'Calculating?'
+                          : _quote == null
+                              ? 'Pin both locations'
+                              : money(_quote!['estimatedPriceMinor'] as num?, _quote!['currency']?.toString()),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+              ),
+              if (_step > 0) ...[
+                OutlinedButton(onPressed: _busy ? null : () => setState(() { _step--; _error = null; }), child: const Text('Back')),
+                const SizedBox(width: 8),
+              ],
+              FilledButton.icon(
+                onPressed: _busy || (_step == 3 && _quoteLoading) ? null : _continueStep,
+                icon: _busy
+                    ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(_step == 3 ? Icons.lock_outline_rounded : Icons.arrow_forward_rounded),
+                label: Text(_busy ? 'Please wait?' : _step == 3 ? 'Request courier' : 'Continue'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -510,9 +755,15 @@ class _LocationPickerTile extends StatelessWidget {
 }
 
 class ParcelDetailsSheet extends StatefulWidget {
-  const ParcelDetailsSheet({super.key, required this.client, required this.id});
+  const ParcelDetailsSheet({
+    super.key,
+    required this.client,
+    required this.id,
+    this.initialPaymentMethod,
+  });
   final ApiClient client;
   final String id;
+  final String? initialPaymentMethod;
 
   @override
   State<ParcelDetailsSheet> createState() => _ParcelDetailsSheetState();
@@ -533,6 +784,7 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet>
   @override
   void initState() {
     super.initState();
+    _selectedPaymentMethod = widget.initialPaymentMethod;
     WidgetsBinding.instance.addObserver(this);
     _load();
     _loadPaymentMethods();

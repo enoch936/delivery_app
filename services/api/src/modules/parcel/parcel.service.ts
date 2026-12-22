@@ -468,6 +468,36 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async estimateQuote(input: Readonly<{
+    pickupLatitude: number;
+    pickupLongitude: number;
+    dropoffLatitude: number;
+    dropoffLongitude: number;
+    deliveryTypeSlug?: string;
+  }>) {
+    const deliveryTypeSlug = input.deliveryTypeSlug ?? "parcel";
+    const deliveryType = await this.database.query<{ slug: string }>(
+      "SELECT slug FROM courier_delivery_types WHERE slug = $1 AND is_active = true",
+      [deliveryTypeSlug]
+    );
+    if (!deliveryType.rows[0]) throw new BadRequestException("Choose an active courier service type.");
+    const price = await this.quote(
+      input.pickupLatitude,
+      input.pickupLongitude,
+      input.dropoffLatitude,
+      input.dropoffLongitude,
+      deliveryTypeSlug
+    );
+    return {
+      deliveryTypeSlug,
+      distanceMeters: price.distanceMeters,
+      distanceIsRoadNetwork: price.distanceIsRoadNetwork,
+      distanceProvider: price.distanceIsRoadNetwork ? "valhalla" as const : "estimate" as const,
+      estimatedPriceMinor: price.estimatedPriceMinor,
+      currency: price.currency
+    };
+  }
+
   async listMine(userId: string, limit: number, offset: number) {
     const result = await this.database.query<ParcelRow>(
       `SELECT pr.*, u.display_name AS courier_display_name, cdt.display_name AS delivery_type_name

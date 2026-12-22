@@ -29,6 +29,14 @@ class CreateParcelDto {
   @IsOptional() @IsISO8601() scheduledPickupAt?: string;
 }
 
+class ParcelQuoteDto {
+  @Type(() => Number) @IsLatitude() pickupLatitude!: number;
+  @Type(() => Number) @IsLongitude() pickupLongitude!: number;
+  @Type(() => Number) @IsLatitude() dropoffLatitude!: number;
+  @Type(() => Number) @IsLongitude() dropoffLongitude!: number;
+  @IsOptional() @IsString() @Length(2, 80) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) deliveryTypeSlug?: string;
+}
+
 class ListQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
@@ -93,6 +101,12 @@ export class ParcelController {
   create(@Req() request: AuthenticatedRequest, @Body() body: CreateParcelDto, @Headers("idempotency-key") idempotencyKey: string | undefined) {
     if (!idempotencyKey) throw new BadRequestException("An Idempotency-Key header is required.");
     return this.parcel.create(requireUser(request).id, body, idempotencyKey, requestId(request));
+  }
+
+  @Post("quote")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "parcel-quote" })
+  quote(@Body() body: ParcelQuoteDto) {
+    return this.parcel.estimateQuote(body);
   }
 
   @Get()
