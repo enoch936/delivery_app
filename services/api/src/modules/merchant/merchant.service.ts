@@ -728,14 +728,18 @@ export class MerchantService {
        FROM orders o JOIN merchants m ON m.id = o.merchant_id
        JOIN users u ON u.id = o.user_id
        LEFT JOIN customer_addresses ca ON ca.id = o.delivery_address_id
-       WHERE o.merchant_id = $1 AND ($2::text IS NULL OR o.status = $2) ${cursorFilter}
+       WHERE o.merchant_id = $1 AND (
+         $2::text IS NULL OR
+         ($2::text = 'history' AND o.status IN ('DELIVERED','CANCELLED','FAILED','REFUNDED','REFUND_PENDING')) OR
+         ($2::text <> 'history' AND o.status = $2)
+       ) ${cursorFilter}
        ORDER BY o.created_at DESC, o.id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
     const orderIds = result.rows.map((row) => String(row.id));
     const previewResult = orderIds.length > 0
       ? await this.database.query<Record<string, unknown>>(
-          `SELECT oi.order_id, oi.display_name, oi.quantity,
+          `SELECT oi.order_id, oi.display_name, oi.quantity, oi.options,
                   COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC, pi.sort_order, pi.created_at LIMIT 1), p.image_url) AS image_url
              FROM order_items oi
              LEFT JOIN products p ON p.id = oi.product_id
@@ -744,14 +748,46 @@ export class MerchantService {
           [orderIds]
         )
       : { rows: [] as Array<Record<string, unknown>> };
-    const previews = new Map<string, Array<{ name: string; quantity: number; imageUrl: string | null }>>();
+    const previews = new Map<string, Array<{
+      name: string;
+      quantity: number;
+      imageUrl: string | null;
+      options: Array<{ displayName: string; priceDeltaMinor: number }>;
+    }>>();
     for (const row of previewResult.rows) {
       const id = String(row.order_id);
       const items = previews.get(id) ?? [];
-      if (items.length < 3) items.push({ name: String(row.display_name), quantity: Number(row.quantity), imageUrl: row.image_url ? String(row.image_url) : null });
+      if (items.length < 3) {
+        let rawOptions = row.options;
+        if (typeof rawOptions === "string") {
+          try { rawOptions = JSON.parse(rawOptions) as unknown; } catch { rawOptions = []; }
+        }
+        const options = Array.isArray(rawOptions)
+          ? rawOptions.flatMap((option) => {
+              if (!option || typeof option !== "object") return [];
+              const value = option as Record<string, unknown>;
+              if (typeof value.displayName !== "string") return [];
+              const priceDeltaMinor = Number(value.priceDeltaMinor ?? 0);
+              return [{ displayName: value.displayName, priceDeltaMinor: Number.isFinite(priceDeltaMinor) ? priceDeltaMinor : 0 }];
+            })
+          : [];
+        items.push({
+          name: String(row.display_name),
+          quantity: Number(row.quantity),
+          imageUrl: row.image_url ? String(row.image_url) : null,
+          options,
+        });
+      }
       previews.set(id, items);
     }
-    const total = await this.database.query<{ count: number }>("SELECT count(*)::int AS count FROM orders WHERE merchant_id = $1 AND ($2::text IS NULL OR status = $2)", [membership.merchantId, status ?? null]);
+    const total = await this.database.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM orders WHERE merchant_id = $1 AND (
+         $2::text IS NULL OR
+         ($2::text = 'history' AND status IN ('DELIVERED','CANCELLED','FAILED','REFUNDED','REFUND_PENDING')) OR
+         ($2::text <> 'history' AND status = $2)
+       )`,
+      [membership.merchantId, status ?? null],
+    );
     const lastRow = result.rows[result.rows.length - 1];
     return {
       items: result.rows.map((row) => {

@@ -60,13 +60,16 @@ test("order list uses a cursor filter without shrinking the reported total", asy
 
 test("merchant order list forwards a cursor and keeps the full total", async () => {
   let countValues: readonly unknown[] = [];
+  let countSql = "";
   let listSql = "";
+  let previewSql = "";
   let listValues: readonly unknown[] = [];
   const db = database(async (sql, values = []) => {
     if (sql.includes("FROM merchant_members mm")) {
       return { rows: [{ user_id: "owner-1", merchant_id: MERCHANT_ID, role: "owner", display_name: "Merchant", commission_bps: 0, is_active: true, permissions: [] }], rowCount: 1 };
     }
     if (sql.includes("SELECT count(*)::int AS count FROM orders")) {
+      countSql = sql;
       countValues = values;
       return { rows: [{ count: 7 }], rowCount: 1 };
     }
@@ -75,7 +78,19 @@ test("merchant order list forwards a cursor and keeps the full total", async () 
       listValues = values;
       return { rows: [{ id: ORDER_ID, order_number: "D-1", status: "DELIVERED", payment_status: "PAID", total_minor: "100", currency: "ETB", created_at: CREATED_AT, item_count: "1", fulfillment_type: "delivery", pickup_location_id: null }], rowCount: 1 };
     }
-    if (sql.includes("FROM order_items oi")) return { rows: [], rowCount: 0 };
+    if (sql.includes("FROM order_items oi")) {
+      previewSql = sql;
+      return {
+        rows: [{
+          order_id: ORDER_ID,
+          display_name: "Injera",
+          quantity: 1,
+          image_url: "/injera.jpg",
+          options: [{ displayName: "Extra injera", priceDeltaMinor: 2000 }],
+        }],
+        rowCount: 1,
+      };
+    }
     return { rows: [], rowCount: 0 };
   });
   const service = new MerchantService(db, {} as never, {} as never, {} as never, {} as never, {} as never);
@@ -83,14 +98,20 @@ test("merchant order list forwards a cursor and keeps the full total", async () 
   const decoded = decodeKeysetCursor(cursor);
   assert.ok(decoded);
 
-  const result = await service.listOrders("owner-1", undefined, 1, 5, cursor);
+  const result = await service.listOrders("owner-1", "history", 1, 5, cursor);
 
-  assert.deepEqual(countValues, [MERCHANT_ID, null]);
+  assert.deepEqual(countValues, [MERCHANT_ID, "history"]);
+  assert.match(countSql, /status IN \('DELIVERED','CANCELLED','FAILED'/);
   assert.match(listSql, /o\.created_at < \$3::timestamptz/);
   assert.match(listSql, /o\.id < \$4::uuid/);
-  assert.deepEqual(listValues, [MERCHANT_ID, null, decoded.createdAt, ORDER_ID, 1, 0]);
+  assert.match(listSql, /o\.status IN \('DELIVERED','CANCELLED','FAILED'/);
+  assert.deepEqual(listValues, [MERCHANT_ID, "history", decoded.createdAt, ORDER_ID, 1, 0]);
   assert.equal(result.total, 7);
   assert.equal(result.nextCursor, encodeKeysetCursor({ id: ORDER_ID, created_at: CREATED_AT }));
+  assert.match(previewSql, /oi\.options/);
+  assert.deepEqual(result.items[0]?.previewItems[0]?.options, [
+    { displayName: "Extra injera", priceDeltaMinor: 2000 },
+  ]);
 });
 
 test("social feed uses a keyset cursor and ignores offset when one is supplied", async () => {

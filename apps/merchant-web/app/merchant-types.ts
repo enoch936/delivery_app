@@ -58,7 +58,12 @@ export type MerchantOrder = {
   pickupLocationId: string | null; pickupLocationName: string | null; checkoutChannel?: string;
   tableReference?: string | null; menuQrCodeId?: string | null;
   customerName?: string | null; customerPhone?: string | null; customerAvatarUrl?: string | null;
-  previewItems: Array<{ name: string; quantity: number; imageUrl: string | null }>;
+  previewItems: Array<{
+    name: string;
+    quantity: number;
+    imageUrl: string | null;
+    options?: Array<{ displayName: string; priceDeltaMinor: number }>;
+  }>;
 };
 
 export type OrderEventRecord = { id: string; fromStatus: string | null; toStatus: string; actorUserId: string | null; metadata: Record<string, unknown>; createdAt: string };

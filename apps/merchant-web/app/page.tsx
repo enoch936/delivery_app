@@ -86,15 +86,6 @@ function canViewTab(tab: Tab, permissions: string[], role: string): boolean {
   }
 }
 
-const ORDER_FILTERS: FloatingItem[] = [
-  { value: "", label: "All", icon: "all" },
-  { value: "PENDING_CONFIRMATION", label: "New", icon: "new" },
-  { value: "ACCEPTED_BY_MERCHANT", label: "Accepted", icon: "accepted" },
-  { value: "PREPARING", label: "Preparing", icon: "preparing" },
-  { value: "READY_FOR_PICKUP", label: "Ready", icon: "ready" },
-  { value: "DELIVERED", label: "Delivered", icon: "delivered" }
-];
-
 function visibleTabs(group: NavGroup, permissions: string[], role: string): FloatingItem[] {
   return GROUP_TABS[group]
     .filter((tab) => canViewTab(tab, permissions, role))
@@ -128,7 +119,6 @@ export default function MerchantHome() {
 
 function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
   const [tab, setTab] = useState<Tab>("overview");
-  const [orderStatus, setOrderStatus] = useState("");
   const [me, setMe] = useState<MerchantMe | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -177,7 +167,6 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
       : undefined;
     if (firstTab) {
       setTab(firstTab.value as Tab);
-      setOrderStatus("");
     }
   }, [me, tab]);
   const activeGroup = groupForTab(tab);
@@ -185,7 +174,6 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   const activateTab = (value: string) => {
     const next = value as Tab;
     setTab(next);
-    setOrderStatus(next === "order-history" ? "DELIVERED" : "");
   };
   const activateGroup = (value: string) => {
     const nextTabs = visibleTabs(value as NavGroup, permissions, role);
@@ -250,15 +238,6 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
         />
       </div> : null}
 
-      {tab === "orders" ? <div className="context-strip">
-        <FloatingCategoryBar
-          items={ORDER_FILTERS}
-          value={orderStatus}
-          onChange={setOrderStatus}
-          label="Order status filters"
-        />
-      </div> : null}
-
       {loading && !me ? <div className="panel empty">Loading merchant…</div> : null}
       {error && !me ? <div className="panel empty">
         <h2>Workspace unavailable</h2>
@@ -272,7 +251,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
         <div className="panel-head"><div><p className="eyebrow">DELIVERY TRACKING</p><h2>Live map</h2></div><span className="fine-print">Your active deliveries</span></div>
         <LiveMap session={session} />
       </section> : null}
-      {me && (tab === "orders" || tab === "order-history") ? <Orders notify={setToast} status={tab === "order-history" ? "DELIVERED" : orderStatus} /> : null}
+      {me && (tab === "orders" || tab === "order-history") ? <Orders notify={setToast} status={tab === "order-history" ? "history" : ""} /> : null}
       {me && tab === "menu" ? <Menu me={me} reload={refresh} notify={setToast} /> : null}
       {me && tab === "promotions" ? <Promotions notify={setToast} /> : null}
       {me && tab === "sales" ? <Sales notify={setToast} /> : null}
