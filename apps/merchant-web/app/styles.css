@@ -666,6 +666,20 @@ tbody tr:hover{ background: rgba(32,38,31,0.025); }
 .social-author-avatar { display: grid; width: 2.5rem; height: 2.5rem; place-items: center; border-radius: 50%; background: #f0ead9; color: #a4482e; font-weight: 800; }
 .merchant-social-body { white-space: pre-wrap; line-height: 1.5; margin: 0; }
 .social-media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .45rem; overflow: hidden; border-radius: .85rem; }
+.social-media-preview-button { width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.social-media-preview-button:hover { filter: none; }
+.social-media-lightbox-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 1.25rem; background: rgba(12, 17, 14, .84); }
+.social-media-lightbox { position: relative; display: grid; place-items: center; width: min(100%, 70rem); max-height: calc(100dvh - 2.5rem); padding: 2.7rem 1rem 1rem; border: 1px solid rgba(255,255,255,.25); border-radius: 16px; background: #121713; }
+.social-media-lightbox > img, .social-media-lightbox > video { display: block; max-width: 100%; max-height: calc(100dvh - 6rem); object-fit: contain; }
+.social-media-lightbox-close { position: absolute; top: .45rem; right: .55rem; width: 44px; height: 44px; padding: 0; border: 1px solid rgba(255,255,255,.4); background: #fff; color: #1f2822; font-size: 1.6rem; }
+.business-image-editor { display: grid; align-content: start; gap: .45rem; }
+.business-image-preview { display: grid; place-items: center; width: 100%; min-height: 9rem; overflow: hidden; border: 1px dashed var(--line); border-radius: 12px; background: var(--paper); }
+.business-image-preview img { width: 100%; height: 100%; max-height: 13rem; object-fit: contain; }
+.business-cover-preview img { object-fit: cover; }
+.business-image-empty { padding: 1rem; color: var(--muted); }
+.business-image-editor > button { justify-self: start; min-height: 44px; }
+.business-image-upload { display: inline-flex; justify-self: start; align-items: center; min-height: 44px; cursor: pointer; text-transform: none; letter-spacing: normal; }
+.business-image-upload input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); }
 .social-media-frame { position: relative; min-height: 8rem; aspect-ratio: 1; overflow: hidden; border-radius: .65rem; background: #eeeae1; }
 .social-media-frame img, .social-media-frame video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .social-media-placeholder { min-height: 8rem; display: grid; place-items: center; background: #f0eee8; color: #777; font-size: .8rem; }

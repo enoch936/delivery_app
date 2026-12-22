@@ -15,8 +15,8 @@ import { MerchantService } from "./merchant.service.js";
 class UpdateMerchantDto {
   @IsOptional() @IsString() @Length(2, 120) displayName?: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 500) logoUrl?: string;
-  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 500) coverImageUrl?: string;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 500) logoUrl?: string | null;
+  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 500) coverImageUrl?: string | null;
   @IsOptional() @IsString() @Length(0, 160) legalName?: string;
   @IsOptional() @IsString() @Length(0, 40) businessPhone?: string;
   @IsOptional() @IsEmail() businessEmail?: string;
@@ -110,6 +110,11 @@ class ProductImageUploadDto {
   @IsOptional() @IsString() @Length(0, 200) altText?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) sortOrder?: number;
   @IsOptional() @IsBoolean() isPrimary?: boolean;
+}
+
+class MerchantProfileImageUploadDto {
+  @IsIn(["image/jpeg", "image/png", "image/webp"]) contentType!: string;
+  @IsString() @Length(1, 14_000_000) dataBase64!: string;
 }
 
 class ProductImageUpdateDto {
@@ -351,6 +356,14 @@ export class MerchantController {
   @Roles("merchant_staff")
   update(@Req() request: AuthenticatedRequest, @Body() body: UpdateMerchantDto) {
     return this.service.updateMerchant(requireUser(request).id, body);
+  }
+
+  @Post("me/images/:kind")
+  @Roles("merchant_staff")
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 20, durationSeconds: 60 })
+  uploadProfileImage(@Req() request: AuthenticatedRequest, @Param("kind") kind: string, @Body() body: MerchantProfileImageUploadDto) {
+    return this.service.uploadProfileImage(requireUser(request).id, kind, body, requestId(request));
   }
 
   @Get("staff")
@@ -820,6 +833,22 @@ export class ProductImagesController {
     const file = await this.service.productImageFile(imageId);
     response.header("Content-Type", file.contentType);
     response.header("Cache-Control", "public, max-age=86400, immutable");
+    return new StreamableFile(file.buffer);
+  }
+}
+
+@ApiTags("merchant")
+@Controller("v1/merchant/profile-images")
+export class MerchantProfileImagesController {
+  constructor(private readonly service: MerchantService) {}
+
+  @Get(":merchantId/:kind")
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ points: 600, durationSeconds: 60 })
+  async image(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Param("kind") kind: string, @Res({ passthrough: true }) response: FastifyReply) {
+    const file = await this.service.profileImageFile(merchantId, kind);
+    response.header("Content-Type", file.contentType);
+    response.header("Cache-Control", "public, max-age=86400");
     return new StreamableFile(file.buffer);
   }
 }

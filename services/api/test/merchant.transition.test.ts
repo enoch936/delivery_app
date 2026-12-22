@@ -42,6 +42,40 @@ test("merchant order transitions enforce orders:manage on the server", async () 
   assert.equal(queries, 1, "order ownership lookup must not run without the order permission");
 });
 
+test("merchant profile image fields can be explicitly cleared", async () => {
+  let updateSql = "";
+  let updateValues: readonly unknown[] = [];
+  const database = {
+    query: async (sql: string, values: readonly unknown[] = []) => {
+      if (sql.includes("FROM merchant_members")) {
+        return { rows: [{ merchant_id: "merchant-1", role: "owner", permissions: [], is_active: true, display_name: "Example Merchant", commission_bps: 500 }], rowCount: 1 };
+      }
+      if (sql.startsWith("UPDATE merchants SET")) {
+        updateSql = sql;
+        updateValues = values;
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.startsWith("DELETE FROM merchant_profile_images")) return { rows: [], rowCount: 0 };
+      if (sql.includes("SELECT * FROM merchants")) return { rows: [{ id: "merchant-1", display_name: "Example Merchant", status: "active" }], rowCount: 1 };
+      if (sql.includes("FROM merchant_locations")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM product_categories")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM orders WHERE merchant_id")) return { rows: [{ today_orders: 0, pending_orders: 0, revenue_today: "0" }], rowCount: 1 };
+      throw new Error(`Unexpected query: ${sql}`);
+    }
+  } as unknown as DatabaseService;
+  const audit = { record: async () => undefined } as unknown as AuditService;
+  const service = new MerchantService(database, {} as OrdersService, audit, {} as NotificationsService, {} as PromotionsService, {} as import("../src/modules/support/support.service.js").SupportService);
+
+  await service.updateMerchant("owner-1", { logoUrl: null, coverImageUrl: null });
+
+  assert.match(updateSql, /logo_url = CASE WHEN \$25::boolean THEN \$4::text ELSE logo_url END/);
+  assert.match(updateSql, /cover_image_url = CASE WHEN \$26::boolean THEN \$5::text ELSE cover_image_url END/);
+  assert.equal(updateValues[3], null);
+  assert.equal(updateValues[4], null);
+  assert.equal(updateValues[24], true);
+  assert.equal(updateValues[25], true);
+});
+
 test("merchant category creation checks parent ownership with bound IDs", async () => {
   const ownershipQuery: { sql?: string; values?: readonly unknown[] } = {};
   const database = {

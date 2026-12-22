@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, apiBlob } from "../lib/api";
+import { api, apiBaseUrl, apiBlob } from "../lib/api";
 import { MERCHANT_DOCUMENT_TYPES } from "./merchant-types";
 import type { FulfillmentSettings, MerchantClosure, MerchantDocument, MerchantLocation, MerchantMe } from "./merchant-types";
 
@@ -26,6 +26,7 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
   const [cancellationPolicy, setCancellationPolicy] = useState(m.cancellationPolicy ?? "");
   const [refundPolicy, setRefundPolicy] = useState(m.refundPolicy ?? "");
   const [saving, setSaving] = useState(false);
+  const [uploadingProfileImage, setUploadingProfileImage] = useState<"logo" | "cover" | null>(null);
 
   const [savingLocationId, setSavingLocationId] = useState<string | null>(null);
   const [hoursDrafts, setHoursDrafts] = useState<Record<string, string>>({});
@@ -75,7 +76,7 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
     setSaving(true);
     try {
       await api("/v1/merchant/me", { method: "PATCH", body: JSON.stringify({
-        displayName, description, logoUrl: logoUrl || undefined, coverImageUrl: coverImageUrl || undefined,
+        displayName, description, logoUrl: logoUrl.trim() || null, coverImageUrl: coverImageUrl.trim() || null,
         legalName, businessPhone, businessEmail, websiteUrl,
         taxId, registrationNumber, establishedAt: establishedAt || undefined, ownerDisplayName, verificationNote,
         galleryUrls,
@@ -192,6 +193,55 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
   }
 
   const canManageSettings = me.membership.role === "owner" || me.membership.permissions.includes("settings:manage");
+  const imagePreviewUrl = (value: string) => {
+    const normalized = value.trim();
+    if (/^https?:\/\//i.test(normalized)) return normalized;
+    if (normalized.startsWith("/")) return `${apiBaseUrl().replace(/\/$/, "")}${normalized}`;
+    return null;
+  };
+
+  async function uploadProfileImage(kind: "logo" | "cover", file: File | undefined) {
+    if (!file) return;
+    if (!new Set(["image/jpeg", "image/png", "image/webp"]).has(file.type) || file.size > 8 * 1024 * 1024) {
+      notify("Choose a JPEG, PNG, or WebP image smaller than 8 MB.");
+      return;
+    }
+    setUploadingProfileImage(kind);
+    try {
+      const bitmap = await createImageBitmap(file);
+      let longestEdge = kind === "logo" ? 1000 : 1600;
+      let blob: Blob | null = null;
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const scale = Math.min(1, longestEdge / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", .82 - attempt * .05));
+        if (blob && blob.size <= 600 * 1024) break;
+        longestEdge = Math.floor(longestEdge * .8);
+      }
+      bitmap.close();
+      if (!blob || blob.size > 600 * 1024) throw new Error("This image could not be reduced enough. Choose a smaller image.");
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let binary = "";
+      for (let index = 0; index < bytes.length; index += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(index, Math.min(index + 8192, bytes.length)));
+      }
+      const result = await api<{ imageUrl: string }>(`/v1/merchant/me/images/${kind}`, {
+        method: "POST",
+        body: JSON.stringify({ contentType: "image/webp", dataBase64: btoa(binary) })
+      });
+      if (kind === "logo") setLogoUrl(result.imageUrl);
+      else setCoverImageUrl(result.imageUrl);
+      notify(`${kind === "logo" ? "Logo" : "Cover image"} uploaded and ready to preview.`);
+      await reload();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not upload this image.");
+    } finally {
+      setUploadingProfileImage(null);
+    }
+  }
 
   return <div className="stack">
     <section className="panel">
@@ -226,8 +276,18 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
         </div>
         <label>Description / Our Story<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} maxLength={2000} /></label>
         <div className="form-grid">
-          <label>Logo URL<input value={logoUrl} onChange={(event) => setLogoUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/logo.png" /></label>
-          <label>Cover image URL<input value={coverImageUrl} onChange={(event) => setCoverImageUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/cover.jpg" /></label>
+          <div className="business-image-editor">
+            <label>Logo URL<input value={logoUrl} onChange={(event) => setLogoUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/logo.png" /></label>
+            <div className="business-image-preview">{imagePreviewUrl(logoUrl) ? <img src={imagePreviewUrl(logoUrl) ?? undefined} alt="Store logo preview" /> : <span className="business-image-empty">No logo selected</span>}</div>
+            <label className="ghost business-image-upload">{uploadingProfileImage === "logo" ? "Uploading logo…" : "Upload logo"}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingProfileImage !== null} onChange={(event) => { void uploadProfileImage("logo", event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
+            {logoUrl ? <button type="button" className="ghost danger" onClick={() => setLogoUrl("")}>Remove logo</button> : null}
+          </div>
+          <div className="business-image-editor">
+            <label>Cover image URL<input value={coverImageUrl} onChange={(event) => setCoverImageUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/cover.jpg" /></label>
+            <div className="business-image-preview business-cover-preview">{imagePreviewUrl(coverImageUrl) ? <img src={imagePreviewUrl(coverImageUrl) ?? undefined} alt="Store cover preview" /> : <span className="business-image-empty">No cover selected</span>}</div>
+            <label className="ghost business-image-upload">{uploadingProfileImage === "cover" ? "Uploading cover…" : "Upload cover"}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingProfileImage !== null} onChange={(event) => { void uploadProfileImage("cover", event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
+            {coverImageUrl ? <button type="button" className="ghost danger" onClick={() => setCoverImageUrl("")}>Remove cover</button> : null}
+          </div>
         </div>
         <label>Gallery image or video URLs (one per line)<textarea value={galleryText} onChange={(event) => setGalleryText(event.target.value)} rows={4} maxLength={6000} placeholder="https://..." /><small className="muted">Use HTTPS links where available. MP4, WebM, and OGG videos play in your public storefront.</small></label>
         <label>Private verification note<textarea value={verificationNote} onChange={(event) => setVerificationNote(event.target.value)} rows={2} maxLength={1000} /><small className="muted">Visible only in your merchant workspace.</small></label>

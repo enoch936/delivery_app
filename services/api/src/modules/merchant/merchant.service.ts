@@ -579,7 +579,7 @@ export class MerchantService {
   }
 
   async updateMerchant(userId: string, input: Readonly<{
-    displayName?: string | undefined; description?: string | undefined; logoUrl?: string | undefined; coverImageUrl?: string | undefined;
+    displayName?: string | undefined; description?: string | undefined; logoUrl?: string | null | undefined; coverImageUrl?: string | null | undefined;
     legalName?: string | undefined; businessPhone?: string | undefined; businessEmail?: string | undefined; websiteUrl?: string | undefined;
     taxId?: string | undefined; registrationNumber?: string | undefined; establishedAt?: string | undefined; ownerDisplayName?: string | undefined;
     verificationNote?: string | undefined; galleryUrls?: string[] | undefined;
@@ -605,8 +605,8 @@ export class MerchantService {
       `UPDATE merchants SET
               display_name = COALESCE($2, display_name),
               description = COALESCE($3, description),
-              logo_url = COALESCE($4, logo_url),
-              cover_image_url = COALESCE($5, cover_image_url),
+              logo_url = CASE WHEN $25::boolean THEN $4::text ELSE logo_url END,
+              cover_image_url = CASE WHEN $26::boolean THEN $5::text ELSE cover_image_url END,
               legal_name = COALESCE($6, legal_name),
               business_phone = COALESCE($7, business_phone),
               business_email = COALESCE($8, business_email),
@@ -651,13 +651,52 @@ export class MerchantService {
         input.commissionBps ?? null,
         input.deliveryRadiusKm ?? null,
         input.cancellationPolicy ?? null,
-        input.refundPolicy ?? null
+        input.refundPolicy ?? null,
+        input.logoUrl !== undefined,
+        input.coverImageUrl !== undefined
       ]
     );
+    if (input.logoUrl === null) await this.database.query("DELETE FROM merchant_profile_images WHERE merchant_id = $1 AND kind = 'logo'", [membership.merchantId]);
+    if (input.coverImageUrl === null) await this.database.query("DELETE FROM merchant_profile_images WHERE merchant_id = $1 AND kind = 'cover'", [membership.merchantId]);
     await this.recordAudit(userId, "merchant.profile_updated", "merchant", membership.merchantId, null, {
       fields: Object.keys(input).filter((key) => (input as Record<string, unknown>)[key] !== undefined)
     });
     return this.me(userId);
+  }
+
+  async uploadProfileImage(userId: string, kind: string, input: Readonly<{ contentType: string; dataBase64: string }>, requestId: string | null) {
+    if (kind !== "logo" && kind !== "cover") throw new BadRequestException("Choose a logo or cover image.");
+    const membership = await this.requireManager(userId);
+    const image = await optimizeProductImage(input);
+    const imageUrl = `/v1/merchant/profile-images/${membership.merchantId}/${kind}?v=${Date.now()}`;
+    return this.database.withTransaction(async (client) => {
+      await client.query(
+        `INSERT INTO merchant_profile_images (merchant_id, kind, image_data, content_type)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (merchant_id, kind) DO UPDATE SET image_data = EXCLUDED.image_data, content_type = EXCLUDED.content_type, updated_at = now()`,
+        [membership.merchantId, kind, image.data, image.contentType]
+      );
+      await client.query(
+        `UPDATE merchants SET ${kind === "logo" ? "logo_url" : "cover_image_url"} = $2, updated_at = now() WHERE id = $1`,
+        [membership.merchantId, imageUrl]
+      );
+      await this.audit.record({
+        actorUserId: userId, action: `merchant.profile_${kind}_upload`, entityType: "merchant", entityId: membership.merchantId,
+        requestId, metadata: { contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length }
+      }, client);
+      return { imageUrl, contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length };
+    });
+  }
+
+  async profileImageFile(merchantId: string, kind: string): Promise<{ buffer: Buffer; contentType: string }> {
+    if (kind !== "logo" && kind !== "cover") throw new NotFoundException("Merchant image not found.");
+    const result = await this.database.query<{ image_data: Buffer | null; content_type: string | null }>(
+      "SELECT image_data, content_type FROM merchant_profile_images WHERE merchant_id = $1 AND kind = $2",
+      [merchantId, kind]
+    );
+    const row = result.rows[0];
+    if (!row?.image_data || !row.content_type) throw new NotFoundException("Merchant image not found.");
+    return { buffer: row.image_data, contentType: row.content_type };
   }
 
   async setLocationHours(userId: string, locationId: string, openingHours: Record<string, unknown>) {
