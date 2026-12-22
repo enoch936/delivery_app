@@ -13,13 +13,16 @@ import 'delivery_execution_screen.dart';
 import 'design/floating_bars.dart';
 import 'design/motion.dart';
 
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_localizations.dart';
 import 'app_storage.dart';
 import 'location_service.dart';
+import 'offer_alert.dart';
 import 'push_service.dart';
 
 const apiBaseUrl = String.fromEnvironment(
@@ -677,6 +680,7 @@ class _CourierGateState extends State<CourierGate> {
     }
     return CourierHome(
       client: widget.client,
+      push: widget.push,
       onSignedOut: _signedOut,
       onLocaleChanged: widget.onLocaleChanged,
       themeMode: widget.themeMode,
@@ -886,6 +890,7 @@ class CourierHome extends StatefulWidget {
   const CourierHome({
     super.key,
     required this.client,
+    required this.push,
     required this.onSignedOut,
     required this.onLocaleChanged,
     required this.themeMode,
@@ -893,6 +898,7 @@ class CourierHome extends StatefulWidget {
   });
 
   final ApiClient client;
+  final PushService push;
   final Future<void> Function() onSignedOut;
   final ValueChanged<String> onLocaleChanged;
   final ThemeMode themeMode;
@@ -926,6 +932,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   String _todayFilter = 'all';
   String _earningsFilter = 'all';
   final LocationService _location = LocationService();
+  final Set<String> _knownOfferIds = <String>{};
+  bool _offerDialogOpen = false;
+  String? _alertingOfferId;
   Timer? _offerCountdown;
 
   @override
@@ -936,6 +945,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     widget.client.rejectedSync.addListener(_onPendingSync);
     widget.client.connected.addListener(_onPendingSync);
     widget.client.lastLocationSync.addListener(_onPendingSync);
+    widget.push.addForegroundListener(_onPushMessage);
     _lastPendingSync = widget.client.pendingSync.value;
     unawaited(_initialize());
   }
@@ -952,16 +962,24 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     widget.client.rejectedSync.removeListener(_onPendingSync);
     widget.client.connected.removeListener(_onPendingSync);
     widget.client.lastLocationSync.removeListener(_onPendingSync);
+    widget.push.removeForegroundListener(_onPushMessage);
     _offerCountdown?.cancel();
     _offerCountdown = null;
     unawaited(_location.stop());
     super.dispose();
   }
 
+  void _onPushMessage(RemoteMessage message) {
+    if (message.data.containsKey('offerId')) {
+      unawaited(_refreshData());
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(widget.client.flushQueue());
+      unawaited(_refreshData());
       if (_locationConsent) {
         unawaited(
           _location.stop().then((_) {
@@ -997,6 +1015,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         await widget.client.get('/v1/courier/deliveries/active'),
       );
       final offerResult = asMap(await widget.client.get('/v1/courier/offers'));
+      final loadedOffers = asList(offerResult['items']);
       final earningsResult = asMap(
         await widget.client.get('/v1/courier/earnings'),
       );
@@ -1012,12 +1031,15 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         // Older backends may not expose earnings disputes yet.
       }
       if (!mounted) return;
+      _knownOfferIds
+        ..clear()
+        ..addAll(loadedOffers.map((offer) => _offerId(offer)));
       setState(() {
         profile = result;
         activeDelivery = active['delivery'] == null
             ? null
             : asMap(active['delivery']);
-        offers = asList(offerResult['items']);
+        offers = loadedOffers;
         pendingReturns = asList(returnResult['items']);
         disputes = asList(disputeResult['items']);
         earnings = earningsResult;
@@ -1059,11 +1081,13 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
 
   Future<void> _refreshData() async {
     if (needsOnboarding || profile == null) return;
+    final previousOfferIds = Set<String>.from(_knownOfferIds);
     try {
       final active = asMap(
         await widget.client.get('/v1/courier/deliveries/active'),
       );
       final offerResult = asMap(await widget.client.get('/v1/courier/offers'));
+      final nextOffers = asList(offerResult['items']);
       final earningsResult = asMap(
         await widget.client.get('/v1/courier/earnings'),
       );
@@ -1083,11 +1107,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         activeDelivery = active['delivery'] == null
             ? null
             : asMap(active['delivery']);
-        offers = asList(offerResult['items']);
+        offers = nextOffers;
         pendingReturns = asList(returnResult['items']);
         disputes = asList(disputeResult['items']);
         earnings = earningsResult;
       });
+      _handleOfferArrival(previousOfferIds, nextOffers);
       await _refreshParcelData();
       _startOfferCountdown();
       _syncLocationHeartbeat();
@@ -1299,6 +1324,81 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  String _offerId(Map<String, dynamic> offer) =>
+      offer['offerId']?.toString() ?? offer['orderNumber']?.toString() ?? '';
+
+  void _handleOfferArrival(
+    Set<String> previousIds,
+    List<Map<String, dynamic>> nextOffers,
+  ) {
+    final currentIds = nextOffers.map(_offerId).toSet();
+    _knownOfferIds
+      ..removeWhere((id) => !currentIds.contains(id))
+      ..addAll(currentIds);
+    if (_alertingOfferId != null && !currentIds.contains(_alertingOfferId)) {
+      _dismissOfferAlert();
+    }
+    final fresh = nextOffers
+        .where(
+          (offer) =>
+              !previousIds.contains(_offerId(offer)) && !_offerExpired(offer),
+        )
+        .toList();
+    if (fresh.isEmpty || !mounted) return;
+    unawaited(alertOfferArrival());
+    if (!_offerDialogOpen && index == 0) {
+      _showForegroundOfferAlert(fresh.first);
+    }
+  }
+
+  Future<void> _showForegroundOfferAlert(Map<String, dynamic> offer) async {
+    if (_offerDialogOpen || !mounted) return;
+    final offerId = _offerId(offer);
+    _offerDialogOpen = true;
+    _alertingOfferId = offerId;
+    final compensationMinor =
+        (offer['compensationMinor'] as num? ?? 0).toInt();
+    final deductionsMinor = (offer['deductionsMinor'] as num? ?? 0).toInt();
+    final distanceToPickup =
+        (offer['distanceToPickupMeters'] as num? ?? 0) / 1000;
+    final deliveryDistance = offer['deliveryDistanceMeters'] as num?;
+    final totalDistance = deliveryDistance == null
+        ? distanceToPickup
+        : deliveryDistance / 1000;
+    try {
+      await showOfferForegroundAlert(
+        context: context,
+        payoutLabel: money(
+          compensationMinor - (deductionsMinor > 0 ? deductionsMinor : 0),
+          offer['currency']?.toString(),
+        ),
+        merchantName: offer['merchantName']?.toString() ?? 'Merchant',
+        pickupArea: offer['pickupAddress']?.toString() ??
+            offer['merchantName']?.toString() ??
+            'Pickup location',
+        dropoffArea: offer['deliveryArea']?.toString() ??
+            offer['deliveryAddress']?.toString() ??
+            'Approximate drop-off area',
+        distanceLabel:
+            'Pickup ${distanceToPickup.toStringAsFixed(1)} km · Total ${totalDistance.toStringAsFixed(1)} km',
+        remaining: _offerRemaining(offer),
+        totalSeconds: offerCountdownSeconds,
+        canAccept: _canAcceptOffer(offer),
+        onAccept: () => _acceptOffer(offer),
+        onDecline: () => _rejectOffer(offer),
+      );
+    } finally {
+      _offerDialogOpen = false;
+      if (_alertingOfferId == offerId) _alertingOfferId = null;
+    }
+  }
+
+  void _dismissOfferAlert() {
+    if (!_offerDialogOpen || !mounted) return;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    if (navigator.canPop()) navigator.pop();
   }
 
   DateTime? _offerExpiresAt(Map<String, dynamic> offer) {
@@ -2371,15 +2471,25 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final theme = Theme.of(context);
     final remaining = _offerRemaining(offer);
     final expired = remaining <= Duration.zero;
-    final secondsLeft = remaining.inSeconds;
-    final minutesLeft = (secondsLeft ~/ 60).toString().padLeft(2, '0');
-    final seconds = (secondsLeft % 60).toString().padLeft(2, '0');
     final canAccept = _canAcceptOffer(offer);
-    final compensationMinor = (offer['compensationMinor'] as num? ?? 0).toInt();
+    final compensationMinor =
+        (offer['compensationMinor'] as num? ?? 0).toInt();
     final tipMinor = (offer['tipMinor'] as num? ?? 0).toInt();
     final deductionsMinor = (offer['deductionsMinor'] as num? ?? 0).toInt();
+    final payout = money(
+      compensationMinor - (deductionsMinor > 0 ? deductionsMinor : 0),
+      offer['currency']?.toString(),
+    );
+    final distanceToPickup =
+        (offer['distanceToPickupMeters'] as num? ?? 0) / 1000;
     final deliveryDistance = offer['deliveryDistanceMeters'] as num?;
-    final estimatedMinutes = offer['estimatedMinutes'] as num?;
+    final totalDistance = deliveryDistance == null
+        ? null
+        : deliveryDistance / 1000;
+    final pickupLat = offer['pickupLatitude'] as num?;
+    final pickupLng = offer['pickupLongitude'] as num?;
+    final areaLat = offer['dropoffAreaLatitude'] as num?;
+    final areaLng = offer['dropoffAreaLongitude'] as num?;
     final availability = asMap(profile?['availability']);
     final online = availability['isOnline'] == true;
     final acceptingOffers = availability['acceptingOffers'] == true;
@@ -2396,89 +2506,91 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       eligibilityNote =
           'You are offline. Go online to receive and accept offers.';
     } else if (!acceptingOffers) {
-      eligibilityNote = 'Offer intake is paused. Resume accepting offers to take this delivery.';
+      eligibilityNote =
+          'Offer intake is paused. Resume accepting offers to take this delivery.';
     } else if (!approved) {
       eligibilityNote =
           'Your courier account is still awaiting operations approval.';
     }
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Card(
+        elevation: 0,
+        color: expired
+            ? const Color(0xFFFCEDEC)
+            : const Color(0xFFF4F9F4),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: expired
+                ? const Color(0xFFEAC3BE)
+                : const Color(0xFFB6D9C2),
+            width: 1.5,
+          ),
+        ),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  Expanded(
-                    child: Text(
-                      offer['orderNumber']?.toString() ?? 'Offer',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
+                  OfferCountdownRing(
+                    remaining: remaining,
+                    totalSeconds: offerCountdownSeconds,
                   ),
-                  Text(
-                    money(compensationMinor, offer['currency']?.toString()),
-                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          expired
+                              ? 'Offer expired'
+                              : 'New delivery offer',
+                          style: TextStyle(
+                            color: expired
+                                ? const Color(0xFFB71C1C)
+                                : const Color(0xFF2F6B4F),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          payout,
+                          style: theme.textTheme.displaySmall?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            color: expired
+                                ? const Color(0xFFB71C1C)
+                                : const Color(0xFF144C30),
+                            height: 1.05,
+                          ),
+                        ),
+                        Text(
+                          '${offer['orderNumber']?.toString() ?? 'Offer'}'
+                          '${tipMinor > 0 ? ' · includes ${money(tipMinor, offer['currency']?.toString())} tip' : ''}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF6B7468),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                '${offer['merchantName'] ?? 'Merchant'} · ${((offer['distanceToPickupMeters'] as num? ?? 0) / 1000).toStringAsFixed(1)} km away',
-                style: const TextStyle(color: Color(0xFF6B7468), fontSize: 13),
+              const SizedBox(height: 12),
+              OfferRoutePreview(
+                styleUrl: '$apiBaseUrl/v1/maps/styles/standard/style.json',
+                pickup: pickupLat != null && pickupLng != null
+                    ? LatLng(pickupLat.toDouble(), pickupLng.toDouble())
+                    : null,
+                dropoffArea: areaLat != null && areaLng != null
+                    ? LatLng(areaLat.toDouble(), areaLng.toDouble())
+                    : null,
               ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: expired
-                      ? const Color(0xFFFFEBEE)
-                      : secondsLeft <= 20
-                      ? const Color(0xFFFFE0B2)
-                      : const Color(0xFFE4F0E8),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      expired
-                          ? Icons.timer_off_outlined
-                          : secondsLeft <= 20
-                          ? Icons.timer_outlined
-                          : Icons.hourglass_empty_outlined,
-                      size: 14,
-                      color: expired
-                          ? const Color(0xFFB71C1C)
-                          : secondsLeft <= 20
-                          ? const Color(0xFFB26A00)
-                          : const Color(0xFF2F6B4F),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      expired
-                          ? 'Offer expired'
-                          : 'Accepting in $minutesLeft:$seconds',
-                      style: TextStyle(
-                        color: expired
-                            ? const Color(0xFFB71C1C)
-                            : secondsLeft <= 20
-                            ? const Color(0xFFB26A00)
-                            : const Color(0xFF2F6B4F),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               _stopRow(
                 Icons.storefront,
                 'Pickup',
@@ -2488,184 +2600,70 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               const SizedBox(height: 8),
               _stopRow(
                 Icons.location_on_outlined,
-                'Deliver to',
-                offer['customerName']?.toString() ?? 'Customer',
-                offer['deliveryAddress']?.toString(),
+                'Drop-off area',
+                offer['deliveryArea']?.toString() ??
+                    offer['deliveryAddress']?.toString() ??
+                    'Approximate area',
+                'Exact address shared after you accept',
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
               Row(
                 children: [
-                  const Icon(
-                    Icons.route_outlined,
-                    size: 16,
-                    color: Color(0xFF2F6B4F),
+                  Expanded(
+                    child: _offerDistanceTile(
+                      'To pickup',
+                      '${distanceToPickup.toStringAsFixed(1)} km',
+                    ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      'Pickup ${((offer['distanceToPickupMeters'] as num? ?? 0) / 1000).toStringAsFixed(1)} km away · Delivery ${deliveryDistance == null ? '—' : ((deliveryDistance / 1000).toStringAsFixed(1))} km away',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: Color(0xFF6B7468),
-                      ),
+                    child: _offerDistanceTile(
+                      'Total distance',
+                      totalDistance == null
+                          ? '—'
+                          : '${totalDistance.toStringAsFixed(1)} km',
                     ),
                   ),
                 ],
               ),
-              if (estimatedMinutes != null)
-                Text(
-                  'Estimated travel time about $estimatedMinutes minutes.',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: Color(0xFF6B7468),
-                  ),
-                ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF7F5EC),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.payments_outlined,
-                          size: 16,
-                          color: Color(0xFF2F6B4F),
-                        ),
-                        const SizedBox(width: 8),
-                        const Text(
-                          'Compensation',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Total',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: Color(0xFF6B7468),
-                            ),
-                          ),
-                        ),
-                        Text(
-                          money(
-                            compensationMinor,
-                            offer['currency']?.toString(),
-                          ),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ],
-                    ),
-                    if (tipMinor > 0) ...[
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              'Tip',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: Color(0xFF6B7468),
-                              ),
-                            ),
-                          ),
-                          Text(
-                            money(tipMinor, offer['currency']?.toString()),
-                            style: const TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                        ],
-                      ),
-                    ],
-                    if (deductionsMinor > 0) ...[
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              'Deductions',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: Color(0xFFB71C1C),
-                              ),
-                            ),
-                          ),
-                          Text(
-                            money(
-                              deductionsMinor,
-                              offer['currency']?.toString(),
-                            ),
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              color: const Color(0xFFB71C1C),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Estimated payout',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          money(
-                            compensationMinor -
-                                (deductionsMinor > 0 ? deductionsMinor : 0),
-                            offer['currency']?.toString(),
-                          ),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '${label(profile?['vehicleType']?.toString())} · capacity ${profile?['capacityUnits'] ?? 1} units',
-                style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468)),
-              ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               Row(
                 children: [
                   Expanded(
-                    child: FilledButton(
-                      onPressed: canAccept ? () => _acceptOffer(offer) : null,
-                      child: const Text('Accept'),
+                    child: SizedBox(
+                      height: 56,
+                      child: OutlinedButton(
+                        onPressed: (!busy && !expired)
+                            ? () => _rejectOffer(offer)
+                            : null,
+                        child: const Text(
+                          'Decline',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: OutlinedButton(
-                      onPressed: (!busy && !expired)
-                          ? () => _rejectOffer(offer)
-                          : null,
-                      child: const Text('Pass'),
+                    flex: 2,
+                    child: SizedBox(
+                      height: 56,
+                      child: FilledButton(
+                        onPressed: canAccept ? () => _acceptOffer(offer) : null,
+                        child: const Text(
+                          'Accept',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ],
               ),
               if (eligibilityNote != null) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Text(
                   eligibilityNote,
                   style: const TextStyle(
@@ -2678,6 +2676,35 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _offerDistanceTile(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFDCE4DC)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11,
+              color: Color(0xFF6B7468),
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+          ),
+        ],
       ),
     );
   }

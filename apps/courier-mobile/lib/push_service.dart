@@ -53,8 +53,19 @@ class PushService {
   String? _token;
   StreamSubscription<String>? _tokenRefresh;
   StreamSubscription<RemoteMessage>? _foregroundMessages;
+  final List<void Function(RemoteMessage)> _foregroundListeners = [];
   bool _initialized = false;
   bool _permissionDenied = false;
+
+  void addForegroundListener(void Function(RemoteMessage) listener) {
+    if (!_foregroundListeners.contains(listener)) {
+      _foregroundListeners.add(listener);
+    }
+  }
+
+  void removeForegroundListener(void Function(RemoteMessage) listener) {
+    _foregroundListeners.remove(listener);
+  }
 
   bool get available => _initialized && _token != null && !_permissionDenied;
 
@@ -120,6 +131,11 @@ class PushService {
     messengerKey?.currentState?.showSnackBar(
       SnackBar(content: Text([title, body].whereType<String>().join(' · '))),
     );
+    for (final listener in List<void Function(RemoteMessage)>.of(
+      _foregroundListeners,
+    )) {
+      listener(message);
+    }
   }
 
   Future<void> dispose() async {
