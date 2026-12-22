@@ -431,61 +431,73 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
               : color.primary.withValues(alpha: .16),
         ),
       ),
-      child: ListTile(
-        onTap: () => unawaited(_open(item)),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        leading: CircleAvatar(
-          backgroundColor: color.surface,
-          child: Icon(_categoryIcon(category), color: color.primary, size: 20),
-        ),
-        title: Row(
-          children: [
-            Expanded(
-              child: Text(
-                item['title']?.toString() ?? 'Notification',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: read ? FontWeight.w600 : FontWeight.w800,
-                ),
-              ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          onTap: () => unawaited(_open(item)),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 8,
+          ),
+          leading: CircleAvatar(
+            backgroundColor: color.surface,
+            child: Icon(
+              _categoryIcon(category),
+              color: color.primary,
+              size: 20,
             ),
-            if (!read)
-              Container(
-                width: 8,
-                height: 8,
-                margin: const EdgeInsets.only(left: 8),
-                decoration: BoxDecoration(
-                  color: color.primary,
-                  shape: BoxShape.circle,
-                ),
-              ),
-          ],
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 5),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          ),
+          title: Row(
             children: [
-              if ((item['body']?.toString() ?? '').isNotEmpty)
-                Text(
-                  item['body'].toString(),
+              Expanded(
+                child: Text(
+                  item['title']?.toString() ?? 'Notification',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                ),
-              const SizedBox(height: 5),
-              Text(
-                '${_categoryLabel(category)} · ${_timeLabel(context, item['createdAt']?.toString())}',
-                style: TextStyle(
-                  color: color.onSurfaceVariant,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
+                  style: TextStyle(
+                    fontWeight: read ? FontWeight.w600 : FontWeight.w800,
+                  ),
                 ),
               ),
+              if (!read)
+                Container(
+                  width: 8,
+                  height: 8,
+                  margin: const EdgeInsets.only(left: 8),
+                  decoration: BoxDecoration(
+                    color: color.primary,
+                    shape: BoxShape.circle,
+                  ),
+                ),
             ],
           ),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if ((item['body']?.toString() ?? '').isNotEmpty)
+                  Text(
+                    item['body'].toString(),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                const SizedBox(height: 5),
+                Text(
+                  '${_categoryLabel(category)} · ${_timeLabel(context, item['createdAt']?.toString())}',
+                  style: TextStyle(
+                    color: color.onSurfaceVariant,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          trailing: const Icon(Icons.chevron_right_rounded),
         ),
-        trailing: const Icon(Icons.chevron_right_rounded),
       ),
     );
   }
