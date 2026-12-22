@@ -503,6 +503,33 @@ class _SocialFollowStore extends ChangeNotifier {
   }
 }
 
+class SocialFollowCounts extends ChangeNotifier {
+  SocialFollowCounts(ApiClient client)
+    : _store = _SocialFollowStore.forClient(client) {
+    _store.addListener(_forward);
+  }
+
+  final _SocialFollowStore _store;
+
+  void _forward() => notifyListeners();
+
+  void seedOwnProfile(Map<String, dynamic> profile, String userId) =>
+      _store.seed(profile, type: 'user', id: userId);
+
+  Map<String, dynamic> readOwnProfile(
+    Map<String, dynamic> profile,
+    String userId,
+  ) => _store.read(profile, type: 'user', id: userId);
+
+  int? get followingCount => _store.followingCount;
+
+  @override
+  void dispose() {
+    _store.removeListener(_forward);
+    super.dispose();
+  }
+}
+
 class _SocialAvatar extends StatefulWidget {
   const _SocialAvatar({
     required this.client,

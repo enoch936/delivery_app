@@ -45,12 +45,33 @@ class _AccountScreenState extends State<AccountScreen> {
   bool loading = true;
   String? error;
   int addressCount = 0;
+  Map<String, dynamic> socialProfile = const {};
+  late final SocialFollowCounts _followCounts;
+  late final String _socialUserId;
 
   @override
   void initState() {
     super.initState();
     profile = Map<String, dynamic>.from(widget.user);
+    _followCounts = SocialFollowCounts(widget.client);
+    _socialUserId =
+        (widget.client.session?.user['id'] ??
+                widget.client.session?.user['userId'])
+            ?.toString() ??
+        '';
+    _followCounts.addListener(_onFollowStoreChanged);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _followCounts.removeListener(_onFollowStoreChanged);
+    _followCounts.dispose();
+    super.dispose();
+  }
+
+  void _onFollowStoreChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _load() async {
@@ -62,6 +83,16 @@ class _AccountScreenState extends State<AccountScreen> {
       ]);
       final next = asMap(results[0]);
       final addresses = asList(asMap(results[1])['items']);
+      Map<String, dynamic> social = const {};
+      try {
+        social = asMap(await widget.client.get('/v1/social/profile/me'));
+      } catch (_) {
+        // The account hub remains available if social profile data is offline.
+      }
+      if (_socialUserId.isNotEmpty && social.isNotEmpty) {
+        _followCounts.seedOwnProfile(social, _socialUserId);
+        social = _followCounts.readOwnProfile(social, _socialUserId);
+      }
       widget.user
         ..['displayName'] = next['displayName']
         ..['email'] = next['email']
@@ -70,6 +101,7 @@ class _AccountScreenState extends State<AccountScreen> {
       setState(() {
         profile = next;
         addressCount = addresses.length;
+        socialProfile = social;
       });
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
@@ -300,6 +332,36 @@ class _AccountScreenState extends State<AccountScreen> {
     return score;
   }
 
+  Widget _profileCount({required String value, required String label}) =>
+      Expanded(
+        child: Semantics(
+          button: true,
+          label: '$value $label',
+          child: Material(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => _open(MySocialProfileScreen(client: widget.client)),
+              child: SizedBox(
+                height: 58,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      value,
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    Text(label, style: Theme.of(context).textTheme.labelSmall),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -312,6 +374,13 @@ class _AccountScreenState extends State<AccountScreen> {
         : name;
     final phone = profile['phoneE164']?.toString() ?? '';
     final email = profile['email']?.toString();
+    final ownSocialProfile = socialProfile.isEmpty || _socialUserId.isEmpty
+        ? const <String, dynamic>{}
+        : _followCounts.readOwnProfile(socialProfile, _socialUserId);
+    final followerCount = ownSocialProfile['followerCount'] as num?;
+    final followingCount =
+        ownSocialProfile['followingCount'] as num? ??
+        _followCounts.followingCount;
     final score = _completeness;
     final localeCode = Localizations.localeOf(context).languageCode == 'am'
         ? 'am'
@@ -330,7 +399,8 @@ class _AccountScreenState extends State<AccountScreen> {
                   children: [
                     AccountAvatar(
                       name: displayName,
-                      url: profile['avatarUrl']?.toString(),
+                      url: (socialProfile['avatarUrl'] ?? profile['avatarUrl'])
+                          ?.toString(),
                       size: 60,
                       radius: BorderRadius.circular(18),
                     ),
@@ -383,6 +453,22 @@ class _AccountScreenState extends State<AccountScreen> {
                     ),
                   ],
                 ),
+                if (socialProfile.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      _profileCount(
+                        value: followerCount?.toInt().toString() ?? '—',
+                        label: 'Followers',
+                      ),
+                      const SizedBox(width: 12),
+                      _profileCount(
+                        value: followingCount?.toInt().toString() ?? '—',
+                        label: 'Following',
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 18),
                 Row(
                   children: [
@@ -468,14 +554,8 @@ class _AccountScreenState extends State<AccountScreen> {
           if (loading) ...[const SizedBox(height: 18), const AccountLoading()],
           const SizedBox(height: 20),
           AccountSection(
-            title: 'Account',
+            title: 'My details',
             children: [
-              AccountTile(
-                icon: Icons.account_circle_outlined,
-                title: 'My social profile',
-                subtitle: 'Posts, media, saved and private posts',
-                onTap: () => _open(MySocialProfileScreen(client: widget.client)),
-              ),
               AccountTile(
                 icon: Icons.badge_outlined,
                 title: 'Personal information',
@@ -489,12 +569,11 @@ class _AccountScreenState extends State<AccountScreen> {
                 ),
               ),
               AccountTile(
-                icon: Icons.location_on_outlined,
-                title: 'Saved addresses',
-                subtitle: addressCount == 0
-                    ? 'No addresses yet'
-                    : '$addressCount saved',
-                onTap: () => _open(AddressBookScreen(client: widget.client)),
+                icon: Icons.account_circle_outlined,
+                title: 'My social profile',
+                subtitle: 'Posts, media, followers and following',
+                onTap: () =>
+                    _open(MySocialProfileScreen(client: widget.client)),
               ),
               AccountTile(
                 icon: Icons.history,
@@ -507,9 +586,41 @@ class _AccountScreenState extends State<AccountScreen> {
                 title: 'Reviews & ratings',
                 subtitle: profile['ratingCount'] == 0
                     ? 'Rate merchants, couriers and deliveries'
-                    : '${profile['ratingCount']} reviews · ${(profile['ratingAverage'] as num? ?? 0).toStringAsFixed(1)} average',
+                    : '${profile['ratingCount']} reviews | ${(profile['ratingAverage'] as num? ?? 0).toStringAsFixed(1)} average',
                 onTap: () => _open(ReviewsScreen(client: widget.client)),
               ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          AccountSection(
+            title: 'Addresses',
+            children: [
+              AccountTile(
+                icon: Icons.location_on_outlined,
+                title: 'Saved addresses',
+                subtitle: addressCount == 0
+                    ? 'No addresses yet'
+                    : '$addressCount saved',
+                onTap: () => _open(AddressBookScreen(client: widget.client)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          AccountSection(
+            title: 'Payment',
+            children: [
+              AccountTile(
+                icon: Icons.payments_outlined,
+                title: 'Payment options',
+                subtitle: 'Available secure checkout providers',
+                onTap: () => _open(PaymentOptionsScreen(client: widget.client)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          AccountSection(
+            title: 'Security and privacy',
+            children: [
               AccountTile(
                 icon: Icons.shield_outlined,
                 title: 'Security & sign-in',
@@ -521,13 +632,6 @@ class _AccountScreenState extends State<AccountScreen> {
                     onSignedOut: widget.onSignOut,
                   ),
                 ),
-              ),
-              AccountTile(
-                icon: Icons.notifications_none_outlined,
-                title: l10n.notificationPreferences,
-                subtitle: 'Push, SMS, email and alerts',
-                onTap: () =>
-                    _open(NotificationPreferencesScreen(client: widget.client)),
               ),
               AccountTile(
                 icon: Icons.privacy_tip_outlined,
@@ -544,9 +648,70 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
           AccountSection(
-            title: 'Preferences',
+            title: 'Notifications',
+            children: [
+              AccountTile(
+                icon: Icons.notifications_none_outlined,
+                title: l10n.notificationPreferences,
+                subtitle: 'Push, SMS, email and alerts',
+                onTap: () =>
+                    _open(NotificationPreferencesScreen(client: widget.client)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          AccountSection(
+            title: 'Loyalty and referrals',
+            children: [
+              AccountTile(
+                icon: Icons.star_rounded,
+                title: 'Loyalty rewards',
+                subtitle: 'Points, tiers and redemptions',
+                onTap: () => _open(LoyaltyScreen(client: widget.client)),
+              ),
+              AccountTile(
+                icon: Icons.celebration,
+                title: 'Referrals',
+                subtitle: 'Share a code and earn rewards',
+                onTap: () => _open(ReferralScreen(client: widget.client)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          AccountSection(
+            title: 'Help',
+            children: [
+              AccountTile(
+                icon: Icons.support_agent,
+                title: l10n.helpAndSupport,
+                subtitle: l10n.helpSubtitle,
+                onTap: _help,
+              ),
+              AccountTile(
+                icon: Icons.support_agent_outlined,
+                title: 'Support tickets',
+                subtitle: 'Open a ticket and track its status',
+                onTap: () => _open(SupportScreen(client: widget.client)),
+              ),
+              AccountTile(
+                icon: Icons.shopping_bag_outlined,
+                title: l10n.yourCart,
+                subtitle: 'Review items before checkout',
+                onTap: widget.onOpenCart,
+              ),
+              AccountTile(
+                icon: Icons.logout,
+                title: l10n.signOut,
+                destructive: true,
+                onTap: _signOut,
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          AccountSection(
+            title: 'App preferences',
             children: [
               AccountTile(
                 icon: Icons.language,
@@ -575,48 +740,6 @@ class _AccountScreenState extends State<AccountScreen> {
                   ),
                 ),
               ),
-              AccountTile(
-                icon: Icons.shopping_bag_outlined,
-                title: l10n.yourCart,
-                subtitle: 'Review items before checkout',
-                onTap: widget.onOpenCart,
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          AccountSection(
-            title: 'Support',
-            children: [
-              AccountTile(
-                icon: Icons.support_agent,
-                title: l10n.helpAndSupport,
-                subtitle: l10n.helpSubtitle,
-                onTap: _help,
-              ),
-              AccountTile(
-                icon: Icons.support_agent_outlined,
-                title: 'Support tickets',
-                subtitle: 'Open a ticket and track its status',
-                onTap: () => _open(SupportScreen(client: widget.client)),
-              ),
-              AccountTile(
-                icon: Icons.star_rounded,
-                title: 'Loyalty rewards',
-                subtitle: 'Points, tiers and redemptions',
-                onTap: () => _open(LoyaltyScreen(client: widget.client)),
-              ),
-              AccountTile(
-                icon: Icons.celebration,
-                title: 'Referrals',
-                subtitle: 'Share a code and earn rewards',
-                onTap: () => _open(ReferralScreen(client: widget.client)),
-              ),
-              AccountTile(
-                icon: Icons.logout,
-                title: l10n.signOut,
-                destructive: true,
-                onTap: _signOut,
-              ),
             ],
           ),
           const SizedBox(height: 20),
@@ -629,4 +752,106 @@ class _AccountScreenState extends State<AccountScreen> {
       ),
     );
   }
+}
+
+class PaymentOptionsScreen extends StatefulWidget {
+  const PaymentOptionsScreen({super.key, required this.client});
+
+  final ApiClient client;
+
+  @override
+  State<PaymentOptionsScreen> createState() => _PaymentOptionsScreenState();
+}
+
+class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
+  List<Map<String, dynamic>> methods = const [];
+  String? error;
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final response = asMap(
+        await widget.client.get('/v1/payments/parcels/methods'),
+      );
+      if (mounted) setState(() => methods = asList(response['items']));
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Payment options')),
+    body: RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Text(
+            'Choose a payment provider during checkout. Payment details are entered securely with the provider.',
+          ),
+          if (loading && methods.isEmpty) const AccountLoading(),
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            ErrorBanner(message: error!),
+            TextButton.icon(
+              onPressed: _load,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+            ),
+          ],
+          if (!loading && error == null && methods.isEmpty)
+            const AccountEmpty(
+              icon: Icons.payments_outlined,
+              title: 'No providers available',
+              message:
+                  'Secure payment providers will appear here when enabled.',
+            ),
+          if (methods.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            AccountSection(
+              title: 'Available for parcel payments',
+              children: [
+                for (final item in methods)
+                  AccountTile(
+                    icon: Icons.lock_outline_rounded,
+                    title: switch (item['method']?.toString()) {
+                      'stripe' => 'Card',
+                      'telebirr' => 'Telebirr',
+                      'chapa' => 'Chapa',
+                      'sandbox' => 'Test payment',
+                      _ => label(item['method']?.toString()),
+                    },
+                    subtitle: asList(item['currencies']).join(', '),
+                    onTap: null,
+                    trailing: const Icon(
+                      Icons.verified_user_outlined,
+                      color: accountSuccess,
+                    ),
+                  ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text(
+                'No card or wallet details are stored in your account. Select a provider when you pay for a parcel.',
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
 }

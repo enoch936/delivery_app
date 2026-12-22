@@ -97,7 +97,17 @@ void main() {
           {'id': 'a1', 'label': 'Home', 'isDefault': true},
         ],
       },
+      'GET /v1/social/profile/me': {
+        'userId': 'user-1',
+        'followerCount': 7,
+        'followingCount': 12,
+      },
     });
+    client.session = Session(
+      accessToken: 'access',
+      refreshToken: 'refresh',
+      user: {'id': 'user-1'},
+    );
 
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -117,10 +127,38 @@ void main() {
     expect(find.text('Alem Tesfaye'), findsOneWidget);
     expect(find.text('+251911234567'), findsOneWidget);
     expect(find.text('Personal information'), findsOneWidget);
-    expect(find.text('1 saved'), findsOneWidget);
+    expect(find.text('Followers'), findsOneWidget);
+    expect(find.text('7'), findsOneWidget);
+    expect(find.text('Following'), findsOneWidget);
+    expect(find.text('12'), findsOneWidget);
     expect(find.text('Deletion scheduled'), findsOneWidget);
     expect(find.text('5/5 complete'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('1 saved'), 240);
+    expect(find.text('1 saved'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Security and privacy'), 240);
+    expect(find.text('Security and privacy'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Loyalty and referrals'), 240);
+    expect(find.text('Loyalty and referrals'), findsOneWidget);
     expect(client.requests, contains('GET /v1/users/me'));
+    expect(storage, isNotNull);
+  });
+
+  testWidgets('payment options lists enabled providers from the API', (tester) async {
+    final (storage, client) = await harness({
+      'GET /v1/payments/parcels/methods': {
+        'items': [
+          {'method': 'telebirr', 'currencies': ['ETB']},
+        ],
+      },
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      home: PaymentOptionsScreen(client: client),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Telebirr'), findsOneWidget);
+    expect(client.requests, contains('GET /v1/payments/parcels/methods'));
     expect(storage, isNotNull);
   });
 
