@@ -3,10 +3,12 @@ import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { TrackingService } from "./tracking.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 @ApiTags("tracking")
 @ApiBearerAuth()
 @UseGuards(SessionGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/tracking")
 export class TrackingController {
   constructor(private readonly service: TrackingService) {}
@@ -27,6 +29,7 @@ export class TrackingController {
 @ApiTags("deliveries")
 @ApiBearerAuth()
 @UseGuards(SessionGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/deliveries")
 export class DeliveryTrackingController {
   constructor(private readonly service: TrackingService) {}

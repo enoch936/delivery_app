@@ -7,6 +7,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { CodService } from "./cod.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class RemitCodDto {
   @IsString() remittanceReference!: string;
@@ -22,6 +23,7 @@ class CodListQuery {
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
 @Roles("admin", "finance", "operations")
+@UseGuards(RateLimitGuard)
 @Controller("v1/admin/cod")
 export class CodController {
   constructor(private readonly service: CodService) {}

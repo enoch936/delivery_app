@@ -8,6 +8,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { CourierService } from "./courier.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class RegisterDto {
   @IsString() @Length(2, 120) fullName!: string;
@@ -117,6 +118,7 @@ class PageQuery {
 @ApiTags("courier")
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/courier")
 export class CourierController {
   constructor(private readonly service: CourierService) {}

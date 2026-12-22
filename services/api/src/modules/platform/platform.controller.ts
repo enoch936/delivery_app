@@ -1,9 +1,11 @@
-import { Controller, Get } from "@nestjs/common";
+import { Controller, Get, UseGuards } from "@nestjs/common";
 import { ApiOkResponse, ApiTags } from "@nestjs/swagger";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 import { DiscoveryService } from "../discovery/discovery.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 @ApiTags("platform")
+@UseGuards(RateLimitGuard)
 @Controller("v1/platform")
 export class PlatformController {
   constructor(private readonly discoveryService: DiscoveryService) {}

@@ -5,6 +5,7 @@ import { IsInt, IsOptional, IsString, Max, Min, IsUUID } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { LoyaltyService } from "./loyalty.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class RedeemLoyaltyDto {
   @IsInt()
@@ -21,6 +22,7 @@ class RedeemRewardDto {
 @ApiTags("loyalty")
 @ApiBearerAuth()
 @UseGuards(SessionGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/loyalty")
 export class LoyaltyController {
   constructor(private readonly service: LoyaltyService) {}

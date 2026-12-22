@@ -7,6 +7,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard } from "../auth/session.guard.js";
 import { ReportsService } from "./reports.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class RangeQuery {
   @IsOptional() @IsDateString() from?: string;
@@ -23,6 +24,7 @@ class OrderReportQuery extends RangeQuery {
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
 @Roles("admin", "finance", "operations")
+@UseGuards(RateLimitGuard)
 @Controller("v1/admin/reports")
 export class ReportsController {
   constructor(private readonly service: ReportsService) {}

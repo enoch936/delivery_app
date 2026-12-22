@@ -7,6 +7,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { SettlementsService, type SettlementDecision, type SettlementKind } from "./settlements.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class SettlementPageQuery {
   @IsOptional() @IsIn(["PENDING", "APPROVED", "PAID", "FAILED"]) status?: string;
@@ -36,6 +37,7 @@ class TransitionSettlementDto {
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
 @Roles("admin", "finance")
+@UseGuards(RateLimitGuard)
 @Controller("v1/admin/settlements")
 export class SettlementsController {
   constructor(private readonly service: SettlementsService) {}

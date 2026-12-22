@@ -8,6 +8,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { AdminService } from "./admin.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class PageQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
@@ -94,6 +95,7 @@ class CatalogCategoryUpdateDto {
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
 @Roles("admin", "operations", "support", "finance")
+@UseGuards(RateLimitGuard)
 @Controller("v1/admin")
 export class AdminController {
   constructor(private readonly service: AdminService) {}

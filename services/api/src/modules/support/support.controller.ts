@@ -8,6 +8,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { SupportService } from "./support.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class CreateTicketDto {
   @IsString() @Length(3, 160) subject!: string;
@@ -86,6 +87,7 @@ class AdminTicketQuery extends PageQuery { @IsOptional() @IsIn(["OPEN","ASSIGNED
 @ApiTags("support")
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1")
 export class SupportController {
   constructor(private readonly service: SupportService) {}

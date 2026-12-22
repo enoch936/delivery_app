@@ -5,6 +5,7 @@ import { IsIn, IsInt, IsOptional, IsString, Length, Max, Min } from "class-valid
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { ChatService, type OrderChatChannel } from "./chat.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class MessageDto {
   @IsString() @Length(1, 4000) body!: string;
@@ -28,6 +29,7 @@ class OrderConversationQuery {
 @ApiTags("chat")
 @ApiBearerAuth()
 @UseGuards(SessionGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/conversations")
 export class ChatController {
   constructor(private readonly service: ChatService) {}

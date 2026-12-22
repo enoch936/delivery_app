@@ -4,10 +4,12 @@ import { RedeemReferralDto } from "./referral.dto.js";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { LoyaltyService } from "./loyalty.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 @ApiTags("referrals")
 @ApiBearerAuth()
 @UseGuards(SessionGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/referrals")
 export class ReferralController {
   constructor(private readonly service: LoyaltyService) {}

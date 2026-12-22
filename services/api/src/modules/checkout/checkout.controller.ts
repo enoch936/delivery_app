@@ -5,6 +5,7 @@ import { IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Length, Matches, 
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { CheckoutService } from "./checkout.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class CreateQuoteDto {
   @IsOptional() @IsUUID() merchantId?: string;
@@ -22,6 +23,7 @@ class CreateQuoteDto {
 @ApiTags("checkout")
 @ApiBearerAuth()
 @UseGuards(SessionGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/checkout")
 export class CheckoutController {
   constructor(private readonly service: CheckoutService) {}

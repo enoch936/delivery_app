@@ -4,6 +4,7 @@ import { IsIn, IsOptional, IsString, MaxLength, MinLength } from "class-validato
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { DevicesService, type DeviceRegistration } from "./devices.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class RegisterDeviceDto implements DeviceRegistration {
   @IsString() @MinLength(16) @MaxLength(4096) token!: string;
@@ -15,6 +16,7 @@ class RegisterDeviceDto implements DeviceRegistration {
 @ApiTags("devices")
 @ApiBearerAuth()
 @UseGuards(SessionGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/devices")
 export class DevicesController {
   constructor(private readonly service: DevicesService) {}

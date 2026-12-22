@@ -5,6 +5,7 @@ import { ArrayMaxSize, IsArray, IsInt, IsOptional, IsUUID, Max, Min } from "clas
 import { OptionalSessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { CartService } from "./cart.service.js";
 import type { CartOwner, CartSelector } from "./cart.types.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class AddItemDto {
   @IsUUID() productId!: string;
@@ -24,6 +25,7 @@ class MergeCartDto {
 @ApiBearerAuth()
 @ApiHeader({ name: "x-device-id", required: false, description: "Stable anonymous device id, used before sign-in." })
 @UseGuards(OptionalSessionGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/cart")
 export class CartController {
   constructor(private readonly service: CartService) {}

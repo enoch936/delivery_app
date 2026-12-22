@@ -14,6 +14,11 @@ export type RateLimitConfig = {
 
 export const RateLimit = (config: RateLimitConfig) => SetMetadata(RATE_LIMIT_KEY, config);
 
+const defaultPolicies = {
+  read: { points: 300, durationSeconds: 60, keyPrefix: "default-read" },
+  write: { points: 60, durationSeconds: 60, keyPrefix: "default-write" }
+} as const satisfies Record<string, RateLimitConfig>;
+
 type Entry = {
   count: number;
   resetAt: number;
@@ -25,9 +30,9 @@ export class RateLimitGuard implements CanActivate {
   constructor(private readonly reflector: Reflector, private readonly redis: RedisService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const config = this.reflector.getAllAndOverride<RateLimitConfig | undefined>(RATE_LIMIT_KEY, [context.getHandler(), context.getClass()]);
-    if (!config) return true;
     const request = context.switchToHttp().getRequest<FastifyRequest & { authSession?: { user: { id: string } }; integration?: { keyId: string } }>();
+    const config = this.reflector.getAllAndOverride<RateLimitConfig | undefined>(RATE_LIMIT_KEY, [context.getHandler(), context.getClass()]) ??
+      (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS" ? defaultPolicies.read : defaultPolicies.write);
     const actor = request.authSession?.user.id ?? request.integration?.keyId ?? request.ip ?? "anon";
     const route = `${context.getClass().name}.${context.getHandler().name}`;
     const key = `${config.keyPrefix ?? "rl"}:${actor}:${route}`;

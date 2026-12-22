@@ -6,6 +6,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { OperatorService } from "./operator.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class ManualAssignDto {
   @IsUUID() courierUserId!: string;
@@ -24,6 +25,7 @@ class CancelOrderDto {
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
 @Roles("admin", "operations")
+@UseGuards(RateLimitGuard)
 @Controller("v1/operator")
 export class OperatorController {
   constructor(private readonly service: OperatorService) {}

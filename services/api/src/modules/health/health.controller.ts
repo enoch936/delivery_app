@@ -1,9 +1,11 @@
-import { Controller, Get, ServiceUnavailableException } from "@nestjs/common";
+import { Controller, Get, ServiceUnavailableException, UseGuards } from "@nestjs/common";
 import { ApiOkResponse, ApiTags } from "@nestjs/swagger";
 import { DatabaseService } from "../../database/database.service.js";
 import { RedisService } from "../../redis/redis.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 @ApiTags("health")
+@UseGuards(RateLimitGuard)
 @Controller("health")
 export class HealthController {
   constructor(

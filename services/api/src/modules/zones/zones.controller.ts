@@ -6,6 +6,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard } from "../auth/session.guard.js";
 import { ZonesService } from "./zones.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class CreateZoneDto {
   @IsUUID() cityId!: string;
@@ -26,6 +27,7 @@ class ZoneActiveDto {
 }
 
 @ApiTags("zones")
+@UseGuards(RateLimitGuard)
 @Controller("v1")
 export class ZonesController {
   constructor(private readonly service: ZonesService) {}

@@ -6,6 +6,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { SubscriptionsService } from "./subscriptions.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class CreatePlanDto {
   @IsString() @Length(1, 50) code!: string;
@@ -34,6 +35,7 @@ class PageQuery {
 @ApiTags("subscriptions")
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1")
 export class SubscriptionsController {
   constructor(private readonly service: SubscriptionsService) {}

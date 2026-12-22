@@ -7,6 +7,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { PayoutsService } from "./payouts.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class CreatePayoutAccountDto {
   @IsIn(["merchant", "courier", "business"]) ownerType!: "merchant" | "courier" | "business";
@@ -40,6 +41,7 @@ class BatchListQuery {
 @ApiTags("payouts")
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1/admin/payouts")
 export class PayoutsController {
   constructor(private readonly service: PayoutsService) {}

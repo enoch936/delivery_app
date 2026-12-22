@@ -6,6 +6,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { DispatchService } from "./dispatch.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class ReassignDto {
   @IsUUID() courierId!: string;
@@ -22,6 +23,7 @@ class ChooseCourierDto {
 
 @ApiTags("dispatch")
 @ApiBearerAuth()
+@UseGuards(RateLimitGuard)
 @Controller("v1")
 @UseGuards(SessionGuard, RolesGuard)
 export class DispatchController {

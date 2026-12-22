@@ -10,6 +10,7 @@ import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.j
 import { PaymentsService } from "./payments.service.js";
 import { renderPaymentReturnPage } from "./payments.return-page.js";
 import type { PaymentMethod } from "./payments.types.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class InitiatePaymentDto {
   @IsIn(["cash", "chapa", "sandbox", "stripe", "telebirr"]) method!: PaymentMethod;
@@ -47,6 +48,7 @@ class RunReconciliationDto {
 
 @ApiTags("payments")
 @ApiBearerAuth()
+@UseGuards(RateLimitGuard)
 @Controller("v1")
 @UseGuards(SessionGuard, RolesGuard)
 export class PaymentsController {
@@ -164,6 +166,7 @@ export class PaymentsController {
 }
 
 @ApiTags("payments")
+@UseGuards(RateLimitGuard)
 @Controller("v1/payments")
 export class PaymentReturnController {
   @Get("return")
@@ -185,6 +188,7 @@ export class PaymentReturnController {
 }
 
 @ApiTags("payments")
+@UseGuards(RateLimitGuard)
 @Controller("v1/payments/webhooks")
 export class PaymentWebhookController {
   constructor(private readonly service: PaymentsService) {}

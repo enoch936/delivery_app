@@ -8,6 +8,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { BusinessService } from "./business.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class RegisterBusinessDto {
   @IsString() @Length(2, 160) name!: string;
@@ -128,6 +129,7 @@ class PageQuery {
 @ApiTags("business")
 @ApiBearerAuth()
 @UseGuards(SessionGuard, RolesGuard)
+@UseGuards(RateLimitGuard)
 @Controller("v1")
 export class BusinessController {
   constructor(private readonly service: BusinessService) {}

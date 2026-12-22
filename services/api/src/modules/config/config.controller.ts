@@ -7,6 +7,7 @@ import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { ConfigService } from "./config.service.js";
+import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class FeatureFlagDto {
   @IsBoolean() enabled!: boolean;
@@ -25,6 +26,7 @@ class PricingRuleDto {
 }
 
 @ApiTags("config")
+@UseGuards(RateLimitGuard)
 @Controller("v1")
 export class ConfigController {
   constructor(private readonly configService: ConfigService) {}
