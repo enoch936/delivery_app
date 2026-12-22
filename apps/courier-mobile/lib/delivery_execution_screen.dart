@@ -123,7 +123,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
         SnackBar(
           content: Text(
             queued
-                ? 'Saved offline. It will sync when you are back online.'
+                ? 'Saved on this phone, will upload when your connection returns.'
                 : 'Delivery updated: ${_actionLabel(action)}.',
           ),
         ),
@@ -1419,9 +1419,19 @@ class _ProofSheetState extends State<_ProofSheet> {
   String? _photoDataUrl;
   String? _error;
   bool _capturing = false;
+  bool _cameraOpened = false;
+  String _otpDigits = '';
 
   String get _mode =>
       widget.delivery['deliveryProofMode']?.toString() ?? 'handoff';
+
+  @override
+  void initState() {
+    super.initState();
+    if (_mode == 'photo') {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _capturePhoto());
+    }
+  }
 
   @override
   void dispose() {
@@ -1444,6 +1454,8 @@ class _ProofSheetState extends State<_ProofSheet> {
   }
 
   Future<void> _capturePhoto() async {
+    if (_capturing) return;
+    _cameraOpened = true;
     setState(() {
       _capturing = true;
       _error = null;
@@ -1489,7 +1501,7 @@ class _ProofSheetState extends State<_ProofSheet> {
     Map<String, Object?>? body;
     switch (_mode) {
       case 'otp':
-        final code = _otpController.text.trim();
+        final code = _otpDigits;
         if (!RegExp(r'^\d{4,12}$').hasMatch(code)) {
           setState(() => _error = 'Enter the 4–12 digit delivery code.');
           return;
@@ -1527,6 +1539,115 @@ class _ProofSheetState extends State<_ProofSheet> {
     Navigator.of(context).pop(body);
   }
 
+  void _pressDigit(String digit) {
+    if (_otpDigits.length >= 6) return;
+    setState(() {
+      _otpDigits += digit;
+      _otpController.text = _otpDigits;
+      _error = null;
+    });
+    HapticFeedback.selectionClick();
+  }
+
+  void _eraseDigit() {
+    if (_otpDigits.isEmpty) return;
+    setState(() {
+      _otpDigits = _otpDigits.substring(0, _otpDigits.length - 1);
+      _otpController.text = _otpDigits;
+      _error = null;
+    });
+  }
+
+  Future<void> _openFullScreenSignature() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => _FullScreenSignatureScreen(model: _signature),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Widget _otpKeypad() {
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            for (var i = 0; i < 6; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Container(
+                  width: 42,
+                  height: 56,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: i < _otpDigits.length
+                          ? const Color(0xFF1F6A45)
+                          : const Color(0xFFC9D3CA),
+                      width: i < _otpDigits.length ? 2 : 1,
+                    ),
+                  ),
+                  child: Text(
+                    i < _otpDigits.length ? _otpDigits[i] : '',
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        for (final row in const [
+          ['1', '2', '3'],
+          ['4', '5', '6'],
+          ['7', '8', '9'],
+          ['', '0', '⌫'],
+        ])
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                for (final key in row)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: SizedBox(
+                        height: 64,
+                        child: key.isEmpty
+                            ? const SizedBox.shrink()
+                            : OutlinedButton(
+                                onPressed: key == '⌫'
+                                    ? _eraseDigit
+                                    : () => _pressDigit(key),
+                                style: OutlinedButton.styleFrom(
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                child: Text(
+                                  key,
+                                  style: const TextStyle(
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1550,17 +1671,7 @@ class _ProofSheetState extends State<_ProofSheet> {
               style: const TextStyle(color: Color(0xFF6B7468), fontSize: 13),
             ),
             const SizedBox(height: 16),
-            if (_mode == 'otp')
-              TextField(
-                controller: _otpController,
-                autofocus: true,
-                keyboardType: TextInputType.number,
-                maxLength: 12,
-                decoration: const InputDecoration(
-                  labelText: 'Customer delivery code',
-                  counterText: '',
-                ),
-              ),
+            if (_mode == 'otp') _otpKeypad(),
             if (_mode == 'qr') ...[
               TextField(
                 controller: _qrController,
@@ -1588,17 +1699,29 @@ class _ProofSheetState extends State<_ProofSheet> {
                   ),
                 ),
               const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: _capturing ? null : _capturePhoto,
-                icon: const Icon(Icons.camera_alt_outlined),
-                label: Text(
-                  _capturing
-                      ? 'Opening camera…'
-                      : _photoDataUrl == null
-                      ? 'Capture delivery photo'
-                      : 'Retake photo',
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: OutlinedButton.icon(
+                  onPressed: _capturing ? null : _capturePhoto,
+                  icon: const Icon(Icons.camera_alt_outlined),
+                  label: Text(
+                    _capturing
+                        ? 'Opening camera…'
+                        : _photoDataUrl == null
+                        ? 'Capture delivery photo'
+                        : 'Retake photo',
+                  ),
                 ),
               ),
+              if (!_cameraOpened)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                    'Camera opens directly in photo mode.',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF6B7468)),
+                  ),
+                ),
             ],
             if (_mode == 'signature') ...[
               TextField(
@@ -1606,30 +1729,28 @@ class _ProofSheetState extends State<_ProofSheet> {
                 decoration: const InputDecoration(labelText: 'Recipient name'),
               ),
               const SizedBox(height: 10),
-              Container(
-                height: 200,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFD9D5C7)),
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: FilledButton.icon(
+                  onPressed: _openFullScreenSignature,
+                  icon: const Icon(Icons.draw_outlined),
+                  label: Text(
+                    _signature.isEmpty
+                        ? 'Open full-screen signature pad'
+                        : 'Edit full-screen signature',
+                  ),
                 ),
-                child: _SignaturePad(model: _signature),
               ),
               const SizedBox(height: 6),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Ask the recipient to sign above.',
-                      style: TextStyle(fontSize: 12, color: Color(0xFF6B7468)),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => setState(_signature.clear),
-                    child: const Text('Clear'),
-                  ),
-                ],
+              Text(
+                _signature.isEmpty
+                    ? 'Ask the recipient to sign on the full-screen pad.'
+                    : 'Signature captured.',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF6B7468),
+                ),
               ),
             ],
             if (_mode == 'handoff')
@@ -1654,9 +1775,28 @@ class _ProofSheetState extends State<_ProofSheet> {
               const SizedBox(height: 8),
               ErrorBanner(message: _error!),
             ],
+            const SizedBox(height: 10),
+            const Row(
+              children: [
+                Icon(Icons.cloud_off_outlined,
+                    size: 16, color: Color(0xFF8A5A00)),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Saved on this phone, will upload when your connection returns.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF8A5A00),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,
+              height: 56,
               child: FilledButton.icon(
                 onPressed: _complete,
                 icon: const Icon(Icons.verified_outlined),
@@ -1695,24 +1835,37 @@ class _FailureSheet extends StatefulWidget {
 }
 
 class _FailureSheetState extends State<_FailureSheet> {
+  static const _primaryCodes = <String>[
+    'recipient_unavailable',
+    'inaccessible_address',
+    'recipient_refused',
+    'other',
+  ];
+
   static const _reasons = <Map<String, Object>>[
     {
-      'code': 'inaccessible_address',
-      'label': 'Address inaccessible',
+      'code': 'recipient_unavailable',
+      'label': 'Customer not reachable',
       'requiresReturn': true,
       'requiresNotes': false,
     },
     {
-      'code': 'recipient_unavailable',
-      'label': 'Recipient unavailable',
+      'code': 'inaccessible_address',
+      'label': 'Wrong address',
       'requiresReturn': true,
       'requiresNotes': false,
     },
     {
       'code': 'recipient_refused',
-      'label': 'Recipient refused delivery',
+      'label': 'Refused delivery',
       'requiresReturn': true,
       'requiresNotes': false,
+    },
+    {
+      'code': 'other',
+      'label': 'Other',
+      'requiresReturn': true,
+      'requiresNotes': true,
     },
     {
       'code': 'damaged_goods',
@@ -1738,14 +1891,9 @@ class _FailureSheetState extends State<_FailureSheet> {
       'requiresReturn': false,
       'requiresNotes': false,
     },
-    {
-      'code': 'other',
-      'label': 'Other',
-      'requiresReturn': true,
-      'requiresNotes': true,
-    },
   ];
 
+  bool _showMore = false;
   final _notesController = TextEditingController();
   late String _code;
   late bool _returnRequired;
@@ -1805,29 +1953,69 @@ class _FailureSheetState extends State<_FailureSheet> {
               style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
             ),
             const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              key: ValueKey(_code),
-              initialValue: _code,
-              decoration: const InputDecoration(labelText: 'Reason'),
-              items: [
-                for (final reason in _reasons)
-                  DropdownMenuItem(
-                    value: reason['code']! as String,
-                    child: Text(reason['label']! as String),
+            Text(
+              'Choose a reason',
+              style: theme.textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            for (final reason in _reasons.where(
+              (item) =>
+                  _showMore ||
+                  _primaryCodes.contains(item['code']! as String),
+            ))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 60,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      setState(() {
+                        _code = reason['code']! as String;
+                        _returnRequired = reason['requiresReturn']! as bool;
+                        _error = null;
+                      });
+                      HapticFeedback.selectionClick();
+                    },
+                    icon: Icon(
+                      _code == reason['code']
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                    ),
+                    label: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        reason['label']! as String,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _code == reason['code']
+                          ? const Color(0xFFA63A32)
+                          : null,
+                      side: BorderSide(
+                        color: _code == reason['code']
+                            ? const Color(0xFFA63A32)
+                            : const Color(0xFFD5DCD3),
+                        width: _code == reason['code'] ? 2 : 1,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
                   ),
-              ],
-              onChanged: (value) {
-                if (value == null) return;
-                setState(() {
-                  _code = value;
-                  _returnRequired =
-                      _reasons.firstWhere(
-                            (reason) => reason['code'] == value,
-                          )['requiresReturn']!
-                          as bool;
-                  _error = null;
-                });
-              },
+                ),
+              ),
+            TextButton.icon(
+              onPressed: () => setState(() => _showMore = !_showMore),
+              icon: Icon(_showMore
+                  ? Icons.expand_less
+                  : Icons.expand_more),
+              label: Text(_showMore ? 'Fewer reasons' : 'More reasons'),
             ),
             const SizedBox(height: 10),
             TextField(
@@ -1855,9 +2043,19 @@ class _FailureSheetState extends State<_FailureSheet> {
               const SizedBox(height: 8),
               ErrorBanner(message: _error!),
             ],
+            const SizedBox(height: 8),
+            const Text(
+              'Saved on this phone, will upload when your connection returns.',
+              style: TextStyle(
+                fontSize: 12,
+                color: Color(0xFF8A5A00),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
             const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,
+              height: 56,
               child: FilledButton.icon(
                 onPressed: _submit,
                 style: FilledButton.styleFrom(
@@ -2692,6 +2890,79 @@ class _SlideToConfirmState extends State<_SlideToConfirm> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Full-screen signature capture for bright outdoor conditions and large writing.
+class _FullScreenSignatureScreen extends StatefulWidget {
+  const _FullScreenSignatureScreen({required this.model});
+
+  final _SignatureModel model;
+
+  @override
+  State<_FullScreenSignatureScreen> createState() =>
+      _FullScreenSignatureScreenState();
+}
+
+class _FullScreenSignatureScreenState extends State<_FullScreenSignatureScreen> {
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        title: const Text('Recipient signature'),
+        backgroundColor: Colors.white,
+        foregroundColor: const Color(0xFF123626),
+        actions: [
+          IconButton(
+            tooltip: 'Clear signature',
+            onPressed: () => setState(widget.model.clear),
+            icon: const Icon(Icons.delete_outline),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
+              child: Text(
+                'Ask the recipient to sign with their finger in the space below.',
+                style: TextStyle(fontSize: 15, color: Color(0xFF6B7468)),
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Container(
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0xFFD9D5C7)),
+                  ),
+                  child: _SignaturePad(model: widget.model),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+              child: SizedBox(
+                width: double.infinity,
+                height: 60,
+                child: FilledButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text(
+                    'Done',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
