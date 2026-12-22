@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { RedisService } from "../../redis/redis.service.js";
+import { estimateDistanceMeters, estimateDurationSeconds, haversineMeters } from "../../geo/distance.js";
 import { GeocodingService } from "../geocoding/geocoding.service.js";
 import { buildMapStyle } from "./map-style.service.js";
 import type { GeoPoint, MapStyleName, RouteProfile, RouteResult } from "./maps.types.js";
@@ -54,33 +55,34 @@ export class MapsService {
 
   config() {
     const config = readRuntimeConfig();
+    const tileTemplate = config.mapTilesDatabaseUrl
+      ? `${config.publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/tiles/{z}/{x}/{y}.pbf`
+      : config.mapTileServerUrl ? `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}` : undefined;
     return {
       defaultStyle: config.mapDefaultStyle,
-      styles: [
-        { id: "standard", label: "Standard" },
-        { id: "hybrid", label: "Hybrid" },
-        { id: "satellite", label: "Satellite" }
-      ],
+      styles: [{ id: "standard", label: "Standard" }],
       styleUrls: {
-        standard: "/api/v1/maps/styles/standard/style.json",
-        hybrid: "/api/v1/maps/styles/hybrid/style.json",
-        satellite: "/api/v1/maps/styles/satellite/style.json"
+        standard: "/api/v1/maps/styles/standard/style.json"
       },
       tiles: {
-        url: config.mapTileServerUrl,
+        url: tileTemplate,
+        format: tileTemplate ? "xyz" : null,
         tileset: config.mapTileSet,
-        template: `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}`,
+        template: tileTemplate ?? null,
         attribution: config.mapAttribution
       },
-      satellite: {
-        enabled: Boolean(config.mapSatelliteTileUrl),
-        source: config.mapSatelliteTileUrl ? "self-hosted COG (Sentinel-2 / Landsat)" : null,
-        maxNativeResolutionMeters: config.mapSatelliteTileUrl ? 10 : null,
-        note: config.mapSatelliteTileUrl
-          ? "Satellite imagery is rendered from self-hosted cloud-optimized GeoTIFFs. It is not street-level imagery."
-          : "No satellite imagery source is configured."
+      capabilities: {
+        tiles: Boolean(tileTemplate),
+        search: config.geocodingProvider !== "none",
+        routing: Boolean(config.valhallaUrl),
+        glyphs: Boolean(config.mapGlyphsUrl)
       },
-      routing: { provider: "valhalla", available: true, profiles: ["auto", "motorcycle", "pedestrian", "bicycle"] },
+      routing: {
+        provider: config.valhallaUrl ? "valhalla" : "estimate",
+        available: Boolean(config.valhallaUrl),
+        profiles: ["auto", "motorcycle", "pedestrian", "bicycle"],
+        detourFactor: config.routeDetourFactor
+      },
       geocoding: { provider: config.geocodingProvider, countryCode: config.launchCountryCode },
       tracking: {
         activeIntervalSeconds: config.trackingActiveIntervalSeconds,
@@ -95,7 +97,15 @@ export class MapsService {
     if (name !== "standard" && name !== "satellite" && name !== "hybrid") {
       throw new NotFoundException("Unknown map style.");
     }
-    return readStyle(name);
+    const config = readRuntimeConfig();
+    if (!config.mapTilesDatabaseUrl && !config.mapTileServerUrl) {
+      throw new ServiceUnavailableException("No vector map tiles are configured.");
+    }
+    if (!config.mapGlyphsUrl) {
+      throw new ServiceUnavailableException("Map glyphs are not configured.");
+    }
+    // Keep old mobile app URLs working while serving the single standard style.
+    return readStyle("standard");
   }
 
   async route(input: Readonly<{
@@ -111,9 +121,15 @@ export class MapsService {
       directions_options: { units: "kilometers", language: input.language }
     };
     if (input.alternates > 0) body.alternates = Math.min(input.alternates, 2);
-    const cacheKey = routeCacheKey("route", input.profile, body);
+    const config = readRuntimeConfig();
+    const cacheKey = routeCacheKey(config.valhallaUrl ? "route" : "route-estimate", input.profile, body);
     const cached = await this.redis.getJson<RouteResult>(cacheKey);
     if (cached) return cached;
+    if (!config.valhallaUrl) {
+      const result = estimateRoute(input.locations, input.profile, config.routeDetourFactor, config.routeAverageSpeedKph[input.profile]);
+      await this.redis.setJson(cacheKey, result, config.routeCacheTtlSeconds);
+      return result;
+    }
     const payload = await this.valhalla<ValhallaRoutePayload>("/route", body);
     if (!payload.trip) throw new ServiceUnavailableException("Routing provider returned no route.");
     const result = parseRoute(payload, input.profile);
@@ -134,9 +150,25 @@ export class MapsService {
       targets: input.targets.map((point) => ({ lat: point.latitude, lon: point.longitude })),
       costing: input.profile
     };
-    const cacheKey = routeCacheKey("matrix", input.profile, body);
+    const config = readRuntimeConfig();
+    const cacheKey = routeCacheKey(config.valhallaUrl ? "matrix" : "matrix-estimate", input.profile, body);
     const cached = await this.redis.getJson<unknown>(cacheKey);
     if (cached) return cached;
+    if (!config.valhallaUrl) {
+      const result = {
+        provider: "estimate" as const,
+        profile: input.profile,
+        sources: input.sources.length,
+        targets: input.targets.length,
+        distancesMeters: input.sources.map((source) => input.targets.map((target) => estimateDistanceMeters([source, target], config.routeDetourFactor))),
+        durationsSeconds: input.sources.map((source) => input.targets.map((target) => estimateDurationSeconds(
+          estimateDistanceMeters([source, target], config.routeDetourFactor),
+          config.routeAverageSpeedKph[input.profile]
+        )))
+      };
+      await this.redis.setJson(cacheKey, result, config.routeCacheTtlSeconds);
+      return result;
+    }
     const payload = await this.valhalla<{
       sources_to_targets?: readonly (readonly Readonly<{
         distance?: number;
@@ -160,6 +192,17 @@ export class MapsService {
 
   async match(input: Readonly<{ shape: readonly GeoPoint[]; profile: RouteProfile }>) {
     if (input.shape.length < 2) throw new BadRequestException("At least two shape points are required.");
+    const config = readRuntimeConfig();
+    if (!config.valhallaUrl) {
+      const distanceMeters = estimateDistanceMeters(input.shape, config.routeDetourFactor);
+      return {
+        provider: "estimate" as const,
+        profile: input.profile,
+        distanceMeters,
+        durationSeconds: estimateDurationSeconds(distanceMeters, config.routeAverageSpeedKph[input.profile]),
+        points: input.shape.map((point) => ({ ...point, type: "unmatched" }))
+      };
+    }
     const body = {
       shape: input.shape.map((point) => ({ lat: point.latitude, lon: point.longitude })),
       costing: input.profile,
@@ -238,7 +281,15 @@ export class MapsService {
           .then((result) => result.rows.map((row) => ({ kind: "access_point", ...row })))
       );
     }
-    const results = (await Promise.all(queries)).flat();
+    const results = (await Promise.all(queries)).flat().map((row) => {
+      const latitude = Number(row.latitude);
+      const longitude = Number(row.longitude);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return row;
+      return { ...row, distance_meters: haversineMeters(
+        { latitude: input.latitude, longitude: input.longitude },
+        { latitude, longitude }
+      ) };
+    }).sort((left, right) => Number(left.distance_meters) - Number(right.distance_meters));
     return {
       center: { latitude: input.latitude, longitude: input.longitude },
       radiusMeters: input.radiusMeters,
@@ -363,6 +414,7 @@ export class MapsService {
 
   private async valhalla<T>(path: string, body: unknown): Promise<T> {
     const config = readRuntimeConfig();
+    if (!config.valhallaUrl) throw new ServiceUnavailableException("Road routing is not configured.");
     const url = `${config.valhallaUrl.replace(/\/$/, "")}${path}`;
     try {
       const response = await fetch(url, {
@@ -410,12 +462,12 @@ function readStyle(name: MapStyleName): Record<string, unknown> {
 function buildStyle(config: ReturnType<typeof readRuntimeConfig>, name: MapStyleName): Record<string, unknown> {
   return buildMapStyle(
     {
-      tileServerUrl: config.mapTileServerUrl,
-      tileSet: config.mapTileSet,
+      tilesUrlTemplate: config.mapTilesDatabaseUrl
+        ? `${config.publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/tiles/{z}/{x}/{y}.pbf`
+        : config.mapTileServerUrl ? `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}` : undefined,
       glyphsUrl: config.mapGlyphsUrl,
       spriteUrl: config.mapSpriteUrl,
       attribution: config.mapAttribution,
-      satelliteTileUrl: config.mapSatelliteTileUrl,
       buildingsSourceLayer: config.mapBuildingsSourceLayer
     },
     name
@@ -425,6 +477,26 @@ function buildStyle(config: ReturnType<typeof readRuntimeConfig>, name: MapStyle
 function routeCacheKey(kind: string, profile: string, body: unknown): string {
   const digest = createHash("sha256").update(JSON.stringify(body)).digest("hex");
   return `maps:${kind}:${profile}:${digest}`;
+}
+
+function estimateRoute(
+  points: readonly GeoPoint[],
+  profile: RouteProfile,
+  detourFactor: number,
+  averageSpeedKph: number
+): RouteResult {
+  const distanceMeters = estimateDistanceMeters(points, detourFactor);
+  const durationSeconds = estimateDurationSeconds(distanceMeters, averageSpeedKph);
+  const geometry = { type: "LineString" as const, coordinates: points.map((point) => [point.longitude, point.latitude] as const) };
+  return {
+    provider: "estimate",
+    profile,
+    distanceMeters,
+    durationSeconds,
+    geometry,
+    legs: [{ distanceMeters, durationSeconds, maneuvers: [] }],
+    alternatives: []
+  };
 }
 
 function parseRoute(payload: ValhallaRoutePayload, profile: RouteProfile): RouteResult {

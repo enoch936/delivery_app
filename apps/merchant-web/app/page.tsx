@@ -19,6 +19,7 @@ import { FloatingCategoryBar, FloatingDock, FloatingNav, type FloatingItem } fro
 import { BusinessNetwork } from "./business-network";
 import { SocialStudio } from "./social-studio";
 import { LiveMap } from "./live-map";
+import { OrderDeliveryMap } from "./order-delivery-map";
 import { playNewOrderAlert, startRealtime, subscribeRealtime, type RealtimeSnapshot } from "../lib/realtime";
 
 type Tab = "overview" | "live" | "orders" | "menu" | "promotions" | "sales" | "settlements" | "finance" | "business" | "network" | "social" | "control";
@@ -990,6 +991,8 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
       <span>Delivery estimate</span><span>{detail.deliveryEstimateMinutes ? `~${detail.deliveryEstimateMinutes} min` : "—"}</span>
       <span>Scheduled</span><span>{detail.scheduledFor ? new Date(detail.scheduledFor).toLocaleString() : "—"}</span>
     </div>
+
+    {detail.fulfillmentType === "delivery" && <OrderDeliveryMap orderId={detail.id} />}
 
     {detail.customer ? <section className="panel">
       <div className="panel-head"><div><p className="eyebrow">CUSTOMER</p><h2>Customer & delivery</h2></div></div>

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger, ServiceUnavailableException } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 import { RedisService } from "../../redis/redis.service.js";
@@ -25,6 +25,10 @@ type NominatimRow = {
   boundingbox?: [string, string, string, string];
 };
 
+const PUBLIC_NOMINATIM_URL = "https://nominatim.openstreetmap.org";
+const PUBLIC_REQUEST_INTERVAL_MS = 1_100;
+const PUBLIC_REQUEST_WAIT_LIMIT_MS = 30_000;
+
 @Injectable()
 export class GeocodingService {
   private readonly logger = new Logger(GeocodingService.name);
@@ -35,55 +39,72 @@ export class GeocodingService {
     const q = query.q.trim();
     if (!q) return { results: [], provider: "none", cached: false };
     const config = readRuntimeConfig();
-    if (config.geocodingProvider !== "nominatim") return { results: [], provider: "disabled", cached: false };
+    const provider = config.geocodingProvider;
+    if (provider === "none") return { results: [], provider, cached: false };
 
-    const cacheKey = `geocode:forward:${hash(JSON.stringify({ q: q.toLowerCase(), c: query.countryCode ?? config.launchCountryCode, l: query.limit ?? 5 }))}`;
+    const cacheKey = `geocode:${provider}:forward:${hash(JSON.stringify({ q: q.toLowerCase(), c: query.countryCode ?? config.launchCountryCode, l: query.limit ?? 5 }))}`;
     const cached = await this.redis.getJson<GeocodeResult[]>(cacheKey);
-    if (cached) return { results: cached, provider: "nominatim", cached: true };
+    if (cached) return { results: cached, provider, cached: true };
 
-    const url = new URL("/search", `${config.nominatimUrl.replace(/\/$/, "")}/`);
+    if (provider === "nominatim_public") await this.acquirePublicPermit();
+    const url = new URL("/search", `${endpoint(provider, config.nominatimUrl)}/`);
     url.searchParams.set("format", "jsonv2");
     url.searchParams.set("q", q);
     url.searchParams.set("countrycodes", (query.countryCode ?? config.launchCountryCode).toLowerCase());
     url.searchParams.set("limit", String(query.limit ?? 5));
     url.searchParams.set("addressdetails", "1");
-    const rows = (await this.request<NominatimRow[]>(url)) ?? [];
+    const rows = await this.request<NominatimRow[]>(url, config.nominatimUserAgent);
+    if (!rows) return { results: [], provider, cached: false };
     const results = rows
-      .map((row) => toResult(row, "nominatim"))
+      .map((row) => toResult(row, provider))
       .filter((row): row is GeocodeResult => row !== null);
-    await this.redis.setJson(cacheKey, results, config.geocodeCacheTtlSeconds);
-    return { results, provider: "nominatim", cached: false };
+    const stored = await this.redis.setJson(cacheKey, results, config.geocodeCacheTtlSeconds);
+    if (provider === "nominatim_public" && !stored) throw new ServiceUnavailableException("Public geocoding cache is unavailable.");
+    return { results, provider, cached: false };
   }
 
   async reverse(input: Readonly<{ latitude: number; longitude: number }>): Promise<{ result: GeocodeResult | null; provider: string; cached: boolean }> {
     const config = readRuntimeConfig();
-    if (config.geocodingProvider !== "nominatim") return { result: null, provider: "disabled", cached: false };
+    const provider = config.geocodingProvider;
+    if (provider === "none") return { result: null, provider, cached: false };
 
-    const cacheKey = `geocode:reverse:${input.latitude.toFixed(5)}:${input.longitude.toFixed(5)}`;
-    const cached = await this.redis.getJson<GeocodeResult>(cacheKey);
-    if (cached) return { result: cached, provider: "nominatim", cached: true };
+    const cacheKey = `geocode:${provider}:reverse:${input.latitude.toFixed(5)}:${input.longitude.toFixed(5)}`;
+    const cached = await this.redis.getJson<{ result: GeocodeResult | null }>(cacheKey);
+    if (cached) return { result: cached.result, provider, cached: true };
 
-    const url = new URL("/reverse", `${config.nominatimUrl.replace(/\/$/, "")}/`);
+    if (provider === "nominatim_public") await this.acquirePublicPermit();
+    const url = new URL("/reverse", `${endpoint(provider, config.nominatimUrl)}/`);
     url.searchParams.set("format", "jsonv2");
     url.searchParams.set("lat", String(input.latitude));
     url.searchParams.set("lon", String(input.longitude));
     url.searchParams.set("zoom", "18");
     url.searchParams.set("addressdetails", "1");
-    const row = await this.request<NominatimRow & { error?: string }>(url);
-    if (!row || row.error) return { result: null, provider: "nominatim", cached: false };
-    const result = toResult(row, "nominatim");
-    if (result) await this.redis.setJson(cacheKey, result, config.geocodeCacheTtlSeconds);
-    return { result, provider: "nominatim", cached: false };
+    const row = await this.request<NominatimRow & { error?: string }>(url, config.nominatimUserAgent);
+    if (!row) return { result: null, provider, cached: false };
+    const result = row.error ? null : toResult(row, provider);
+    const stored = await this.redis.setJson(cacheKey, { result }, config.geocodeCacheTtlSeconds);
+    if (provider === "nominatim_public" && !stored) throw new ServiceUnavailableException("Public geocoding cache is unavailable.");
+    return { result, provider, cached: false };
   }
 
-  private async request<T>(url: URL): Promise<T | null> {
-    const config = readRuntimeConfig();
+  private async acquirePublicPermit(): Promise<void> {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < PUBLIC_REQUEST_WAIT_LIMIT_MS) {
+      const acquired = await this.redis.setIfAbsent("geocode:nominatim-public:request", PUBLIC_REQUEST_INTERVAL_MS);
+      if (acquired === true) return;
+      if (acquired === null) throw new ServiceUnavailableException("Public geocoding requires the shared Redis rate limiter.");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new HttpException("Public geocoding is busy. Please retry shortly.", HttpStatus.TOO_MANY_REQUESTS);
+  }
+
+  private async request<T>(url: URL, userAgent: string): Promise<T | null> {
     try {
       const response = await fetch(url, {
         headers: {
-          "User-Agent": config.nominatimUserAgent,
+          "User-Agent": userAgent,
           Accept: "application/json",
-          "Accept-Language": "en,am"
+          "Accept-Language": "am,en"
         },
         signal: AbortSignal.timeout(5_000)
       });
@@ -97,6 +118,10 @@ export class GeocodingService {
       return null;
     }
   }
+}
+
+function endpoint(provider: "nominatim_public" | "nominatim_self", selfHostedUrl: string): string {
+  return provider === "nominatim_public" ? PUBLIC_NOMINATIM_URL : selfHostedUrl.replace(/\/$/, "");
 }
 
 function toResult(row: NominatimRow, source: string): GeocodeResult | null {

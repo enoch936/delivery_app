@@ -144,6 +144,9 @@ test("creates a priced, idempotent parcel request and records its first event", 
     status: "quoted",
     deliveryTypeSlug: "parcel",
     imageCount: 0,
+    distanceMeters: 3_000,
+    distanceIsRoadNetwork: false,
+    distanceProvider: "estimate",
     estimatedPriceMinor: 5_300,
     currency: "ETB",
     createdAt: "2026-12-12T12:00:00.000Z"
@@ -372,7 +375,7 @@ test("courier can accept a targeted offer after live eligibility checks", async 
     if (sql.includes("SELECT cp.status, cp.service_category_slug")) {
       return { rows: [{
         status: "approved", service_category_slug: "courier", capacity_units: 2,
-        is_online: true, accepting_offers: true, active_order_id: null, distance_meters: 500
+        is_online: true, accepting_offers: true, active_order_id: null, courier_latitude: 9.01, courier_longitude: 38.765
       }], rowCount: 1 };
     }
     if (sql.includes("SELECT to_regclass('public.parcel_requests')")) return { rows: [{ available: true }], rowCount: 1 };

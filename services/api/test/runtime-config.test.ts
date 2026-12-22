@@ -86,9 +86,65 @@ test("derives self-hosted map endpoints and validates map configuration", () => 
   });
   assert.equal(config.mapTileServerUrl, "https://maps.example.test");
   assert.equal(config.mapGlyphsUrl, "https://maps.example.test/fonts/{fontstack}/{range}.pbf");
-  assert.equal(config.mapDefaultStyle, "hybrid");
-  assert.equal(config.valhallaUrl, "http://localhost:8002");
+  assert.equal(config.mapDefaultStyle, "standard");
+  assert.equal(config.valhallaUrl, undefined);
+  assert.equal(config.routeDetourFactor, 1.3);
+  assert.deepEqual(config.routeAverageSpeedKph, { auto: 25, motorcycle: 30, pedestrian: 5, bicycle: 15 });
+  const routed = readRuntimeConfig({ NODE_ENV: "test", VALHALLA_URL: "https://routing.example.test", ROUTE_DETOUR_FACTOR: "1.5" });
+  assert.equal(routed.valhallaUrl, "https://routing.example.test");
+  assert.equal(routed.routeDetourFactor, 1.5);
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_DEFAULT_STYLE: "terrain" }));
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_TILE_SERVER_URL: "ftp://maps.example.test" }));
   assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_TILE_SET: "bad tileset!" }));
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", ROUTE_DETOUR_FACTOR: "0.9" }));
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", ROUTE_AVERAGE_SPEED_KPH_AUTO: "fast" }));
+});
+
+test("derives tile, glyph and sprite URLs from the dedicated map PostgreSQL connection", () => {
+  const config = readRuntimeConfig({
+    NODE_ENV: "test",
+    PUBLIC_API_BASE_URL: "https://api.example.test/",
+    MAP_TILES_DATABASE_URL: "postgresql://map:pass@db.example.test/maps?sslmode=require"
+  });
+  assert.equal(config.mapTilesDatabaseUrl, "postgresql://map:pass@db.example.test/maps?sslmode=require");
+  assert.equal(config.mapGlyphsUrl, "https://api.example.test/api/v1/maps/fonts/{fontstack}/{range}.pbf");
+  assert.equal(config.mapSpriteUrl, "https://api.example.test/api/v1/maps/sprites/map");
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", MAP_TILES_DATABASE_URL: "https://db.example.test" }));
+});
+
+test("uses no geocoder by default and validates public Nominatim safeguards", () => {
+  const disabled = readRuntimeConfig({ NODE_ENV: "test" });
+  assert.equal(disabled.geocodingProvider, "none");
+
+  const publicProvider = readRuntimeConfig({
+    NODE_ENV: "test",
+    GEOCODING_PROVIDER: "nominatim_public",
+    REDIS_URL: "redis://localhost:6380",
+    NOMINATIM_USER_AGENT: "DeliveryApp/1.0 (https://example.test/contact; maps@example.test)"
+  });
+  assert.equal(publicProvider.geocodingProvider, "nominatim_public");
+  assert.equal(publicProvider.geocodeCacheTtlSeconds, 2_592_000);
+
+  const selfHosted = readRuntimeConfig({
+    NODE_ENV: "test",
+    GEOCODING_PROVIDER: "nominatim_self",
+    NOMINATIM_URL: "https://nominatim.example.test"
+  });
+  assert.equal(selfHosted.geocodingProvider, "nominatim_self");
+  assert.equal(selfHosted.nominatimUrl, "https://nominatim.example.test");
+
+  assert.throws(() => readRuntimeConfig({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_public" }));
+  assert.throws(() => readRuntimeConfig({
+    NODE_ENV: "test",
+    GEOCODING_PROVIDER: "nominatim_public",
+    REDIS_URL: "redis://localhost:6380",
+    NOMINATIM_USER_AGENT: "delivery-app/1.0"
+  }));
+  assert.throws(() => readRuntimeConfig({
+    NODE_ENV: "test",
+    GEOCODING_PROVIDER: "nominatim_public",
+    REDIS_URL: "redis://localhost:6380",
+    NOMINATIM_USER_AGENT: "DeliveryApp/1.0 (maps@example.test)",
+    GEOCODE_CACHE_TTL_SECONDS: "86400"
+  }));
 });

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
 import 'design/motion.dart';
@@ -32,7 +33,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
   Map<String, dynamic>? _route;
   LatLng? _origin;
   LatLng? _destination;
-  String _styleUrl = _absoluteStyle('/api/v1/maps/styles/hybrid/style.json');
+  String _styleUrl = _absoluteStyle('/api/v1/maps/styles/standard/style.json');
   String? _error;
   bool _loading = true;
   bool _styleReady = false;
@@ -66,11 +67,11 @@ class _NavigationScreenState extends State<NavigationScreen> {
     });
     try {
       final config = asMap(await widget.client.get('/v1/maps/config'));
-      final defaultStyle = config['defaultStyle']?.toString() ?? 'hybrid';
+      final defaultStyle = config['defaultStyle']?.toString() ?? 'standard';
       final styles = asMap(config['styleUrls']);
       final path =
           styles[defaultStyle]?.toString() ??
-          '/api/v1/maps/styles/hybrid/style.json';
+          '/api/v1/maps/styles/standard/style.json';
       _styleUrl = _absoluteStyle(path);
 
       final destination = _destinationFromWidget() ?? await _geocodeAddress();
@@ -150,6 +151,31 @@ class _NavigationScreenState extends State<NavigationScreen> {
       return LatLng(position.latitude, position.longitude);
     } catch (_) {
       return null;
+    }
+  }
+
+  Future<void> _openExternalNavigation() async {
+    final destination = _destination;
+    if (destination == null) return;
+    final uri = Uri.https('www.google.com', '/maps/dir/', {
+      'api': '1',
+      'destination': '${destination.latitude},${destination.longitude}',
+      'travelmode': 'driving',
+      'dir_action': 'navigate',
+    });
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open a navigation app.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open a navigation app.')),
+        );
+      }
     }
   }
 
@@ -322,7 +348,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
     final seconds = (_route?['durationSeconds'] as num?)?.toInt();
     if (seconds == null) return 'Check connection';
     final minutes = (seconds / 60).ceil();
-    return '$minutes min';
+    return _route?['provider'] == 'estimate' ? 'about $minutes min' : '$minutes min';
   }
 
   @override
@@ -403,6 +429,13 @@ class _NavigationScreenState extends State<NavigationScreen> {
                       const SizedBox(height: 6),
                       Text(_firstInstruction!),
                     ],
+                    if (_route?['provider'] == 'estimate') ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'This is a rough estimate. Follow the navigation app for road directions.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
                     if (_error != null) ...[
                       const SizedBox(height: 8),
                       Text(
@@ -421,6 +454,15 @@ class _NavigationScreenState extends State<NavigationScreen> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _destination == null ? null : _openExternalNavigation,
+                        icon: const Icon(Icons.navigation_rounded),
+                        label: const Text('Open navigation app'),
+                      ),
+                    ),
                   ],
                 ),
               ),

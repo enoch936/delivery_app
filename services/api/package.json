@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "test": "npm run test:unit && npm run test:integration",
-    "test:unit": "tsx --test test/ai-suggestions.service.test.ts test/auth.service.test.ts test/discovery.service.test.ts test/loyalty.service.test.ts test/runtime-config.test.ts test/payments.telebirr.test.ts test/payments.return.test.ts test/payments.cash.test.ts test/roles.guard.test.ts test/redis.batch.test.ts test/maps.test.ts test/menu.service.test.ts test/parcel.service.test.ts test/tracking.parcel.test.ts test/social.service.test.ts test/social-media.service.test.ts test/social-media-storage.test.ts test/checkout.context.test.ts test/dispatch.policy.test.ts test/courier-work.test.ts test/merchant.transition.test.ts test/merchant.option-templates.test.ts test/notifications.offers.test.ts test/orders.pickup.test.ts test/orders.business-purchase.test.ts test/business-relationships.service.test.ts test/business-network.service.test.ts test/business-procurement.test.ts test/product-attributes.test.ts test/avatar-image.test.ts test/users.avatar.controller.test.ts test/product-images.test.ts test/settlements.parcel.test.ts test/payments.parcel-refund.test.ts",
+    "test:unit": "tsx --test test/ai-suggestions.service.test.ts test/auth.service.test.ts test/discovery.service.test.ts test/loyalty.service.test.ts test/runtime-config.test.ts test/geo-distance.test.ts test/payments.telebirr.test.ts test/payments.return.test.ts test/payments.cash.test.ts test/roles.guard.test.ts test/redis.batch.test.ts test/maps.test.ts test/menu.service.test.ts test/parcel.service.test.ts test/tracking.parcel.test.ts test/social.service.test.ts test/social-media.service.test.ts test/social-media-storage.test.ts test/checkout.context.test.ts test/dispatch.policy.test.ts test/courier-work.test.ts test/merchant.transition.test.ts test/merchant.option-templates.test.ts test/notifications.offers.test.ts test/orders.pickup.test.ts test/orders.business-purchase.test.ts test/business-relationships.service.test.ts test/business-network.service.test.ts test/business-procurement.test.ts test/product-attributes.test.ts test/avatar-image.test.ts test/users.avatar.controller.test.ts test/product-images.test.ts test/settlements.parcel.test.ts test/payments.parcel-refund.test.ts",
     "test:integration": "tsc -p tsconfig.test.json && node --test --test-concurrency=1 \"dist-test/test/*.integration.test.js\"",
     "typecheck": "tsc --noEmit"
   },
@@ -34,7 +34,9 @@
     "ws": "8.23.2"
   },
   "devDependencies": {
+    "@fontsource-variable/noto-sans-ethiopic": "5.3.0",
     "@types/pg": "8.23.1",
-    "@types/ws": "8.18.1"
+    "@types/ws": "8.18.1",
+    "maplibre-font-maker-node": "0.5.0"
   }
 }

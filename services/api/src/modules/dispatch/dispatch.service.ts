@@ -3,6 +3,7 @@ import { rankDispatchCandidates, type DispatchCandidate } from "@delivery-app/do
 import type { PoolClient } from "pg";
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
+import { haversineMeters } from "../../geo/distance.js";
 import { AuditService } from "../../common/audit.service.js";
 import type { UserRole } from "../auth/auth.types.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
@@ -13,7 +14,10 @@ import type { CourierSelection, DispatchOfferRecord, SelectableCourier } from ".
 
 type CandidateRow = {
   user_id: string;
-  distance_meters: number;
+  courier_latitude: number;
+  courier_longitude: number;
+  pickup_latitude: number;
+  pickup_longitude: number;
   active_assignments: string;
   rating: string;
   acceptance_rate: number;
@@ -37,7 +41,10 @@ export class DispatchService {
     const radius = this.config.dispatchRadiusMeters;
     const result = await this.database.query<CandidateRow>(
       `SELECT cp.user_id,
-              ST_DistanceSphere(ca.last_location::geometry, ml.location::geometry)::float8 AS distance_meters,
+              ST_Y(ca.last_location::geometry) AS courier_latitude,
+              ST_X(ca.last_location::geometry) AS courier_longitude,
+              ST_Y(ml.location::geometry) AS pickup_latitude,
+              ST_X(ml.location::geometry) AS pickup_longitude,
               (SELECT count(*)::text FROM delivery_assignments da WHERE da.courier_user_id = cp.user_id AND da.status IN ('accepted','arrived_pickup','picked_up')) AS active_assignments,
               cp.rating_average::text AS rating,
               COALESCE((SELECT count(*) FILTER (WHERE o.status = 'accepted')::float8 / NULLIF(count(*) FILTER (WHERE o.status IN ('accepted','rejected')), 0)
@@ -58,13 +65,16 @@ export class DispatchService {
          AND ca.last_location IS NOT NULL AND ml.location IS NOT NULL
          AND ST_DWithin(ca.last_location::geography, ml.location::geography, $2)
          AND (SELECT count(*) FROM dispatch_offers po WHERE po.courier_user_id = cp.user_id AND po.status = 'pending' AND po.expires_at > now()) < $3
-       ORDER BY distance_meters ASC
+       ORDER BY ST_DistanceSphere(ca.last_location::geometry, ml.location::geometry) ASC
        LIMIT 25`,
       [orderId, radius, this.config.maxPendingOffersPerCourier]
     );
     const candidates = result.rows.map((row) => ({
       courierId: row.user_id,
-      distanceToPickupMeters: Number(row.distance_meters),
+      distanceToPickupMeters: haversineMeters(
+        { latitude: Number(row.courier_latitude), longitude: Number(row.courier_longitude) },
+        { latitude: Number(row.pickup_latitude), longitude: Number(row.pickup_longitude) }
+      ),
       activeAssignments: Number(row.active_assignments),
       rating: Number(row.rating),
       acceptanceRate: Number(row.acceptance_rate),
@@ -73,7 +83,7 @@ export class DispatchService {
       requiredCapacity: 1,
       isOnline: true,
       isVerified: true
-    }));
+    })).filter((candidate) => candidate.distanceToPickupMeters <= radius);
     return rankDispatchCandidates(candidates).map((ranked) => {
       const candidate = candidates.find((item) => item.courierId === ranked.courierId);
       return candidate ?? { courierId: ranked.courierId, distanceToPickupMeters: 0, activeAssignments: 0, rating: 0, acceptanceRate: 0, pendingOffers: 0, vehicleCapacity: 1, requiredCapacity: 1, isOnline: true, isVerified: true };

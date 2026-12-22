@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 520" role="img" aria-labelledby="title">
+  <title id="title">PARCHXA</title>
+  <g fill="#071f4b">
+    <path d="M180 96h78c56 0 88 26 88 68 0 43-32 68-88 68h-42v69l-36 35V96zm36 31v74h39c36 0 55-11 55-37s-19-37-55-37h-39z" fill-rule="evenodd"/>
+    <path d="M190 324 390 97h63L334 231l123 91h-69l-89-69-56 64z"/>
+  </g>
+  <text x="320" y="425" fill="#071f4b" font-family="Arial, Helvetica, sans-serif" font-size="66" font-weight="700" letter-spacing="1.5" text-anchor="middle">PARCHXA</text>
+</svg>

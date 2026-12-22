@@ -7,9 +7,9 @@ import type { FeatureCollection } from "geojson";
 import { api, apiBaseUrl, type Session } from "../lib/api";
 
 type MapConfig = {
-  defaultStyle: "standard" | "satellite" | "hybrid";
+  defaultStyle: "standard";
   styleUrls: Record<string, string>;
-  satellite: { enabled: boolean; note: string };
+  capabilities: { search: boolean };
   tracking: { activeIntervalSeconds: number };
 };
 
@@ -29,6 +29,8 @@ type Participant = {
   status: string;
 };
 
+type VisibleLayers = Record<Participant["kind"], boolean>;
+
 type ParticipantsResponse = {
   generatedAt: string;
   scope: string;
@@ -41,28 +43,28 @@ type GeocodeResult = {
   formattedAddress: string;
 };
 
-const STYLE_LABELS: readonly { id: "standard" | "hybrid" | "satellite"; label: string }[] = [
-  { id: "standard", label: "Standard" },
-  { id: "hybrid", label: "Hybrid" },
-  { id: "satellite", label: "Satellite" }
-];
-
 const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
+const LAYERS: readonly { kind: Participant["kind"]; label: string }[] = [
+  { kind: "courier", label: "Couriers" },
+  { kind: "merchant", label: "Merchants" },
+  { kind: "customer", label: "Delivery pins" },
+  { kind: "operator", label: "Operators" }
+];
 
 export function LiveMap({ session }: { session: Session }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
-  const activeStyleRef = useRef<string | null>(null);
   const fittedRef = useRef(false);
   const latestRef = useRef<Participant[]>([]);
+  const visibleLayersRef = useRef<VisibleLayers>({ courier: true, merchant: true, customer: true, operator: true });
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const [config, setConfig] = useState<MapConfig | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<GeocodeResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const [style, setStyle] = useState<"standard" | "hybrid" | "satellite">("hybrid");
   const [participants, setParticipants] = useState<Participant[]>([]);
+  const [visibleLayers, setVisibleLayers] = useState<VisibleLayers>({ courier: true, merchant: true, customer: true, operator: true });
   const [connection, setConnection] = useState<"connecting" | "live" | "offline">("connecting");
   const [error, setError] = useState("");
 
@@ -72,7 +74,6 @@ export function LiveMap({ session }: { session: Session }) {
       .then((value) => {
         if (cancelled) return;
         setConfig(value);
-        setStyle(value.defaultStyle);
       })
       .catch((cause: unknown) => {
         if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load map configuration.");
@@ -84,13 +85,11 @@ export function LiveMap({ session }: { session: Session }) {
 
   useEffect(() => {
     if (!config || !containerRef.current || mapRef.current) return;
-    const initialStyle = config.defaultStyle;
-    const styleUrl = absoluteStyleUrl(config.styleUrls[initialStyle] ?? config.styleUrls.standard);
+    const styleUrl = absoluteStyleUrl(config.styleUrls.standard);
     if (!styleUrl) {
       setError("Map style is not configured.");
       return;
     }
-    activeStyleRef.current = initialStyle;
     maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
     const map = new maplibregl.Map({
       container: containerRef.current,
@@ -105,7 +104,7 @@ export function LiveMap({ session }: { session: Session }) {
 
     const apply = () => {
       const source = map.getSource("participants") as GeoJSONSource | undefined;
-      source?.setData(toFeatureCollection(latestRef.current));
+      source?.setData(toFeatureCollection(latestRef.current, visibleLayersRef.current));
       if (!fittedRef.current && latestRef.current.length > 0) {
         fittedRef.current = true;
         const bounds = new maplibregl.LngLatBounds();
@@ -127,24 +126,14 @@ export function LiveMap({ session }: { session: Session }) {
       markerRef.current = null;
       map.remove();
       mapRef.current = null;
-      activeStyleRef.current = null;
     };
   }, [config]);
 
   useEffect(() => {
-    if (!config) return;
-    const current = mapRef.current;
-    if (!current || activeStyleRef.current === style) return;
-    const styleUrl = absoluteStyleUrl(config.styleUrls[style] ?? config.styleUrls.standard);
-    if (!styleUrl) return;
-    activeStyleRef.current = style;
-    current.setStyle(styleUrl);
-  }, [style, config]);
-
-  useEffect(() => {
+    visibleLayersRef.current = visibleLayers;
     const source = mapRef.current?.getSource("participants") as GeoJSONSource | undefined;
-    source?.setData(toFeatureCollection(participants));
-  }, [participants]);
+    source?.setData(toFeatureCollection(participants, visibleLayers));
+  }, [participants, visibleLayers]);
 
   useEffect(() => {
     let disposed = false;
@@ -195,8 +184,6 @@ export function LiveMap({ session }: { session: Session }) {
     };
   }, [session.accessToken]);
 
-  const satelliteAvailable = config?.satellite.enabled ?? false;
-
   const runSearch = async (event: FormEvent) => {
     event.preventDefault();
     const query = searchQuery.trim();
@@ -231,20 +218,7 @@ export function LiveMap({ session }: { session: Session }) {
   return (
     <div className="live-map-shell">
       <div className="live-map-toolbar">
-        <div className="style-switch" role="group" aria-label="Map style">
-          {STYLE_LABELS.map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              className={style === item.id ? "active" : ""}
-              disabled={item.id === "satellite" && !satelliteAvailable}
-              onClick={() => setStyle(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-        <form className="map-search" onSubmit={runSearch}>
+        {config?.capabilities.search ? <form className="map-search" onSubmit={runSearch}>
           <input
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
@@ -262,7 +236,7 @@ export function LiveMap({ session }: { session: Session }) {
               ))}
             </div>
           )}
-        </form>
+        </form> : <span className="fine-print">Place search is disabled</span>}
         <span className={`status-pill ${connection === "live" ? "active" : "pending"}`}>
           {connection === "live" ? "Live" : connection === "connecting" ? "Connecting" : "Reconnecting"}
         </span>
@@ -270,10 +244,16 @@ export function LiveMap({ session }: { session: Session }) {
       </div>
       <div ref={containerRef} className="live-map-canvas" />
       <div className="live-map-legend">
-        <span><i className="dot courier" /> Courier</span>
-        <span><i className="dot merchant" /> Merchant</span>
-        <span><i className="dot customer" /> Customer</span>
-        {!satelliteAvailable && <span className="fine-print">Satellite source not configured</span>}
+        {LAYERS.map(({ kind, label }) => (
+          <label className="map-layer-toggle" key={kind}>
+            <input
+              type="checkbox"
+              checked={visibleLayers[kind]}
+              onChange={(event) => setVisibleLayers((current) => ({ ...current, [kind]: event.target.checked }))}
+            />
+            <i className={`dot ${kind}`} /> {label}
+          </label>
+        ))}
       </div>
       {error && <p className="map-error">{error}</p>}
     </div>
@@ -287,11 +267,12 @@ function absoluteStyleUrl(value: string | undefined): string | null {
   return `${origin}${value.startsWith("/") ? "" : "/"}${value}`;
 }
 
-function toFeatureCollection(participants: readonly Participant[]): FeatureCollection {
-  if (participants.length === 0) return EMPTY;
+function toFeatureCollection(participants: readonly Participant[], visibleLayers: VisibleLayers): FeatureCollection {
+  const visible = participants.filter((participant) => visibleLayers[participant.kind]);
+  if (visible.length === 0) return EMPTY;
   return {
     type: "FeatureCollection",
-    features: participants.map((participant) => ({
+    features: visible.map((participant) => ({
       type: "Feature",
       id: participant.id,
       geometry: { type: "Point", coordinates: [participant.longitude, participant.latitude] },

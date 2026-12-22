@@ -44,13 +44,26 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
-  async setJson(key: string, value: unknown, ttlSeconds: number): Promise<void> {
+  async setJson(key: string, value: unknown, ttlSeconds: number): Promise<boolean> {
     const client = await this.getClient();
-    if (!client) return;
+    if (!client) return false;
     try {
       await client.set(key, JSON.stringify(value), { EX: Math.max(1, Math.round(ttlSeconds)) });
+      return true;
     } catch (error) {
       this.warnOnce(`Redis write failed: ${messageOf(error)}`);
+      return false;
+    }
+  }
+
+  async setIfAbsent(key: string, ttlMilliseconds: number): Promise<boolean | null> {
+    const client = await this.getClient();
+    if (!client) return null;
+    try {
+      return (await client.set(key, "1", { NX: true, PX: Math.max(1, Math.round(ttlMilliseconds)) })) === "OK";
+    } catch (error) {
+      this.warnOnce(`Redis throttle failed: ${messageOf(error)}`);
+      return null;
     }
   }
 

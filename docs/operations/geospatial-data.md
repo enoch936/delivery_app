@@ -6,7 +6,8 @@ The geospatial stack runs from the `geo` Docker Compose profile. It requires a r
 
 - OSM extract: `infrastructure/geo/osm/ethiopia-latest.osm.pbf`
 - Vector tiles: `infrastructure/geo/data/ethiopia.mbtiles`
-- Optional satellite imagery: a real COG/GeoTIFF and `MAP_SATELLITE_TILE_URL`
+- Online map source: dedicated PostgreSQL database, imported from `infrastructure/geo/data/ethiopia.mbtiles`
+- Static glyphs and sprite: generated under ignored `infrastructure/geo/public/` and imported into the same database
 
 Partial downloads must never be treated as valid inputs. Check the PBF header before building:
 
@@ -73,7 +74,38 @@ Services:
 - TiTiler: `http://localhost:8000` (optional; start with `--profile geo-imagery`)
 - Geo gateway: `http://localhost:8090`
 
-Enable self-hosted geocoding with `GEOCODING_PROVIDER=nominatim`. When the API is started through the npm workspace, `dotenv` loads `services/api/.env`; keep `NOMINATIM_URL`, `VALHALLA_URL`, and `MAP_TILE_SERVER_URL` aligned with the root `.env` used by Compose.
+Geocoding defaults to `GEOCODING_PROVIDER=none`. Set `nominatim_self` to use the local instance at `NOMINATIM_URL`. The public Nominatim endpoint is an explicit opt-in: set `nominatim_public`, a descriptive app/version `NOMINATIM_USER_AGENT` with a real contact URL/email, and `REDIS_URL`. Public requests use a shared Redis request slot at 1.1 second intervals and cached responses for at least 30 days; the API refuses this provider when Redis, its identifying User-Agent, or the cache TTL is missing. Search requests happen only after a user submits a search, not on each typed character. Read the current [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) before enabling this donated public service. When the API is started through the npm workspace, `dotenv` loads `services/api/.env`; keep `NOMINATIM_URL`, `VALHALLA_URL`, and `MAP_TILE_SERVER_URL` aligned with the root `.env` used by Compose.
+
+## Publish the standard online map
+
+Hosted clients use a standard XYZ tile source served by the API. The API reads the source tiles and Noto Sans Ethiopic glyph/sprite assets from a dedicated PostgreSQL database, separate from delivery data. Keep the MBTiles archive and generated files out of Git.
+
+1. Generate the Ethiopic glyph ranges, sprite atlas, and font license:
+
+   ```powershell
+   npm run geo:build-map-assets
+   ```
+
+2. Create the `maps` database, apply the checked-in schema, and import the existing MBTiles and generated assets. Use a direct connection for the import:
+
+   ```powershell
+   psql "$env:MAP_TILES_DATABASE_URL" -f infrastructure/geo/postgres-schema.sql
+   npm run geo:import-map-tiles
+   ```
+
+   The importer stages both tables and swaps them atomically. Tiles retain the MBTiles `(zoom_level, tile_column, tile_row, tile_data)` structure; the API converts XYZ rows to TMS on lookup. The API should use a separate read-only database role.
+
+3. Configure the preview API with:
+
+   ```text
+   MAP_TILES_DATABASE_URL=postgresql://map_reader:...@.../maps?sslmode=require
+   PUBLIC_API_BASE_URL=https://<preview-api-host>
+   MAP_DEFAULT_STYLE=standard
+   MAP_ATTRIBUTION=© OpenStreetMap contributors
+   GEOCODING_PROVIDER=none
+   ```
+
+   Leave `MAP_TILE_SERVER_URL` and `VALHALLA_URL` unset on hosted services. The API reports tile, glyph, geocoding, and routing capabilities in `/api/v1/maps/config`; satellite and hybrid styles are not served.
 
 ## Database targets
 
@@ -109,6 +141,8 @@ Verified full import from `ethiopia-latest.osm.pbf`: `28,702,872` nodes, `3,333,
 
 - PBF starts with `OSMHeader`
 - `ethiopia.mbtiles` exists and is larger than a placeholder. The verified Ethiopia build is `191,291,392` bytes with `259,655` tiles, zoom `0-14`, and metadata format `pbf`/`OpenMapTiles`.
+- The map PostgreSQL database contains `259,655` tiles and glyph/sprite assets; the API serves standard XYZ endpoints.
+- Map style labels use Noto Sans Ethiopic glyph PBFs; OpenStreetMap attribution is visible on the map.
 - Martin `/health`, MBTiles tile, and `building_footprints` tile endpoints respond
 - Valhalla route request returns distance/duration
 - Nominatim `/search` and `/reverse` return real place data

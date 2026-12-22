@@ -24,12 +24,16 @@ infrastructure/geo/osm/valhalla_tiles/
 infrastructure/geo/osm/*.log
 infrastructure/geo/osm/*.err
 infrastructure/geo/data/*.mbtiles
+*.pbf
+*.mbtiles
+*.pmtiles
 infrastructure/geo/data/*.tif
 infrastructure/geo/data/*.geojson
 infrastructure/geo/data/*.geojsonseq
 infrastructure/geo/data/sources/
 infrastructure/geo/data/downloads/
 infrastructure/geo/data/tile_weights.tsv.gz
+infrastructure/geo/public/
 
 # Generated map assets
 apps/*-web/public/maplibre-gl-worker.mjs
@@ -39,6 +43,9 @@ apps/*-web/public/maplibre-gl-worker.mjs
 .flutter-plugins
 .flutter-plugins-dependencies
 build/
+*.jks
+*.keystore
+**/key.properties
 
 # Editors and operating systems
 .DS_Store

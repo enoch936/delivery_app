@@ -318,7 +318,15 @@ tr:last-child td { border-bottom: 0; }
 .live-map-legend .dot.courier { background: var(--sidebar); }
 .live-map-legend .dot.merchant { background: var(--accent); }
 .live-map-legend .dot.customer { background: #2f6b4f; }
+.live-map-legend .dot.operator { background: #7b5fc8; }
+.map-layer-toggle { display: inline-flex; align-items: center; gap: .25rem; cursor: pointer; }
+.map-layer-toggle input { accent-color: var(--sidebar); }
 .map-error { margin: .5rem 0 0; color: var(--red); font-size: .8rem; }
+.order-delivery-map-panel { display: grid; gap: .65rem; padding: 1rem; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.order-delivery-map-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+.order-delivery-map-heading h2 { margin: 0; font-size: 1.1rem; }
+.order-delivery-map-heading .eyebrow { margin: 0 0 .2rem; }
+.order-delivery-map-canvas { width: 100%; height: 280px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #e5eee4; }
 
 @media (max-width: 760px) {
   .live-map-canvas { min-height: 300px; height: 54vh; }

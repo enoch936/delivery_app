@@ -9,6 +9,7 @@ export type RuntimeConfig = Readonly<{
   launchCitySlug: string;
   defaultCurrency: string;
   databaseUrl: string | undefined;
+  mapTilesDatabaseUrl: string | undefined;
   authTokenSecret: string | undefined;
   otpProvider: "disabled" | "development";
   otpDevelopmentCode: string | undefined;
@@ -49,16 +50,15 @@ export type RuntimeConfig = Readonly<{
   firebaseServiceAccountJson: string | undefined;
   publicApiBaseUrl: string;
   publicStorefrontBaseUrl?: string;
-  geocodingProvider: 'nominatim' | 'disabled';
-  mapDefaultStyle: "standard" | "satellite" | "hybrid";
-  mapTileServerUrl: string;
+  geocodingProvider: "none" | "nominatim_public" | "nominatim_self";
+  mapDefaultStyle: "standard";
+  mapTileServerUrl: string | undefined;
   mapTileSet: string;
-  mapGlyphsUrl: string;
+  mapGlyphsUrl: string | undefined;
   mapSpriteUrl: string | undefined;
   mapAttribution: string;
-  mapSatelliteTileUrl: string | undefined;
   mapBuildingsSourceLayer: string;
-  valhallaUrl: string;
+  valhallaUrl: string | undefined;
   nominatimUrl: string;
   nominatimUserAgent: string;
   titilerUrl: string;
@@ -74,6 +74,13 @@ export type RuntimeConfig = Readonly<{
   trackingHistoryRetentionDays: number;
   routeCacheTtlSeconds: number;
   geocodeCacheTtlSeconds: number;
+  routeDetourFactor: number;
+  routeAverageSpeedKph: Readonly<{
+    auto: number;
+    motorcycle: number;
+    pedestrian: number;
+    bicycle: number;
+  }>;
 }>;
 
 const allowedEnvironments = ["development", "test", "staging", "production"] as const;
@@ -196,35 +203,66 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
   if (pushProvider === "fcm" && !firebaseServiceAccountJson && !environment.GOOGLE_APPLICATION_CREDENTIALS) {
     throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON or GOOGLE_APPLICATION_CREDENTIALS is required when PUSH_PROVIDER=fcm.");
   }
-  const geocodingProvider = environment.GEOCODING_PROVIDER === "nominatim" ? 'nominatim' : 'disabled';
-  const mapDefaultStyleValue = environment.MAP_DEFAULT_STYLE ?? "hybrid";
-  if (mapDefaultStyleValue !== "standard" && mapDefaultStyleValue !== "satellite" && mapDefaultStyleValue !== "hybrid") {
-    throw new Error("MAP_DEFAULT_STYLE must be standard, satellite, or hybrid.");
+  const geocodingProvider = environment.GEOCODING_PROVIDER ?? "none";
+  if (geocodingProvider !== "none" && geocodingProvider !== "nominatim_public" && geocodingProvider !== "nominatim_self") {
+    throw new Error("GEOCODING_PROVIDER must be none, nominatim_public, or nominatim_self.");
   }
-  const mapTileServerUrl = httpUrl(environment.MAP_TILE_SERVER_URL, "http://localhost:8080", "MAP_TILE_SERVER_URL");
+  const mapDefaultStyleValue = environment.MAP_DEFAULT_STYLE ?? "standard";
+  if (mapDefaultStyleValue !== "standard" && mapDefaultStyleValue !== "hybrid" && mapDefaultStyleValue !== "satellite") {
+    throw new Error("MAP_DEFAULT_STYLE must be standard.");
+  }
+  // Legacy local .env files may still say hybrid/satellite; the only served map is standard.
+  const normalizedMapDefaultStyle = "standard" as const;
+  const mapTilesDatabaseUrl = environment.MAP_TILES_DATABASE_URL?.trim() || undefined;
+  if (mapTilesDatabaseUrl) {
+    try {
+      const url = new URL(mapTilesDatabaseUrl);
+      if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") throw new Error();
+    } catch {
+      throw new Error("MAP_TILES_DATABASE_URL must be a valid PostgreSQL URL.");
+    }
+  }
+  const mapTileServerValue = environment.MAP_TILE_SERVER_URL?.trim()
+    || (nodeEnv === "development" || nodeEnv === "test" ? "http://localhost:8080" : undefined);
+  const mapTileServerUrl = mapTileServerValue ? httpUrl(mapTileServerValue, "", "MAP_TILE_SERVER_URL") : undefined;
   const mapTileSet = environment.MAP_TILE_SET?.trim() || "ethiopia";
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(mapTileSet)) throw new Error("MAP_TILE_SET must be a simple tileset name.");
-  const mapGlyphsUrl = httpUrl(
-    environment.MAP_GLYPHS_URL,
-    `${mapTileServerUrl}/fonts/{fontstack}/{range}.pbf`,
-    "MAP_GLYPHS_URL"
-  );
-  const mapSpriteUrl = environment.MAP_SPRITE_URL?.trim() || undefined;
-  const mapSatelliteTileUrl = environment.MAP_SATELLITE_TILE_URL?.trim() || undefined;
-  const valhallaUrl = httpUrl(environment.VALHALLA_URL, "http://localhost:8002", "VALHALLA_URL");
+  const mapGlyphsUrl = mapTilesDatabaseUrl
+    ? `${publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/fonts/{fontstack}/{range}.pbf`
+    : mapTileServerUrl ? `${mapTileServerUrl}/fonts/{fontstack}/{range}.pbf` : undefined;
+  const mapSpriteUrl = mapTilesDatabaseUrl
+    ? `${publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/sprites/map`
+    : undefined;
+  const valhallaUrl = environment.VALHALLA_URL?.trim()
+    ? httpUrl(environment.VALHALLA_URL, "", "VALHALLA_URL")
+    : undefined;
   const nominatimUrl = httpUrl(environment.NOMINATIM_URL, "http://localhost:8081", "NOMINATIM_URL");
-  const titilerUrl = httpUrl(environment.TITILER_URL, "http://localhost:8000", "TITILER_URL");
-  if (mapSatelliteTileUrl !== undefined && !/^https?:\/\//i.test(mapSatelliteTileUrl)) {
-    throw new Error("MAP_SATELLITE_TILE_URL must be an absolute http(s) URL template.");
+  const nominatimUserAgent = environment.NOMINATIM_USER_AGENT?.trim() || "delivery-app/1.0 (local development)";
+  if (geocodingProvider === "nominatim_public") {
+    if (!environment.NOMINATIM_USER_AGENT?.trim() || !/[A-Za-z0-9._+-]+\/\d/.test(nominatimUserAgent) || !/(?:https?:\/\/|mailto:|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,})/i.test(nominatimUserAgent)) {
+      throw new Error("NOMINATIM_USER_AGENT must identify the app version and include a real contact URL or email for nominatim_public.");
+    }
+    if (!environment.REDIS_URL?.trim()) {
+      throw new Error("REDIS_URL is required for nominatim_public so caching and the shared request limit are enforced.");
+    }
   }
+  const geocodeCacheTtlSeconds = positiveInteger(
+    environment.GEOCODE_CACHE_TTL_SECONDS,
+    geocodingProvider === "nominatim_public" ? 2_592_000 : 86_400
+  );
+  if (geocodingProvider === "nominatim_public" && geocodeCacheTtlSeconds < 2_592_000) {
+    throw new Error("GEOCODE_CACHE_TTL_SECONDS must be at least 2592000 with nominatim_public.");
+  }
+  const titilerUrl = httpUrl(environment.TITILER_URL, "http://localhost:8000", "TITILER_URL");
   return Object.freeze({
     nodeEnv: nodeEnv as RuntimeConfig["nodeEnv"],
     port: positivePort(environment.API_PORT ?? environment.PORT),
-    corsOrigins: (environment.API_CORS_ORIGINS ?? "http://localhost:3001,http://localhost:3002").split(",").map((origin) => origin.trim()).filter(Boolean),
+    corsOrigins: (environment.API_CORS_ORIGINS ?? "http://localhost:3001,http://localhost:3002,http://localhost:8085,http://127.0.0.1:8085").split(",").map((origin) => origin.trim()).filter(Boolean),
     launchCountryCode,
     launchCitySlug,
     defaultCurrency,
     databaseUrl: environment.DATABASE_URL,
+    mapTilesDatabaseUrl,
     authTokenSecret,
     otpProvider,
     otpDevelopmentCode,
@@ -266,17 +304,16 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     publicApiBaseUrl,
     publicStorefrontBaseUrl,
     geocodingProvider,
-    mapDefaultStyle: mapDefaultStyleValue,
+    mapDefaultStyle: normalizedMapDefaultStyle,
     mapTileServerUrl,
     mapTileSet,
     mapGlyphsUrl,
     mapSpriteUrl,
-    mapAttribution: environment.MAP_ATTRIBUTION?.trim() || "© OpenStreetMap contributors · © Microsoft / Google building footprints",
-    mapSatelliteTileUrl,
+    mapAttribution: environment.MAP_ATTRIBUTION?.trim() || "© OpenStreetMap contributors",
     mapBuildingsSourceLayer: environment.MAP_BUILDINGS_SOURCE_LAYER?.trim() || "building",
     valhallaUrl,
     nominatimUrl,
-    nominatimUserAgent: environment.NOMINATIM_USER_AGENT?.trim() || "delivery-app/1.0 (geospatial)",
+    nominatimUserAgent,
     titilerUrl,
     redisUrl: environment.REDIS_URL?.trim() || undefined,
     aiProvider,
@@ -289,7 +326,14 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     trackingLocationTtlSeconds: positiveInteger(environment.TRACKING_LOCATION_TTL_SECONDS, 120),
     trackingHistoryRetentionDays: positiveInteger(environment.TRACKING_HISTORY_RETENTION_DAYS, 30),
     routeCacheTtlSeconds: positiveInteger(environment.ROUTE_CACHE_TTL_SECONDS, 30),
-    geocodeCacheTtlSeconds: positiveInteger(environment.GEOCODE_CACHE_TTL_SECONDS, 86_400)
+    geocodeCacheTtlSeconds,
+    routeDetourFactor: positiveNumber(environment.ROUTE_DETOUR_FACTOR, 1.3, 1, 5, "ROUTE_DETOUR_FACTOR"),
+    routeAverageSpeedKph: Object.freeze({
+      auto: positiveNumber(environment.ROUTE_AVERAGE_SPEED_KPH_AUTO, 25, 1, 150, "ROUTE_AVERAGE_SPEED_KPH_AUTO"),
+      motorcycle: positiveNumber(environment.ROUTE_AVERAGE_SPEED_KPH_MOTORCYCLE, 30, 1, 150, "ROUTE_AVERAGE_SPEED_KPH_MOTORCYCLE"),
+      pedestrian: positiveNumber(environment.ROUTE_AVERAGE_SPEED_KPH_PEDESTRIAN, 5, 1, 20, "ROUTE_AVERAGE_SPEED_KPH_PEDESTRIAN"),
+      bicycle: positiveNumber(environment.ROUTE_AVERAGE_SPEED_KPH_BICYCLE, 15, 1, 80, "ROUTE_AVERAGE_SPEED_KPH_BICYCLE")
+    })
   });
 }
 
@@ -307,6 +351,11 @@ function httpUrl(value: string | undefined, fallback: string, name: string): str
   return raw;
 }
 
+function optionalHttpUrl(value: string | undefined, name: string): string | undefined {
+  const raw = value?.trim();
+  return raw ? httpUrl(raw, "", name) : undefined;
+}
+
 function parseMinorUnits(value: string | undefined, fallback: string): bigint {
   const raw = value ?? fallback;
   if (!/^\d+$/.test(raw)) throw new Error("Fee environment variables must be non-negative integers in minor units.");
@@ -316,6 +365,14 @@ function parseMinorUnits(value: string | undefined, fallback: string): bigint {
 function positiveInteger(value: string | undefined, fallback: number): number {
   const parsed = Number(value ?? String(fallback));
   if (!Number.isInteger(parsed) || parsed < 1) throw new Error("Lifetime and quote settings must be positive integers.");
+  return parsed;
+}
+
+function positiveNumber(value: string | undefined, fallback: number, min: number, max: number, name: string): number {
+  const parsed = Number(value ?? String(fallback));
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${name} must be a number between ${min} and ${max}.`);
+  }
   return parsed;
 }
 

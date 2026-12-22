@@ -28,9 +28,9 @@ If a migration is marked `running` or `failed`, stop further deploys and inspect
 | Merchant portal | https://delivery-merchant-azure.vercel.app |
 | Admin portal | https://delivery-admin-kappa.vercel.app |
 
-Hosted Neon was verified against migrations `0001`–`0031` and demo seeds `0001`–`0005` on 2026-11-11. The geospatial migration created `building_footprints`, access points, caches and address/availability metadata, but `building_footprints` is intentionally empty online until a licensed dataset is imported. The API now serves `/api/v1/maps/config`; tile, routing, and geocoding services are still local-only, so hosted map tiles are not production-ready. Stripe test checkout was previously verified end-to-end: the hosted checkout completed, the signed webhook was accepted, the payment became `SUCCEEDED`, and the order became `CONFIRMED`/`PAID`.
+Hosted Neon was verified against migrations `0001`–`0031` and demo seeds `0001`–`0005` on 2026-11-11. The geospatial migration created `building_footprints`, access points, caches and address/availability metadata, but `building_footprints` is intentionally empty online until a licensed dataset is imported. The feature branch serves XYZ map tiles and glyph/sprite assets from a dedicated PostgreSQL database, separate from delivery data. It does not use Cloudflare R2. Existing Render and Vercel production deployments still use `main`; this map setup is not yet live. Stripe test checkout was previously verified end-to-end: the hosted checkout completed, the signed webhook was accepted, the payment became `SUCCEEDED`, and the order became `CONFIRMED`/`PAID`.
 
-That hosted verification is a historical deployment note, not proof of the current database's migration state. The current repository has migrations through `0043`; inspect a restored database clone before adopting a baseline or applying new schema. Migrations `0041`–`0043` add QR pickup checkout, parcel lifecycle fields, and social safety tables; verify the complete chain on a clone before enabling those flows. Migration `0035` defaults existing merchant rows to `restaurant`, so verify and correct the taxonomy on a clone before enabling business-kind discovery.
+The 2026-11-11 verification above is historical. On 2026-12-20, the `maps-and-online-deploy-20261220` Neon Free test branch was cloned from `production`; `npm run db:migrate:plan` reported no pending migrations through `0067`. A read-only schema check on that clone confirmed `orders`, product option groups/options, social posts, QR menu codes, building footprints/matches, and delivery access points. No migration was applied to the production branch. Migrations `0041`–`0043` add QR pickup checkout, parcel lifecycle fields, and social safety tables; migration `0035` defaults existing merchant rows to `restaurant`, so verify and correct that taxonomy before enabling business-kind discovery.
 
 ## Finance operations
 
@@ -58,6 +58,7 @@ OTP_PROVIDER=development
 OTP_DEVELOPMENT_CODE=123456
 OTP_REQUEST_LIMIT=100
 DATABASE_URL=postgresql://...neon.tech/neondb?sslmode=require
+MAP_TILES_DATABASE_URL=postgresql://map_reader:...@.../maps?sslmode=require
 AUTH_TOKEN_SECRET=<at-least-32-random-characters>
 PAYMENTS_PROVIDER=stripe
 STRIPE_SECRET_KEY=rk_test_...
@@ -79,3 +80,33 @@ To use Telebirr instead, set `PAYMENTS_PROVIDER=telebirr` and configure `TELEBIR
 ## Portals on Vercel
 
 Create one project per app with `apps/merchant-web` and `apps/admin-web` as the project root directories. Set `NEXT_PUBLIC_API_BASE_URL=https://<api-host>/api` for the Production environment before building.
+
+For a preview, set the same variable in the **Preview** environment to the preview API URL, never the production API. Keep each preview pointed at the Neon test branch. The two existing projects are `delivery-merchant` and `delivery-admin`; their production URLs are listed above.
+
+## Map preview setup
+
+The feature branch serves one standard street style at `/api/v1/maps/styles/standard/style.json`. Older mobile style paths remain aliases to that style. The API reads the existing MBTiles rows and generated glyph/sprite assets from a dedicated Neon PostgreSQL project. Build the assets, apply `infrastructure/geo/postgres-schema.sql`, then run `npm run geo:import-map-tiles` using the direct map database connection. Give the API a separate read-only pooled role via `MAP_TILES_DATABASE_URL`.
+
+```text
+npm run geo:build-map-assets
+npm run geo:import-map-tiles
+```
+
+The preview API needs the dedicated map database connection and its own public API URL:
+
+```text
+MAP_TILES_DATABASE_URL=postgresql://map_reader:...@.../maps?sslmode=require
+PUBLIC_API_BASE_URL=https://<preview-api-host>
+MAP_ATTRIBUTION=© OpenStreetMap contributors
+GEOCODING_PROVIDER=none
+```
+
+Leave `MAP_TILE_SERVER_URL` and `VALHALLA_URL` unset on the hosted preview. The first enables only the local development tile fallback; omitting the second keeps routes on the approximate Haversine estimate. Search stays disabled with `GEOCODING_PROVIDER=none`; the public Nominatim option requires a real app/version `NOMINATIM_USER_AGENT`, Redis caching/rate limiting, and at least 30 days of cache TTL.
+
+Build a test APK only after the preview API is available. Both Flutter apps accept the API base at build time; run from each app directory:
+
+```text
+flutter build apk --debug --dart-define=API_BASE_URL=https://<preview-api-host>/api
+```
+
+The dedicated map project and code are being prepared on this feature branch. The preview API is not yet deployed. Do not point preview portals or test APKs at the production API while smoke tests can create or modify data.

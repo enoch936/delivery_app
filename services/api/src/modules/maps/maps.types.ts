@@ -1,12 +1,10 @@
-export type MapStyleName = "standard" | "satellite" | "hybrid";
+export type MapStyleName = "standard";
 
 export type MapRuntimeSettings = Readonly<{
-  tileServerUrl: string;
-  tileSet: string;
-  glyphsUrl: string;
+  tilesUrlTemplate: string | undefined;
+  glyphsUrl: string | undefined;
   spriteUrl: string | undefined;
   attribution: string;
-  satelliteTileUrl: string | undefined;
   buildingsSourceLayer: string;
 }>;
 
@@ -36,7 +34,7 @@ export type RouteLeg = Readonly<{
 }>;
 
 export type RouteResult = Readonly<{
-  provider: "valhalla";
+  provider: "valhalla" | "estimate";
   profile: RouteProfile;
   distanceMeters: number;
   durationSeconds: number;

@@ -427,8 +427,8 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
               maxLines: 2,
               maxLength: 400,
               decoration: const InputDecoration(
-                labelText: 'Address',
-                hintText: 'Building, street, area, city',
+                labelText: 'Address or landmark',
+                hintText: 'Building, street, nearby landmark, area',
                 counterText: '',
               ),
               validator: (value) => (value ?? '').trim().length < 5

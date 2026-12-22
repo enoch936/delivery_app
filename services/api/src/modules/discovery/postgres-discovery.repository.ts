@@ -2,6 +2,7 @@ import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { Pool } from "pg";
 import type { BusinessKind } from "@delivery-app/domain";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
+import { haversineMeters } from "../../geo/distance.js";
 import type {
   CategoryAttributeDefinitionRecord,
   DiscoveryBannerRecord,
@@ -184,7 +185,9 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
        LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
       params
     );
-    const items = await this.attachCategorySlugs(result.rows);
+    const items = await this.attachCategorySlugs(result.rows, input.latitude === null || input.longitude === null
+      ? undefined
+      : { latitude: input.latitude, longitude: input.longitude });
     return { items, total: Number(count.rows[0]?.count ?? "0") };
   }
 
@@ -241,7 +244,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     );
     const row = result.rows[0];
     if (!row) return null;
-    const [summary] = await this.attachCategorySlugs([row]);
+    const [summary] = await this.attachCategorySlugs([row], latitude === null || longitude === null ? undefined : { latitude, longitude });
     if (!summary) return null;
     const pickupLocations = await this.getPool().query<{ id: string; name: string; address_line: string | null; latitude: number | string | null; longitude: number | string | null }>(
       `SELECT ml.id, ml.name, ml.address_line, ST_Y(ml.location) AS latitude, ST_X(ml.location) AS longitude
@@ -1021,7 +1024,10 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
     )))`;
   }
 
-  private async attachCategorySlugs(rows: readonly MerchantRow[]): Promise<MerchantSummaryRecord[]> {
+  private async attachCategorySlugs(
+    rows: readonly MerchantRow[],
+    origin?: Readonly<{ latitude: number; longitude: number }>
+  ): Promise<MerchantSummaryRecord[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const categories = await this.getPool().query<{ merchant_id: string; slug: string }>(
@@ -1038,7 +1044,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       list.push(row.slug);
       byMerchant.set(row.merchant_id, list);
     }
-    return rows.map((row) => mapMerchant(row, byMerchant.get(row.id) ?? []));
+    return rows.map((row) => mapMerchant(row, byMerchant.get(row.id) ?? [], origin));
   }
 }
 
@@ -1188,7 +1194,11 @@ function mapCategory(row: CategoryRow): ServiceCategoryRecord {
   };
 }
 
-function mapMerchant(row: MerchantRow, serviceCategorySlugs: readonly string[]): MerchantSummaryRecord {
+function mapMerchant(
+  row: MerchantRow,
+  serviceCategorySlugs: readonly string[],
+  origin?: Readonly<{ latitude: number; longitude: number }>
+): MerchantSummaryRecord {
   return {
     id: row.id,
     ...(row.created_at ? { createdAt: new Date(row.created_at).toISOString() } : {}),
@@ -1214,7 +1224,9 @@ function mapMerchant(row: MerchantRow, serviceCategorySlugs: readonly string[]):
     storefrontSlug: row.storefront_slug ?? null,
     isOpen: row.is_open && row.accepting_orders,
     isDeliverable: row.is_deliverable !== false,
-    distanceKm: row.distance_km === null ? null : Math.round(Number(row.distance_km) * 10) / 10,
+    distanceKm: origin && row.latitude !== null && row.longitude !== null
+      ? Math.round(haversineMeters(origin, { latitude: Number(row.latitude), longitude: Number(row.longitude) }) / 100) / 10
+      : row.distance_km === null ? null : Math.round(Number(row.distance_km) * 10) / 10,
     todayHours: mapTodayHours(row.today_hours),
     nextOpenAt: row.next_open_at === null || row.next_open_at === undefined
       ? null
