@@ -1,4 +1,4 @@
-﻿-- Performance indexes for hot read paths (B5).
+-- Performance indexes for hot read paths (B5).
 -- Apply with the migration runner; do not apply manually to hosted DB without approval.
 
 CREATE INDEX IF NOT EXISTS order_items_order_id_idx
