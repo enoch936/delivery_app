@@ -29,9 +29,10 @@ async function sha256(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function SocialStudio({ merchantId, merchantName, notify, initialTab = "publish" }: { merchantId: string; merchantName: string; notify: (message: string) => void; initialTab?: StudioTab }) {
+export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, initialTab = "publish" }: { merchantId: string; merchantName: string; coverImageUrl?: string | null; notify: (message: string) => void; initialTab?: StudioTab }) {
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [profile, setProfile] = useState<SocialProfile | null>(null);
+  const [followingCount, setFollowingCount] = useState(0);
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [feedPosts, setFeedPosts] = useState<SocialPost[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -64,7 +65,8 @@ export function SocialStudio({ merchantId, merchantName, notify, initialTab = "p
       api<{ products: Product[] }>("/v1/merchant/menu"),
       api<{ items: Promotion[] }>("/v1/merchant/promotions"),
       api<{ items: FollowRequest[] }>(`${root}/follow-requests?limit=50`),
-      api<{ items: Conversation[] }>(`${root}/conversations?limit=50`)
+      api<{ items: Conversation[] }>(`${root}/conversations?limit=50`),
+      api<{ followingCount?: number }>("/v1/social/profile/me")
     ]);
     const failures = results.filter((result) => result.status === "rejected");
     const profileResult = results[0];
@@ -73,6 +75,7 @@ export function SocialStudio({ merchantId, merchantName, notify, initialTab = "p
     const promotionResult = results[3];
     const requestResult = results[4];
     const conversationResult = results[5];
+    const myProfileResult = results[6];
     if (profileResult?.status === "fulfilled") {
       setProfile(profileResult.value); setHandle(profileResult.value.handle ?? ""); setBio(profileResult.value.bio ?? ""); setVisibility(profileResult.value.visibility);
     }
@@ -81,6 +84,7 @@ export function SocialStudio({ merchantId, merchantName, notify, initialTab = "p
     if (promotionResult?.status === "fulfilled") setPromotions(promotionResult.value.items ?? []);
     if (requestResult?.status === "fulfilled") setRequests(requestResult.value.items ?? []);
     if (conversationResult?.status === "fulfilled") setConversations(conversationResult.value.items ?? []);
+    if (myProfileResult?.status === "fulfilled" && typeof myProfileResult.value.followingCount === "number") setFollowingCount(myProfileResult.value.followingCount);
     if (failures.length === results.length) {
       const firstFailure = failures[0];
       setError(firstFailure?.status === "rejected" && firstFailure.reason instanceof Error ? firstFailure.reason.message : "The social workspace could not load.");
@@ -115,7 +119,20 @@ export function SocialStudio({ merchantId, merchantName, notify, initialTab = "p
       return;
     }
     if (event.type !== "social.event") return;
-    const change = event.data as { type?: string; postId?: string; likeCount?: number; commentCount?: number; shareCount?: number; repostCount?: number };
+    const change = event.data as {
+      type?: string; postId?: string; accountType?: string; accountId?: string;
+      followerCount?: number; followingCount?: number;
+      likeCount?: number; commentCount?: number; shareCount?: number; repostCount?: number;
+    };
+    if (change.type === "follow.changed" || change.type === "follow.counts.changed") {
+      const isOurMerchant = change.accountType === "merchant" && change.accountId === merchantId;
+      if (typeof change.followingCount === "number") setFollowingCount(change.followingCount);
+      if (isOurMerchant && typeof change.followerCount === "number") {
+        setProfile((current) => current ? { ...current, followerCount: change.followerCount! } : current);
+        void load();
+      }
+      return;
+    }
     if (change.type === "post.created" || change.type === "post.deleted" || change.type === "post.updated") {
       void load();
       void loadFeed();
@@ -131,10 +148,12 @@ export function SocialStudio({ merchantId, merchantName, notify, initialTab = "p
     });
     setPosts(apply);
     setFeedPosts(apply);
-  }), [load, loadFeed, root, selectedConversation?.id]);
+  }), [load, loadFeed, merchantId, root, selectedConversation?.id]);
 
   const activeProducts = useMemo(() => products.filter((product) => product.isAvailable), [products]);
   const activePromotions = useMemo(() => promotions.filter((promotion) => promotion.isActive), [promotions]);
+  // Published campaign cards use the merchant cover image, so show that same preview here.
+  const campaignImageUrl = mediaAssetUrl(coverImageUrl);
 
   async function saveProfile(event: React.FormEvent) {
     event.preventDefault(); setBusy(true);
@@ -248,6 +267,7 @@ export function SocialStudio({ merchantId, merchantName, notify, initialTab = "p
       <div className="panel-head"><div><p className="eyebrow">BUSINESS SOCIAL</p><h2>{merchantName}</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
       <div className="stats-grid">
         <div className="stat-card"><span>Followers</span><strong>{profile?.followerCount ?? 0}</strong></div>
+        <div className="stat-card"><span>Following</span><strong>{followingCount}</strong></div>
         <div className="stat-card"><span>Published posts</span><strong>{profile?.postCount ?? 0}</strong></div>
         <div className="stat-card"><span>Requests</span><strong>{requests.length}</strong></div>
         <div className="stat-card"><span>Messages</span><strong>{conversations.length}</strong></div>
@@ -282,7 +302,7 @@ export function SocialStudio({ merchantId, merchantName, notify, initialTab = "p
             <div className="stack"><strong>Link a campaign</strong><details className="social-picker"><summary>{activePromotions.find((item) => item.id === promotionId)?.displayName ?? "Choose campaign"}</summary><div className="social-picker-grid">
               <button type="button" className="social-picker-clear" onClick={() => setPromotionId("")}>No campaign</button>
               {activePromotions.map((promotion) => <button type="button" className={promotionId === promotion.id ? "social-picker-item selected" : "social-picker-item"} key={promotion.id} onClick={() => { setPromotionId(promotion.id); setProductId(""); }}>
-                {mediaAssetUrl(profile?.avatarUrl) ? <img src={mediaAssetUrl(profile?.avatarUrl) ?? undefined} alt="" loading="lazy" /> : <span className="linked-social-placeholder">%</span>}
+                {campaignImageUrl ? <img src={campaignImageUrl} alt="" loading="lazy" /> : <span className="linked-social-placeholder">%</span>}
                 <span><strong>{promotion.displayName}</strong><small>{promotion.code}</small></span>
               </button>)}
             </div></details></div>
@@ -291,7 +311,7 @@ export function SocialStudio({ merchantId, merchantName, notify, initialTab = "p
           <label>Photos or video<input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" multiple onChange={(event) => { setFiles((current) => [...current, ...Array.from(event.target.files ?? [])]); event.currentTarget.value = ""; }} /></label>
           {files.length ? <div className="selected-media-grid">{files.map((file, index) => <LocalFilePreview key={`${file.name}-${file.lastModified}-${index}`} file={file} onRemove={() => setFiles((current) => current.filter((_, currentIndex) => currentIndex !== index))} />)}</div> : null}
           {productId ? <LinkedSocialCard title={activeProducts.find((item) => item.id === productId)?.displayName ?? "Linked product"} subtitle="Linked product preview" imageUrl={activeProducts.find((item) => item.id === productId)?.imageUrl} /> : null}
-          {promotionId ? <LinkedSocialCard title={activePromotions.find((item) => item.id === promotionId)?.displayName ?? "Linked campaign"} subtitle={`Code ${activePromotions.find((item) => item.id === promotionId)?.code ?? ""}`} imageUrl={null} /> : null}
+          {promotionId ? <LinkedSocialCard title={activePromotions.find((item) => item.id === promotionId)?.displayName ?? "Linked campaign"} subtitle={`Code ${activePromotions.find((item) => item.id === promotionId)?.code ?? ""}`} imageUrl={coverImageUrl} /> : null}
           {progress ? <p className="fine-print">{progress}</p> : null}
           <button disabled={busy}>{busy ? "Publishing…" : "Publish update"}</button>
         </form>

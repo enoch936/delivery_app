@@ -259,7 +259,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
       {me && tab === "finance" ? <Finance /> : null}
       {me && tab === "business" ? <Business me={me} reload={refresh} notify={setToast} /> : null}
       {me && tab === "network" ? <BusinessNetwork merchantId={me.merchant.id} merchantName={me.merchant.displayName} merchantOwner={me.membership.role === "owner"} notify={setToast} /> : null}
-      {me && (tab === "social" || tab === "inbox") ? <SocialStudio key={tab} initialTab={tab === "inbox" ? "inbox" : "publish"} merchantId={me.merchant.id} merchantName={me.merchant.displayName} notify={setToast} /> : null}
+      {me && (tab === "social" || tab === "inbox") ? <SocialStudio key={tab} initialTab={tab === "inbox" ? "inbox" : "publish"} merchantId={me.merchant.id} merchantName={me.merchant.displayName} coverImageUrl={me.merchant.coverImageUrl} notify={setToast} /> : null}
       {me && tab === "control" ? <ControlCenter me={me} notify={setToast} /> : null}
     </main>
     {toast ? <div className="toast">{toast}</div> : null}
