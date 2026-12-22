@@ -360,7 +360,7 @@ export function BusinessNetwork({ merchantId, merchantName, merchantOwner, notif
     return selected && availablePaymentMethods.includes(selected) ? selected : availablePaymentMethods[0] ?? "cash";
   }
 
-  if (loading) return <section className="panel empty">Loading business network…</section>;
+  if (loading) return <section className="panel state-card"><div className="skeleton skeleton-block" aria-hidden="true" /><p>Loading business network…</p></section>;
 
   return <div className="stack">
     <section className="panel stack">
@@ -422,7 +422,7 @@ export function BusinessNetwork({ merchantId, merchantName, merchantOwner, notif
         <div className="panel-head"><div><p className="eyebrow">PROCUREMENT</p><h2>Request a quote · {supplierChoice.name}</h2></div><button className="ghost" onClick={() => setSupplierChoice(null)}>Close</button></div>
         <form className="stack" onSubmit={(event) => void submitPurchase(event)}>
           <label>Deliver to<select required value={deliveryLocationId} onChange={(event) => setDeliveryLocationId(event.target.value)}>{businessLocations.filter((location) => location.latitude !== null && location.longitude !== null && location.contactPhoneE164).map((location) => <option key={location.id} value={location.id}>{location.label} · {location.addressLine}</option>)}</select></label>
-          {supplierProducts.length === 0 ? <p className="muted">No available products are published by this supplier.</p> : <div className="table-wrap"><table><thead><tr><th>Product</th><th>Price</th><th>Available</th><th>Quantity</th></tr></thead><tbody>{supplierProducts.map((product) => <tr key={product.id}><td>{product.displayName}{product.sku ? <small className="block">{product.sku}</small> : null}</td><td>{money(product.basePriceMinor, product.currency)}</td><td>{product.quantityAvailable ?? "In stock"}</td><td><input aria-label={`Quantity for ${product.displayName}`} type="number" min="0" max={product.quantityAvailable ?? undefined} value={quantities[product.id] ?? ""} onChange={(event) => setQuantities({ ...quantities, [product.id]: event.target.value })} /></td></tr>)}</tbody></table></div>}
+          {supplierProducts.length === 0 ? <p className="muted">No available products are published by this supplier.</p> : <div className="table-wrap"><table><thead><tr><th>Product</th><th className="num">Price</th><th className="num">Available</th><th className="num">Quantity</th></tr></thead><tbody>{supplierProducts.map((product) => <tr key={product.id}><td>{product.displayName}{product.sku ? <small className="block">{product.sku}</small> : null}</td><td className="num">{money(product.basePriceMinor, product.currency)}</td><td className="num">{product.quantityAvailable ?? "In stock"}</td><td className="num"><input aria-label={`Quantity for ${product.displayName}`} type="number" min="0" max={product.quantityAvailable ?? undefined} value={quantities[product.id] ?? ""} onChange={(event) => setQuantities({ ...quantities, [product.id]: event.target.value })} /></td></tr>)}</tbody></table></div>}
           <label>Note for supplier (optional)<textarea rows={2} maxLength={2000} value={buyerNote} onChange={(event) => setBuyerNote(event.target.value)} placeholder="Delivery timing, pack size, or other request" /></label>
           <div><button disabled={!supplierProducts.length}>Send purchase request</button></div>
         </form>

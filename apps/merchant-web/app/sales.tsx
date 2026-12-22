@@ -98,7 +98,7 @@ export function Sales({ notify }: { notify: (message: string) => void }) {
             <button className="ghost" onClick={() => void downloadReport()}>Download CSV</button>
           </div>
         </div>
-        {error ? <p className="form-error">{error}</p> : null}
+        {error ? <div className="state-card error"><h3>Could not load sales</h3><p>{error}</p><button className="ghost" onClick={() => void load()}>Try again</button></div> : null}
         {loading && !summary ? <p className="muted">Loading sales analytics…</p> : null}
         {summary ? (
           <>
@@ -158,20 +158,20 @@ export function Sales({ notify }: { notify: (message: string) => void }) {
 
       <section className="panel">
         <div className="panel-head"><div><p className="eyebrow">PRODUCTS</p><h2>Product performance</h2></div></div>
-        {loading && !products ? <p className="muted">Loading product performance…</p> : null}
+        {loading && !products ? <div className="state-card"><div className="skeleton skeleton-block" aria-hidden="true" /><p>Loading product performance…</p></div> : null}
         {products ? (
           products.items.length === 0 ? <div className="empty"><h3>No sales yet</h3><p>Product performance appears once paid orders include these items.</p></div> : (
             <div className="table-wrap"><table>
-              <thead><tr><th>#</th><th>Product</th><th>Category</th><th>Qty sold</th><th>Revenue</th><th>Share</th></tr></thead>
+              <thead><tr><th className="num">#</th><th>Product</th><th>Category</th><th className="num">Qty sold</th><th className="num">Revenue</th><th className="num">Share</th></tr></thead>
               <tbody>
                 {products.items.map((item, index) => (
                   <tr key={item.productId}>
-                    <td>{index + 1}</td>
+                    <td className="num">{index + 1}</td>
                     <td>{item.displayName}</td>
                     <td>{item.categoryLabel ?? "Uncategorised"}</td>
-                    <td>{item.quantity}</td>
-                    <td>{money(item.revenueMinor, products.currency)}</td>
-                    <td>{item.sharePercent}%</td>
+                    <td className="num">{item.quantity}</td>
+                    <td className="num">{money(item.revenueMinor, products.currency)}</td>
+                    <td className="num">{item.sharePercent}%</td>
                   </tr>
                 ))}
               </tbody>

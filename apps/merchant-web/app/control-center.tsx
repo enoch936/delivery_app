@@ -303,7 +303,7 @@ export function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message
   const selectedCategory = merchantCategories.find((item) => item.code === ticketCategory) ?? merchantCategories[0];
 
   return <div className="stack">
-    {loading ? <div className="panel empty">Loading control center…</div> : null}
+    {loading ? <div className="panel state-card"><div className="skeleton skeleton-block" aria-hidden="true" /><p>Loading control center…</p></div> : null}
     <div className="two-column">
       <section className="panel stack">
         <div className="panel-head"><div><p className="eyebrow">ACCESS</p><h2>Staff accounts</h2></div><span className="status-pill active">{members.length} members</span></div>

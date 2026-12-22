@@ -110,10 +110,10 @@ export function Promotions({ notify }: { notify: (message: string) => void }) {
     </section>
     <section className="panel stack">
       <div className="panel-head"><div><p className="eyebrow">CAMPAIGN PERFORMANCE</p><h2>Campaigns</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
-      {error ? <p className="form-error">{error}</p> : items === null ? <p className="muted">Loading campaigns…</p> : items.length === 0 ? <div className="empty"><h3>No campaigns yet</h3><p>Create a discount to publish an offer on your storefront.</p></div> : <div className="table-wrap"><table><thead><tr><th>Campaign</th><th>Discount</th><th>Uses</th><th>Status</th><th /></tr></thead><tbody>{items.map((promotion) => <tr key={promotion.id}>
+      {error ? <div className="state-card error"><h3>Could not load campaigns</h3><p>{error}</p><button className="ghost" onClick={() => void load()}>Try again</button></div> : items === null ? <div className="state-card"><div className="skeleton skeleton-block" aria-hidden="true" /><p>Loading campaigns…</p></div> : items.length === 0 ? <div className="empty"><h3>No campaigns yet</h3><p>Create a discount to publish an offer on your storefront.</p></div> : <div className="table-wrap"><table><thead><tr><th>Campaign</th><th>Discount</th><th className="num">Uses</th><th>Status</th><th /></tr></thead><tbody>{items.map((promotion) => <tr key={promotion.id}>
         <td><strong>{promotion.displayName}</strong><small className="block">{promotion.code} · {promotion.currency}</small></td>
         <td>{promotion.kind === "PERCENT" ? `${promotion.value}%` : money(promotion.value, promotion.currency)}{promotion.maximumDiscountMinor !== null ? <small className="block">Up to {money(promotion.maximumDiscountMinor, promotion.currency)}</small> : null}</td>
-        <td>{promotion.totalRedemptions}{promotion.usageLimit === null ? "" : ` / ${promotion.usageLimit}`}</td>
+        <td className="num">{promotion.totalRedemptions}{promotion.usageLimit === null ? "" : ` / ${promotion.usageLimit}`}</td>
         <td><span className="status-pill">{stateOf(promotion)}</span></td>
         <td><button className="ghost" onClick={() => void toggle(promotion)}>{promotion.isActive ? "Pause" : "Activate"}</button></td>
       </tr>)}</tbody></table></div>}
@@ -133,13 +133,13 @@ export function Settlements() {
 
   return <section className="panel">
     <div className="panel-head"><div><p className="eyebrow">PAYOUTS</p><h2>Settlement history</h2></div></div>
-    {error ? <p className="form-error">{error}</p> : items === null ? <p className="muted">Loading settlements…</p> : items.length === 0 ? <div className="empty"><h3>No settlements yet</h3><p>Settlements appear after the finance team closes a payout period.</p></div> : <div className="table-wrap"><table>
-      <thead><tr><th>Period</th><th>Gross</th><th>Commission</th><th>Net payable</th><th>Status</th></tr></thead>
+    {error ? <div className="state-card error"><h3>Could not load settlements</h3><p>{error}</p></div> : items === null ? <div className="state-card"><div className="skeleton skeleton-block" aria-hidden="true" /><p>Loading settlements…</p></div> : items.length === 0 ? <div className="empty"><h3>No settlements yet</h3><p>Settlements appear after the finance team closes a payout period.</p></div> : <div className="table-wrap"><table>
+      <thead><tr><th>Period</th><th className="num">Gross</th><th className="num">Commission</th><th className="num">Net payable</th><th>Status</th></tr></thead>
       <tbody>{items.map((settlement) => <tr key={settlement.id}>
         <td>{new Date(settlement.periodStart).toLocaleDateString()} – {new Date(settlement.periodEnd).toLocaleDateString()}</td>
-        <td>{money(settlement.grossMinor, settlement.currency)}</td>
-        <td>−{money(settlement.commissionMinor, settlement.currency)}</td>
-        <td><strong>{money(settlement.netPayableMinor, settlement.currency)}</strong></td>
+        <td className="num">{money(settlement.grossMinor, settlement.currency)}</td>
+        <td className="num">−{money(settlement.commissionMinor, settlement.currency)}</td>
+        <td className="num"><strong>{money(settlement.netPayableMinor, settlement.currency)}</strong></td>
         <td><span className={`status-text ${settlement.status.toLowerCase()}`}>{settlement.status}</span></td>
       </tr>)}</tbody>
     </table></div>}
@@ -190,34 +190,34 @@ export function Finance() {
     <div className="panel table-wrap">
       <div className="panel-head"><div><p className="eyebrow">SETTLEMENTS</p><h2>Settlement history</h2></div></div>
       <table>
-        <thead><tr><th>Period</th><th>Gross</th><th>Commission</th><th>Net</th><th>Status</th><th>Paid</th></tr></thead>
+        <thead><tr><th>Period</th><th className="num">Gross</th><th className="num">Commission</th><th className="num">Net</th><th>Status</th><th>Paid</th></tr></thead>
         <tbody>
           {settlements.map((item) => (
             <tr key={item.id}>
               <td>{new Date(item.periodStart).toLocaleDateString()} – {new Date(item.periodEnd).toLocaleDateString()}</td>
-              <td>{money(item.grossMinor, item.currency)}</td>
-              <td>−{money(item.commissionMinor, item.currency)}</td>
-              <td><strong>{money(item.netPayableMinor, item.currency)}</strong></td>
+              <td className="num">{money(item.grossMinor, item.currency)}</td>
+              <td className="num">−{money(item.commissionMinor, item.currency)}</td>
+              <td className="num"><strong>{money(item.netPayableMinor, item.currency)}</strong></td>
               <td><span className={`status-text ${item.status.toLowerCase()}`}>{item.status}</span></td>
               <td>{item.paidAt ? new Date(item.paidAt).toLocaleDateString() : "—"}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      {settlements.length === 0 ? <p className="empty">No settlements recorded yet.</p> : null}
+      {!loading && settlements.length === 0 ? <div className="empty"><h3>No settlements yet</h3><p>Settlements appear after the finance team closes a payout period.</p></div> : null}
     </div>
     {ledger.length > 0 ? <div className="panel table-wrap">
       <div className="panel-head"><div><p className="eyebrow">LEDGER</p><h2>Recent activity</h2></div></div>
       <table>
-        <thead><tr><th>When</th><th>Account</th><th>Description</th><th>Debit</th><th>Credit</th></tr></thead>
+        <thead><tr><th>When</th><th>Account</th><th>Description</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
         <tbody>
           {ledger.map((entry) => (
             <tr key={entry.id}>
               <td>{new Date(entry.occurredAt).toLocaleString()}</td>
               <td>{entry.accountCode}</td>
               <td>{entry.description ?? "—"}</td>
-              <td>{entry.debitMinor ? money(entry.debitMinor, entry.currency) : "—"}</td>
-              <td>{entry.creditMinor ? money(entry.creditMinor, entry.currency) : "—"}</td>
+              <td className="num">{entry.debitMinor ? money(entry.debitMinor, entry.currency) : "—"}</td>
+              <td className="num">{entry.creditMinor ? money(entry.creditMinor, entry.currency) : "—"}</td>
             </tr>
           ))}
         </tbody>

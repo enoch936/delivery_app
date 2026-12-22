@@ -262,7 +262,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
       {me && (tab === "social" || tab === "inbox") ? <SocialStudio key={tab} initialTab={tab === "inbox" ? "inbox" : "publish"} merchantId={me.merchant.id} merchantName={me.merchant.displayName} coverImageUrl={me.merchant.coverImageUrl} notify={setToast} /> : null}
       {me && tab === "control" ? <ControlCenter me={me} notify={setToast} /> : null}
     </main>
-    {toast ? <div className="toast">{toast}</div> : null}
+    {toast ? <div className={`toast ${/^(could not|unable|failed|can'?t|cannot|error)/i.test(toast) ? "error" : "success"}`} role="status" aria-live="polite">{toast}</div> : null}
   </div>;
 }
 
