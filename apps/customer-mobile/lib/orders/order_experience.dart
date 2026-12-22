@@ -1192,11 +1192,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
                       children: [
                         _OxHero(order: order, tracking: _tracking),
-                        if (asMap(order['capabilities'])['canReview'] ==
-                            true) ...[
-                          const SizedBox(height: 12),
-                          _OxReviewPrompt(busy: _busy, onRate: _rateOrder),
-                        ],
                         const SizedBox(height: 12),
                         _OxMapCard(
                           tracking: _tracking,
@@ -1245,9 +1240,14 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                           ),
                           const SizedBox(height: 12),
                         ],
-                        _OxTimelineCard(order: order),
-                        const SizedBox(height: 12),
                         _OxItemsCard(order: order),
+                        const SizedBox(height: 12),
+                        if (asMap(order['capabilities'])['canReview'] ==
+                            true) ...[
+                          _OxReviewPrompt(busy: _busy, onRate: _rateOrder),
+                          const SizedBox(height: 12),
+                        ],
+                        _OxTimelineCard(order: order),
                         const SizedBox(height: 12),
                         if ((order['status'] == 'IN_TRANSIT' ||
                                 order['status'] == 'PICKED_UP') &&
@@ -1665,6 +1665,11 @@ class _OxMapCard extends StatelessWidget {
     final pickup = tracking == null ? null : tracking!['pickup'];
     final courier = tracking == null ? null : asMap(tracking!['courier']);
     final location = courier == null ? null : courier['location'];
+    final eta = tracking == null ? null : asMap(tracking!['eta']);
+    final distanceMeters = eta?['distanceMeters'];
+    final distanceLabel = distanceMeters is num
+        ? '${(distanceMeters / 1000).toStringAsFixed(1)} km remaining'
+        : null;
     final hasAnyPoint = destination is Map || pickup is Map || location is Map;
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -1702,16 +1707,27 @@ class _OxMapCard extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-            child: Row(
+            child: Wrap(
+              spacing: 14,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 _OxLegendDot(color: const Color(0xFF0B6E99), text: 'Courier'),
-                const SizedBox(width: 14),
                 _OxLegendDot(color: const Color(0xFF2E7D5B), text: 'You'),
-                if (pickup is Map) ...[
-                  const SizedBox(width: 14),
+                if (pickup is Map)
                   _OxLegendDot(color: const Color(0xFFE8613D), text: 'Store'),
-                ],
-                const Spacer(),
+                if (distanceLabel != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.near_me_outlined, size: 14,
+                          color: theme.colorScheme.onSurfaceVariant),
+                      const SizedBox(width: 4),
+                      Text(distanceLabel,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w700)),
+                    ],
+                  ),
                 Text(
                   'OpenStreetMap · MapLibre',
                   style: theme.textTheme.labelSmall?.copyWith(
@@ -2467,24 +2483,21 @@ class _OxTimelineCard extends StatelessWidget {
       return const SizedBox.shrink();
     }
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      child: Theme(
+        data: theme.copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          initiallyExpanded: false,
+          leading: Icon(Icons.route_rounded, color: _oxStatusColor(status)),
+          title: Text('Delivery timeline',
+              style: theme.textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w800)),
+          subtitle: Text(
+            '${timeline.length} updates · latest ${_oxRelative(_oxDate(timeline.first['createdAt']))}',
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
           children: [
-            Row(
-              children: [
-                const Icon(Icons.route_rounded, size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  'Delivery timeline',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
             for (var index = 0; index < timeline.length; index++)
               _OxTimelineRow(
                 event: timeline[index],
