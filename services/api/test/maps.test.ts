@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildMapStyle } from "../src/modules/maps/map-style.service.js";
 import { decodePolyline } from "../src/modules/maps/polyline.js";
+import { xyzToTmsRow } from "../src/modules/maps/map-tile-database.service.js";
 import type { MapRuntimeSettings } from "../src/modules/maps/maps.types.js";
 
 const settings: MapRuntimeSettings = {
@@ -38,4 +39,11 @@ test("standard style contains no satellite imagery", () => {
   const style = buildMapStyle(settings, "standard");
   const sources = style.sources as Record<string, Record<string, unknown>>;
   assert.deepEqual(Object.keys(sources), ["base", "participants", "delivery-route", "delivery-route-completed", "delivery-route-alternative"]);
+});
+
+test("converts XYZ tile rows to the MBTiles TMS row convention", () => {
+  assert.equal(xyzToTmsRow(0, 0), 0);
+  assert.equal(xyzToTmsRow(1, 0), 1);
+  assert.equal(xyzToTmsRow(1, 1), 0);
+  assert.equal(xyzToTmsRow(14, 4321), 12_062);
 });

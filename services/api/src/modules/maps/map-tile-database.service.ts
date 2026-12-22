@@ -2,6 +2,10 @@ import { Injectable, OnModuleDestroy, ServiceUnavailableException } from "@nestj
 import { Pool } from "pg";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 
+export function xyzToTmsRow(zoom: number, y: number): number {
+  return (1 << zoom) - 1 - y;
+}
+
 type StoredAsset = Readonly<{ content: Buffer; contentType: string; etag: string }>;
 type StoredTile = Readonly<{ content: Buffer; etag: string }>;
 
@@ -17,7 +21,7 @@ export class MapTileDatabaseService implements OnModuleDestroy {
   async tile(z: number, x: number, y: number): Promise<StoredTile | undefined> {
     const row = await this.queryOne<{ tile_data: Buffer; etag: string }>(
       "SELECT tile_data, md5(tile_data) AS etag FROM map_tiles WHERE zoom_level = $1 AND tile_column = $2 AND tile_row = $3",
-      [z, x, (1 << z) - 1 - y]
+      [z, x, xyzToTmsRow(z, y)]
     );
     return row ? { content: row.tile_data, etag: row.etag } : undefined;
   }

@@ -119,7 +119,7 @@ export class MapsController {
     if (!tile) throw new NotFoundException("Map tile was not found.");
     const etag = `"${tile.etag}"`;
     response.header("Content-Type", "application/x-protobuf");
-    response.header("Cache-Control", "public, max-age=2592000, immutable");
+    response.header("Cache-Control", "public, max-age=86400");
     response.header("ETag", etag);
     response.header("X-Content-Type-Options", "nosniff");
     if (tile.content[0] === 0x1f && tile.content[1] === 0x8b) response.header("Content-Encoding", "gzip");
@@ -158,7 +158,7 @@ export class MapsController {
     if (!asset) throw new NotFoundException("Map asset was not found.");
     const etag = `"${asset.etag}"`;
     response.header("Content-Type", asset.contentType);
-    response.header("Cache-Control", "public, max-age=2592000, immutable");
+    response.header("Cache-Control", "public, max-age=86400");
     response.header("ETag", etag);
     response.header("X-Content-Type-Options", "nosniff");
     if (request.headers["if-none-match"] === etag) {
