@@ -4945,6 +4945,12 @@ class _CartScreenState extends State<CartScreen> {
   bool loading = true;
   String? error;
   bool updating = false;
+  final TextEditingController _promoController = TextEditingController();
+  bool _promoBusy = false;
+  String? _appliedPromoCode;
+  int _promoDiscountMinor = 0;
+  String? _promoMessage;
+  bool _promoApplied = false;
 
   Map<String, dynamic>? get cart =>
       carts.isEmpty ? null : carts[_safeIndex(selected, carts.length)];
@@ -4983,6 +4989,12 @@ class _CartScreenState extends State<CartScreen> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _promoController.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -5062,6 +5074,12 @@ class _CartScreenState extends State<CartScreen> {
     final id = updated['id']?.toString() ?? previousId;
     final hasItems = asList(updated['items']).isNotEmpty;
     setState(() {
+      if (_appliedPromoCode != null) {
+        _appliedPromoCode = null;
+        _promoDiscountMinor = 0;
+        _promoMessage = 'Cart changed. Apply the code again.';
+        _promoApplied = false;
+      }
       if (!hasItems) {
         carts.removeWhere((entry) => entry['id']?.toString() == id);
         selected = _safeIndex(selected, carts.length);
@@ -5139,6 +5157,206 @@ class _CartScreenState extends State<CartScreen> {
     }
   }
 
+  Future<void> _applyPromotion() async {
+    final current = cart;
+    final code = _promoController.text.trim().toUpperCase();
+    final merchantId = current?['merchantId']?.toString();
+    if (current == null || merchantId == null || code.isEmpty) {
+      setState(() {
+        _promoMessage = 'Enter a promotion code first.';
+        _promoApplied = false;
+      });
+      return;
+    }
+    setState(() {
+      _promoBusy = true;
+      _promoMessage = null;
+      _promoApplied = false;
+      _appliedPromoCode = null;
+      _promoDiscountMinor = 0;
+    });
+    try {
+      final result = asMap(
+        await widget.client.post('/v1/promotions/validate', {
+          'code': code,
+          'merchantId': merchantId,
+          'subtotalMinor': current['itemsSubtotalMinor'] ?? 0,
+          'currency': current['currency']?.toString() ?? 'ETB',
+        }),
+      );
+      if (!mounted) return;
+      final discount = (result['discountMinor'] as num?)?.toInt() ?? 0;
+      setState(() {
+        _appliedPromoCode = result['code']?.toString() ?? code;
+        _promoDiscountMinor = discount;
+        _promoMessage = 'Applied ${result['code'] ?? code} · saved ${money(discount, current['currency']?.toString())}';
+        _promoApplied = true;
+      });
+      HapticFeedback.selectionClick();
+    } catch (cause) {
+      if (!mounted) return;
+      setState(() {
+        _promoMessage = cause is ApiException ? cause.message : cause.toString();
+        _promoApplied = false;
+      });
+    } finally {
+      if (mounted) setState(() => _promoBusy = false);
+    }
+  }
+
+  void _clearPromotion() {
+    setState(() {
+          _promoController.clear();
+      _appliedPromoCode = null;
+      _promoDiscountMinor = 0;
+      _promoMessage = 'Promotion removed.';
+      _promoApplied = false;
+    });
+  }
+
+  int _extrasTotalMinor(List<Map<String, dynamic>> items) => items.fold<int>(
+    0,
+    (sum, item) =>
+        sum +
+        asList(item['options']).fold<int>(
+          0,
+          (optionSum, option) =>
+              optionSum +
+              ((option['priceDeltaMinor'] as num?)?.toInt() ?? 0) *
+                  ((item['quantity'] as num?)?.toInt() ?? 1),
+        ),
+  );
+
+  Widget _cartSummaryRow(
+    String title,
+    String value, {
+    bool bold = false,
+    Color? color,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
+              color: color,
+            ),
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+            color: color,
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _cartSummaryCard(Map<String, dynamic> current, int extrasMinor) {
+    final currency = current['currency']?.toString() ?? 'ETB';
+    final subtotal = (current['itemsSubtotalMinor'] as num?)?.toInt() ?? 0;
+    final baseItems = (subtotal - extrasMinor).clamp(0, subtotal);
+    final itemsTotal = (subtotal - _promoDiscountMinor).clamp(0, subtotal);
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            _cartSummaryRow('Items', money(baseItems, currency)),
+            _cartSummaryRow('Paid extras', money(extrasMinor, currency)),
+            _cartSummaryRow('Subtotal', money(subtotal, currency)),
+            _cartSummaryRow('Delivery fee', 'Calculated at checkout'),
+            _cartSummaryRow('Service fee', 'Calculated at checkout'),
+            if (_promoDiscountMinor > 0)
+              _cartSummaryRow(
+                'Discount',
+                '−${money(_promoDiscountMinor, currency)}',
+                color: const Color(0xFF2E7D32),
+              ),
+            const Divider(height: 18),
+            _cartSummaryRow(
+              'Items total',
+              money(itemsTotal, currency),
+              bold: true,
+            ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Final total includes delivery, service fee, and tax after you choose checkout details.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _promotionEntry() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _promoController,
+                enabled: !_promoBusy,
+                textCapitalization: TextCapitalization.characters,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _applyPromotion(),
+                decoration: InputDecoration(
+                  labelText: 'Promo code',
+                  hintText: 'WELCOME20',
+                  isDense: true,
+                  suffixIcon: _appliedPromoCode == null
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear promo code',
+                          onPressed: _promoBusy ? null : _clearPromotion,
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonal(
+              onPressed: _promoBusy ? null : _applyPromotion,
+              child: _promoBusy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Apply'),
+            ),
+          ],
+        ),
+        if (_promoMessage != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            _promoMessage!,
+            style: TextStyle(
+              fontSize: 12,
+              color: _promoApplied
+                  ? const Color(0xFF2E7D32)
+                  : Theme.of(context).colorScheme.error,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _cartSwitcher() {
     return SizedBox(
       height: 42,
@@ -5154,7 +5372,14 @@ class _CartScreenState extends State<CartScreen> {
           final isSelected = index == selected;
           return ChoiceChip(
             selected: isSelected,
-            onSelected: (_) => setState(() => selected = index),
+            onSelected: (_) => setState(() {
+              selected = index;
+              _promoController.clear();
+              _appliedPromoCode = null;
+              _promoDiscountMinor = 0;
+              _promoMessage = null;
+              _promoApplied = false;
+            }),
             avatar: Icon(
               isSelected ? Icons.check_rounded : Icons.storefront_outlined,
               size: 16,
@@ -5180,6 +5405,10 @@ class _CartScreenState extends State<CartScreen> {
     final empty = cart == null || items.isEmpty;
     final theme = Theme.of(context);
     final fulfillment = asMap(cart?['fulfillment']);
+    final extrasMinor = _extrasTotalMinor(items);
+    final itemsTotal =
+        ((cart?['itemsSubtotalMinor'] as num?)?.toInt() ?? 0) -
+        _promoDiscountMinor;
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -5283,7 +5512,29 @@ class _CartScreenState extends State<CartScreen> {
                         child: Padding(
                           padding: const EdgeInsets.all(14),
                           child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: SizedBox(
+                                  width: 64,
+                                  height: 64,
+                                  child: AppNetworkImage(
+                                    url: item['imageUrl']?.toString(),
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 200,
+                                    fallback: Container(
+                                      color: const Color(0xFFF0EAD9),
+                                      alignment: Alignment.center,
+                                      child: const Icon(
+                                        Icons.local_mall_outlined,
+                                        color: Color(0xFFE8613D),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -5294,16 +5545,23 @@ class _CartScreenState extends State<CartScreen> {
                                         fontWeight: FontWeight.w700,
                                       ),
                                     ),
-                                    if ((item['optionsLabel']?.toString() ?? '')
-                                        .isNotEmpty) ...[
+                                    if (asList(item['options']).isNotEmpty) ...[
                                       const SizedBox(height: 2),
-                                      Text(
-                                        item['optionsLabel'].toString(),
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          color: Color(0xFF6B7468),
+                                      for (final option in asList(
+                                        item['options'],
+                                      ))
+                                        Padding(
+                                          padding: const EdgeInsets.only(top: 2),
+                                          child: Text(
+                                            '${option['displayName'] ?? 'Extra'}${((option['priceDeltaMinor'] as num?)?.toInt() ?? 0) > 0 ? ' · +${money(option['priceDeltaMinor'] as num?, item['currency']?.toString())} each' : ''}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              color: Color(0xFF6B7468),
+                                            ),
+                                          ),
                                         ),
-                                      ),
                                     ],
                                     const SizedBox(height: 4),
                                     Text(
@@ -5393,39 +5651,10 @@ class _CartScreenState extends State<CartScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Subtotal',
-                        style: TextStyle(color: Color(0xFF6B7468)),
-                      ),
-                      AnimatedSwitcher(
-                        duration: AppMotion.fast,
-                        transitionBuilder: (child, anim) => FadeTransition(
-                          opacity: anim,
-                          child: SlideTransition(
-                            position: Tween(
-                              begin: const Offset(0, 0.25),
-                              end: Offset.zero,
-                            ).animate(anim),
-                            child: child,
-                          ),
-                        ),
-                        child: Text(
-                          money(
-                            cart!['itemsSubtotalMinor'] as num?,
-                            cart!['currency']?.toString(),
-                          ),
-                          key: ValueKey(
-                            '${cart!['itemsSubtotalMinor']}-${cart!['currency']}',
-                          ),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ],
-                  ),
+                  const SizedBox(height: 10),
+                  _cartSummaryCard(cart!, extrasMinor),
+                  const SizedBox(height: 14),
+                  _promotionEntry(),
                   if (fulfillment['supportsPickup'] == true ||
                       fulfillment['allowsScheduling'] == true) ...[
                     const SizedBox(height: 14),
@@ -5479,6 +5708,7 @@ class _CartScreenState extends State<CartScreen> {
                               builder: (_) => CheckoutScreen(
                                 client: widget.client,
                                 merchantId: cart!['merchantId'] as String,
+                                initialPromotionCode: _appliedPromoCode,
                                 menuQrCode: widget.qrMenuCode,
                                 qrPickupLocationId: widget.qrPickupLocationId,
                                 qrPickupLocationName:
@@ -5490,8 +5720,23 @@ class _CartScreenState extends State<CartScreen> {
                           );
                           if (placed == true && mounted) navigator.pop();
                         },
-                  child: Text(
-                    'Checkout · ${money(cart!['itemsSubtotalMinor'] as num?, cart!['currency']?.toString())}',
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(56),
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                  ),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Continue to checkout',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      Text(
+                        money(itemsTotal, cart!['currency']?.toString()),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -5505,6 +5750,7 @@ class CheckoutScreen extends StatefulWidget {
     super.key,
     required this.client,
     required this.merchantId,
+    this.initialPromotionCode,
     this.menuQrCode,
     this.qrPickupLocationId,
     this.qrPickupLocationName,
@@ -5514,6 +5760,7 @@ class CheckoutScreen extends StatefulWidget {
 
   final ApiClient client;
   final String merchantId;
+  final String? initialPromotionCode;
   final String? menuQrCode;
   final String? qrPickupLocationId;
   final String? qrPickupLocationName;
@@ -5544,7 +5791,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   final phoneController = TextEditingController();
   final addressController = TextEditingController();
   final instructionsController = TextEditingController();
-  final promoController = TextEditingController();
   final orderInstructionsController = TextEditingController();
 
   int tipMinor = 0;
@@ -5565,6 +5811,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       fulfillmentType = 'pickup';
       pickupLocationId = widget.qrPickupLocationId;
     }
+    appliedPromoCode = widget.initialPromotionCode;
     _loadAddresses();
     _loadMerchant();
   }
@@ -5633,7 +5880,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     phoneController.dispose();
     addressController.dispose();
     instructionsController.dispose();
-    promoController.dispose();
     orderInstructionsController.dispose();
     super.dispose();
   }
@@ -6243,55 +6489,16 @@ class _CheckoutScreenState extends State<CheckoutScreen>
           ],
           const SizedBox(height: 18),
           Text(
-            'Promotion, tip and notes',
+            'Tip and notes',
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.w800,
             ),
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: promoController,
-                  textCapitalization: TextCapitalization.characters,
-                  decoration: InputDecoration(
-                    labelText: 'Promo code',
-                    hintText: 'WELCOME20',
-                    suffixIcon: appliedPromoCode == null
-                        ? null
-                        : IconButton(
-                            tooltip: 'Remove promo code',
-                            onPressed: busy
-                                ? null
-                                : () => setState(() {
-                                    promoController.clear();
-                                    appliedPromoCode = null;
-                                    quote = null;
-                                  }),
-                            icon: const Icon(Icons.close),
-                          ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.tonal(
-                onPressed: busy
-                    ? null
-                    : () => setState(() {
-                        final code = promoController.text.trim().toUpperCase();
-                        appliedPromoCode = code.isEmpty ? null : code;
-                        quote = null;
-                      }),
-                child: const Text('Apply'),
-              ),
-            ],
-          ),
           if (appliedPromoCode != null)
             Padding(
-              padding: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.only(top: 8),
               child: Text(
-                'Promo $appliedPromoCode will be validated in the total.',
+                'Promo $appliedPromoCode was validated in your cart and will be included in the checkout total.',
                 style: const TextStyle(fontSize: 11, color: Color(0xFF2F6B4F)),
               ),
             ),
