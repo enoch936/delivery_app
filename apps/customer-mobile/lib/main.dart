@@ -24,6 +24,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'account/accessibility_controller.dart';
 import 'account/account_screen.dart';
+import 'account/address_map_picker.dart';
 import 'account/support_screen.dart';
 import 'account/notifications_screen.dart';
 import 'app_localizations.dart';
@@ -5709,6 +5710,20 @@ class _CartScreenState extends State<CartScreen> {
                                 client: widget.client,
                                 merchantId: cart!['merchantId'] as String,
                                 initialPromotionCode: _appliedPromoCode,
+                                initialItemsTotalMinor:
+                                    (((cart!['itemsSubtotalMinor'] as num?)
+                                                    ?.toInt() ??
+                                                0) -
+                                            _promoDiscountMinor)
+                                        .clamp(
+                                          0,
+                                          (cart!['itemsSubtotalMinor'] as num?)
+                                                  ?.toInt() ??
+                                              0,
+                                        )
+                                        .toInt(),
+                                initialCurrency:
+                                    cart!['currency']?.toString() ?? 'ETB',
                                 menuQrCode: widget.qrMenuCode,
                                 qrPickupLocationId: widget.qrPickupLocationId,
                                 qrPickupLocationName:
@@ -5751,6 +5766,8 @@ class CheckoutScreen extends StatefulWidget {
     required this.client,
     required this.merchantId,
     this.initialPromotionCode,
+    this.initialItemsTotalMinor = 0,
+    this.initialCurrency = 'ETB',
     this.menuQrCode,
     this.qrPickupLocationId,
     this.qrPickupLocationName,
@@ -5761,6 +5778,8 @@ class CheckoutScreen extends StatefulWidget {
   final ApiClient client;
   final String merchantId;
   final String? initialPromotionCode;
+  final int initialItemsTotalMinor;
+  final String initialCurrency;
   final String? menuQrCode;
   final String? qrPickupLocationId;
   final String? qrPickupLocationName;
@@ -5782,9 +5801,13 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   String? error;
   bool showAddressForm = false;
   String fulfillmentType = 'delivery';
+  int _checkoutStep = 0;
   Map<String, dynamic>? merchantInfo;
   String? pickupLocationId;
   DateTime? scheduledFor;
+  double? _newAddressLatitude;
+  double? _newAddressLongitude;
+  String? _pinnedAddress;
 
   final labelController = TextEditingController(text: 'Home');
   final recipientController = TextEditingController();
@@ -5800,6 +5823,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   List<Map<String, dynamic>> payments = [];
   bool _awaitingProviderReturn = false;
   bool _verifyingPayment = false;
+  bool _trackingOpened = false;
 
   @override
   void initState() {
@@ -5909,6 +5933,16 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   }
 
   Future<void> _createAddress() async {
+    if (_newAddressLatitude == null || _newAddressLongitude == null) {
+      setState(
+        () => error = 'Pin the delivery point on the map before saving.',
+      );
+      return;
+    }
+    if (addressController.text.trim().length < 5) {
+      setState(() => error = 'Enter an address or nearby landmark.');
+      return;
+    }
     setState(() {
       busy = true;
       error = null;
@@ -5922,8 +5956,8 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         'deliveryInstructions': instructionsController.text.trim().isEmpty
             ? null
             : instructionsController.text.trim(),
-        'latitude': 9.0306,
-        'longitude': 38.7406,
+        'latitude': _newAddressLatitude,
+        'longitude': _newAddressLongitude,
         'isDefault': true,
       });
       final created = asMap(result);
@@ -5939,6 +5973,31 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Future<void> _pickCheckoutLocation() async {
+    final selected = await Navigator.of(context).push<AddressLocation>(
+      MaterialPageRoute<AddressLocation>(
+        builder: (_) => AddressMapPickerScreen(
+          client: widget.client,
+          initialLatitude: _newAddressLatitude,
+          initialLongitude: _newAddressLongitude,
+          initialAddress: addressController.text.trim().isEmpty
+              ? null
+              : addressController.text.trim(),
+        ),
+      ),
+    );
+    if (selected == null || !mounted) return;
+    setState(() {
+      _newAddressLatitude = selected.latitude;
+      _newAddressLongitude = selected.longitude;
+      _pinnedAddress = selected.addressLine;
+      if (addressController.text.trim().length < 5) {
+        addressController.text = selected.addressLine;
+      }
+      error = null;
+    });
   }
 
   Future<void> _quoteOrder() async {
@@ -5971,6 +6030,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       if (mounted) {
         setState(() {
           quote = asMap(result);
+          _checkoutStep = 1;
           final provider = asMap(
             asMap(result)['breakdown'],
           )['paymentProvider']?.toString();
@@ -6020,6 +6080,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         );
         if (result['status'] == 'AWAITING_PAYMENT' && paymentMethod != null) {
           await _pay(paymentMethod!);
+        }
+        if (mounted && order?['status'] != 'AWAITING_PAYMENT') {
+          await _navigateToTracking();
         }
       }
     } catch (cause) {
@@ -6092,19 +6155,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         );
       } else {
         HapticFeedback.lightImpact();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              method == 'cash'
-                  ? (widget.qrFulfillmentMode == 'table'
-                        ? 'Cash payment selected. Pay the merchant at your table.'
-                        : fulfillmentType == 'pickup'
-                        ? 'Cash payment selected. Pay at the pickup counter.'
-                        : 'Cash payment selected. Pay the courier on delivery.')
-                  : 'Sandbox payment completed.',
-            ),
-          ),
-        );
       }
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
@@ -6151,11 +6201,14 @@ class _CheckoutScreenState extends State<CheckoutScreen>
           _awaitingProviderReturn = false;
           await _loadPayments(orderId);
           if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Payment confirmed. Your order is in.'),
-            ),
+          await showAppCelebration(
+            context,
+            title: 'Payment confirmed',
+            message: 'Your order is ready to follow live.',
+            icon: Icons.verified_rounded,
+            color: const Color(0xFF1F6A45),
           );
+          await _navigateToTracking();
           return;
         }
         if (attempt < 7) {
@@ -6168,6 +6221,21 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       _verifyingPayment = false;
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Future<void> _navigateToTracking() async {
+    final orderId = order?['id']?.toString();
+    if (orderId == null || orderId.isEmpty || _trackingOpened || !mounted) {
+      return;
+    }
+    _trackingOpened = true;
+    await Navigator.of(context).pushReplacement<void, bool>(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            OrderDetailScreen(client: widget.client, orderId: orderId),
+      ),
+      result: true,
+    );
   }
 
   @override
@@ -6184,405 +6252,722 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     }
     return Scaffold(
       appBar: AppBar(title: const Text('Checkout')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+      body: Column(
         children: [
-          if (error != null) ...[
-            ErrorBanner(message: error!),
-            const SizedBox(height: 14),
-          ],
-          if (widget.menuQrCode != null) ...[
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEAF2E9),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.qr_code_2_rounded, color: Color(0xFF3C7046)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      widget.qrFulfillmentMode == 'table'
-                          ? 'Order for table ${widget.qrTableLabel ?? ''} · ${widget.qrPickupLocationName ?? 'this location'}'
-                          : 'Pickup at ${widget.qrPickupLocationName ?? 'the location on this QR code'}',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+          _checkoutProgress(theme),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              children: [
+                if (error != null) ...[
+                  ErrorBanner(message: error!),
+                  const SizedBox(height: 14),
+                ],
+                if (widget.menuQrCode != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEAF2E9),
+                      borderRadius: BorderRadius.circular(16),
                     ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.qr_code_2_rounded,
+                          color: Color(0xFF3C7046),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            widget.qrFulfillmentMode == 'table'
+                                ? 'Order for table ${widget.qrTableLabel ?? ''} · ${widget.qrPickupLocationName ?? 'this location'}'
+                                : 'Pickup at ${widget.qrPickupLocationName ?? 'the location on this QR code'}',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                ],
+                Text(
+                  'Fulfillment',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SegmentedButton<String>(
+                  segments: [
+                    if (widget.menuQrCode == null)
+                      const ButtonSegment(
+                        value: 'delivery',
+                        icon: Icon(Icons.delivery_dining_outlined),
+                        label: Text('Delivery'),
+                      ),
+                    if (widget.menuQrCode == null &&
+                        _fulfillment['supportsPickup'] == true)
+                      const ButtonSegment(
+                        value: 'pickup',
+                        icon: Icon(Icons.storefront_outlined),
+                        label: Text('Pickup'),
+                      ),
+                    if (widget.menuQrCode != null &&
+                        widget.qrFulfillmentMode == 'table')
+                      const ButtonSegment(
+                        value: 'table',
+                        icon: Icon(Icons.table_restaurant_outlined),
+                        label: Text('Table'),
+                      ),
+                    if (widget.menuQrCode != null &&
+                        widget.qrFulfillmentMode != 'table')
+                      const ButtonSegment(
+                        value: 'pickup',
+                        icon: Icon(Icons.storefront_outlined),
+                        label: Text('Pickup'),
+                      ),
+                  ],
+                  selected: {
+                    widget.menuQrCode != null &&
+                            widget.qrFulfillmentMode == 'table'
+                        ? 'table'
+                        : fulfillmentType,
+                  },
+                  onSelectionChanged: (selection) {
+                    if (widget.menuQrCode != null) return;
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      fulfillmentType = selection.first;
+                      quote = null;
+                      _checkoutStep = 0;
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                if (_checkoutStep == 0) ...[
+                  if (fulfillmentType == 'delivery') ...[
+                    Text(
+                      'Deliver to',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    RadioGroup<String>(
+                      groupValue: selectedAddress,
+                      onChanged: (value) {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          selectedAddress = value;
+                          quote = null;
+                        });
+                      },
+                      child: Column(
+                        children: addresses
+                            .map(
+                              (address) => Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: AnimatedContainer(
+                                  duration: AppMotion.fast,
+                                  curve: AppMotion.curve,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(14),
+                                    color: selectedAddress == address['id']
+                                        ? const Color(0xFFF4FAF5)
+                                        : const Color(0xFFFFFDF7),
+                                  ),
+                                  child: RadioListTile<String>(
+                                    value: address['id'] as String,
+                                    title: Text(
+                                      '${address['label']} · ${address['recipientName']}',
+                                    ),
+                                    subtitle: Text(
+                                      address['addressLine']?.toString() ?? '',
+                                    ),
+                                    tileColor: Colors.transparent,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                      side: BorderSide(
+                                        color: selectedAddress == address['id']
+                                            ? const Color(0xFF8FB79A)
+                                            : const Color(0xFFD9D5C7),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () =>
+                          setState(() => showAddressForm = !showAddressForm),
+                      icon: Icon(
+                        showAddressForm
+                            ? Icons.close
+                            : Icons.add_location_alt_outlined,
+                      ),
+                      label: Text(
+                        showAddressForm
+                            ? 'Cancel new address'
+                            : 'Add a new address',
+                      ),
+                    ),
+                    AnimatedSize(
+                      duration: AppMotion.normal,
+                      curve: AppMotion.curve,
+                      child: AnimatedSwitcher(
+                        duration: AppMotion.normal,
+                        child: !showAddressForm
+                            ? const SizedBox.shrink()
+                            : Column(
+                                key: const ValueKey('addr-form'),
+                                children: [
+                                  const SizedBox(height: 6),
+                                  TextField(
+                                    controller: labelController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Label',
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: recipientController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Recipient name',
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: phoneController,
+                                    keyboardType: TextInputType.phone,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Phone (+251…)',
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: addressController,
+                                    maxLines: 2,
+                                    maxLength: 400,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Address or nearby landmark',
+                                      hintText:
+                                          'Building, street, area or landmark',
+                                      counterText: '',
+                                    ),
+                                  ),
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: OutlinedButton.icon(
+                                      onPressed: busy
+                                          ? null
+                                          : _pickCheckoutLocation,
+                                      icon: Icon(
+                                        _newAddressLatitude == null
+                                            ? Icons.add_location_alt_outlined
+                                            : Icons.location_on_rounded,
+                                      ),
+                                      label: Text(
+                                        _newAddressLatitude == null
+                                            ? 'Pin exact location on map'
+                                            : 'Location pinned · ${_pinnedAddress ?? 'Tap to adjust'}',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: instructionsController,
+                                    decoration: const InputDecoration(
+                                      labelText:
+                                          'Delivery instructions (optional)',
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  OutlinedButton(
+                                    onPressed: busy ? null : _createAddress,
+                                    child: const Text('Save address'),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
+                  ] else ...[
+                    Text(
+                      widget.qrFulfillmentMode == 'table'
+                          ? 'Table service'
+                          : 'Collect from',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    if (widget.menuQrCode != null)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEAF2E9),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.storefront_outlined),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                widget.qrFulfillmentMode == 'table'
+                                    ? 'Table ${widget.qrTableLabel ?? ''} · ${widget.qrPickupLocationName ?? 'this location'}'
+                                    : widget.qrPickupLocationName ?? 'Pickup location from scanned QR code',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const Icon(Icons.lock_outline, size: 18),
+                          ],
+                        ),
+                      )
+                    else
+                      RadioGroup<String>(
+                        groupValue: pickupLocationId,
+                        onChanged: (value) => setState(() {
+                          pickupLocationId = value;
+                          quote = null;
+                        }),
+                        child: Column(
+                          children: asList(merchantInfo?['pickupLocations'])
+                              .map(
+                                (location) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: RadioListTile<String>(
+                                    value: location['id'] as String,
+                                    title: Text(
+                                      location['name']?.toString() ?? 'Store',
+                                    ),
+                                    subtitle: Text(
+                                      location['addressLine']?.toString() ?? '',
+                                    ),
+                                    tileColor: const Color(0xFFFFFDF7),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                      side: const BorderSide(
+                                        color: Color(0xFFD9D5C7),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ),
+                    AnimatedSwitcher(
+                      duration: AppMotion.fast,
+                      child: _fulfillment['pickupInstructions'] == null
+                          ? const SizedBox.shrink()
+                          : Text(
+                              _fulfillment['pickupInstructions'].toString(),
+                              key: ValueKey(
+                                _fulfillment['pickupInstructions'].toString(),
+                              ),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: const Color(0xFF6B7468),
+                              ),
+                            ),
+                    ),
+                  ],
+                  if ((_fulfillment['maxScheduleDays'] as num? ?? 0) > 0) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      'When?',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('As soon as possible'),
+                          selected: scheduledFor == null,
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              scheduledFor = null;
+                              quote = null;
+                            });
+                          },
+                        ),
+                        ChoiceChip(
+                          avatar: const Icon(Icons.schedule, size: 16),
+                          label: Text(
+                            scheduledFor == null
+                                ? 'Schedule for later'
+                                : formatSchedule(scheduledFor!),
+                          ),
+                          selected: scheduledFor != null,
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            _pickSchedule();
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  Text(
+                    'Tip and notes',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  if (appliedPromoCode != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        'Promo $appliedPromoCode was validated in your cart and will be included in the checkout total.',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF2F6B4F),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  if (widget.qrFulfillmentMode != 'table') ...[
+                    Text(
+                      'Courier tip',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      children: [0, 1000, 2000, 3000, 5000]
+                          .map(
+                            (amount) => ChoiceChip(
+                              label: Text(
+                                amount == 0 ? 'No tip' : 'ETB ${amount ~/ 100}',
+                              ),
+                              selected: tipMinor == amount,
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() {
+                                  tipMinor = amount;
+                                  quote = null;
+                                });
+                              },
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
+                  if (fulfillmentType == 'delivery') ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: orderInstructionsController,
+                      maxLength: 500,
+                      decoration: const InputDecoration(
+                        labelText: 'Delivery instructions (optional)',
+                      ),
+                      onChanged: (_) => setState(() => quote = null),
+                    ),
+                  ],
+                ],
+                if (_checkoutStep == 1 && quote != null) ...[
+                  _paymentStepView(theme),
+                ],
+                if (_checkoutStep == 2 && quote != null) ...[_quoteView(theme)],
+              ],
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: _checkoutActionBar(),
+    );
+  }
+
+  int get _checkoutTotalMinor =>
+      (asMap(quote?['breakdown'])['totalMinor'] as num?)?.toInt() ??
+      widget.initialItemsTotalMinor;
+
+  String get _checkoutCurrency =>
+      asMap(quote?['breakdown'])['currency']?.toString() ??
+      widget.initialCurrency;
+
+  Widget _checkoutProgress(ThemeData theme) {
+    const labels = ['Address', 'Payment', 'Confirm'];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
+      child: Column(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: LinearProgressIndicator(
+              value: (_checkoutStep + 1) / 3,
+              minHeight: 3,
+              backgroundColor: theme.colorScheme.surfaceContainerHighest,
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (var index = 0; index < labels.length; index++) ...[
+                if (index > 0) const Spacer(),
+                Text(
+                  labels[index],
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontWeight: index == _checkoutStep
+                        ? FontWeight.w800
+                        : FontWeight.w500,
+                    color: index <= _checkoutStep
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _paymentStepView(ThemeData theme) {
+    final breakdown = asMap(quote?['breakdown']);
+    final options = _paymentOptions(breakdown);
+    if (options.isEmpty) {
+      return const EmptyState(
+        icon: Icons.payment_outlined,
+        title: 'No payment method available',
+        message: 'Go back and try again after checking the order details.',
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Choose how to pay',
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Order total · ${money(_checkoutTotalMinor, _checkoutCurrency)}',
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 14),
+        for (final entry in options.entries)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Material(
+              color: paymentMethod == entry.key
+                  ? theme.colorScheme.secondaryContainer.withValues(alpha: .45)
+                  : theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(16),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: busy
+                    ? null
+                    : () => setState(() => paymentMethod = entry.key),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: paymentMethod == entry.key
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.outlineVariant,
+                      width: paymentMethod == entry.key ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: _paymentColor(entry.key)
+                              .withValues(alpha: .12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: _paymentMark(entry.key),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              entry.value,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              _paymentDescription(entry.key),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        paymentMethod == entry.key
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.radio_button_unchecked_rounded,
+                        color: paymentMethod == entry.key
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Color _paymentColor(String method) => switch (method) {
+    'cash' => const Color(0xFF2F6B4F),
+    'telebirr' => const Color(0xFF1E88E5),
+    'stripe' => const Color(0xFF6772E5),
+    'chapa' => const Color(0xFF4C6B35),
+    _ => const Color(0xFFE8613D),
+  };
+
+  Widget _paymentMark(String method) => switch (method) {
+    'cash' => Icon(Icons.payments_outlined, color: _paymentColor(method)),
+    'telebirr' => Text(
+      'T',
+      style: TextStyle(
+        color: _paymentColor(method),
+        fontWeight: FontWeight.w900,
+        fontSize: 23,
+      ),
+    ),
+    'stripe' => Icon(Icons.credit_card_rounded, color: _paymentColor(method)),
+    'chapa' => Text(
+      'C',
+      style: TextStyle(
+        color: _paymentColor(method),
+        fontWeight: FontWeight.w900,
+        fontSize: 23,
+      ),
+    ),
+    'sandbox' => Icon(Icons.science_outlined, color: _paymentColor(method)),
+    _ => Icon(
+      Icons.account_balance_wallet_outlined,
+      color: _paymentColor(method),
+    ),
+  };
+
+  String _paymentDescription(String method) => switch (method) {
+    'cash' =>
+      widget.qrFulfillmentMode == 'table'
+          ? 'Pay the merchant when your table is served.'
+          : fulfillmentType == 'pickup'
+          ? 'Pay at the pickup counter.'
+          : 'Pay the courier at your door.',
+    'telebirr' => 'Pay securely with Telebirr.',
+    'stripe' => 'Pay by card through Stripe.',
+    'chapa' => 'Pay securely through Chapa.',
+    'sandbox' => 'Simulated payment for testing.',
+    _ => 'Continue to the secure payment provider.',
+  };
+
+  Widget _checkoutActionBar() {
+    if (order != null || loading) return const SizedBox.shrink();
+    final canContinue = switch (_checkoutStep) {
+      0 =>
+        fulfillmentType == 'delivery'
+            ? selectedAddress != null
+            : pickupLocationId != null,
+      1 => quote != null && paymentMethod != null,
+      _ => quote != null,
+    };
+    final title = switch (_checkoutStep) {
+      0 => 'Continue to payment',
+      1 => 'Review your order',
+      _ => busy ? 'Placing order…' : 'Place order',
+    };
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          border: Border(
+            top: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    quote == null ? 'Items total' : 'Order total',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  Text(
+                    money(_checkoutTotalMinor, _checkoutCurrency),
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 18),
-          ] else if (_fulfillment['supportsPickup'] == true) ...[
-            Text(
-              'How do you want it?',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w800,
+            if (_checkoutStep > 0) ...[
+              TextButton(
+                onPressed: busy ? null : () => setState(() => _checkoutStep--),
+                child: const Text('Back'),
               ),
-            ),
-            const SizedBox(height: 10),
-            SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(
-                  value: 'delivery',
-                  icon: Icon(Icons.delivery_dining_outlined),
-                  label: Text('Delivery'),
-                ),
-                ButtonSegment(
-                  value: 'pickup',
-                  icon: Icon(Icons.storefront_outlined),
-                  label: Text('Collect'),
-                ),
-              ],
-              selected: {fulfillmentType},
-              onSelectionChanged: (selection) {
-                HapticFeedback.selectionClick();
-                setState(() {
-                  fulfillmentType = selection.first;
-                  quote = null;
-                });
-              },
-            ),
-            const SizedBox(height: 18),
-          ],
-          if (fulfillmentType == 'delivery') ...[
-            Text(
-              'Deliver to',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w800,
+              const SizedBox(width: 4),
+            ],
+            FilledButton(
+              onPressed: busy || !canContinue
+                  ? null
+                  : () {
+                      if (_checkoutStep == 0) {
+                        if (quote != null) {
+                          setState(() => _checkoutStep = 1);
+                        } else {
+                          _quoteOrder();
+                        }
+                      } else if (_checkoutStep == 1) {
+                        if (paymentMethod == null) return;
+                        setState(() => _checkoutStep = 2);
+                      } else {
+                        _placeOrder();
+                      }
+                    },
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(48, 52),
+                padding: const EdgeInsets.symmetric(horizontal: 18),
               ),
-            ),
-            const SizedBox(height: 10),
-            RadioGroup<String>(
-              groupValue: selectedAddress,
-              onChanged: (value) {
-                HapticFeedback.selectionClick();
-                setState(() {
-                  selectedAddress = value;
-                  quote = null;
-                });
-              },
-              child: Column(
-                children: addresses
-                    .map(
-                      (address) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: AnimatedContainer(
-                          duration: AppMotion.fast,
-                          curve: AppMotion.curve,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            color: selectedAddress == address['id']
-                                ? const Color(0xFFF4FAF5)
-                                : const Color(0xFFFFFDF7),
-                          ),
-                          child: RadioListTile<String>(
-                            value: address['id'] as String,
-                            title: Text(
-                              '${address['label']} · ${address['recipientName']}',
-                            ),
-                            subtitle: Text(
-                              address['addressLine']?.toString() ?? '',
-                            ),
-                            tileColor: Colors.transparent,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              side: BorderSide(
-                                color: selectedAddress == address['id']
-                                    ? const Color(0xFF8FB79A)
-                                    : const Color(0xFFD9D5C7),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    )
-                    .toList(),
-              ),
-            ),
-            TextButton.icon(
-              onPressed: () =>
-                  setState(() => showAddressForm = !showAddressForm),
-              icon: Icon(
-                showAddressForm ? Icons.close : Icons.add_location_alt_outlined,
-              ),
-              label: Text(
-                showAddressForm ? 'Cancel new address' : 'Add a new address',
-              ),
-            ),
-            AnimatedSize(
-              duration: AppMotion.normal,
-              curve: AppMotion.curve,
-              child: AnimatedSwitcher(
-                duration: AppMotion.normal,
-                child: !showAddressForm
-                    ? const SizedBox.shrink()
-                    : Column(
-                        key: const ValueKey('addr-form'),
-                        children: [
-                          const SizedBox(height: 6),
-                          TextField(
-                            controller: labelController,
-                            decoration: const InputDecoration(
-                              labelText: 'Label',
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: recipientController,
-                            decoration: const InputDecoration(
-                              labelText: 'Recipient name',
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: phoneController,
-                            keyboardType: TextInputType.phone,
-                            decoration: const InputDecoration(
-                              labelText: 'Phone (+251…)',
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: addressController,
-                            decoration: const InputDecoration(
-                              labelText: 'Address line',
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: instructionsController,
-                            decoration: const InputDecoration(
-                              labelText: 'Delivery instructions (optional)',
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          OutlinedButton(
-                            onPressed: busy ? null : _createAddress,
-                            child: const Text('Save address'),
-                          ),
-                        ],
-                      ),
-              ),
-            ),
-          ] else ...[
-            Text(
-              widget.qrFulfillmentMode == 'table'
-                  ? 'Table service'
-                  : 'Collect from',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 10),
-            if (widget.menuQrCode != null)
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEAF2E9),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.storefront_outlined),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        widget.qrFulfillmentMode == 'table'
-                            ? 'Table ${widget.qrTableLabel ?? ''} · ${widget.qrPickupLocationName ?? 'this location'}'
-                            : widget.qrPickupLocationName ??
-                                  'Pickup location from scanned QR code',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    const Icon(Icons.lock_outline, size: 18),
-                  ],
-                ),
-              )
-            else
-              RadioGroup<String>(
-                groupValue: pickupLocationId,
-                onChanged: (value) => setState(() {
-                  pickupLocationId = value;
-                  quote = null;
-                }),
-                child: Column(
-                  children: asList(merchantInfo?['pickupLocations'])
-                      .map(
-                        (location) => Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: RadioListTile<String>(
-                            value: location['id'] as String,
-                            title: Text(
-                              location['name']?.toString() ?? 'Store',
-                            ),
-                            subtitle: Text(
-                              location['addressLine']?.toString() ?? '',
-                            ),
-                            tileColor: const Color(0xFFFFFDF7),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              side: const BorderSide(color: Color(0xFFD9D5C7)),
-                            ),
-                          ),
-                        ),
-                      )
-                      .toList(),
-                ),
-              ),
-            AnimatedSwitcher(
-              duration: AppMotion.fast,
-              child: _fulfillment['pickupInstructions'] == null
-                  ? const SizedBox.shrink()
-                  : Text(
-                      _fulfillment['pickupInstructions'].toString(),
-                      key: ValueKey(
-                        _fulfillment['pickupInstructions'].toString(),
-                      ),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: const Color(0xFF6B7468),
-                      ),
-                    ),
+              child: Text(title),
             ),
           ],
-          if ((_fulfillment['maxScheduleDays'] as num? ?? 0) > 0) ...[
-            const SizedBox(height: 16),
-            Text(
-              'When?',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ChoiceChip(
-                  label: const Text('As soon as possible'),
-                  selected: scheduledFor == null,
-                  onSelected: (_) {
-                    HapticFeedback.selectionClick();
-                    setState(() {
-                      scheduledFor = null;
-                      quote = null;
-                    });
-                  },
-                ),
-                ChoiceChip(
-                  avatar: const Icon(Icons.schedule, size: 16),
-                  label: Text(
-                    scheduledFor == null
-                        ? 'Schedule for later'
-                        : formatSchedule(scheduledFor!),
-                  ),
-                  selected: scheduledFor != null,
-                  onSelected: (_) {
-                    HapticFeedback.selectionClick();
-                    _pickSchedule();
-                  },
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 18),
-          Text(
-            'Tip and notes',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          if (appliedPromoCode != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                'Promo $appliedPromoCode was validated in your cart and will be included in the checkout total.',
-                style: const TextStyle(fontSize: 11, color: Color(0xFF2F6B4F)),
-              ),
-            ),
-          const SizedBox(height: 12),
-          if (widget.qrFulfillmentMode != 'table') ...[
-            Text(
-              'Courier tip',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              children: [0, 1000, 2000, 3000, 5000]
-                  .map(
-                    (amount) => ChoiceChip(
-                      label: Text(
-                        amount == 0 ? 'No tip' : 'ETB ${amount ~/ 100}',
-                      ),
-                      selected: tipMinor == amount,
-                      onSelected: (_) {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          tipMinor = amount;
-                          quote = null;
-                        });
-                      },
-                    ),
-                  )
-                  .toList(),
-            ),
-          ],
-          if (fulfillmentType == 'delivery') ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: orderInstructionsController,
-              maxLength: 500,
-              decoration: const InputDecoration(
-                labelText: 'Delivery instructions (optional)',
-              ),
-              onChanged: (_) => setState(() => quote = null),
-            ),
-          ],
-          const SizedBox(height: 16),
-          AnimatedSwitcher(
-            duration: AppMotion.normal,
-            switchInCurve: AppMotion.curve,
-            switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, anim) => FadeTransition(
-              opacity: anim,
-              child: SizeTransition(
-                sizeFactor: anim,
-                alignment: Alignment.topCenter,
-                child: child,
-              ),
-            ),
-            child: quote == null
-                ? SizedBox(
-                    key: const ValueKey('quote-cta'),
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed:
-                          busy ||
-                              (fulfillmentType == 'delivery'
-                                  ? selectedAddress == null
-                                  : pickupLocationId == null)
-                          ? null
-                          : _quoteOrder,
-                      child: AnimatedSwitcher(
-                        duration: AppMotion.fast,
-                        child: Text(
-                          busy ? 'Calculating…' : 'Review totals',
-                          key: ValueKey(busy),
-                        ),
-                      ),
-                    ),
-                  )
-                : KeyedSubtree(
-                    key: const ValueKey('quote-view'),
-                    child: _quoteView(theme),
-                  ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -6724,35 +7109,24 @@ class _CheckoutScreenState extends State<CheckoutScreen>
           ),
         ),
         const SizedBox(height: 14),
-        Text(
-          'Payment method',
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w800,
+        Card(
+          child: ListTile(
+            leading: Icon(switch (paymentMethod) {
+              'cash' => Icons.payments_outlined,
+              'telebirr' => Icons.phone_android_rounded,
+              'stripe' => Icons.credit_card_rounded,
+              _ => Icons.account_balance_wallet_outlined,
+            }, color: theme.colorScheme.primary),
+            title: Text(
+              _paymentOptions(breakdown)[paymentMethod] ?? 'Payment method',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: const Text('Selected payment method'),
+            trailing: TextButton(
+              onPressed: () => setState(() => _checkoutStep = 1),
+              child: const Text('Change'),
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: _paymentOptions(breakdown).entries
-              .map(
-                (entry) => ChoiceChip(
-                  label: Text(entry.value),
-                  selected: paymentMethod == entry.key,
-                  onSelected: (_) => setState(() => paymentMethod = entry.key),
-                ),
-              )
-              .toList(),
-        ),
-        const SizedBox(height: 14),
-        FilledButton(
-          onPressed: busy ? null : _placeOrder,
-          child: Text(busy ? 'Placing order…' : 'Place order'),
-        ),
-        const SizedBox(height: 8),
-        TextButton(
-          onPressed: busy ? null : () => setState(() => quote = null),
-          child: const Text('Back to options'),
         ),
       ],
     );
@@ -7033,10 +7407,22 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             ),
           ),
           const SizedBox(height: 16),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Done'),
-          ),
+          if (awaitingPayment) ...[
+            FilledButton.icon(
+              onPressed: busy ? null : _confirmReturnedPayment,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Check payment status'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Back to cart'),
+            ),
+          ] else
+            FilledButton.icon(
+              onPressed: _navigateToTracking,
+              icon: const Icon(Icons.location_searching_rounded),
+              label: const Text('Track your order'),
+            ),
         ],
       ),
     );
