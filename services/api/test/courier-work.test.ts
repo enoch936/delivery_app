@@ -155,3 +155,111 @@ test("setAvailability invalidates cached courier availability", async () => {
   await service.setAvailability("courier-1", { isOnline: false });
   assert.deepEqual(deleted, ["courier:availability:courier-1"]);
 });
+
+test("courier profile exposes server-computed verification progress with required documents", async () => {
+  const database = {
+    query: async (sql: string) => {
+      if (sql.includes("FROM courier_profiles cp")) {
+        return {
+          rows: [{
+            user_id: "courier-1", status: "pending", full_name: "Courier One", email: null, avatar_url: null,
+            vehicle_type: "motorcycle", vehicle_model: "Bajaj", vehicle_plate: "AA-1111", license_number: null,
+            service_zone_id: null, city_id: "city-1", service_category_slug: "parcel", capacity_units: 2,
+            rating_average: "0", completed_deliveries: 0, rejection_reason: null, last_decision_reason: null,
+            availability_preferences: {}, verification_submitted_at: null, suspended_at: null, reactivated_at: null,
+            is_online: false, accepting_offers: false, last_seen_at: null, active_order_id: null,
+            latitude: null, longitude: null, created_at: new Date("2026-12-01T00:00:00.000Z")
+          }],
+          rowCount: 1
+        };
+      }
+      if (sql.includes("FROM courier_documents WHERE")) {
+        return {
+          rows: [
+            { id: "doc-1", document_type: "national_id", status: "approved", review_notes: null, original_name: "id.jpg", content_type: "image/jpeg", size_bytes: 100, expires_at: null, created_at: new Date("2026-12-01T00:00:00.000Z") },
+            { id: "doc-2", document_type: "driving_license", status: "rejected", review_notes: "Blurry", original_name: "license.jpg", content_type: "image/jpeg", size_bytes: 100, expires_at: null, created_at: new Date("2026-12-01T00:00:00.000Z") }
+          ],
+          rowCount: 2
+        };
+      }
+      if (sql.includes("FROM courier_vehicles")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("FROM payout_accounts")) {
+        return { rows: [{ "?column?": 1 }], rowCount: 1 };
+      }
+      if (sql.includes("FROM courier_profiles WHERE")) {
+        return { rows: [{ city_id: "city-1", service_category_slug: "parcel", vehicle_type: "motorcycle" }], rowCount: 1 };
+      }
+      if (sql.includes("FROM courier_verification_requirements")) {
+        return {
+          rows: [
+            { document_type: "national_id", is_required: true, requires_expiry: false, max_age_days: null, sort_order: 10 },
+            { document_type: "driving_license", is_required: true, requires_expiry: true, max_age_days: 3650, sort_order: 20 },
+            { document_type: "insurance", is_required: true, requires_expiry: true, max_age_days: 365, sort_order: 50 }
+          ],
+          rowCount: 3
+        };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    }
+  };
+  const service = new CourierService(database as never, {} as never, {} as never, {} as never, { getJson: async () => null, setJson: async () => false } as never);
+
+  const profile = await service.profile("courier-1");
+  assert.equal(profile.verificationProgress.total, 4);
+  assert.equal(profile.verificationProgress.completed, 2);
+  assert.equal(profile.verificationProgress.percent, 50);
+  assert.deepEqual(profile.verificationProgress.steps.map((step) => [step.key, step.done]), [
+    ["documents", false],
+    ["vehicle", true],
+    ["payout", true],
+    ["training", false]
+  ]);
+  assert.deepEqual(profile.verificationProgress.steps[0]?.missing, ["Driving License", "Insurance"]);
+  assert.equal(profile.verificationProgress.steps[0]?.fixAction, "upload_document:driving_license");
+  assert.equal(profile.verificationProgress.steps[3]?.fixAction, "complete_training");
+});
+
+test("completing safety training records a verification event and returns updated progress", async () => {
+  const statements: Array<{ sql: string; values: readonly unknown[] | undefined }> = [];
+  const database = {
+    query: async (sql: string, values?: readonly unknown[]) => {
+      statements.push({ sql, values });
+      if (sql.includes("UPDATE courier_profiles")) {
+        return { rows: [{ status: "draft" }], rowCount: 1 };
+      }
+      if (sql.includes("INSERT INTO courier_verification_events")) {
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes("FROM courier_profiles cp")) {
+        return {
+          rows: [{
+            user_id: "courier-1", status: "draft", full_name: "Courier One", email: null, avatar_url: null,
+            vehicle_type: "motorcycle", vehicle_model: "Bajaj", vehicle_plate: "AA-1111", license_number: null,
+            service_zone_id: null, city_id: "city-1", service_category_slug: "parcel", capacity_units: 2,
+            rating_average: "0", completed_deliveries: 0, rejection_reason: null, last_decision_reason: null,
+            availability_preferences: { onboarding: { trainingCompletedAt: "2026-12-22T15:00:00Z" } },
+            verification_submitted_at: null, suspended_at: null, reactivated_at: null,
+            is_online: false, accepting_offers: false, last_seen_at: null, active_order_id: null,
+            latitude: null, longitude: null, created_at: new Date("2026-12-01T00:00:00.000Z")
+          }],
+          rowCount: 1
+        };
+      }
+      if (sql.includes("FROM courier_documents WHERE")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM courier_vehicles")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM payout_accounts")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM courier_profiles WHERE")) return { rows: [{ city_id: "city-1", service_category_slug: "parcel", vehicle_type: "motorcycle" }], rowCount: 1 };
+      if (sql.includes("FROM courier_verification_requirements")) return { rows: [], rowCount: 0 };
+      throw new Error(`Unexpected query: ${sql}`);
+    }
+  };
+  const service = new CourierService(database as never, {} as never, {} as never, {} as never, { getJson: async () => null, setJson: async () => false } as never);
+
+  const result = await service.completeTraining("courier-1", { trainingAcknowledged: true });
+  assert.match(statements[0]?.sql ?? "", /jsonb_set/);
+  assert.match(statements[1]?.sql ?? "", /courier_verification_events/);
+  assert.equal(result.verificationProgress.steps[3]?.done, true);
+  assert.equal(result.verificationProgress.percent, 75);
+});

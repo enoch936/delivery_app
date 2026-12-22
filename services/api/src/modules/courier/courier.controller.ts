@@ -51,6 +51,10 @@ class UploadDocumentDto {
   @IsOptional() @IsUUID() replacesDocumentId?: string;
 }
 
+class CompleteTrainingDto {
+  @IsBoolean() @IsIn([true]) trainingAcknowledged!: boolean;
+}
+
 class VerificationRequirementsQuery {
   @IsOptional() @IsUUID() cityId?: string;
   @IsOptional() @IsString() @Length(2, 80) serviceCategorySlug?: string;
@@ -162,6 +166,12 @@ export class CourierController {
   @Roles("courier")
   submitVerification(@Req() request: AuthenticatedRequest) {
     return this.service.submitVerification(requireUser(request).id);
+  }
+
+  @Post("onboarding/training")
+  @Roles("courier")
+  completeTraining(@Req() request: AuthenticatedRequest, @Body() body: CompleteTrainingDto) {
+    return this.service.completeTraining(requireUser(request).id, body);
   }
 
   @Put("availability")

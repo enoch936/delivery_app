@@ -267,10 +267,56 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Courier profile not found. Complete courier registration first.");
-    const [documents, vehicles] = await Promise.all([
+    const [documents, vehicles, requirementSet, payoutAccounts] = await Promise.all([
       this.database.query("SELECT id, document_type, status, review_notes, original_name, content_type, size_bytes, expires_at, created_at FROM courier_documents WHERE courier_user_id = $1 ORDER BY created_at DESC", [userId]),
-      this.database.query("SELECT id, vehicle_type, plate_number, make_model, is_active FROM courier_vehicles WHERE courier_user_id = $1 ORDER BY created_at DESC", [userId])
+      this.database.query("SELECT id, vehicle_type, plate_number, make_model, is_active FROM courier_vehicles WHERE courier_user_id = $1 ORDER BY created_at DESC", [userId]),
+      this.requirements(userId),
+      this.database.query("SELECT 1 FROM payout_accounts WHERE owner_type = 'courier' AND owner_id = $1 AND status = 'VERIFIED' LIMIT 1", [userId])
     ]);
+    const labelForType = (type: string) =>
+      type.split("_").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
+    const approvedTypes = new Set(documents.rows.filter((doc) => doc.status === "approved").map((doc) => doc.document_type));
+    const missingDocs = requirementSet.items.filter((item) => item.required && !approvedTypes.has(item.documentType));
+    const hasVehicle = vehicles.rows.length > 0 || Boolean(row.vehicle_plate);
+    const hasPayoutAccount = (payoutAccounts.rowCount ?? 0) > 0;
+    const trainingCompletedAt = (row.availability_preferences as { onboarding?: { trainingCompletedAt?: string } } | null)?.onboarding?.trainingCompletedAt;
+    const steps = [
+      {
+        key: "documents",
+        label: "Verification documents",
+        done: missingDocs.length === 0,
+        missing: missingDocs.map((item) => labelForType(item.documentType)),
+        fixAction: missingDocs[0] ? `upload_document:${missingDocs[0].documentType}` : null
+      },
+      {
+        key: "vehicle",
+        label: "Vehicle details",
+        done: hasVehicle,
+        missing: hasVehicle ? [] : ["Vehicle type and plate number"],
+        fixAction: hasVehicle ? null : "edit_vehicle"
+      },
+      {
+        key: "payout",
+        label: "Bank or wallet",
+        done: hasPayoutAccount,
+        missing: hasPayoutAccount ? [] : ["Verified bank or mobile money account"],
+        fixAction: hasPayoutAccount ? null : "add_payout"
+      },
+      {
+        key: "training",
+        label: "Safety training",
+        done: Boolean(trainingCompletedAt),
+        missing: trainingCompletedAt ? [] : ["Complete safety training"],
+        fixAction: trainingCompletedAt ? null : "complete_training"
+      }
+    ];
+    const completedSteps = steps.filter((step) => step.done).length;
+    const verificationProgress = {
+      completed: completedSteps,
+      total: steps.length,
+      percent: Math.round((completedSteps / steps.length) * 100),
+      steps
+    };
     return {
       userId: row.user_id, status: row.status, fullName: row.full_name, email: row.email, avatarUrl: row.avatar_url ?? null, vehicleType: row.vehicle_type,
       vehicleModel: row.vehicle_model, vehiclePlate: row.vehicle_plate, licenseNumber: row.license_number,
@@ -279,6 +325,7 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
       rejectionReason: row.rejection_reason, lastDecisionReason: row.last_decision_reason,
       availabilityPreferences: row.availability_preferences ?? {},
       verificationSubmittedAt: row.verification_submitted_at?.toISOString() ?? null,
+      verificationProgress,
       suspendedAt: row.suspended_at?.toISOString() ?? null, reactivatedAt: row.reactivated_at?.toISOString() ?? null,
       availability: {
         isOnline: row.is_online ?? false, acceptingOffers: row.accepting_offers ?? false,
@@ -407,6 +454,29 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     const storageRoot = process.env.COURIER_DOCUMENT_STORAGE_DIR || join(process.cwd(), "var", "courier-documents");
     const file = await readFile(join(storageRoot, row.storage_key));
     return { id: row.id, courierUserId: row.courier_user_id, fileName: row.original_name, contentType: row.content_type ?? "application/octet-stream", dataBase64: file.toString("base64") };
+  }
+
+  async completeTraining(userId: string, _input: Readonly<{ trainingAcknowledged: boolean }>) {
+    const result = await this.database.query<{ status: string }>(
+      `UPDATE courier_profiles
+       SET availability_preferences = jsonb_set(
+             COALESCE(availability_preferences, '{}'::jsonb),
+             '{onboarding,trainingCompletedAt}',
+             to_jsonb(now()::text),
+             true
+           ),
+           updated_at = now()
+       WHERE user_id = $1
+       RETURNING status`,
+      [userId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Courier profile not found.");
+    await this.database.query(
+      "INSERT INTO courier_verification_events (courier_user_id, actor_user_id, from_status, to_status, reason) VALUES ($1,$1,$2,$2,'Courier completed safety training')",
+      [userId, row.status]
+    );
+    return this.profile(userId);
   }
 
   async submitVerification(userId: string) {

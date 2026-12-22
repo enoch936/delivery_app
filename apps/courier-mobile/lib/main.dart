@@ -290,6 +290,9 @@ class ApiClient {
   Future<dynamic> put(String path, [Object? body]) =>
       _send('PUT', path, body: body);
 
+  Future<dynamic> patch(String path, [Object? body]) =>
+      _send('PATCH', path, body: body);
+
   Future<dynamic> delete(String path) => _send('DELETE', path);
 
   String? get accessToken => session?.accessToken;
@@ -1842,6 +1845,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         ],
       ),
       bottomNavigationBar: FloatingBarDock(
+        contextual: _safetyQuickActions(),
         primary: FloatingNavigationBar(
           semanticsLabel: 'Courier navigation',
           selectedIndex: index,
@@ -3863,6 +3867,13 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final documents = asList(profile?['documents']);
     final vehicles = asList(profile?['vehicles']);
     final avatarUrl = profile?['avatarUrl']?.toString();
+    final progress = asMap(profile?['verificationProgress']);
+    final steps = asList(progress['steps']);
+    final completed = (progress['completed'] as num? ?? 0).toInt();
+    final total = (progress['total'] as num? ?? steps.length).toInt();
+    final percent = (progress['percent'] as num? ?? 0).toInt().clamp(0, 100);
+    final rating = (profile?['ratingAverage'] as num?) ?? 0;
+    final deliveries = (profile?['completedDeliveries'] as num?) ?? 0;
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 30),
       children: [
@@ -3870,6 +3881,141 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           ErrorBanner(message: error!),
           const SizedBox(height: 12),
         ],
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.task_alt_outlined, color: Color(0xFF2F6B4F)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Verification progress',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '$completed of $total ready ($percent%)',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                        color: Color(0xFF2F6B4F),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: percent / 100,
+                    minHeight: 8,
+                    backgroundColor: const Color(0xFFE6E4DA),
+                    color: const Color(0xFF2F6B4F),
+                  ),
+                ),
+                if (steps.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 12),
+                    child: Text(
+                      'Loading verification checklist…',
+                      style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
+                    ),
+                  ),
+                ...steps.map((step) {
+                  final done = step['done'] == true;
+                  final missing = asList(step['missing']);
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Row(
+                      children: [
+                        Icon(
+                          done
+                              ? Icons.check_circle
+                              : Icons.radio_button_unchecked,
+                          color: done
+                              ? const Color(0xFF2E7D32)
+                              : const Color(0xFFB26A00),
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                step['label']?.toString() ?? '',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              if (missing.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    'Missing: ${missing.join(', ')}',
+                                    style: const TextStyle(
+                                      color: Color(0xFF8A4B2A),
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (!done)
+                          TextButton(
+                            onPressed: busy
+                                ? null
+                                : () => _fixVerificationStep(step),
+                            child: const Text('Fix'),
+                          ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Row(
+              children: [
+                const Icon(Icons.star_rounded, color: Color(0xFFC98B18), size: 28),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${rating.toStringAsFixed(1)} rating',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        '$deliveries completed deliveries',
+                        style: const TextStyle(
+                          color: Color(0xFF6B7468),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(20),
@@ -3958,48 +4104,6 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   widget.client.session?.user['phoneE164']?.toString() ?? '—',
                 ),
                 _profileRow('Roles', roles),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Help & safety',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'For accidents, threats, or medical emergencies contact local emergency services first. Support tickets are not an emergency response.',
-                  style: TextStyle(color: Color(0xFF8A4B2A), fontSize: 12),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () => _openEmergencyDialer(),
-                        icon: const Icon(Icons.emergency_share_outlined),
-                        label: const Text('Emergency call'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _openCourierSupport(),
-                        icon: const Icon(Icons.support_agent_outlined),
-                        label: const Text('Support tickets'),
-                      ),
-                    ),
-                  ],
-                ),
               ],
             ),
           ),
@@ -4268,7 +4372,230 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     );
   }
 
+  Widget _safetyQuickActions() {
+    return Row(
+      children: [
+        Expanded(
+          child: SizedBox(
+            height: 56,
+            child: FilledButton.icon(
+              onPressed: _openEmergencyDialer,
+              icon: const Icon(Icons.emergency_share_outlined, size: 18),
+              label: const Text('Emergency call', style: TextStyle(fontSize: 13)),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFB3261E),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: SizedBox(
+            height: 56,
+            child: OutlinedButton.icon(
+              onPressed: _openCourierSupport,
+              icon: const Icon(Icons.support_agent_outlined, size: 18),
+              label: const Text('Support', style: TextStyle(fontSize: 13)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _fixVerificationStep(Map<String, dynamic> step) async {
+    final action = step['fixAction']?.toString();
+    if (action == null || action.isEmpty) return;
+    if (action.startsWith('upload_document:')) {
+      await _uploadDocumentModal(action.substring('upload_document:'.length));
+      return;
+    }
+    switch (action) {
+      case 'edit_vehicle':
+        await _editVehicleModal();
+      case 'add_payout':
+        _openCourierSupport();
+      case 'complete_training':
+        await _completeTrainingModal();
+    }
+  }
+
+  Future<void> _editVehicleModal() async {
+    final typeController = TextEditingController(
+      text: profile?['vehicleType']?.toString() ?? '',
+    );
+    final plateController = TextEditingController(
+      text: profile?['vehiclePlate']?.toString() ?? '',
+    );
+    const vehicleTypes = ['walking', 'bicycle', 'motorcycle', 'car', 'van'];
+    String selectedType = vehicleTypes.contains(typeController.text)
+        ? typeController.text
+        : 'motorcycle';
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (sheetContext, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                20,
+                20,
+                20 + MediaQuery.of(sheetContext).viewInsets.bottom,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Update vehicle details',
+                    style: Theme.of(sheetContext).textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 14),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedType,
+                    decoration: const InputDecoration(labelText: 'Vehicle type'),
+                    items: vehicleTypes
+                        .map(
+                          (type) => DropdownMenuItem(
+                            value: type,
+                            child: Text(label(type)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        setSheetState(() => selectedType = value);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: plateController,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(labelText: 'Plate number'),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(sheetContext, true),
+                      child: const Text('Save vehicle'),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (saved != true || !mounted) return;
+    final plate = plateController.text.trim();
+    if (plate.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter your vehicle plate number.')),
+      );
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      await widget.client.patch('/v1/courier/me', {
+        'vehicleType': selectedType,
+        'vehiclePlate': plate,
+      });
+      if (!mounted) return;
+      _load();
+    } catch (cause) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _completeTrainingModal() async {
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Safety training',
+                style: Theme.of(sheetContext).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Confirm you know how to handle proof of delivery, keep customer details private, stay reachable during active deliveries, and call local emergency services for accidents or threats.',
+                style: TextStyle(fontSize: 14, color: Color(0xFF4C554B)),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(sheetContext, true),
+                  child: const Text('I have completed training'),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => busy = true);
+    try {
+      await widget.client.post('/v1/courier/onboarding/training', {
+        'trainingAcknowledged': true,
+      });
+      if (!mounted) return;
+      _load();
+    } catch (cause) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(cause.toString())));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> _openEmergencyDialer() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Emergency call'),
+          content: const Text(
+            'For accidents, threats, or medical emergencies contact local emergency services first (991). Support tickets are not an emergency response.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Call 991'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
     final uri = Uri(scheme: 'tel', path: '991');
     final ok = await launchUrl(uri);
     if (!ok && mounted) {
