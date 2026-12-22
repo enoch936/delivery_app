@@ -85,7 +85,7 @@ For a preview, set the same variable in the **Preview** environment to the previ
 
 ## Map preview setup
 
-The feature branch serves one standard street style at `/api/v1/maps/styles/standard/style.json`. Older mobile style paths remain aliases to that style. The API reads the existing MBTiles rows and generated glyph/sprite assets from a dedicated Neon PostgreSQL project. Build the assets, apply `infrastructure/geo/postgres-schema.sql`, then run `npm run geo:import-map-tiles` using the direct map database connection. Give the API a separate read-only role via `MAP_TILES_DATABASE_URL`.
+The feature branch serves one standard street style at `/api/v1/maps/styles/standard/style.json`. Older mobile style paths remain aliases to that style. The API reads the existing MBTiles rows and generated glyph/sprite assets from a dedicated Neon PostgreSQL project. Build the assets, apply `infrastructure/geo/postgres-schema.sql`, then run `npm run geo:import-map-tiles` using the direct map database connection. Give the API a separate read-only pooled role via `MAP_TILES_DATABASE_URL`.
 
 ```text
 npm run geo:build-map-assets
