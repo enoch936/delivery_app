@@ -95,6 +95,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
       (uri) => unawaited(_openMenuLink(uri)),
       onError: (Object _) {},
     );
+    unawaited(_openInitialAppLink());
     final code = widget.storage.localeCode;
     if (code != null && code.isNotEmpty) _locale = Locale(code);
     _themeMode = _themeModeFromCode(widget.storage.themeModeCode);
@@ -120,6 +121,15 @@ class _DeliveryAppState extends State<DeliveryApp> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_resolveAndOpenMenuQr(code));
     });
+  }
+
+  Future<void> _openInitialAppLink() async {
+    try {
+      final initialLink = await _appLinks.getInitialLink();
+      if (initialLink != null) await _openMenuLink(initialLink);
+    } catch (_) {
+      // A malformed or unavailable initial URL should leave the app on Home.
+    }
   }
 
   Future<void> _resolveAndOpenMenuQr(String code) async {
