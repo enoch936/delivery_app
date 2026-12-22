@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, money } from "../lib/api";
-import type { MerchantLocation, MerchantMe } from "./merchant-types";
+import type { MerchantLocation, MerchantMe, MerchantOverview } from "./merchant-types";
 
 function businessKindLabel(value: string | null | undefined): string {
   const labels: Record<string, string> = {
@@ -23,7 +23,31 @@ function businessKindLabel(value: string | null | undefined): string {
   return labels[value ?? "restaurant"] ?? "Other business";
 }
 
-export function Overview({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<void>; notify: (message: string) => void }) {
+function hourLabel(hour: number): string {
+  const h = hour % 12 === 0 ? 12 : hour % 12;
+  return `${h}${hour < 12 ? "a" : "p"}`;
+}
+
+function OrdersChart({ data }: { data: Array<{ hour: number; orders: number }> }) {
+  const max = Math.max(1, ...data.map((d) => d.orders));
+  return <div className="overview-chart" role="img" aria-label="Orders per hour today">
+    <div className="overview-chart-bars">
+      {data.map((point) => {
+        const pct = Math.round((point.orders / max) * 100);
+        return <div key={point.hour} className="overview-chart-col">
+          <div className="overview-chart-bar-wrap">
+            <div className="overview-chart-bar" style={{ height: `${Math.max(point.orders > 0 ? 6 : 2, pct)}%` }} title={`${hourLabel(point.hour)}: ${point.orders} orders`}>
+              {point.orders > 0 ? <span className="overview-chart-value">{point.orders}</span> : null}
+            </div>
+          </div>
+          <span className="overview-chart-label">{hourLabel(point.hour)}</span>
+        </div>;
+      })}
+    </div>
+  </div>;
+}
+
+export function Overview({ me, reload, notify, onOpenTab }: { me: MerchantMe; reload: () => Promise<void>; notify: (message: string) => void; onOpenTab?: (tab: string) => void }) {
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState(me.merchant.displayName);
   const [description, setDescription] = useState(me.merchant.description ?? "");
@@ -33,6 +57,16 @@ export function Overview({ me, reload, notify }: { me: MerchantMe; reload: () =>
   const [tagsText, setTagsText] = useState((me.merchant.tags ?? []).join(", "));
   const [saving, setSaving] = useState(false);
   const [savingLocationId, setSavingLocationId] = useState<string | null>(null);
+  const [overview, setOverview] = useState<MerchantOverview | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api<MerchantOverview>("/v1/merchant/overview")
+      .then((data) => { if (!cancelled) { setOverview(data); setOverviewError(null); } })
+      .catch((cause) => { if (!cancelled) setOverviewError(cause instanceof Error ? cause.message : "Could not load overview."); });
+    return () => { cancelled = true; };
+  }, [me.stats.todayOrders, me.stats.pendingOrders, me.stats.revenueTodayMinor]);
 
   async function saveProfile(event: React.FormEvent) {
     event.preventDefault();
@@ -75,6 +109,9 @@ export function Overview({ me, reload, notify }: { me: MerchantMe; reload: () =>
 
   const m = me.merchant;
   const canEdit = me.membership.role === "owner" || me.membership.permissions.includes("settings:manage");
+  const avgPrep = overview ? `${overview.averagePrepMinutes} min` : "—";
+  const acceptance = overview ? `${overview.acceptanceRate.toFixed(1)}%` : "—";
+  const rating = overview ? (overview.rating.count > 0 ? `${overview.rating.average.toFixed(1)} ★` : "No ratings") : "—";
 
   return <>
     {m.status !== "active" ? <section className="panel">
@@ -92,12 +129,48 @@ export function Overview({ me, reload, notify }: { me: MerchantMe; reload: () =>
       {m.status === "pending" ? <p className="fine-print">No orders can be accepted until an authorised operator approves the application. Verification documents and store details may still be submitted below.</p> : null}
     </section> : null}
 
-    <section className="metric-grid">
-      <article className="metric"><span>Today</span><strong>{me.stats.todayOrders}</strong><p>orders received</p></article>
-      <article className="metric accent"><span>Needs action</span><strong>{me.stats.pendingOrders}</strong><p>orders waiting on the kitchen</p></article>
-      <article className="metric"><span>Revenue today</span><strong>{money(me.stats.revenueTodayMinor)}</strong><p>before platform fees</p></article>
-      <article className="metric"><span>Commission</span><strong>{(me.merchant.commissionBps / 100).toFixed(1)}%</strong><p>on item subtotal</p></article>
+    <section className="panel overview-today">
+      <div className="panel-head">
+        <div><p className="eyebrow">TODAY</p><h2>How you&apos;re doing today</h2></div>
+        <span className="fine-print">Live store snapshot</span>
+      </div>
+      <div className="metric-grid overview-metric-grid">
+        <article className="metric"><span>Orders today</span><strong>{overview?.todayOrders ?? me.stats.todayOrders}</strong><p>orders received</p></article>
+        <article className="metric accent"><span>Revenue today</span><strong>{money(overview?.revenueTodayMinor ?? me.stats.revenueTodayMinor)}</strong><p>before platform fees</p></article>
+        <article className="metric"><span>Avg prep time</span><strong>{avgPrep}</strong><p>order to ready</p></article>
+        <article className="metric"><span>Acceptance rate</span><strong>{acceptance}</strong><p>accepted vs received</p></article>
+        <article className="metric"><span>Rating</span><strong>{rating}</strong><p>{overview?.rating.count ? `${overview.rating.count} review${overview.rating.count === 1 ? "" : "s"}` : "customer feedback"}</p></article>
+        <article className="metric"><span>Needs action</span><strong>{me.stats.pendingOrders}</strong><p>orders waiting now</p></article>
+      </div>
     </section>
+
+    <div className="overview-insights">
+      <section className="panel">
+        <div className="panel-head">
+          <div><p className="eyebrow">ORDERS PER HOUR</p><h2>Today&apos;s rhythm</h2></div>
+          <span className="fine-print">6:00–22:00</span>
+        </div>
+        {overviewError ? <p className="form-error">{overviewError}</p> : null}
+        {overview ? <OrdersChart data={overview.ordersPerHour} /> : <p className="muted">Loading chart…</p>}
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <div><p className="eyebrow">TO DO</p><h2>Needs your attention</h2></div>
+          <span className="fine-print">Click to open</span>
+        </div>
+        <div className="overview-todos">
+          {(overview?.todos ?? []).map((todo) => (
+            <button key={todo.id} type="button" className={`overview-todo tone-${todo.tone}`} onClick={() => onOpenTab?.(todo.tab)}>
+              <span className="overview-todo-label">{todo.label}</span>
+              <span className="overview-todo-detail">{todo.detail}</span>
+              <span className="overview-todo-cta">Open</span>
+            </button>
+          ))}
+          {!overview && !overviewError ? <p className="muted">Loading tasks…</p> : null}
+        </div>
+      </section>
+    </div>
 
     <div className="two-column">
       <section className="panel">

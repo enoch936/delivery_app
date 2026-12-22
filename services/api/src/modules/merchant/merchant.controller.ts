@@ -368,6 +368,12 @@ export class MerchantController {
     return this.service.me(requireUser(request).id);
   }
 
+  @Get("overview")
+  @Roles("merchant_staff", "admin")
+  overview(@Req() request: AuthenticatedRequest) {
+    return this.service.overview(requireUser(request).id);
+  }
+
   @Patch("me")
   @Roles("merchant_staff")
   update(@Req() request: AuthenticatedRequest, @Body() body: UpdateMerchantDto) {

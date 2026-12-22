@@ -761,3 +761,25 @@ tbody tr:hover{ background: rgba(32,38,31,0.025); }
 .social-picker-item strong, .social-picker-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .social-picker-item small { color: var(--muted, #68716b); }
 .social-picker-clear { text-align: left; padding: .5rem; border: 0; background: transparent; }
+
+/* M5 overview */
+.overview-metric-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.overview-insights { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr); gap: 1rem; align-items: stretch; }
+.overview-chart { width: 100%; }
+.overview-chart-bars { display: grid; grid-template-columns: repeat(17, minmax(0, 1fr)); gap: .35rem; align-items: end; min-height: 180px; }
+.overview-chart-col { display: grid; gap: .35rem; align-items: end; }
+.overview-chart-bar-wrap { height: 160px; display: flex; align-items: flex-end; }
+.overview-chart-bar { width: 100%; min-height: 2px; border-radius: 8px 8px 2px 2px; background: linear-gradient(180deg, #2f7a57, #8fc7a7); position: relative; }
+.overview-chart-value { position: absolute; top: -1.1rem; left: 50%; transform: translateX(-50%); font-size: .62rem; color: var(--muted); font-weight: 700; }
+.overview-chart-label { font-size: .6rem; color: var(--muted); text-align: center; white-space: nowrap; }
+.overview-todos { display: grid; gap: .65rem; }
+.overview-todo { width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 12px; padding: .85rem .9rem; background: #fff; display: grid; gap: .2rem; cursor: pointer; }
+.overview-todo:hover { border-color: #b9c8bb; background: #f8faf7; filter: none; }
+.overview-todo.tone-warn { border-left: 4px solid #d89a2b; }
+.overview-todo.tone-info { border-left: 4px solid #5b8fc9; }
+.overview-todo.tone-ok { border-left: 4px solid #5aa37a; }
+.overview-todo-label { font-weight: 700; font-size: .88rem; color: var(--ink); }
+.overview-todo-detail { font-size: .76rem; color: var(--muted); }
+.overview-todo-cta { font-size: .7rem; font-weight: 700; color: var(--green); margin-top: .15rem; }
+@media (max-width: 1200px) { .overview-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .overview-insights { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .overview-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .overview-chart-bars { gap: .2rem; } .overview-chart-label { font-size: .52rem; } }

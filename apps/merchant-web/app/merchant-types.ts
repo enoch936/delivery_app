@@ -51,6 +51,16 @@ export function defaultPermissions(role: "manager" | "staff"): string[] {
 export type UserSession = { id: string; userAgent: string | null; isCurrent: boolean; createdAt: string; expiresAt: string };
 export type AuditEntry = { id: string; actorUserId: string; actorName: string | null; action: string; entityType: string; entityId: string | null; metadata: Record<string, unknown>; createdAt: string };
 
+export type MerchantOverview = {
+  todayOrders: number;
+  revenueTodayMinor: number;
+  averagePrepMinutes: number;
+  acceptanceRate: number;
+  rating: { average: number; count: number };
+  ordersPerHour: Array<{ hour: number; orders: number }>;
+  todos: Array<{ id: string; label: string; detail: string; tab: string; tone: "warn" | "info" | "ok" }>;
+};
+
 export type MerchantOrder = {
   id: string; orderNumber: string; status: string; paymentStatus: string; totalMinor: number; currency: string;
   deliveryAddress: string | null; itemCount: number; deliveryEstimateMinutes: number | null; createdAt: string;

@@ -164,6 +164,82 @@ export class MerchantService {
     return promotion;
   }
 
+  async overview(userId: string) {
+    const membership = await this.membership(userId);
+    const merchantId = membership.merchantId;
+    const [statsRes, hourlyRes, ratingRes, stockRes, campaignRes, unreadRes] = await Promise.all([
+      this.database.query<Record<string, unknown>>(
+        `SELECT
+           count(*) FILTER (WHERE created_at::date = current_date)::int AS today_orders,
+           count(*) FILTER (WHERE created_at::date = current_date AND status IN ('PENDING_CONFIRMATION','AWAITING_PAYMENT','CONFIRMED','ACCEPTED_BY_MERCHANT','PREPARING','READY_FOR_PICKUP','COURIER_ASSIGNED','COURIER_ACCEPTED','PICKED_UP','IN_TRANSIT'))::int AS active_today,
+           COALESCE(sum(items_subtotal_minor) FILTER (WHERE created_at::date = current_date AND status NOT IN ('CANCELLED','FAILED')),0)::text AS revenue_today,
+           count(*) FILTER (WHERE created_at::date = current_date AND status NOT IN ('CANCELLED','FAILED','PENDING_CONFIRMATION','AWAITING_PAYMENT'))::int AS accepted_today,
+           count(*) FILTER (WHERE created_at::date = current_date)::int AS received_today,
+           count(*) FILTER (WHERE created_at::date = current_date AND status = 'CANCELLED')::int AS cancelled_today,
+           COALESCE(avg(EXTRACT(EPOCH FROM (updated_at - created_at))/60) FILTER (WHERE created_at::date = current_date AND status IN ('READY_FOR_PICKUP','PICKED_UP','IN_TRANSIT','DELIVERED')),0)::float AS avg_prep_minutes
+         FROM orders WHERE merchant_id = $1`,
+        [merchantId]
+      ).catch(() => ({ rows: [] as Record<string, unknown>[] })),
+      this.database.query<Record<string, unknown>>(
+        `SELECT extract(hour from created_at)::int AS hour, count(*)::int AS orders
+         FROM orders WHERE merchant_id = $1 AND created_at::date = current_date
+         GROUP BY 1 ORDER BY 1`, [merchantId]
+      ).catch(() => ({ rows: [] as Record<string, unknown>[] })),
+      this.database.query<Record<string, unknown>>(
+        `SELECT COALESCE(round(avg(pr.rating)::numeric, 2), 0)::float AS average, count(*)::int AS count
+         FROM party_reviews pr WHERE pr.subject_type = 'merchant' AND pr.subject_id = $1`, [merchantId]
+      ).catch(() => ({ rows: [] as Record<string, unknown>[] })),
+      this.database.query<Record<string, unknown>>(
+        `SELECT count(*)::int AS out_of_stock
+         FROM products WHERE merchant_id = $1 AND archived_at IS NULL AND (is_available = false OR quantity_available <= 0)`, [merchantId]
+      ).catch(() => ({ rows: [] as Record<string, unknown>[] })),
+      this.database.query<Record<string, unknown>>(
+        `SELECT count(*)::int AS ending_soon
+         FROM promotions p
+         JOIN promotion_scopes ps ON ps.promotion_id = p.id
+         WHERE ps.merchant_id = $1 AND p.status = 'active' AND p.ends_at IS NOT NULL AND p.ends_at > now() AND p.ends_at <= now() + interval '48 hours'`, [merchantId]
+      ).catch(() => ({ rows: [] as Record<string, unknown>[] })),
+      this.database.query<Record<string, unknown>>(
+        `SELECT count(*)::int AS unread_messages
+         FROM social_conversations sc
+         WHERE sc.merchant_id = $1 AND sc.unread_for_merchant > 0`, [merchantId]
+      ).catch(() => ({ rows: [] as Record<string, unknown>[] })),
+    ]);
+
+    const stats = statsRes.rows[0] ?? {};
+    const received = Number(stats.received_today ?? 0);
+    const accepted = Number(stats.accepted_today ?? 0);
+    const acceptanceRate = received > 0 ? Math.round((accepted / received) * 1000) / 10 : 0;
+    const avgPrepMinutes = Math.max(0, Math.round(Number(stats.avg_prep_minutes ?? 0)));
+
+    const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, orders: 0 }));
+    for (const row of hourlyRes.rows) {
+      const hour = Number(row.hour);
+      if (hour >= 0 && hour < 24) hourly[hour]!.orders = Number(row.orders ?? 0);
+    }
+
+    const todos: Array<{ id: string; label: string; detail: string; tab: string; tone: "warn" | "info" | "ok" }> = [];
+    const pendingOrders = Number(stats.active_today ?? 0);
+    if (pendingOrders > 0) todos.push({ id: "orders", label: "Orders need action", detail: `${pendingOrders} active order${pendingOrders === 1 ? "" : "s"} need attention.`, tab: "orders", tone: "warn" });
+    const unread = Number(unreadRes.rows[0]?.unread_messages ?? 0);
+    if (unread > 0) todos.push({ id: "messages", label: "Unanswered messages", detail: `${unread} conversation${unread === 1 ? "" : "s"} waiting for reply.`, tab: "social", tone: "warn" });
+    const outOfStock = Number(stockRes.rows[0]?.out_of_stock ?? 0);
+    if (outOfStock > 0) todos.push({ id: "stock", label: "Products out of stock", detail: `${outOfStock} product${outOfStock === 1 ? "" : "s"} unavailable or out of stock.`, tab: "menu", tone: "warn" });
+    const endingSoon = Number(campaignRes.rows[0]?.ending_soon ?? 0);
+    if (endingSoon > 0) todos.push({ id: "campaigns", label: "Campaign ending soon", detail: `${endingSoon} campaign${endingSoon === 1 ? "" : "s"} end within 48 hours.`, tab: "promotions", tone: "info" });
+    if (todos.length === 0) todos.push({ id: "clear", label: "All caught up", detail: "No urgent issues detected right now.", tab: "overview", tone: "ok" });
+
+    return {
+      todayOrders: Number(stats.today_orders ?? 0),
+      revenueTodayMinor: Number(stats.revenue_today ?? 0),
+      averagePrepMinutes: avgPrepMinutes,
+      acceptanceRate,
+      rating: { average: Number(ratingRes.rows[0]?.average ?? 0), count: Number(ratingRes.rows[0]?.count ?? 0) },
+      ordersPerHour: hourly.filter((entry) => entry.hour >= 6 && entry.hour <= 22),
+      todos,
+    };
+  }
+
   async members(userId: string) {
     const membership = await this.requirePermission(userId, "staff:manage");
     const [members, invitations] = await Promise.all([

@@ -246,7 +246,7 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
         <button onClick={() => void refresh()}>Try again</button>
       </div> : null}
 
-      {me && tab === "overview" ? <Overview me={me} reload={refresh} notify={setToast} /> : null}
+      {me && tab === "overview" ? <Overview me={me} reload={refresh} notify={setToast} onOpenTab={activateTab} /> : null}
       {me && tab === "live" ? <section className="panel live-map">
         <div className="panel-head"><div><p className="eyebrow">DELIVERY TRACKING</p><h2>Live map</h2></div><span className="fine-print">Your active deliveries</span></div>
         <LiveMap session={session} />
