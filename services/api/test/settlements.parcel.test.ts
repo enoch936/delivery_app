@@ -92,6 +92,8 @@ test("courier earnings include paid delivered parcels in totals and recent histo
         rowCount: 1
       };
       if (sql.includes("acceptance_rate")) return { rows: [{ rating_average: "4.8", acceptance_rate: 0.9 }], rowCount: 1 };
+      if (sql.includes("daily_rows")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM cod_collections")) return { rows: [], rowCount: 0 };
       throw new Error(`Unexpected query: ${sql}`);
     }
   } as unknown as DatabaseService;
@@ -103,4 +105,69 @@ test("courier earnings include paid delivered parcels in totals and recent histo
   assert.equal(earnings.recentDeliveries[0]?.sourceType, "parcel");
   assert.equal(earnings.recentDeliveries[0]?.parcelRequestId, "parcel-1");
   assert.equal(earnings.recentDeliveries[0]?.earningMinor, 200);
+  assert.equal(earnings.weeklyEarnings.length, 7);
+  assert.equal(earnings.todayEarningsMinor, 0);
+  assert.equal(earnings.cashOnHand.amountMinor, 0);
+});
+
+test("courier earnings report today, weekly bars, cash on hand and delivery breakdown", async () => {
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const todayKey = today.toISOString().slice(0, 10);
+  const database = {
+    query: async (sql: string) => {
+      if (sql.includes("AS delivered")) return { rows: [{ delivered: 1, gross: "500", tips: "50" }], rowCount: 1 };
+      if (sql.includes("SELECT id, period_start")) return {
+        rows: [{ id: "payout-1", period_start: today, period_end: today, gross_earnings_minor: "500", deductions_minor: "30", tips_minor: "50", net_payable_minor: "520", currency: "ETB", status: "PENDING", paid_at: null }],
+        rowCount: 1
+      };
+      if (sql.includes("SELECT source_type, order_number")) return {
+        rows: [{ source_type: "order", order_number: "ORD-1", parcel_request_id: null, delivered_at: today, courier_earning_minor: "500", tip_minor: "50", currency: "ETB", payment_method: "cash" }],
+        rowCount: 1
+      };
+      if (sql.includes("acceptance_rate")) return { rows: [{ rating_average: "4.9", acceptance_rate: 1 }], rowCount: 1 };
+      if (sql.includes("daily_rows")) return {
+        rows: [{ day: today, earnings_minor: "550", deliveries: 1 }],
+        rowCount: 1
+      };
+      if (sql.includes("FROM cod_collections")) return {
+        rows: [{ amount_minor: "1250", currency: "ETB", order_number: "ORD-1", collected_at: today }],
+        rowCount: 1
+      };
+      throw new Error(`Unexpected query: ${sql}`);
+    }
+  } as unknown as DatabaseService;
+  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never);
+  const earnings = await service.earnings("courier-1");
+  assert.equal(earnings.todayEarningsMinor, 550);
+  assert.equal(earnings.todayDeliveries, 1);
+  assert.equal(earnings.weeklyEarnings.length, 7);
+  assert.equal(earnings.weeklyEarnings[6]?.date, todayKey);
+  assert.equal(earnings.weeklyEarnings[6]?.earningsMinor, 550);
+  assert.equal(earnings.weeklyEarnings[0]?.earningsMinor, 0);
+  assert.equal(earnings.cashOnHand.amountMinor, 1250);
+  assert.equal(earnings.cashOnHand.items[0]?.orderNumber, "ORD-1");
+  assert.deepEqual(earnings.recentDeliveries[0]?.breakdown, {
+    baseDistanceMinor: 500,
+    tipMinor: 50,
+    bonusMinor: 0,
+    deductionsMinor: null
+  });
+});
+
+test("courier earnings disputes reject payouts belonging to another courier", async () => {
+  const database = {
+    query: async (sql: string, values?: readonly unknown[]) => {
+      if (sql.includes("FROM courier_payouts")) {
+        assert.deepEqual(values, ["payout-other", "courier-1"]);
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    }
+  } as unknown as DatabaseService;
+  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never);
+  await assert.rejects(
+    () => service.createEarningsDispute("courier-1", { subject: "Missing payout", message: "Payout missing", payoutId: "payout-other" }),
+    /Payout not found/
+  );
 });

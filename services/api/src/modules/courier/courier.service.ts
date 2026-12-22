@@ -755,7 +755,7 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
   }
 
   async earnings(userId: string) {
-    const [summary, payouts, recent, performance] = await Promise.all([
+    const [summary, payouts, recent, performance, activity, cash] = await Promise.all([
       this.database.query<{ delivered: number; gross: string; tips: string }>(
         `SELECT
            ((SELECT count(*) FROM delivery_assignments da JOIN order_financials f ON f.order_id = da.order_id
@@ -773,15 +773,15 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
       ),
       this.database.query("SELECT id, period_start, period_end, gross_earnings_minor, deductions_minor, tips_minor, net_payable_minor, currency, status, paid_at FROM courier_payouts WHERE courier_user_id = $1 ORDER BY period_end DESC LIMIT 20", [userId]),
       this.database.query(
-        `SELECT source_type, order_number, parcel_request_id, delivered_at, courier_earning_minor, tip_minor, currency
+        `SELECT source_type, order_number, parcel_request_id, delivered_at, courier_earning_minor, tip_minor, currency, payment_method
          FROM (
            SELECT 'order'::text AS source_type, o.order_number, NULL::uuid AS parcel_request_id, o.delivered_at,
-                  f.courier_earning_minor, f.tip_minor, f.currency
+                  f.courier_earning_minor, f.tip_minor, f.currency, o.payment_method
            FROM delivery_assignments da JOIN orders o ON o.id = da.order_id JOIN order_financials f ON f.order_id = o.id
            WHERE da.courier_user_id = $1 AND da.status = 'delivered'
            UNION ALL
            SELECT 'parcel'::text AS source_type, 'P-' || upper(left(pr.id::text, 8)) AS order_number, pr.id AS parcel_request_id,
-                  pf.delivered_at, pf.courier_earning_minor, 0::bigint AS tip_minor, pf.currency
+                  pf.delivered_at, pf.courier_earning_minor, 0::bigint AS tip_minor, pf.currency, NULL::text AS payment_method
            FROM parcel_financials pf JOIN parcel_requests pr ON pr.id = pf.parcel_request_id
            WHERE pf.courier_user_id = $1 AND pf.delivered_at IS NOT NULL AND pf.courier_earning_minor IS NOT NULL
              AND pr.status = 'delivered' AND pr.payment_status = 'PAID'
@@ -793,12 +793,65 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
                           FROM dispatch_offers o WHERE o.courier_user_id = cp.user_id AND o.created_at > now() - interval '30 days'), 0.75)::float8 AS acceptance_rate
          FROM courier_profiles cp WHERE cp.user_id = $1`, [userId]
       ),
+      this.database.query<{ day: Date; earnings_minor: string; deliveries: number }>(
+        `SELECT date_trunc('day', day) AS day, SUM(earning_minor)::text AS earnings_minor, COUNT(*)::int AS deliveries
+         FROM (
+           SELECT o.delivered_at AS day, f.courier_earning_minor + f.tip_minor AS earning_minor
+           FROM delivery_assignments da JOIN orders o ON o.id = da.order_id JOIN order_financials f ON f.order_id = o.id
+           WHERE da.courier_user_id = $1 AND da.status = 'delivered'
+             AND o.delivered_at >= date_trunc('day', now()) - interval '6 days'
+           UNION ALL
+           SELECT pf.delivered_at AS day, pf.courier_earning_minor AS earning_minor
+           FROM parcel_financials pf JOIN parcel_requests pr ON pr.id = pf.parcel_request_id
+           WHERE pf.courier_user_id = $1 AND pf.delivered_at IS NOT NULL AND pf.courier_earning_minor IS NOT NULL
+             AND pr.status = 'delivered' AND pr.payment_status = 'PAID'
+             AND pf.delivered_at >= date_trunc('day', now()) - interval '6 days'
+         ) daily_rows GROUP BY 1 ORDER BY 1`, [userId]
+      ),
+      this.database.query<{ amount_minor: string; currency: string; order_number: string; collected_at: Date }>(
+        `SELECT c.amount_minor::text AS amount_minor, c.currency, o.order_number, c.collected_at
+         FROM cod_collections c JOIN orders o ON o.id = c.order_id
+         WHERE c.courier_user_id = $1 AND c.status = 'COLLECTED'
+         ORDER BY c.collected_at DESC LIMIT 20`, [userId]
+      ),
     ]);
     const paidOut = payouts.rows.filter((row) => row.status === "PAID").reduce((sum, row) => sum + Number(row.net_payable_minor), 0);
     const gross = Number(summary.rows[0]?.gross ?? 0);
     const tips = Number(summary.rows[0]?.tips ?? 0);
     const deductions = payouts.rows.reduce((sum, row) => sum + Number(row.deductions_minor ?? 0), 0);
+    const byDay = new Map<string, { earningsMinor: number; deliveries: number }>();
+    for (const row of activity.rows) {
+      const day = new Date(row.day).toISOString().slice(0, 10);
+      const entry = byDay.get(day) ?? { earningsMinor: 0, deliveries: 0 };
+      entry.earningsMinor += Number(row.earnings_minor ?? 0);
+      entry.deliveries += Number(row.deliveries ?? 0);
+      byDay.set(day, entry);
+    }
+    const weeklyEarnings = Array.from({ length: 7 }, (_, index) => {
+      const day = new Date();
+      day.setUTCHours(0, 0, 0, 0);
+      day.setUTCDate(day.getUTCDate() - (6 - index));
+      const date = day.toISOString().slice(0, 10);
+      const entry = byDay.get(date) ?? { earningsMinor: 0, deliveries: 0 };
+      return { date, earningsMinor: entry.earningsMinor, deliveries: entry.deliveries };
+    });
+    const todayEntry = weeklyEarnings.at(-1) ?? { earningsMinor: 0, deliveries: 0 };
+    const cashItems = cash.rows.map((row) => ({
+      orderNumber: row.order_number as string,
+      amountMinor: Number(row.amount_minor),
+      currency: row.currency as string,
+      collectedAt: (row.collected_at as Date).toISOString()
+    }));
     return {
+      todayEarningsMinor: todayEntry.earningsMinor,
+      todayDeliveries: todayEntry.deliveries,
+      weeklyEarnings,
+      cashOnHand: {
+        amountMinor: cashItems.reduce((sum, item) => sum + item.amountMinor, 0),
+        currency: cashItems[0]?.currency ?? "ETB",
+        itemCount: cashItems.length,
+        items: cashItems
+      },
       completedDeliveries: summary.rows[0]?.delivered ?? 0,
       lifetimeEarningsMinor: gross + tips,
       grossEarningsMinor: gross,
@@ -817,7 +870,14 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
       recentDeliveries: recent.rows.map((row) => ({
         orderNumber: row.order_number as string, sourceType: row.source_type as "order" | "parcel",
         parcelRequestId: row.parcel_request_id as string | null, deliveredAt: (row.delivered_at as Date | null)?.toISOString() ?? null,
-        earningMinor: Number(row.courier_earning_minor), tipMinor: Number(row.tip_minor), currency: row.currency as string
+        earningMinor: Number(row.courier_earning_minor), tipMinor: Number(row.tip_minor), currency: row.currency as string,
+        paymentMethod: (row.payment_method as string | null) ?? null,
+        breakdown: {
+          baseDistanceMinor: Number(row.courier_earning_minor),
+          tipMinor: Number(row.tip_minor),
+          bonusMinor: 0,
+          deductionsMinor: null
+        }
       }))
     };
   }
@@ -846,6 +906,13 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
         [userId, input.orderId]
       );
       if ((assignment.rowCount ?? 0) === 0) throw new NotFoundException("Order not found.");
+    }
+    if (input.payoutId) {
+      const payout = await this.database.query(
+        `SELECT 1 FROM courier_payouts WHERE id = $1 AND courier_user_id = $2 LIMIT 1`,
+        [input.payoutId, userId]
+      );
+      if ((payout.rowCount ?? 0) === 0) throw new NotFoundException("Payout not found.");
     }
     const reference = input.payoutId ? `Ref payout ${input.payoutId}. ` : "";
     return this.support.create(userId, {

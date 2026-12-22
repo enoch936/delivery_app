@@ -3127,6 +3127,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final data = earnings ?? <String, dynamic>{};
     final payouts = asList(data['payouts']);
     final recent = asList(data['recentDeliveries']);
+    final weekly = asList(data['weeklyEarnings']);
+    final cash = asMap(data['cashOnHand']);
+    final cashItems = asList(cash['items']);
     final showSummary =
         _earningsFilter == 'all' || _earningsFilter == 'summary';
     final showDeliveries =
@@ -3135,6 +3138,14 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         _earningsFilter == 'all' || _earningsFilter == 'payouts';
     final showParcels =
         _earningsFilter == 'all' || _earningsFilter == 'parcels';
+    final todayMinor = (data['todayEarningsMinor'] as num?) ??
+        (weekly.isNotEmpty ? (weekly.last['earningsMinor'] as num? ?? 0) : 0);
+    final todayDeliveries = (data['todayDeliveries'] as num?) ??
+        (weekly.isNotEmpty ? (weekly.last['deliveries'] as num? ?? 0) : 0);
+    final maxWeek = weekly.fold<num>(0, (max, day) {
+      final value = (day['earningsMinor'] as num?) ?? 0;
+      return value > max ? value : max;
+    });
     return Column(
       children: [
         Padding(
@@ -3153,322 +3164,249 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   const SizedBox(height: 12),
                 ],
                 if (showSummary) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Lifetime earnings',
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          money(data['lifetimeEarningsMinor'] as num?),
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _darkStat(
-                                'Gross earnings',
-                                money(_grossEarnings(data)),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: _darkStat(
-                                'Tips',
-                                money(data['tipsMinor'] as num?),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _darkStat(
-                                'Deductions',
-                                money(_deductions(data, payouts)),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: _darkStat(
-                                'Net payable',
-                                money(data['pendingPayoutMinor'] as num?),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _darkStat(
-                                'Settled earnings',
-                                money(_settled(data, payouts)),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: _darkStat(
-                                'Pending payout',
-                                money(data['pendingPayoutMinor'] as num?),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Today\'s earnings',
+                              style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                          const SizedBox(height: 8),
+                          Text(money(todayMinor),
+                              style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w900)),
+                          const SizedBox(height: 4),
+                          Text('${todayDeliveries.toInt()} completed deliveries today',
+                              style: const TextStyle(color: Color(0xFF6B7468), fontSize: 13)),
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _statCard(
-                          'Completed',
-                          '${data['completedDeliveries'] ?? 0}',
-                          Icons.check_circle_outline,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _statCard(
-                          'Acceptance',
-                          '${(((data['acceptanceRate'] as num?) ?? 0.75) * 100).toStringAsFixed(0)}%',
-                          Icons.percent,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _statCard(
-                          'Payouts',
-                          '${payouts.length}',
-                          Icons.account_balance_wallet_outlined,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              const Icon(
-                                Icons.support_agent_outlined,
-                                color: Color(0xFF2F6B4F),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'Earnings support',
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: busy ? null : _earningsDisputeModal,
-                                icon: const Icon(
-                                  Icons.report_problem_outlined,
-                                  size: 16,
-                                ),
-                                label: const Text(
-                                  'Report issue',
-                                  style: TextStyle(fontSize: 12),
-                                ),
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 4,
-                                  ),
-                                  minimumSize: const Size(0, 32),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'Flag missing earnings, incorrect deductions or payout problems. Operations review these against financial records.',
-                            style: TextStyle(
-                              color: Color(0xFF6B7468),
-                              fontSize: 13,
+                          Row(children: [
+                            Expanded(child: Text('This week', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800))),
+                            Text(money(weekly.fold<num>(0, (sum, d) => sum + ((d['earningsMinor'] as num?) ?? 0))),
+                                style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF2F6B4F))),
+                          ]),
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            height: 132,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: weekly.isEmpty
+                                  ? [const Expanded(child: Center(child: Text('No weekly data yet.', style: TextStyle(color: Color(0xFF6B7468)))))]
+                                  : weekly.map((day) {
+                                      final minor = (day['earningsMinor'] as num?) ?? 0;
+                                      final h = maxWeek <= 0 ? 8.0 : (28 + (84 * (minor / maxWeek))).toDouble();
+                                      final isToday = day == weekly.last;
+                                      final date = DateTime.tryParse(day['date']?.toString() ?? '');
+                                      final labelDay = date == null ? '' : const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][date.weekday - 1];
+                                      return Expanded(
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                                          child: Column(
+                                            mainAxisAlignment: MainAxisAlignment.end,
+                                            children: [
+                                              Text(minor == 0 ? '' : '${(minor / 100).round()}',
+                                                  style: const TextStyle(fontSize: 9, color: Color(0xFF6B7468))),
+                                              const SizedBox(height: 4),
+                                              Container(
+                                                height: h,
+                                                decoration: BoxDecoration(
+                                                  color: isToday ? const Color(0xFF2F6B4F) : const Color(0xFFB9D7C8),
+                                                  borderRadius: BorderRadius.circular(8),
+                                                ),
+                                              ),
+                                              const SizedBox(height: 6),
+                                              Text(labelDay, style: TextStyle(fontSize: 11, fontWeight: isToday ? FontWeight.w700 : FontWeight.w500)),
+                                            ],
+                                          ),
+                                        ),
+                                      );
+                                    }).toList(),
                             ),
                           ),
-                          if (disputes.isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            ...disputes.map(
-                              (dispute) => Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            dispute['subject']?.toString() ??
-                                                'Dispute',
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.w800,
-                                              fontSize: 13,
-                                            ),
-                                          ),
-                                          Text(
-                                            '${label(dispute['status']?.toString())} · ${shortDate(dispute['updatedAt']?.toString())} · ${dispute['messageCount'] ?? 0} messages',
-                                            style: const TextStyle(
-                                              color: Color(0xFF6B7468),
-                                              fontSize: 12,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          const Icon(Icons.payments_outlined, color: Color(0xFF2F6B4F)),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text('Cash on hand', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800))),
+                          Text(money(cash['amountMinor'] as num?, cash['currency']?.toString()),
+                              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+                        ]),
+                        const SizedBox(height: 6),
+                        Text('${(cash['itemCount'] as num? ?? cashItems.length).toInt()} cash deliveries to hand in.',
+                            style: const TextStyle(color: Color(0xFF6B7468), fontSize: 13)),
+                        if (cashItems.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          ...cashItems.take(3).map((item) => Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Row(children: [
+                                  Expanded(child: Text(item['orderNumber']?.toString() ?? 'Order', style: const TextStyle(fontWeight: FontWeight.w600))),
+                                  Text(money(item['amountMinor'] as num?, item['currency']?.toString()), style: const TextStyle(color: Color(0xFF6B7468))),
+                                ]),
+                              )),
+                        ],
+                      ]),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    Expanded(child: _darkStat('Lifetime', money(data['lifetimeEarningsMinor'] as num?))),
+                    const SizedBox(width: 12),
+                    Expanded(child: _darkStat('Pending payout', money(data['pendingPayoutMinor'] as num?))),
+                  ]),
+                  const SizedBox(height: 10),
+                  Row(children: [
+                    Expanded(child: _darkStat('Tips', money(data['tipsMinor'] as num?))),
+                    const SizedBox(width: 12),
+                    Expanded(child: _darkStat('Deductions', money(_deductions(data, payouts)))),
+                  ]),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(child: _statCard('Completed', '${data['completedDeliveries'] ?? 0}', Icons.check_circle_outline)),
+                      const SizedBox(width: 10),
+                      Expanded(child: _statCard('Acceptance', '${(((data['acceptanceRate'] as num?) ?? 0.75) * 100).toStringAsFixed(0)}%', Icons.percent)),
+                      const SizedBox(width: 10),
+                      Expanded(child: _statCard('Payouts', '${payouts.length}', Icons.account_balance_wallet_outlined)),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          const Icon(Icons.support_agent_outlined, color: Color(0xFF2F6B4F)),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text('Earnings support', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800))),
+                          OutlinedButton.icon(
+                            onPressed: busy ? null : _earningsDisputeModal,
+                            icon: const Icon(Icons.report_problem_outlined, size: 16),
+                            label: const Text('Report issue', style: TextStyle(fontSize: 12)),
+                            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4), minimumSize: const Size(0, 32)),
+                          ),
+                        ]),
+                        const SizedBox(height: 6),
+                        const Text('Flag missing earnings, incorrect deductions or payout problems. Operations review these against financial records.',
+                            style: TextStyle(color: Color(0xFF6B7468), fontSize: 13)),
+                        if (disputes.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          ...disputes.map((dispute) => Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Text('${dispute['subject'] ?? 'Dispute'} · ${label(dispute['status']?.toString())} · ${shortDate(dispute['updatedAt']?.toString())}',
+                                    style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
+                              )),
+                        ],
+                      ]),
                     ),
                   ),
                   const SizedBox(height: 22),
                 ],
                 if (showDeliveries) ...[
-                  Text(
-                    'Recent deliveries',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
+                  Text('Recent deliveries', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
                   const SizedBox(height: 8),
                   if (recent.isEmpty)
-                    const Text(
-                      'Delivered orders will appear here.',
-                      style: TextStyle(color: Color(0xFF6B7468)),
-                    ),
-                  ...recent.map(
-                    (item) => Card(
+                    const Text('Delivered orders will appear here.', style: TextStyle(color: Color(0xFF6B7468))),
+                  ...recent.map((item) {
+                    final breakdown = asMap(item['breakdown']);
+                    final currency = item['currency']?.toString();
+                    final base = (breakdown['baseDistanceMinor'] as num?) ?? (item['earningMinor'] as num? ?? 0);
+                    final tip = (breakdown['tipMinor'] as num?) ?? (item['tipMinor'] as num? ?? 0);
+                    final bonus = (breakdown['bonusMinor'] as num?) ?? 0;
+                    final deduction = breakdown['deductionsMinor'] as num?;
+                    final total = (item['earningMinor'] as num? ?? 0) + (item['tipMinor'] as num? ?? 0);
+                    final parts = <String>['Base ${money(base, currency)}', 'Tip ${money(tip, currency)}', 'Bonus ${money(bonus, currency)}'];
+                    if (deduction != null) parts.add('Deduction ${money(deduction, currency)}');
+                    return Card(
                       margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        title: Text(item['orderNumber']?.toString() ?? ''),
-                        subtitle: Text(
-                          shortDate(item['deliveredAt']?.toString()),
-                        ),
-                        trailing: Text(
-                          money(
-                            (item['earningMinor'] as num? ?? 0) +
-                                (item['tipMinor'] as num? ?? 0),
-                            item['currency']?.toString(),
-                          ),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 8, 8),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Row(children: [
+                            Expanded(child: Text(item['orderNumber']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w800))),
+                            Text(money(total, currency), style: const TextStyle(fontWeight: FontWeight.w800)),
+                            IconButton(
+                              tooltip: 'Dispute this earning',
+                              onPressed: busy ? null : () => _earningsDisputeModal(orderRef: item['orderNumber']?.toString()),
+                              icon: const Icon(Icons.flag_outlined, size: 20),
+                            ),
+                          ]),
+                          Text('${shortDate(item['deliveredAt']?.toString())} · ${item['paymentMethod']?.toString() == 'cash' ? 'Cash collected' : 'Paid in app'}',
+                              style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
+                          const SizedBox(height: 6),
+                          Text(parts.join(' · '), style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
+                        ]),
                       ),
-                    ),
-                  ),
+                    );
+                  }),
                   const SizedBox(height: 20),
                 ],
                 if (showParcels) ...[
-                  Text(
-                    'Parcel history',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
+                  Text('Parcel history', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
                   const SizedBox(height: 8),
-                  const Text(
-                    'Completed parcel earnings appear after confirmed delivery; other amounts are estimates.',
-                    style: TextStyle(color: Color(0xFF6B7468), fontSize: 12),
-                  ),
+                  const Text('Completed parcel earnings appear after confirmed delivery; other amounts are estimates.',
+                      style: TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
                   const SizedBox(height: 8),
                   if (parcelHistory.isEmpty)
-                    const Text(
-                      'Completed or cancelled parcel requests will appear here.',
-                      style: TextStyle(color: Color(0xFF6B7468)),
-                    ),
+                    const Text('Completed or cancelled parcel requests will appear here.', style: TextStyle(color: Color(0xFF6B7468))),
                   ...parcelHistory.map((parcel) {
                     final earning = parcel['courierEarningMinor'] as num?;
-                    final isEarned =
-                        parcel['feeStatus'] == 'earned' && earning != null;
+                    final isEarned = parcel['feeStatus'] == 'earned' && earning != null;
                     return Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
-                        title: Text(
-                          '${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${label(parcel['status']?.toString())} · ${isEarned ? 'Courier earning' : 'Estimate · no earning recorded'} · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}',
-                        ),
-                        trailing: Text(
-                          money(
-                            isEarned
-                                ? earning
-                                : parcel['quotedFeeMinor'] as num?,
-                            parcel['currency']?.toString(),
-                          ),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: isEarned
-                                ? Theme.of(context).colorScheme.primary
-                                : const Color(0xFF6B7468),
-                            fontWeight: isEarned
-                                ? FontWeight.w700
-                                : FontWeight.normal,
-                          ),
-                        ),
+                        title: Text('${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text('${label(parcel['status']?.toString())} · ${isEarned ? 'Courier earning' : 'Estimate · no earning recorded'} · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}'),
+                        trailing: Text(money(isEarned ? earning : parcel['quotedFeeMinor'] as num?, parcel['currency']?.toString()),
+                            style: TextStyle(fontSize: 12, color: isEarned ? Theme.of(context).colorScheme.primary : const Color(0xFF6B7468), fontWeight: isEarned ? FontWeight.w700 : FontWeight.normal)),
                       ),
                     );
                   }),
                   const SizedBox(height: 20),
                 ],
                 if (showPayouts) ...[
-                  Text(
-                    'Payouts',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
+                  Text('Payouts', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
                   const SizedBox(height: 8),
                   if (payouts.isEmpty)
-                    const Text(
-                      'Payout statements will appear here.',
-                      style: TextStyle(color: Color(0xFF6B7468)),
-                    ),
-                  ...payouts.map(
-                    (payout) => Card(
+                    const Text('Payout statements will appear here.', style: TextStyle(color: Color(0xFF6B7468))),
+                  ...payouts.map((payout) {
+                    final status = payout['status']?.toString() ?? 'pending';
+                    final statusColor = status == 'paid' ? const Color(0xFF2F6B4F) : status == 'failed' ? const Color(0xFFB83A3A) : const Color(0xFF8A6A1F);
+                    return Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
-                        title: Text(
-                          '${shortDate(payout['periodStart']?.toString())} – ${shortDate(payout['periodEnd']?.toString())}',
-                        ),
-                        subtitle: Text(
-                          '${label(payout['status']?.toString())} · Gross ${money(payout['grossEarningsMinor'] as num?, payout['currency']?.toString())} · Deductions ${money(payout['deductionsMinor'] as num?, payout['currency']?.toString())}',
-                        ),
-                        trailing: Text(
-                          money(
-                            payout['netPayableMinor'] as num?,
-                            payout['currency']?.toString(),
+                        title: Text('${shortDate(payout['periodStart']?.toString())} – ${shortDate(payout['periodEnd']?.toString())}'),
+                        subtitle: Text('Gross ${money(payout['grossEarningsMinor'] as num?, payout['currency']?.toString())} · Deductions ${money(payout['deductionsMinor'] as num?, payout['currency']?.toString())}'),
+                        trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                          Text(money(payout['netPayableMinor'] as num?, payout['currency']?.toString()), style: const TextStyle(fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(999)),
+                            child: Text(label(status), style: TextStyle(color: statusColor, fontSize: 11, fontWeight: FontWeight.w700)),
                           ),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
+                        ]),
+                        onTap: busy ? null : () => _earningsDisputeModal(payoutId: payout['id']?.toString()),
                       ),
-                    ),
-                  ),
+                    );
+                  }),
                 ],
               ],
             ),
@@ -3486,28 +3424,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     return total;
   }
 
-  num _settledEarnings(List<Map<String, dynamic>> payouts) {
-    var total = 0;
-    for (final payout in payouts) {
-      if ((payout['status']?.toString() ?? '') == 'paid') {
-        total += (payout['netPayableMinor'] as num? ?? 0).toInt();
-      }
-    }
-    return total;
-  }
-
-  num _grossEarnings(Map<String, dynamic> data) =>
-      (data['grossEarningsMinor'] as num?) ??
-      ((data['lifetimeEarningsMinor'] as num? ?? 0) -
-          (data['tipsMinor'] as num? ?? 0));
-
   num _deductions(
     Map<String, dynamic> data,
     List<Map<String, dynamic>> payouts,
   ) => (data['deductionsMinor'] as num?) ?? _lifetimeDeductions(payouts);
-
-  num _settled(Map<String, dynamic> data, List<Map<String, dynamic>> payouts) =>
-      (data['settledEarningsMinor'] as num?) ?? _settledEarnings(payouts);
 
   Widget _darkStat(String title, String value) {
     final theme = Theme.of(context);
@@ -3679,11 +3599,14 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _earningsDisputeModal() async {
+  Future<void> _earningsDisputeModal({String? payoutId, String? orderRef}) async {
     String issue = 'Missing or incorrect earning';
-    String? selectedPayoutId;
-    final messageController = TextEditingController();
     final payoutOptions = asList((earnings ?? <String, dynamic>{})['payouts']);
+    final validPayoutIds = payoutOptions.map((p) => p['id']?.toString()).whereType<String>().toSet();
+    String? selectedPayoutId = (payoutId != null && validPayoutIds.contains(payoutId)) ? payoutId : null;
+    final messageController = TextEditingController(
+      text: orderRef == null ? '' : 'Issue with delivery $orderRef: ',
+    );
     const issueOptions = [
       'Missing or incorrect earning',
       'Payout not received',
@@ -4836,10 +4759,11 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
     final ids = <String>[];
     for (final file in selected.take(5)) {
       final bytes = await file.readAsBytes();
-      if (bytes.length > 5 * 1024 * 1024)
+      if (bytes.length > 5 * 1024 * 1024) {
         throw Exception(
           '${file.name} is larger than 5 MB. Please choose a smaller image.',
         );
+      }
       final lower = file.name.toLowerCase();
       final contentType = lower.endsWith('.png')
           ? 'image/png'
@@ -4884,14 +4808,16 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
       files.clear();
       priority = 'NORMAL';
       await _load(openId: created['id']?.toString());
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Support ticket submitted.')),
         );
+      }
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
     } finally {
       if (mounted) setState(() => submitting = false);
     }
@@ -4911,9 +4837,10 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
       replyFiles.clear();
       await _load(openId: id);
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
     } finally {
       if (mounted) setState(() => submitting = false);
     }
@@ -4929,9 +4856,10 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
       });
       await _load(openId: id);
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
     } finally {
       if (mounted) setState(() => submitting = false);
     }
@@ -4951,9 +4879,10 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
       ratingComment.clear();
       await _load(openId: id);
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
     } finally {
       if (mounted) setState(() => submitting = false);
     }
@@ -5167,7 +5096,7 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
                                       .contains(q),
                             )
                             .toList();
-                  if (visible.isEmpty)
+                  if (visible.isEmpty) {
                     return [
                       const Card(
                         child: ListTile(
@@ -5175,6 +5104,7 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
                         ),
                       ),
                     ];
+                  }
                   return [
                     ...visible
                         .take(20)
