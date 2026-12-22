@@ -84,5 +84,5 @@ test("applying a template scopes both product and template to the active merchan
   assert.match(templateQuery?.sql ?? "", /id=\$1 AND merchant_id=\$2/);
   assert.deepEqual(templateQuery?.values, ["template-1", "merchant-1"]);
   const optionInsert = statements.find((entry) => entry.sql.includes("INSERT INTO product_options"));
-  assert.deepEqual(optionInsert?.values.slice(0, 4), ["group-1", "Oat", 1500, false]);
+  assert.deepEqual(optionInsert?.values.slice(0, 6), ["group-1", "Oat", null, true, 1500, false]);
 });

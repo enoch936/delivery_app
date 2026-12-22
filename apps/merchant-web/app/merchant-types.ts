@@ -111,8 +111,8 @@ export type MenuResponse = {
   products: MenuProduct[];
 };
 
-export type MerchantOption = { id: string; displayName: string; priceDeltaMinor: number; isDefault: boolean; isAvailable: boolean; sortOrder: number };
-export type MerchantOptionGroup = { id: string; displayName: string; description?: string | null; selectionType: string; isRequired: boolean; minSelections: number; maxSelections: number; options: MerchantOption[] };
+export type MerchantOption = { id: string; displayName: string; description?: string | null; priceDeltaMinor: number; isPaidExtra: boolean; isDefault: boolean; isAvailable: boolean; sortOrder: number };
+export type MerchantOptionGroup = { id: string; displayName: string; description?: string | null; selectionType: string; isRequired: boolean; minSelections: number; maxSelections: number; templateId?: string | null; templateGroupIndex?: number | null; options: MerchantOption[] };
 export type MerchantOptionTemplate = { id: string; displayName: string; description: string | null; groups: Array<Omit<MerchantOptionGroup, "id" | "options"> & { options: Array<Omit<MerchantOption, "id" | "sortOrder" | "isAvailable">> }> };
 
 

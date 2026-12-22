@@ -3291,10 +3291,9 @@ class _MerchantScreenState extends State<MerchantScreen>
             }
           }
           final missing = groups.where((group) {
-            if (group['isRequired'] != true) return false;
             final chosen = selected[group['id'].toString()]?.length ?? 0;
-            final minimum = ((group['minSelections'] as num?)?.toInt() ?? 0)
-                .clamp(1, 20);
+            final configuredMinimum = (group['minSelections'] as num?)?.toInt() ?? 0;
+            final minimum = (group['isRequired'] == true ? configuredMinimum.clamp(1, 20) : configuredMinimum.clamp(0, 20));
             return chosen < minimum;
           }).toList();
           final multipleUnits = currency != null
@@ -3380,12 +3379,16 @@ class _MerchantScreenState extends State<MerchantScreen>
                   const SizedBox(height: 14),
                   for (final group in groups) ...[
                     Text(
-                      '${group['displayName']}${group['isRequired'] == true ? ' · required' : ''}',
+                      '${group['displayName']}${group['isRequired'] == true ? ' · required' : ''}${group['selectionType'] == 'multi' ? ' · choose ${(group['minSelections'] as num?)?.toInt() ?? 0}–${(group['maxSelections'] as num?)?.toInt() ?? 1}' : ''}',
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
                       ),
                     ),
+                    if ((group['description']?.toString() ?? '').isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(group['description'].toString(), style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468))),
+                    ],
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 8,
@@ -3398,19 +3401,20 @@ class _MerchantScreenState extends State<MerchantScreen>
                         final disabled = option['isAvailable'] == false;
                         final delta =
                             (option['priceDeltaMinor'] as num?)?.toInt() ?? 0;
-                        final label = delta > 0
+                        final paidExtra = option['isPaidExtra'] == true || (option['isPaidExtra'] == null && delta > 0);
+                        final label = paidExtra && delta > 0
                             ? '${option['displayName']} +${money(delta, currency)}'
-                            : option['displayName'].toString();
+                            : '${option['displayName']} · included';
+                        final optionDescription = option['description']?.toString() ?? '';
                         if (group['selectionType'] == 'multi') {
-                          return FilterChip(
-                            label: Text(
-                              label,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            selected: chosen,
-                            onSelected: disabled
-                                ? null
-                                : (value) {
+                          return Tooltip(
+                            message: optionDescription,
+                            child: FilterChip(
+                              label: Text(label, style: const TextStyle(fontSize: 12)),
+                              selected: chosen,
+                              onSelected: disabled || (!chosen && (selected[groupId]?.length ?? 0) >= ((group['maxSelections'] as num?)?.toInt() ?? 1))
+                                  ? null
+                                  : (value) {
                                     setSheetState(() {
                                       final set = selected.putIfAbsent(
                                         groupId,
@@ -3421,28 +3425,25 @@ class _MerchantScreenState extends State<MerchantScreen>
                                               ?.toInt() ??
                                           1;
                                       if (value) {
-                                        if (set.length >= max) {
-                                          set.remove(set.first);
-                                        }
+                                        if (set.length >= max) return;
                                         set.add(optionId);
                                       } else {
                                         set.remove(optionId);
                                       }
                                     });
                                   },
+                            ),
                           );
                         }
-                        return ChoiceChip(
-                          label: Text(
-                            label,
-                            style: const TextStyle(fontSize: 12),
+                        return Tooltip(
+                          message: optionDescription,
+                          child: ChoiceChip(
+                            label: Text(label, style: const TextStyle(fontSize: 12)),
+                            selected: chosen,
+                            onSelected: disabled
+                                ? null
+                                : (_) => setSheetState(() => selected[groupId] = {optionId}),
                           ),
-                          selected: chosen,
-                          onSelected: disabled
-                              ? null
-                              : (_) => setSheetState(
-                                  () => selected[groupId] = {optionId},
-                                ),
                         );
                       }).toList(),
                     ),
@@ -3886,6 +3887,31 @@ class _MerchantScreenState extends State<MerchantScreen>
     return products.where(_matchesProductQuery).toList();
   }
 
+  List<Map<String, dynamic>> get _visibleSelectedProducts {
+    final selectedId = selectedCategoryId;
+    if (selectedId == null) return _filteredProducts;
+    final subtree = _categorySubtreeIds(selectedId);
+    return _filteredProducts
+        .where((product) => subtree.contains(product['categoryId']?.toString()))
+        .toList();
+  }
+
+  List<Map<String, dynamic>> get _selectedCategoryPath {
+    final path = <Map<String, dynamic>>[];
+    var currentId = selectedCategoryId;
+    final seen = <String>{};
+    while (currentId != null && seen.add(currentId)) {
+      final category = categories.cast<Map<String, dynamic>?>().firstWhere(
+        (entry) => entry?['id']?.toString() == currentId,
+        orElse: () => null,
+      );
+      if (category == null) break;
+      path.add(category);
+      currentId = category['parentId']?.toString();
+    }
+    return path.reversed.toList();
+  }
+
   void _selectCategory(String? categoryId) {
     setState(() => selectedCategoryId = categoryId);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3944,7 +3970,7 @@ class _MerchantScreenState extends State<MerchantScreen>
   }
 
   Widget _productsHeader(ThemeData theme) {
-    final count = _filteredProducts.length;
+    final count = _visibleSelectedProducts.length;
     return Column(
       key: _productListStartKey,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -4060,6 +4086,35 @@ class _MerchantScreenState extends State<MerchantScreen>
               _categoryProductCount(category['id']?.toString() ?? '') > 0)
           .toList();
 
+  Widget _categoryBreadcrumbs(ThemeData theme) {
+    final path = _selectedCategoryPath;
+    if (path.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 42,
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+        scrollDirection: Axis.horizontal,
+        itemCount: path.length,
+        separatorBuilder: (_, _) => const Icon(Icons.chevron_right, size: 18),
+        itemBuilder: (context, index) {
+          final category = path[index];
+          final id = category['id']?.toString();
+          return TextButton(
+            onPressed: id == null ? null : () => _selectCategory(id),
+            style: TextButton.styleFrom(
+              foregroundColor: index == path.length - 1
+                  ? const Color(0xFF20261F)
+                  : const Color(0xFF6B7468),
+              textStyle: TextStyle(fontWeight: index == path.length - 1 ? FontWeight.w800 : FontWeight.w600),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: Text(category['displayName']?.toString() ?? 'Category'),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _storeStickyHeader(ThemeData theme) {
     final roots = _visibleRootCategories;
     final children = _visibleSelectedChildren;
@@ -4097,6 +4152,7 @@ class _MerchantScreenState extends State<MerchantScreen>
                 },
               ),
             ),
+          if (selectedCategoryId != null) _categoryBreadcrumbs(theme),
           if (children.isNotEmpty)
             SizedBox(
               height: 46,
@@ -4127,7 +4183,7 @@ class _MerchantScreenState extends State<MerchantScreen>
     ThemeData theme,
     Widget Function(Map<String, dynamic>) buildProduct,
   ) {
-    final filtered = _filteredProducts;
+    final filtered = _visibleSelectedProducts;
     if (filtered.isEmpty) {
       return const [
         EmptyState(
@@ -4170,10 +4226,13 @@ class _MerchantScreenState extends State<MerchantScreen>
         appendCategory(child, depth + 1);
       }
     }
-    for (final category in _categoryChildren(null)) {
-      appendCategory(category, 0);
+    final selected = selectedCategoryId == null
+        ? _categoryChildren(null)
+        : categories.where((category) => category['id']?.toString() == selectedCategoryId);
+    for (final category in selected) {
+      appendCategory(category, selectedCategoryId == null ? 0 : _selectedCategoryPath.length - 1);
     }
-    final uncategorised = filtered
+    final uncategorised = (selectedCategoryId == null ? filtered : const <Map<String, dynamic>>[])
         .where((product) {
           final id = product['categoryId']?.toString();
           return id == null || !categorizedIds.contains(id);
@@ -5604,7 +5663,7 @@ class _CartScreenState extends State<CartScreen> {
                                         Padding(
                                           padding: const EdgeInsets.only(top: 2),
                                           child: Text(
-                                            '${option['displayName'] ?? 'Extra'}${((option['priceDeltaMinor'] as num?)?.toInt() ?? 0) > 0 ? ' · +${money(option['priceDeltaMinor'] as num?, item['currency']?.toString())} each' : ''}',
+                                            '${option['displayName'] ?? 'Extra'}${((option['priceDeltaMinor'] as num?)?.toInt() ?? 0) > 0 ? ' · +${money(option['priceDeltaMinor'] as num?, item['currency']?.toString())} each' : ' · included'}',
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
@@ -7059,13 +7118,12 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                               Text(
                                 '${line['quantity']} × ${line['displayName']}',
                               ),
-                              if ((line['optionsLabel']?.toString() ?? '')
-                                  .isNotEmpty)
-                                Text(
-                                  line['optionsLabel'].toString(),
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Color(0xFF6B7468),
+                              for (final option in asList(line['options']))
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    '${option['displayName'] ?? 'Extra'}${((option['priceDeltaMinor'] as num?)?.toInt() ?? 0) > 0 ? ' · +${money(option['priceDeltaMinor'] as num?, line['currency']?.toString())} each' : ' · included'}',
+                                    style: const TextStyle(fontSize: 11, color: Color(0xFF6B7468)),
                                   ),
                                 ),
                             ],

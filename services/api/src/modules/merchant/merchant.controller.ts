@@ -187,7 +187,9 @@ class ProductOptionGroupDto {
 
 class OptionTemplateOptionDto {
   @IsString() @Length(1, 120) displayName!: string;
+  @IsOptional() @IsString() @Length(0, 500) description?: string;
   @Type(() => Number) @IsInt() @Min(0) @Max(1000000000) priceDeltaMinor!: number;
+  @IsOptional() @IsBoolean() isPaidExtra?: boolean;
   @IsOptional() @IsBoolean() isDefault?: boolean;
 }
 
@@ -209,15 +211,29 @@ class CreateOptionTemplateDto {
 
 class ProductOptionDto {
   @IsString() @Length(1, 120) displayName!: string;
+  @IsOptional() @IsString() @Length(0, 500) description?: string;
   @IsInt() @Min(0) priceDeltaMinor!: number;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
+  @IsOptional() @IsBoolean() isDefault?: boolean;
+  @IsOptional() @IsBoolean() isPaidExtra?: boolean;
 }
 
 class UpdateProductOptionDto {
   @IsOptional() @IsString() @Length(1, 120) displayName?: string;
+  @IsOptional() @IsString() @Length(0, 500) description?: string | null;
   @IsOptional() @IsInt() @Min(0) priceDeltaMinor?: number;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
   @IsOptional() @IsBoolean() isDefault?: boolean;
+  @IsOptional() @IsBoolean() isPaidExtra?: boolean;
+}
+
+class UpdateProductOptionGroupDto {
+  @IsOptional() @IsString() @Length(1, 120) displayName?: string;
+  @IsOptional() @IsString() @Length(0, 500) description?: string | null;
+  @IsOptional() @IsIn(["single", "multi"]) selectionType?: "single" | "multi";
+  @IsOptional() @IsBoolean() isRequired?: boolean;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(20) minSelections?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(20) maxSelections?: number;
 }
 
 class ProductVariantDto {
@@ -648,6 +664,12 @@ export class MerchantController {
     return this.service.createOptionGroup(requireUser(request).id, productId, { displayName: body.displayName, description: body.description, selectionType: body.selectionType, isRequired: body.isRequired, minSelections: body.minSelections, maxSelections: body.maxSelections }, requestId(request));
   }
 
+  @Patch("products/option-groups/:groupId")
+  @Roles("merchant_staff")
+  updateOptionGroup(@Req() request: AuthenticatedRequest, @Param("groupId", ParseUUIDPipe) groupId: string, @Body() body: UpdateProductOptionGroupDto) {
+    return this.service.updateOptionGroup(requireUser(request).id, groupId, body, requestId(request));
+  }
+
   @Get("option-templates")
   @Roles("merchant_staff")
   listOptionTemplates(@Req() request: AuthenticatedRequest) {
@@ -660,6 +682,12 @@ export class MerchantController {
     return this.service.createOptionTemplate(requireUser(request).id, body, requestId(request));
   }
 
+  @Patch("option-templates/:templateId")
+  @Roles("merchant_staff")
+  updateOptionTemplate(@Req() request: AuthenticatedRequest, @Param("templateId", ParseUUIDPipe) templateId: string, @Body() body: CreateOptionTemplateDto) {
+    return this.service.updateOptionTemplate(requireUser(request).id, templateId, body, requestId(request));
+  }
+
   @Post("products/:productId/options/templates/:templateId/apply")
   @Roles("merchant_staff")
   applyOptionTemplate(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string, @Param("templateId", ParseUUIDPipe) templateId: string) {
@@ -669,13 +697,13 @@ export class MerchantController {
   @Post("products/:productId/options/:optionId")
   @Roles("merchant_staff")
   createOption(@Req() request: AuthenticatedRequest, @Param("productId", ParseUUIDPipe) productId: string, @Param("optionId", ParseUUIDPipe) optionId: string, @Body() body: ProductOptionDto) {
-    return this.service.createOption(requireUser(request).id, productId, optionId, { displayName: body.displayName, priceDeltaMinor: body.priceDeltaMinor, isAvailable: body.isAvailable }, requestId(request));
+    return this.service.createOption(requireUser(request).id, productId, optionId, { displayName: body.displayName, description: body.description, priceDeltaMinor: body.priceDeltaMinor, isAvailable: body.isAvailable, isDefault: body.isDefault, isPaidExtra: body.isPaidExtra }, requestId(request));
   }
 
   @Patch("products/options/:optionId")
   @Roles("merchant_staff")
   updateOption(@Req() request: AuthenticatedRequest, @Param("optionId", ParseUUIDPipe) optionId: string, @Body() body: UpdateProductOptionDto) {
-    return this.service.updateOption(requireUser(request).id, optionId, { displayName: body.displayName, priceDeltaMinor: body.priceDeltaMinor, isAvailable: body.isAvailable, isDefault: body.isDefault }, requestId(request));
+    return this.service.updateOption(requireUser(request).id, optionId, { displayName: body.displayName, description: body.description, priceDeltaMinor: body.priceDeltaMinor, isAvailable: body.isAvailable, isDefault: body.isDefault, isPaidExtra: body.isPaidExtra }, requestId(request));
   }
 
   @Delete("products/options/:optionId")

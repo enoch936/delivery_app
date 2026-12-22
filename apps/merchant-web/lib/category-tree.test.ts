@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { flattenCategoryTree, getCategoryProductCounts, getCategorySubtreeIds } from "./category-tree.js";
+import { flattenCategoryTree, getCategoryProductCounts, getCategorySubtreeIds, orderCategoriesByTree } from "./category-tree.js";
 
 const categories = [
   {
@@ -33,4 +33,15 @@ test("category product counts include products in descendants", () => {
   assert.equal(counts.get("traditional"), 2);
   assert.equal(counts.get("tibs"), 1);
   assert.equal(counts.get("drinks"), 1);
+});
+
+test("orders flat merchant categories as an indented tree", () => {
+  const ordered = orderCategoriesByTree([
+    { id: "child", parentId: "root", sortOrder: 0 },
+    { id: "root", parentId: null, sortOrder: 1 },
+    { id: "other", parentId: null, sortOrder: 0 }
+  ]);
+  assert.deepEqual(ordered.map(({ category, depth }) => [category.id, depth]), [
+    ["other", 0], ["root", 0], ["child", 1]
+  ]);
 });

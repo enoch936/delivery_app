@@ -955,6 +955,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       group_id: string;
       group_slug: string;
       group_name: string;
+      group_description: string | null;
       selection_type: "single" | "multi";
       is_required: boolean;
       min_selections: number;
@@ -962,14 +963,16 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       option_id: string | null;
       option_sku: string | null;
       option_name: string | null;
+      option_description: string | null;
+      is_paid_extra: boolean | null;
       price_delta_minor: string | null;
       is_default: boolean | null;
       is_option_available: boolean | null;
     }>(
       `SELECT g.product_id, g.id AS group_id, g.slug AS group_slug, g.display_name AS group_name,
-              g.selection_type, g.is_required, g.min_selections, g.max_selections,
-              o.id AS option_id, o.sku AS option_sku, o.display_name AS option_name,
-              o.price_delta_minor, o.is_default, o.is_available AS is_option_available
+              g.description AS group_description, g.selection_type, g.is_required, g.min_selections, g.max_selections,
+              o.id AS option_id, o.sku AS option_sku, o.display_name AS option_name, o.description AS option_description,
+              o.price_delta_minor, o.is_paid_extra, o.is_default, o.is_available AS is_option_available
        FROM product_option_groups g
        LEFT JOIN product_options o ON o.group_id = g.id
        WHERE g.product_id = ANY($1::uuid[])
@@ -987,6 +990,7 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
             id: row.group_id,
             slug: row.group_slug,
             displayName: row.group_name,
+            description: row.group_description,
             selectionType: row.selection_type,
             isRequired: row.is_required,
             minSelections: row.min_selections,
@@ -1001,6 +1005,8 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
           id: row.option_id,
           sku: row.option_sku,
           displayName: row.option_name ?? "",
+          description: row.option_description,
+          isPaidExtra: row.is_paid_extra ?? Number(row.price_delta_minor ?? 0) > 0,
           priceDeltaMinor: Number(row.price_delta_minor ?? 0),
           isDefault: row.is_default ?? false,
           isAvailable: row.is_option_available ?? true

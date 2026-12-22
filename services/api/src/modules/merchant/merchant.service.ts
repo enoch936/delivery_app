@@ -971,6 +971,16 @@ export class MerchantService {
 
   async archiveCategory(userId: string, categoryId: string, requestId: string | null) {
     const membership = await this.requireManager(userId);
+    const references = await this.database.query<{ child_count: number; product_count: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM product_categories WHERE parent_id = $1 AND merchant_id = $2 AND archived_at IS NULL) AS child_count,
+         (SELECT count(*)::int FROM products WHERE category_id = $1 AND merchant_id = $2 AND archived_at IS NULL) AS product_count`,
+      [categoryId, membership.merchantId]
+    );
+    const reference = references.rows[0];
+    if (reference && (Number(reference.child_count) > 0 || Number(reference.product_count) > 0)) {
+      throw new ConflictException("Move this category's products and child categories before archiving it.");
+    }
     const result = await this.database.query("UPDATE product_categories SET archived_at = now() WHERE id = $1 AND merchant_id = $2 AND archived_at IS NULL RETURNING id", [categoryId, membership.merchantId]);
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Category not found.");
@@ -1542,11 +1552,12 @@ export class MerchantService {
     if ((product.rowCount ?? 0) === 0) throw new NotFoundException("Product not found.");
     const groups = await this.database.query(
       `SELECT g.id, g.display_name, g.description, g.selection_type, g.is_required, g.min_selections, g.max_selections, g.sort_order,
-              COALESCE(json_agg(json_build_object('id', o.id, 'displayName', o.display_name, 'priceDeltaMinor', o.price_delta_minor, 'isDefault', o.is_default, 'isAvailable', o.is_available, 'sortOrder', o.sort_order) ORDER BY o.sort_order) FILTER (WHERE o.id IS NOT NULL), '[]') AS options
+              g.template_id, g.template_group_index,
+              COALESCE(json_agg(json_build_object('id', o.id, 'displayName', o.display_name, 'description', o.description, 'isPaidExtra', o.is_paid_extra, 'priceDeltaMinor', o.price_delta_minor, 'isDefault', o.is_default, 'isAvailable', o.is_available, 'sortOrder', o.sort_order) ORDER BY o.sort_order) FILTER (WHERE o.id IS NOT NULL), '[]') AS options
          FROM product_option_groups g
          LEFT JOIN product_options o ON o.group_id = g.id
         WHERE g.product_id = $1
-        GROUP BY g.id, g.display_name, g.description, g.selection_type, g.is_required, g.min_selections, g.max_selections, g.sort_order
+        GROUP BY g.id, g.display_name, g.description, g.selection_type, g.is_required, g.min_selections, g.max_selections, g.sort_order, g.template_id, g.template_group_index
         ORDER BY g.sort_order, g.display_name`
     );
     const rows = groups.rows as Array<Record<string, unknown>>;
@@ -1554,8 +1565,9 @@ export class MerchantService {
       groups: rows.map((row) => ({
         id: row.id as string, displayName: row.display_name as string, description: row.description as string | null, selectionType: row.selection_type as string,
         isRequired: row.is_required as boolean, minSelections: row.min_selections as number, maxSelections: row.max_selections as number,
+        templateId: row.template_id as string | null, templateGroupIndex: row.template_group_index as number | null,
         options: ((row.options as Array<Record<string, unknown>>) ?? []).map((option) => ({
-          id: option.id as string, displayName: (option.displayName as string) ?? "", priceDeltaMinor: Number(option.priceDeltaMinor ?? 0),
+          id: option.id as string, displayName: (option.displayName as string) ?? "", description: option.description as string | null, isPaidExtra: option.isPaidExtra === true, priceDeltaMinor: Number(option.priceDeltaMinor ?? 0),
           isDefault: option.isDefault === true, isAvailable: option.isAvailable !== false, sortOrder: Number(option.sortOrder ?? 0)
         }))
       }))
@@ -1578,6 +1590,32 @@ export class MerchantService {
     return { id: groupId, productId, displayName: input.displayName };
   }
 
+  async updateOptionGroup(userId: string, groupId: string, input: Readonly<{ displayName?: string | undefined; description?: string | null | undefined; selectionType?: "single" | "multi" | undefined; isRequired?: boolean | undefined; minSelections?: number | undefined; maxSelections?: number | undefined }>, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    const group = await this.database.query<{ product_id: string; selection_type: "single" | "multi"; min_selections: number; max_selections: number }>(
+      `SELECT g.product_id, g.selection_type, g.min_selections, g.max_selections
+         FROM product_option_groups g JOIN products p ON p.id = g.product_id
+        WHERE g.id = $1 AND p.merchant_id = $2 AND p.archived_at IS NULL`,
+      [groupId, membership.merchantId]
+    );
+    const row = group.rows[0];
+    if (!row) throw new NotFoundException("Option group not found.");
+    const selectionType = input.selectionType ?? row.selection_type;
+    const minSelections = input.minSelections ?? Number(row.min_selections);
+    const maxSelections = input.maxSelections ?? Number(row.max_selections);
+    if (minSelections > maxSelections || (selectionType === "single" && maxSelections !== 1)) throw new BadRequestException("Option selection limits are invalid.");
+    await this.database.query(
+      `UPDATE product_option_groups SET display_name = COALESCE($2, display_name),
+         description = CASE WHEN $3::boolean THEN $4::text ELSE description END,
+         selection_type = $5, is_required = COALESCE($6, is_required),
+         min_selections = $7, max_selections = $8, updated_at = now()
+       WHERE id = $1`,
+      [groupId, input.displayName ?? null, input.description !== undefined, input.description ?? null, selectionType, input.isRequired ?? null, minSelections, maxSelections]
+    );
+    await this.recordAudit(userId, "merchant.option_group_update", "product_option_group", groupId, requestId, { productId: row.product_id });
+    return { id: groupId, updated: true };
+  }
+
   async listOptionTemplates(userId: string) {
     const membership = await this.membership(userId);
     const result = await this.database.query(
@@ -1588,13 +1626,13 @@ export class MerchantService {
     return { items: result.rows.map((row) => ({ id: row.id as string, displayName: row.display_name as string, description: row.description as string | null, groups: row.groups, createdAt: (row.created_at as Date).toISOString() })) };
   }
 
-  async createOptionTemplate(userId: string, input: Readonly<{ displayName: string; description?: string | undefined; groups: readonly Readonly<{ displayName: string; description?: string | undefined; selectionType: "single" | "multi"; isRequired?: boolean | undefined; minSelections?: number | undefined; maxSelections?: number | undefined; options: readonly Readonly<{ displayName: string; priceDeltaMinor: number; isDefault?: boolean | undefined }>[] }>[] }>, requestId: string | null) {
+  async createOptionTemplate(userId: string, input: Readonly<{ displayName: string; description?: string | undefined; groups: readonly Readonly<{ displayName: string; description?: string | undefined; selectionType: "single" | "multi"; isRequired?: boolean | undefined; minSelections?: number | undefined; maxSelections?: number | undefined; options: readonly Readonly<{ displayName: string; description?: string | undefined; priceDeltaMinor: number; isPaidExtra?: boolean | undefined; isDefault?: boolean | undefined }>[] }>[] }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
     const cleanedGroups = input.groups.map((group) => {
       const minSelections = group.minSelections ?? 0;
       const maxSelections = group.maxSelections ?? (group.selectionType === "single" ? 1 : 20);
       if (minSelections > maxSelections || (group.selectionType === "single" && maxSelections !== 1)) throw new BadRequestException("Option template selection limits are invalid.");
-      return { displayName: group.displayName.trim(), description: group.description?.trim() || null, selectionType: group.selectionType, isRequired: group.isRequired ?? false, minSelections, maxSelections, options: group.options.map((option) => ({ displayName: option.displayName.trim(), priceDeltaMinor: option.priceDeltaMinor, isDefault: option.isDefault ?? false })) };
+      return { displayName: group.displayName.trim(), description: group.description?.trim() || null, selectionType: group.selectionType, isRequired: group.isRequired ?? false, minSelections, maxSelections, options: group.options.map((option) => ({ displayName: option.displayName.trim(), description: option.description?.trim() || null, priceDeltaMinor: option.priceDeltaMinor, isPaidExtra: option.isPaidExtra ?? option.priceDeltaMinor > 0, isDefault: option.isDefault ?? false })) };
     });
     const result = await this.database.query<{ id: string }>(
       `INSERT INTO merchant_option_templates (merchant_id,display_name,description,groups,created_by)
@@ -1607,6 +1645,42 @@ export class MerchantService {
     return { id, displayName: input.displayName.trim() };
   }
 
+  async updateOptionTemplate(userId: string, templateId: string, input: Readonly<{ displayName: string; description?: string | undefined; groups: readonly Readonly<{ displayName: string; description?: string | undefined; selectionType: "single" | "multi"; isRequired?: boolean | undefined; minSelections?: number | undefined; maxSelections?: number | undefined; options: readonly Readonly<{ displayName: string; description?: string | undefined; priceDeltaMinor: number; isPaidExtra?: boolean | undefined; isDefault?: boolean | undefined }>[] }>[] }>, requestId: string | null) {
+    const membership = await this.requireManager(userId);
+    const groups = input.groups.map((group) => {
+      const minSelections = group.minSelections ?? 0;
+      const maxSelections = group.maxSelections ?? (group.selectionType === "single" ? 1 : 20);
+      if (!group.displayName.trim() || group.displayName.length > 120 || minSelections > maxSelections || (group.selectionType === "single" && maxSelections !== 1)) throw new BadRequestException("Option template selection limits are invalid.");
+      return { displayName: group.displayName.trim(), description: group.description?.trim() || null, selectionType: group.selectionType, isRequired: group.isRequired ?? false, minSelections, maxSelections, options: group.options.map((option) => ({ displayName: option.displayName.trim(), description: option.description?.trim() || null, priceDeltaMinor: option.priceDeltaMinor, isPaidExtra: option.isPaidExtra ?? option.priceDeltaMinor > 0, isDefault: option.isDefault ?? false })) };
+    });
+    await this.database.withTransaction(async (client) => {
+      const template = await client.query("UPDATE merchant_option_templates SET display_name=$3, description=$4, groups=$5::jsonb, updated_at=now() WHERE id=$1 AND merchant_id=$2 RETURNING id", [templateId, membership.merchantId, input.displayName.trim(), input.description?.trim() || null, JSON.stringify(groups)]);
+      if (!template.rowCount) throw new NotFoundException("Option template not found.");
+      const attached = await client.query<{ id: string; template_group_index: number }>("SELECT id, template_group_index FROM product_option_groups WHERE template_id=$1", [templateId]);
+      for (const attachedGroup of attached.rows) {
+        const index = Number(attachedGroup.template_group_index);
+        const definition = groups[index];
+        if (!definition) {
+          await client.query("UPDATE product_option_groups SET is_required=false, min_selections=0 WHERE id=$1", [attachedGroup.id]);
+          await client.query("UPDATE product_options SET is_available=false, updated_at=now() WHERE group_id=$1", [attachedGroup.id]);
+          continue;
+        }
+        await client.query("UPDATE product_option_groups SET display_name=$2, description=$3, selection_type=$4, is_required=$5, min_selections=$6, max_selections=$7, updated_at=now() WHERE id=$1", [attachedGroup.id, definition.displayName, definition.description, definition.selectionType, definition.isRequired, definition.minSelections, definition.maxSelections]);
+        for (const [optionIndex, option] of definition.options.entries()) {
+          const existing = await client.query<{ id: string }>("SELECT id FROM product_options WHERE group_id=$1 AND template_option_index=$2", [attachedGroup.id, optionIndex]);
+          if (existing.rows[0]) {
+            await client.query("UPDATE product_options SET display_name=$2, description=$3, is_paid_extra=$4, price_delta_minor=$5, is_default=$6, is_available=true, updated_at=now() WHERE id=$1", [existing.rows[0].id, option.displayName, option.description, option.isPaidExtra, option.isPaidExtra ? option.priceDeltaMinor : 0, option.isDefault]);
+          } else {
+            await client.query("INSERT INTO product_options (group_id,display_name,description,is_paid_extra,price_delta_minor,is_default,is_available,sort_order,template_option_index) VALUES ($1,$2,$3,$4,$5,$6,true,$7,$7)", [attachedGroup.id, option.displayName, option.description, option.isPaidExtra, option.isPaidExtra ? option.priceDeltaMinor : 0, option.isDefault, optionIndex]);
+          }
+        }
+        await client.query("UPDATE product_options SET is_available=false, updated_at=now() WHERE group_id=$1 AND template_option_index >= $2", [attachedGroup.id, definition.options.length]);
+      }
+    });
+    await this.recordAudit(userId, "merchant.option_template_update", "merchant_option_template", templateId, requestId, { groupCount: groups.length });
+    return { id: templateId, displayName: input.displayName.trim(), updated: true };
+  }
+
   async applyOptionTemplate(userId: string, productId: string, templateId: string, requestId: string | null) {
     const membership = await this.requireManager(userId);
     const result = await this.database.withTransaction(async (client) => {
@@ -1617,7 +1691,7 @@ export class MerchantService {
       if (!templateRow) throw new NotFoundException("Option template not found.");
       if (!Array.isArray(templateRow.groups)) throw new BadRequestException("Option template data is invalid.");
       const created: string[] = [];
-      for (const rawGroup of templateRow.groups as Array<Record<string, unknown>>) {
+      for (const [groupIndex, rawGroup] of (templateRow.groups as Array<Record<string, unknown>>).entries()) {
         if (typeof rawGroup.displayName !== "string" || rawGroup.displayName.trim().length < 1 || rawGroup.displayName.length > 120 || !Array.isArray(rawGroup.options) || rawGroup.options.length > 100) throw new BadRequestException("Option template data is invalid.");
         const selectionType = rawGroup.selectionType;
         const minSelections = Number(rawGroup.minSelections ?? 0);
@@ -1627,17 +1701,19 @@ export class MerchantService {
         const suffix = randomBytes(4).toString("hex");
         const slug = `${rawGroup.displayName.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "option"}-${suffix}`;
         const group = await client.query<{ id: string }>(
-          `INSERT INTO product_option_groups (product_id,slug,display_name,description,selection_type,is_required,min_selections,max_selections,sort_order)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE((SELECT max(sort_order)+1 FROM product_option_groups WHERE product_id=$1),0)) RETURNING id`,
-          [productId, slug, rawGroup.displayName.trim(), rawGroup.description ?? null, selectionType, rawGroup.isRequired === true, minSelections, maxSelections]
+          `INSERT INTO product_option_groups (product_id,slug,display_name,description,selection_type,is_required,min_selections,max_selections,sort_order,template_id,template_group_index)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE((SELECT max(sort_order)+1 FROM product_option_groups WHERE product_id=$1),0),$9,$10) RETURNING id`,
+          [productId, slug, rawGroup.displayName.trim(), rawGroup.description ?? null, selectionType, rawGroup.isRequired === true, minSelections, maxSelections, templateId, groupIndex]
         );
         const groupId = group.rows[0]?.id;
         if (!groupId) throw new Error("Option template group could not be applied.");
         created.push(groupId);
         let sortOrder = 0;
-        for (const rawOption of rawGroup.options as Array<Record<string, unknown>>) {
+        for (const [optionIndex, rawOption] of (rawGroup.options as Array<Record<string, unknown>>).entries()) {
           if (typeof rawOption.displayName !== "string" || rawOption.displayName.trim().length < 1 || rawOption.displayName.length > 120 || !Number.isInteger(Number(rawOption.priceDeltaMinor)) || Number(rawOption.priceDeltaMinor) < 0 || Number(rawOption.priceDeltaMinor) > 1_000_000_000) throw new BadRequestException("Option template data is invalid.");
-          await client.query("INSERT INTO product_options (group_id,display_name,price_delta_minor,is_default,sort_order) VALUES ($1,$2,$3,$4,$5)", [groupId, rawOption.displayName, Number(rawOption.priceDeltaMinor), rawOption.isDefault === true, sortOrder++]);
+          if (rawOption.description != null && (typeof rawOption.description !== "string" || rawOption.description.length > 500)) throw new BadRequestException("Option template data is invalid.");
+          const isPaidExtra = rawOption.isPaidExtra === true || (rawOption.isPaidExtra == null && Number(rawOption.priceDeltaMinor) > 0);
+          await client.query("INSERT INTO product_options (group_id,display_name,description,is_paid_extra,price_delta_minor,is_default,sort_order,template_option_index) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [groupId, rawOption.displayName, rawOption.description ?? null, isPaidExtra, isPaidExtra ? Number(rawOption.priceDeltaMinor) : 0, rawOption.isDefault === true, sortOrder++, optionIndex]);
         }
       }
       return { groupIds: created, templateName: templateRow.display_name };
@@ -1646,13 +1722,13 @@ export class MerchantService {
     return { productId, groupIds: result.groupIds, templateName: result.templateName };
   }
 
-  async createOption(userId: string, productId: string, optionGroupId: string, input: Readonly<{ displayName: string; priceDeltaMinor: number; isAvailable?: boolean | undefined }>, requestId: string | null) {
+  async createOption(userId: string, productId: string, optionGroupId: string, input: Readonly<{ displayName: string; description?: string | undefined; priceDeltaMinor: number; isAvailable?: boolean | undefined; isDefault?: boolean | undefined; isPaidExtra?: boolean | undefined }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
     const group = await this.database.query("SELECT id FROM product_option_groups WHERE id = $1 AND product_id = $2", [optionGroupId, productId]);
     if ((group.rowCount ?? 0) === 0) throw new NotFoundException("Option group not found.");
     const result = await this.database.query(
-      `INSERT INTO product_options (group_id, display_name, price_delta_minor, is_available, sort_order) VALUES ($1,$2,$3,$4,0) RETURNING id`,
-      [optionGroupId, input.displayName, input.priceDeltaMinor, input.isAvailable ?? true]
+      `INSERT INTO product_options (group_id, display_name, description, is_paid_extra, price_delta_minor, is_available, is_default, sort_order) VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE((SELECT max(sort_order)+1 FROM product_options WHERE group_id=$1),0)) RETURNING id`,
+      [optionGroupId, input.displayName, input.description ?? null, input.isPaidExtra ?? input.priceDeltaMinor > 0, input.isPaidExtra === false ? 0 : input.priceDeltaMinor, input.isAvailable ?? true, input.isDefault ?? false]
     );
     const row = result.rows[0];
     if (!row) throw new Error("Option create failed.");
@@ -1661,7 +1737,7 @@ export class MerchantService {
     return { id: optionId, groupId: optionGroupId, displayName: input.displayName, priceDeltaMinor: input.priceDeltaMinor };
   }
 
-  async updateOption(userId: string, optionId: string, input: Readonly<{ displayName?: string | undefined; priceDeltaMinor?: number | undefined; isAvailable?: boolean | undefined; isDefault?: boolean | undefined }>, requestId: string | null) {
+  async updateOption(userId: string, optionId: string, input: Readonly<{ displayName?: string | undefined; description?: string | null | undefined; priceDeltaMinor?: number | undefined; isAvailable?: boolean | undefined; isDefault?: boolean | undefined; isPaidExtra?: boolean | undefined }>, requestId: string | null) {
     const membership = await this.requireManager(userId);
     const option = await this.database.query<{ product_id: string }>(
       `SELECT g.product_id FROM product_options o JOIN product_option_groups g ON g.id = o.group_id WHERE o.id = $1`,
@@ -1670,8 +1746,10 @@ export class MerchantService {
     const row = option.rows[0];
     if (!row) throw new NotFoundException("Option not found.");
     const result = await this.database.query(
-      `UPDATE product_options SET display_name = COALESCE($2, display_name), price_delta_minor = COALESCE($3, price_delta_minor), is_available = COALESCE($4, is_available), is_default = COALESCE($5, is_default), updated_at = now() WHERE id = $1`,
-      [optionId, input.displayName ?? null, input.priceDeltaMinor ?? null, input.isAvailable ?? null, input.isDefault ?? null]
+      `UPDATE product_options SET display_name = COALESCE($2, display_name), description = CASE WHEN $3::boolean THEN $4::text ELSE description END,
+         is_paid_extra = COALESCE($5, is_paid_extra), price_delta_minor = CASE WHEN $5::boolean IS FALSE THEN 0 ELSE COALESCE($6, price_delta_minor) END,
+         is_available = COALESCE($7, is_available), is_default = COALESCE($8, is_default), updated_at = now() WHERE id = $1`,
+      [optionId, input.displayName ?? null, input.description !== undefined, input.description ?? null, input.isPaidExtra ?? null, input.priceDeltaMinor ?? null, input.isAvailable ?? null, input.isDefault ?? null]
     );
     if (result.rowCount === 0) throw new NotFoundException("Option not found.");
     await this.recordAudit(userId, "merchant.option_update", "product_option", optionId, requestId, { productId: row.product_id, displayName: input.displayName ?? null });

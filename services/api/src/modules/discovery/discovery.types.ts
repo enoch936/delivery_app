@@ -9,7 +9,8 @@ export type ServiceCategoryRecord = Readonly<{
   id: string;
   slug: string;
   displayName: string;
-  description: string | null;
+  description?: string | null;
+  isPaidExtra?: boolean;
   sortOrder: number;
   merchantCount: number;
 }>;
@@ -29,7 +30,7 @@ export type MerchantSummaryRecord = Readonly<{
   createdAt?: string;
   slug: string;
   displayName: string;
-  description: string | null;
+  description?: string | null;
   logoUrl: string | null;
   coverImageUrl: string | null;
   serviceCategorySlugs: readonly string[];

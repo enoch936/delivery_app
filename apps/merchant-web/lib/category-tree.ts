@@ -58,3 +58,35 @@ export function getCategoryProductCounts(
   }
   return counts;
 }
+
+export function orderCategoriesByTree<T extends CategoryNode>(categories: readonly T[]): Array<{ category: T; depth: number }> {
+  const childrenByParent = new Map<string | null, T[]>();
+  const ids = new Set(categories.map((category) => category.id));
+  for (const category of categories) {
+    const parentId = category.parentId && ids.has(category.parentId) ? category.parentId : null;
+    const siblings = childrenByParent.get(parentId) ?? [];
+    siblings.push(category);
+    childrenByParent.set(parentId, siblings);
+  }
+  for (const siblings of childrenByParent.values()) {
+    siblings.sort((a, b) => ((a as T & { sortOrder?: number }).sortOrder ?? 0) - ((b as T & { sortOrder?: number }).sortOrder ?? 0) || a.id.localeCompare(b.id));
+  }
+  const ordered: Array<{ category: T; depth: number }> = [];
+  const visited = new Set<string>();
+  const visit = (parentId: string | null, depth: number) => {
+    for (const category of childrenByParent.get(parentId) ?? []) {
+      if (visited.has(category.id)) continue;
+      visited.add(category.id);
+      ordered.push({ category, depth });
+      visit(category.id, depth + 1);
+    }
+  };
+  visit(null, 0);
+  for (const category of categories) {
+    if (visited.has(category.id)) continue;
+    visited.add(category.id);
+    ordered.push({ category, depth: 0 });
+    visit(category.id, 1);
+  }
+  return ordered;
+}
