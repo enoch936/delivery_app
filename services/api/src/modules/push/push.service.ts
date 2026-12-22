@@ -121,7 +121,15 @@ export class PushService implements OnModuleDestroy {
         const response = await this.messaging.sendEachForMulticast({
           tokens: batch,
           notification: { title: notification.title, body: notification.body },
-          data: { ...data, notificationId: notification.notificationId }
+          data: { ...data, notificationId: notification.notificationId },
+          // Offer alerts must wake a sleeping phone with sound even when the screen is dark.
+          android: {
+            priority: "high",
+            notification: { sound: "default", channelId: "courier_offers" }
+          },
+          apns: {
+            payload: { aps: { sound: "default", contentAvailable: true } }
+          }
         });
         sent += response.successCount;
         failed += response.failureCount;

@@ -556,13 +556,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     );
     const result = await this.database.query<{
       offer_id: string; assignment_id: string; order_id: string; order_number: string; merchant_name: string;
-      pickup_address: string | null; delivery_address: string | null; distance_meters: number; distance_to_delivery: number | null;
+      pickup_address: string | null; delivery_address: string | null; delivery_zone: string | null;
+      pickup_lat: number | null; pickup_lng: number | null; dropoff_area_lat: number | null; dropoff_area_lng: number | null;
+      distance_meters: number; distance_to_delivery: number | null;
       delivery_estimate_minutes: number | null; delivery_fee_minor: string; tip_minor: string; currency: string; expires_at: Date; created_at: Date;
     }>(
       `SELECT o.id AS offer_id, o.assignment_id, o.order_id, ord.order_number,
               COALESCE(ord.merchant_name_snapshot, m.display_name) AS merchant_name,
               ml.address_line AS pickup_address,
               COALESCE(ord.delivery_address_snapshot->>'addressLine', ca.address_line) AS delivery_address,
+              sz.display_name AS delivery_zone,
+              ST_Y(ml.location::geometry)::float8 AS pickup_lat,
+              ST_X(ml.location::geometry)::float8 AS pickup_lng,
+              round(ST_Y(ca.location::geometry)::numeric, 2)::float8 AS dropoff_area_lat,
+              round(ST_X(ca.location::geometry)::numeric, 2)::float8 AS dropoff_area_lng,
               o.distance_to_pickup_meters AS distance_meters,
               COALESCE(
                 ST_DistanceSphere(ml.location::geometry, ca.location::geometry)::float8,
@@ -574,22 +581,32 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
        JOIN merchants m ON m.id = ord.merchant_id
        LEFT JOIN merchant_locations ml ON ml.id = ord.merchant_location_id
        LEFT JOIN customer_addresses ca ON ca.id = ord.delivery_address_id
+       LEFT JOIN service_zones sz ON sz.id = ca.service_zone_id
        WHERE o.courier_user_id = $1 AND o.status = 'pending' AND o.expires_at > now()
          AND ord.fulfillment_type = 'delivery'
        ORDER BY o.created_at DESC`,
       [courierId]
     );
     return {
-      items: result.rows.map((row) => ({
-        offerId: row.offer_id, assignmentId: row.assignment_id, orderId: row.order_id, orderNumber: row.order_number,
-        merchantName: row.merchant_name, pickupAddress: row.pickup_address, deliveryAddress: row.delivery_address,
-        distanceToPickupMeters: Math.round(Number(row.distance_meters)),
-        deliveryDistanceMeters: row.distance_to_delivery === null ? null : Math.round(Number(row.distance_to_delivery)),
-        estimatedMinutes: row.delivery_estimate_minutes,
-        compensationMinor: Number(row.delivery_fee_minor) + Number(row.tip_minor),
-        tipMinor: Number(row.tip_minor), currency: row.currency,
-        expiresAt: row.expires_at.toISOString(), createdAt: row.created_at.toISOString()
-      }))
+      items: result.rows.map((row) => {
+        // Pending offers expose only a coarse drop-off area; exact street address
+        // is released by the active delivery endpoint after the courier accepts.
+        const area = row.delivery_zone?.toString()?.trim() || coarseAddressArea(row.delivery_address?.toString() ?? null);
+        return {
+          offerId: row.offer_id, assignmentId: row.assignment_id, orderId: row.order_id, orderNumber: row.order_number,
+          merchantName: row.merchant_name, pickupAddress: row.pickup_address, deliveryAddress: area, deliveryArea: area,
+          pickupLatitude: row.pickup_lat === null ? null : Number(row.pickup_lat),
+          pickupLongitude: row.pickup_lng === null ? null : Number(row.pickup_lng),
+          dropoffAreaLatitude: row.dropoff_area_lat === null ? null : Number(row.dropoff_area_lat),
+          dropoffAreaLongitude: row.dropoff_area_lng === null ? null : Number(row.dropoff_area_lng),
+          distanceToPickupMeters: Math.round(Number(row.distance_meters)),
+          deliveryDistanceMeters: row.distance_to_delivery === null ? null : Math.round(Number(row.distance_to_delivery)),
+          estimatedMinutes: row.delivery_estimate_minutes,
+          compensationMinor: Number(row.delivery_fee_minor) + Number(row.tip_minor),
+          tipMinor: Number(row.tip_minor), currency: row.currency,
+          expiresAt: row.expires_at.toISOString(), createdAt: row.created_at.toISOString()
+        };
+      })
     };
   }
 
@@ -728,4 +745,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     );
     if (result.rows[0]?.can_serve !== true) throw new ConflictException("This courier is not authorized for the business service category.");
   }
+}
+
+/** Return only a broad area label from a street address; never expose building or street details pre-acceptance. */
+function coarseAddressArea(address: string | null): string | null {
+  if (!address) return null;
+  const parts = address.split(",").map((part) => part.trim()).filter(Boolean);
+  const area = parts.length > 1 ? parts[parts.length - 1] : parts[0];
+  return area ? area.slice(0, 80) : null;
 }

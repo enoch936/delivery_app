@@ -21,7 +21,13 @@ export type DispatchOfferRecord = Readonly<{
   orderNumber: string;
   merchantName: string;
   pickupAddress: string | null;
+  /** Coarse drop-off area only. Exact customer address is released after acceptance. */
   deliveryAddress: string | null;
+  deliveryArea: string | null;
+  pickupLatitude: number | null;
+  pickupLongitude: number | null;
+  dropoffAreaLatitude: number | null;
+  dropoffAreaLongitude: number | null;
   distanceToPickupMeters: number;
   deliveryDistanceMeters: number | null;
   estimatedMinutes: number | null;
