@@ -46,11 +46,11 @@ class LocationService {
     _backgroundEnabled = permission == LocationPermission.always;
     final accuracy = activeDelivery
         ? LocationAccuracy.high
-        : LocationAccuracy.medium;
-    final distanceFilter = activeDelivery ? 15 : 50;
+        : LocationAccuracy.low;
+    final distanceFilter = activeDelivery ? 15 : 100;
     final interval = activeDelivery
         ? const Duration(seconds: 20)
-        : const Duration(seconds: 60);
+        : const Duration(seconds: 120);
     final settings = Platform.isAndroid
         ? AndroidSettings(
             accuracy: accuracy,
@@ -61,7 +61,7 @@ class LocationService {
                     notificationTitle: notificationTitle,
                     notificationText: notificationText,
                     notificationChannelName: 'Courier location',
-                    enableWakeLock: true,
+                    enableWakeLock: activeDelivery,
                     setOngoing: true,
                   )
                 : null,

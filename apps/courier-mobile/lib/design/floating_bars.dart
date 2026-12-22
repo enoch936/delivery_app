@@ -127,7 +127,7 @@ class FloatingCategoryBar extends StatelessWidget {
         items: items,
         selectedIndex: selectedIndex,
         onSelected: onSelected,
-        height: 54,
+        height: 58,
         minItemWidth: minItemWidth,
         style: dark
             ? const _PillBarStyle(

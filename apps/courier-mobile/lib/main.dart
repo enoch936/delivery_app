@@ -68,6 +68,7 @@ class CourierApp extends StatefulWidget {
 class _CourierAppState extends State<CourierApp> {
   Locale? _locale;
   ThemeMode _themeMode = ThemeMode.light;
+  bool _highContrast = false;
 
   @override
   void initState() {
@@ -75,6 +76,7 @@ class _CourierAppState extends State<CourierApp> {
     final code = widget.storage.localeCode;
     if (code != null && code.isNotEmpty) _locale = Locale(code);
     _themeMode = _themeModeFromCode(widget.storage.themeModeCode);
+    _highContrast = widget.storage.highContrast;
   }
 
   void _changeLocale(String code) {
@@ -85,6 +87,11 @@ class _CourierAppState extends State<CourierApp> {
   void _changeThemeMode(ThemeMode mode) {
     setState(() => _themeMode = mode);
     unawaited(widget.storage.setThemeModeCode(_themeModeToCode(mode)));
+  }
+
+  void _changeHighContrast(bool enabled) {
+    setState(() => _highContrast = enabled);
+    unawaited(widget.storage.setHighContrast(enabled));
   }
 
   static ThemeMode _themeModeFromCode(String? code) {
@@ -113,15 +120,62 @@ class _CourierAppState extends State<CourierApp> {
   @override
   Widget build(BuildContext context) {
     const canvas = Color(0xFFF6F6F2);
-    final scheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF2F6B4F),
-      brightness: Brightness.light,
-      surface: canvas,
+    final high = _highContrast;
+    final lightCanvas = high ? Colors.white : canvas;
+    final darkCanvas = high ? Colors.black : const Color(0xFF141A16);
+    final scheme = high
+        ? const ColorScheme.light(
+            primary: Color(0xFF003B22),
+            onPrimary: Colors.white,
+            secondary: Color(0xFF004D2F),
+            onSecondary: Colors.white,
+            surface: Colors.white,
+            onSurface: Color(0xFF0A0F0C),
+            outline: Color(0xFF0A0F0C),
+            outlineVariant: Color(0xFF425049),
+            error: Color(0xFF9B1C1C),
+            onError: Colors.white,
+          )
+        : ColorScheme.fromSeed(
+            seedColor: const Color(0xFF2F6B4F),
+            brightness: Brightness.light,
+            surface: canvas,
+          );
+    final darkScheme = high
+        ? const ColorScheme.dark(
+            primary: Color(0xFF8CF2B0),
+            onPrimary: Colors.black,
+            secondary: Color(0xFFB5F5CE),
+            onSecondary: Colors.black,
+            surface: Colors.black,
+            onSurface: Colors.white,
+            outline: Colors.white,
+            outlineVariant: Color(0xFFB0BDB5),
+            error: Color(0xFFFFB4AB),
+            onError: Colors.black,
+          )
+        : ColorScheme.fromSeed(
+            seedColor: const Color(0xFF2F6B4F),
+            brightness: Brightness.dark,
+            surface: const Color(0xFF141A16),
+          );
+    final textTheme = const TextTheme(
+      headlineSmall: TextStyle(fontSize: 26, fontWeight: FontWeight.w700),
+      titleLarge: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+      titleMedium: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+      titleSmall: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      bodyMedium: TextStyle(fontSize: 16, height: 1.4),
+      bodySmall: TextStyle(fontSize: 14, height: 1.4),
+      labelLarge: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+      labelSmall: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
     );
-    final darkScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF2F6B4F),
-      brightness: Brightness.dark,
-      surface: const Color(0xFF141A16),
+    final lightBorder = BorderSide(
+      color: high ? const Color(0xFF0A0F0C) : const Color(0xFFD9D5C7),
+      width: high ? 2 : 1,
+    );
+    final darkBorder = BorderSide(
+      color: high ? Colors.white : const Color(0xFF33403A),
+      width: high ? 2 : 1,
     );
     return MaterialApp(
       title: 'delivery_app courier',
@@ -133,76 +187,45 @@ class _CourierAppState extends State<CourierApp> {
       darkTheme: ThemeData(
         useMaterial3: true,
         colorScheme: darkScheme,
-        scaffoldBackgroundColor: const Color(0xFF101613),
-        cardTheme: const CardThemeData(
-          color: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)), side: BorderSide.none),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: const Color(0xFF171E19),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFF33403A)),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFF33403A)),
-          ),
-        ),
-      ),
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: scheme,
-        scaffoldBackgroundColor: canvas,
-        textTheme: const TextTheme(
-          headlineSmall: TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
-          titleLarge: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-          titleMedium: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          titleSmall: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          bodyMedium: TextStyle(fontSize: 14, height: 1.4),
-          bodySmall: TextStyle(fontSize: 12, height: 1.4),
-          labelLarge: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-          labelSmall: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: canvas,
+        scaffoldBackgroundColor: darkCanvas,
+        textTheme: textTheme,
+        appBarTheme: AppBarTheme(
+          backgroundColor: darkCanvas,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           titleTextStyle: TextStyle(
-            color: Color(0xFF20261F),
+            color: high ? Colors.white : const Color(0xFFEAF1EB),
             fontSize: 22,
             fontWeight: FontWeight.w700,
             letterSpacing: -0.6,
           ),
         ),
-        cardTheme: const CardThemeData(
-          color: Colors.transparent,
+        cardTheme: CardThemeData(
+          color: high ? Colors.black : Colors.transparent,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)), side: BorderSide.none),
+          shape: RoundedRectangleBorder(
+            borderRadius: const BorderRadius.all(Radius.circular(16)),
+            side: high ? darkBorder : BorderSide.none,
+          ),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: Colors.white,
+          fillColor: high ? Colors.black : const Color(0xFF171E19),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFFD9D5C7)),
+            borderSide: darkBorder,
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFFD9D5C7)),
+            borderSide: darkBorder,
           ),
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFF1E2A24),
-            foregroundColor: Colors.white,
-            minimumSize: const Size(0, 50),
+            minimumSize: const Size(0, 56),
+            textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
@@ -210,17 +233,104 @@ class _CourierAppState extends State<CourierApp> {
         ),
         outlinedButtonTheme: OutlinedButtonThemeData(
           style: OutlinedButton.styleFrom(
-            foregroundColor: const Color(0xFF20261F),
-            side: const BorderSide(color: Color(0xFFD9D5C7)),
+            side: darkBorder,
+            minimumSize: const Size(0, 56),
+            textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
           ),
         ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, 56),
+            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(minimumSize: const Size(56, 56)),
+        ),
+        listTileTheme: const ListTileThemeData(minVerticalPadding: 10),
       ),
-      builder: (context, child) => ScaffoldMessenger(
-        key: scaffoldMessengerKey,
-        child: child ?? const SizedBox.shrink(),
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: scheme,
+        scaffoldBackgroundColor: lightCanvas,
+        textTheme: textTheme,
+        appBarTheme: AppBarTheme(
+          backgroundColor: lightCanvas,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          titleTextStyle: TextStyle(
+            color: high ? Colors.black : const Color(0xFF20261F),
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.6,
+          ),
+        ),
+        cardTheme: CardThemeData(
+          color: high ? Colors.white : Colors.transparent,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          margin: EdgeInsets.zero,
+          shape: RoundedRectangleBorder(
+            borderRadius: const BorderRadius.all(Radius.circular(16)),
+            side: high ? lightBorder : BorderSide.none,
+          ),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: Colors.white,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: lightBorder,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: lightBorder,
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: high ? Colors.black : const Color(0xFF1E2A24),
+            foregroundColor: Colors.white,
+            minimumSize: const Size(0, 56),
+            textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: high ? Colors.black : const Color(0xFF20261F),
+            side: lightBorder,
+            minimumSize: const Size(0, 56),
+            textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, 56),
+            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(minimumSize: const Size(56, 56)),
+        ),
+        listTileTheme: const ListTileThemeData(minVerticalPadding: 10),
+      ),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: const TextScaler.linear(1.08),
+        ),
+        child: ScaffoldMessenger(
+          key: scaffoldMessengerKey,
+          child: child ?? const SizedBox.shrink(),
+        ),
       ),
       home: CourierGate(
         client: widget.client,
@@ -228,6 +338,8 @@ class _CourierAppState extends State<CourierApp> {
         onLocaleChanged: _changeLocale,
         themeMode: _themeMode,
         onThemeModeChanged: _changeThemeMode,
+        highContrast: _highContrast,
+        onHighContrastChanged: _changeHighContrast,
       ),
     );
   }
@@ -642,6 +754,8 @@ class CourierGate extends StatefulWidget {
     required this.onLocaleChanged,
     required this.themeMode,
     required this.onThemeModeChanged,
+    required this.highContrast,
+    required this.onHighContrastChanged,
   });
 
   final ApiClient client;
@@ -649,6 +763,8 @@ class CourierGate extends StatefulWidget {
   final ValueChanged<String> onLocaleChanged;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final bool highContrast;
+  final ValueChanged<bool> onHighContrastChanged;
 
   @override
   State<CourierGate> createState() => _CourierGateState();
@@ -688,6 +804,8 @@ class _CourierGateState extends State<CourierGate> {
       onLocaleChanged: widget.onLocaleChanged,
       themeMode: widget.themeMode,
       onThemeModeChanged: widget.onThemeModeChanged,
+      highContrast: widget.highContrast,
+      onHighContrastChanged: widget.onHighContrastChanged,
     );
   }
 }
@@ -898,6 +1016,8 @@ class CourierHome extends StatefulWidget {
     required this.onLocaleChanged,
     required this.themeMode,
     required this.onThemeModeChanged,
+    required this.highContrast,
+    required this.onHighContrastChanged,
   });
 
   final ApiClient client;
@@ -906,6 +1026,8 @@ class CourierHome extends StatefulWidget {
   final ValueChanged<String> onLocaleChanged;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final bool highContrast;
+  final ValueChanged<bool> onHighContrastChanged;
 
   @override
   State<CourierHome> createState() => _CourierHomeState();
@@ -1790,6 +1912,58 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     _load();
   }
 
+  Widget _syncStatusBanner(
+    AppLocalizations l10n,
+    bool offlineNow,
+    int pendingCount,
+  ) {
+    final theme = Theme.of(context);
+    final high = theme.colorScheme.outline == const Color(0xFF0A0F0C);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: high ? Colors.white : const Color(0xFFF5F1E6),
+        border: Border(
+          bottom: BorderSide(
+            color: high ? Colors.black : const Color(0xFFE3DCC8),
+            width: high ? 1.5 : 1,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            offlineNow
+                ? Icons.cloud_off_outlined
+                : Icons.cloud_sync_outlined,
+            color: high ? Colors.black : const Color(0xFF6B5E42),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              offlineNow
+                  ? '${l10n.offlineBanner} ${l10n.pendingActionsCount(pendingCount)}'
+                  : l10n.pendingActionsCount(pendingCount),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: high ? Colors.black : const Color(0xFF5B5139),
+              ),
+            ),
+          ),
+          if (pendingCount > 0 && !offlineNow)
+            TextButton(
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                unawaited(widget.client.flushQueue());
+              },
+              child: Text(l10n.syncPendingActions),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -1814,18 +1988,23 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 : const <dynamic>[])
             .map((role) => label(role.toString()))
             .join(', ');
+    final pendingCount = widget.client.pendingSync.value;
+    final offlineNow = widget.client.offline;
     return Scaffold(
       appBar: AppBar(
         title: Text([l10n.today, l10n.earnings, l10n.profile][index]),
         actions: [
-          if (widget.client.pendingSync.value > 0)
+          if (pendingCount > 0)
             Padding(
               padding: const EdgeInsets.only(right: 4),
               child: Badge(
-                label: Text('${widget.client.pendingSync.value}'),
+                label: Text('$pendingCount'),
                 child: IconButton(
                   tooltip: l10n.pendingSync,
-                  onPressed: () => unawaited(widget.client.flushQueue()),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    unawaited(widget.client.flushQueue());
+                  },
                   icon: const Icon(Icons.cloud_upload_outlined),
                 ),
               ),
@@ -1837,12 +2016,20 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           ),
         ],
       ),
-      body: IndexedStack(
-        index: index,
+      body: Column(
         children: [
-          _todayView(online, availability),
-          _earningsView(),
-          _profileView(roles),
+          if (offlineNow || pendingCount > 0)
+            _syncStatusBanner(l10n, offlineNow, pendingCount),
+          Expanded(
+            child: IndexedStack(
+              index: index,
+              children: [
+                _todayView(online, availability),
+                _earningsView(),
+                _profileView(roles),
+              ],
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: FloatingBarDock(
@@ -3797,14 +3984,14 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     }
   }
 
-  String _themeModeLabel(ThemeMode mode) {
+  String _themeModeLabel(ThemeMode mode, AppLocalizations l10n) {
     switch (mode) {
       case ThemeMode.light:
-        return 'Light (day)';
+        return l10n.t('Light (day)', 'ብርሃን (ቀን)');
       case ThemeMode.dark:
-        return 'Dark';
+        return l10n.t('Dark', 'ጨለማ');
       case ThemeMode.system:
-        return 'System default';
+        return l10n.t('System default', 'የስርዓት ነባሪ');
     }
   }
 
@@ -3820,6 +4007,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   }
 
   Future<void> _changeThemeMode() async {
+    final l10n = AppLocalizations.of(context);
     final selected = await showModalBottomSheet<ThemeMode>(
       context: context,
       showDragHandle: true,
@@ -3843,15 +4031,23 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const ListTile(
-                title: Text('Appearance'),
-                subtitle: Text('Choose day, dark, or system theme'),
+              ListTile(
+                title: Text(l10n.appearance),
+                subtitle: Text(l10n.t('Choose day, dark, or system theme', 'የቀን፣ ጨለማ ወይም የስርዓት መልክ ይምረጡ')),
               ),
-              option(ThemeMode.light, 'Light (day)', Icons.light_mode_outlined),
-              option(ThemeMode.dark, 'Dark', Icons.dark_mode_outlined),
+              option(
+                ThemeMode.light,
+                _themeModeLabel(ThemeMode.light, l10n),
+                Icons.light_mode_outlined,
+              ),
+              option(
+                ThemeMode.dark,
+                _themeModeLabel(ThemeMode.dark, l10n),
+                Icons.dark_mode_outlined,
+              ),
               option(
                 ThemeMode.system,
-                'System default',
+                _themeModeLabel(ThemeMode.system, l10n),
                 Icons.brightness_auto_outlined,
               ),
               const SizedBox(height: 8),
@@ -3860,11 +4056,15 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         );
       },
     );
-    if (selected != null) widget.onThemeModeChanged(selected);
+    if (selected != null) {
+      HapticFeedback.selectionClick();
+      widget.onThemeModeChanged(selected);
+    }
   }
 
   Widget _profileView(String roles) {
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
     final documents = asList(profile?['documents']);
     final vehicles = asList(profile?['vehicles']);
     final avatarUrl = profile?['avatarUrl']?.toString();
@@ -3893,15 +4093,18 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                     const Icon(Icons.task_alt_outlined, color: Color(0xFF2F6B4F)),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(
-                        'Verification progress',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
+                        child: Text(
+                          l10n.verificationProgress,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
-                    ),
-                    Text(
-                      '$completed of $total ready ($percent%)',
+                      Text(
+                        l10n.t(
+                          '$completed of $total ready ($percent%)',
+                          '$completed ከ $total ዝግጁ ($percent%)',
+                        ),
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 12,
@@ -3921,11 +4124,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   ),
                 ),
                 if (steps.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 12),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
                     child: Text(
-                      'Loading verification checklist…',
-                      style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
+                      l10n.t('Loading verification checklist…', 'የማረጋገጫ ዝርዝር በመጫን ላይ…'),
+                      style: const TextStyle(color: Color(0xFF6B7468), fontSize: 13),
                     ),
                   ),
                 ...steps.map((step) {
@@ -3959,8 +4162,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                               if (missing.isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 2),
-                                  child: Text(
-                                    'Missing: ${missing.join(', ')}',
+                                    child: Text(
+                                      l10n.t(
+                                        'Missing: ${missing.join(', ')}',
+                                        'የጎደሉት፦ ${missing.join(', ')}',
+                                      ),
                                     style: const TextStyle(
                                       color: Color(0xFF8A4B2A),
                                       fontSize: 12,
@@ -3975,7 +4181,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                             onPressed: busy
                                 ? null
                                 : () => _fixVerificationStep(step),
-                            child: const Text('Fix'),
+                            child: Text(l10n.t('Fix', 'አስተካክል')),
                           ),
                       ],
                     ),
@@ -3998,13 +4204,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${rating.toStringAsFixed(1)} rating',
+                        l10n.t(
+                          '${rating.toStringAsFixed(1)} rating',
+                          '${rating.toStringAsFixed(1)} ደረጃ',
+                        ),
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w800,
                         ),
                       ),
                       Text(
-                        '$deliveries completed deliveries',
+                        l10n.t(
+                          '$deliveries completed deliveries',
+                          '$deliveries የተጠናቀቁ ማድረሻዎች',
+                        ),
                         style: const TextStyle(
                           color: Color(0xFF6B7468),
                           fontSize: 12,
@@ -4326,10 +4538,23 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         Card(
           child: ListTile(
             leading: Icon(_themeModeIcon(widget.themeMode)),
-            title: const Text('Appearance'),
-            subtitle: Text(_themeModeLabel(widget.themeMode)),
+            title: Text(AppLocalizations.of(context).appearance),
+            subtitle: Text(_themeModeLabel(widget.themeMode, AppLocalizations.of(context))),
             trailing: const Icon(Icons.chevron_right),
             onTap: _changeThemeMode,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: SwitchListTile(
+            secondary: const Icon(Icons.contrast_outlined),
+            title: Text(AppLocalizations.of(context).highContrast),
+            subtitle: Text(AppLocalizations.of(context).highContrastHint),
+            value: widget.highContrast,
+            onChanged: (enabled) {
+              HapticFeedback.selectionClick();
+              widget.onHighContrastChanged(enabled);
+            },
           ),
         ),
         const SizedBox(height: 14),
@@ -4374,15 +4599,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   }
 
   Widget _safetyQuickActions() {
+    final l10n = AppLocalizations.of(context);
     return Row(
       children: [
         Expanded(
           child: SizedBox(
             height: 56,
             child: FilledButton.icon(
-              onPressed: _openEmergencyDialer,
-              icon: const Icon(Icons.emergency_share_outlined, size: 18),
-              label: const Text('Emergency call', style: TextStyle(fontSize: 13)),
+              onPressed: () {
+                HapticFeedback.heavyImpact();
+                unawaited(_openEmergencyDialer());
+              },
+              icon: const Icon(Icons.emergency_share_outlined, size: 20),
+              label: Text(l10n.emergencyCall),
               style: FilledButton.styleFrom(
                 backgroundColor: const Color(0xFFB3261E),
               ),
@@ -4394,9 +4623,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           child: SizedBox(
             height: 56,
             child: OutlinedButton.icon(
-              onPressed: _openCourierSupport,
-              icon: const Icon(Icons.support_agent_outlined, size: 18),
-              label: const Text('Support', style: TextStyle(fontSize: 13)),
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                _openCourierSupport();
+              },
+              icon: const Icon(Icons.support_agent_outlined, size: 20),
+              label: Text(l10n.support),
             ),
           ),
         ),
@@ -4407,6 +4639,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   Future<void> _fixVerificationStep(Map<String, dynamic> step) async {
     final action = step['fixAction']?.toString();
     if (action == null || action.isEmpty) return;
+    HapticFeedback.mediumImpact();
     if (action.startsWith('upload_document:')) {
       await _uploadDocumentModal(action.substring('upload_document:'.length));
       return;
@@ -4453,7 +4686,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Update vehicle details',
+                    AppLocalizations.of(sheetContext).t('Update vehicle details', 'የተሽከርካሪ መረጃን አዘምን'),
                     style: Theme.of(sheetContext).textTheme.titleLarge
                         ?.copyWith(fontWeight: FontWeight.w800),
                   ),
@@ -4535,21 +4768,24 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Safety training',
+                AppLocalizations.of(sheetContext).t('Safety training', 'የደህንነት ስልጠና'),
                 style: Theme.of(sheetContext).textTheme.titleLarge
                     ?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 10),
-              const Text(
-                'Confirm you know how to handle proof of delivery, keep customer details private, stay reachable during active deliveries, and call local emergency services for accidents or threats.',
-                style: TextStyle(fontSize: 14, color: Color(0xFF4C554B)),
+              Text(
+                AppLocalizations.of(sheetContext).t(
+                  'Confirm you know how to handle proof of delivery, keep customer details private, stay reachable during active deliveries, and call local emergency services for accidents or threats.',
+                  'የማድረሻ ማረጋገጫን እንዴት እንደሚይዙ፣ የደንበኛ መረጃን ሚስጥራዊ እንደሚጠብቁ፣ በገባሪ ማድረሻ ጊዜ እንደሚገኙ እና ለአደጋ ወይም ስጋት የአካባቢውን አስቸኳይ አገልግሎት እንደሚደውሉ ያረጋግጡ።',
+                ),
+                style: const TextStyle(fontSize: 14, color: Color(0xFF4C554B)),
               ),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
                   onPressed: () => Navigator.pop(sheetContext, true),
-                  child: const Text('I have completed training'),
+                  child: Text(AppLocalizations.of(sheetContext).t('I have completed training', 'ስልጠናውን አጠናቅቄዋለሁ')),
                 ),
               ),
             ],
@@ -4579,18 +4815,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('Emergency call'),
-          content: const Text(
+          title: Text(AppLocalizations.of(context).emergencyCall),
+          content: Text(AppLocalizations.of(context).t(
             'For accidents, threats, or medical emergencies contact local emergency services first (991). Support tickets are not an emergency response.',
-          ),
+            'ለአደጋ፣ ለስጋት ወይም ለሕክምና አስቸኳይ ጊዜ መጀመሪያ የአካባቢውን አስቸኳይ አገልግሎት (991) ይደውሉ። የድጋፍ መልእክት የአስቸኳይ ምላሽ አይደለም።',
+          )),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
+              child: Text(AppLocalizations.of(context).t('Cancel', 'ሰርዝ')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Call 991'),
+              child: Text(AppLocalizations.of(context).t('Call 991', '991 ይደውሉ')),
             ),
           ],
         );

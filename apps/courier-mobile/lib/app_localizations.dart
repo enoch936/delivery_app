@@ -21,7 +21,9 @@ class AppLocalizations {
 
   bool get _amharic => locale.languageCode == 'am';
 
-  String _t(String english, String amharic) => _amharic ? amharic : english;
+  String _t(String english, String amharic) => t(english, amharic);
+
+  String t(String english, String amharic) => _amharic ? amharic : english;
 
   String get discover => _t('Discover', 'ፈልግ');
   String get orders => _t('Orders', 'ትዕዛዞች');
@@ -78,6 +80,20 @@ class AppLocalizations {
   String get offers => _t('Offers', 'ቅናሾች');
   String get active => _t('Active', 'ገባሪ');
   String get parcels => _t('Parcels', 'ፓርሴሎች');
+  String get offlineBanner => _t('Offline. Saved actions will sync automatically.', 'ከመስመር ውጭ። የተቀመጡ ድርጊቶች በራስ-ሰር ይመሳሰላሉ።');
+  String get syncPendingActions => _t('Sync now', 'አሁን አመሳስል');
+  String pendingActionsCount(int count) => _t(
+        '$count pending action${count == 1 ? '' : 's'} to sync',
+        '$count የመመሳሰል ድርጊት በመጠባበቅ ላይ',
+      );
+  String get highContrast => _t('High contrast (bright sun)', 'ከፍተኛ ንፅፅር (ፀሐያማ ቀን)');
+  String get highContrastHint => _t('Stronger borders and darker text outdoors', 'ከቤት ውጭ ጠንካራ ድንበሮችና ጥቁር ፅሁፍ');
+  String get appearance => _t('Appearance', 'መልክ');
+  String get emergencyCall => _t('Emergency call', 'የአስቸኳይ ጥሪ');
+  String get support => _t('Support', 'ድጋፍ');
+  String get verificationProgress => _t('Verification progress', 'የማረጋገጫ ሂደት');
+  String get completeSetup => _t('Complete setup', 'ዝግጅቱን አጠናቅቅ');
+  String get trainingComplete => _t('Training complete', 'ስልጠና ተጠናቅቋል');
 
   static const LocalizationsDelegate<AppLocalizations> delegate = _AppLocalizationsDelegate();
 }

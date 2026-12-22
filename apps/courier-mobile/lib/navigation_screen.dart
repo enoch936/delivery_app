@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'app_localizations.dart';
 import 'location_service.dart';
 import 'main.dart';
 
@@ -113,11 +116,17 @@ class _NavigationScreenState extends State<NavigationScreen> {
           : null;
       _destination = _destinationFromWidget() ?? await _geocodeAddress();
       if (_destination == null) {
-        throw const FormatException('This stop has no usable map location.');
+        throw const FormatException('no_map_location');
       }
       _origin = await _currentLocation();
     } catch (cause) {
-      _error = cause.toString().replaceFirst('FormatException: ', '');
+      if (!mounted) return;
+      _error = cause.toString().replaceFirst('FormatException: ', '') == 'no_map_location'
+          ? AppLocalizations.of(context).t(
+              'This stop has no usable map location.',
+              'ለዚህ ማቆሚያ የሚጠቅም የካርታ ቦታ የለም።',
+            )
+          : cause.toString().replaceFirst('FormatException: ', '');
     } finally {
       if (mounted) {
         setState(() => _loading = false);
@@ -176,13 +185,27 @@ class _NavigationScreenState extends State<NavigationScreen> {
       final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!opened && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open a navigation app.')),
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context).t(
+                'Could not open a navigation app.',
+                'የአቅጣጫ መተግበሪያን መክፈት አልተቻለም።',
+              ),
+            ),
+          ),
         );
       }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open a navigation app.')),
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context).t(
+                'Could not open a navigation app.',
+                'የአቅጣጫ መተግበሪያን መክፈት አልተቻለም።',
+              ),
+            ),
+          ),
         );
       }
     }
@@ -272,24 +295,32 @@ class _NavigationScreenState extends State<NavigationScreen> {
     );
   }
 
-  String get _distanceLabel {
+  String _distanceLabel(AppLocalizations l10n) {
     final reference = _origin ?? _pickup;
-    if (reference == null || _destination == null) return 'Pin unavailable';
+    if (reference == null || _destination == null) {
+      return l10n.t('Pin unavailable', 'ካርታ ቦታ አይገኝም');
+    }
     final meters = NavigationScreen.straightLineMeters(reference, _destination!);
-    if (meters < 1000) return '${meters.round()} m straight line';
-    return '${(meters / 1000).toStringAsFixed(1)} km straight line';
+    if (meters < 1000) {
+      return l10n.t('${meters.round()} m straight line', '${meters.round()} ሜትር ቀጥታ መስመር');
+    }
+    return l10n.t(
+      '${(meters / 1000).toStringAsFixed(1)} km straight line',
+      '${(meters / 1000).toStringAsFixed(1)} ኪሜ ቀጥታ መስመር',
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
     final center = _destination ?? _pickup ?? const LatLng(8.9806, 38.7578);
     return Scaffold(
       appBar: AppBar(
-        title: Text('Navigate to ${widget.title}'),
+        title: Text(l10n.t('Navigate to ${widget.title}', 'ወደ ${widget.title} አምራ')),
         actions: [
           IconButton(
-            tooltip: 'Refresh location',
+            tooltip: l10n.t('Refresh location', 'አካባቢን አድስ'),
             onPressed: _loading ? null : _prepare,
             icon: const Icon(Icons.refresh_rounded),
           ),
@@ -334,7 +365,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            _distanceLabel,
+                            _distanceLabel(l10n),
                             style: theme.textTheme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w800,
                             ),
@@ -347,18 +378,21 @@ class _NavigationScreenState extends State<NavigationScreen> {
                       spacing: 12,
                       runSpacing: 4,
                       children: [
-                        _legendDot(const Color(0xFF0B6E99), 'You'),
+                        _legendDot(const Color(0xFF0B6E99), l10n.t('You', 'እርስዎ')),
                         if (_pickup != null)
                           _legendDot(
                             const Color(0xFF2F6B4F),
-                            widget.pickupName ?? 'Pickup',
+                            widget.pickupName ?? l10n.t('Pickup', 'መነሻ'),
                           ),
                         _legendDot(const Color(0xFFE8613D), widget.title),
                       ],
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Your live position updates while you are online or on an active delivery.',
+                      l10n.t(
+                        'Your live position updates while you are online or on an active delivery.',
+                        'በመስመር ላይ ወይም ገባሪ ማድረሻ ላይ ሳሉ ቀጥታ አካባቢዎ ይዘምናል።',
+                      ),
                       style: theme.textTheme.bodySmall,
                     ),
                     if (_error != null) ...[
@@ -373,7 +407,10 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     if (_origin == null && !_loading) ...[
                       const SizedBox(height: 8),
                       Text(
-                        'Current location is unavailable. Enable location access to see your position live.',
+                        l10n.t(
+                          'Current location is unavailable. Enable location access to see your position live.',
+                          'የአሁኑ አካባቢ አይገኝም። ቀጥታ ቦታዎን ለማየት የአካባቢ ፈቃድ ያብሩ።',
+                        ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: const Color(0xFFB26A00),
                         ),
@@ -383,9 +420,14 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
-                        onPressed: _destination == null ? null : _openExternalNavigation,
+                        onPressed: _destination == null
+                            ? null
+                            : () {
+                                HapticFeedback.mediumImpact();
+                                unawaited(_openExternalNavigation());
+                              },
                         icon: const Icon(Icons.navigation_rounded),
-                        label: const Text('Open navigation app'),
+                        label: Text(l10n.t('Open navigation app', 'የአቅጣጫ መተግበሪያን ክፈት')),
                       ),
                     ),
                   ],
@@ -408,7 +450,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 4),
-        Text(label, style: const TextStyle(fontSize: 12)),
+        Text(label, style: Theme.of(context).textTheme.bodySmall),
       ],
     );
   }

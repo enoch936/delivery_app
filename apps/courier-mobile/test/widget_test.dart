@@ -1,9 +1,11 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:maplibre_gl/maplibre_gl.dart';
 
+import 'package:courier_mobile/app_localizations.dart';
 import 'package:courier_mobile/app_storage.dart';
 import 'package:courier_mobile/main.dart';
 import 'package:courier_mobile/navigation_screen.dart';
@@ -36,5 +38,28 @@ void main() {
     expect(meters, greaterThan(1400));
     expect(meters, lessThan(1600));
     expect(NavigationScreen.straightLineMeters(a, a), 0);
+  });
+
+  test('offline banner and high contrast are localized in Amharic and English', () {
+    final en = const AppLocalizations(Locale('en'));
+    final am = const AppLocalizations(Locale('am'));
+    expect(en.offlineBanner, contains('Offline'));
+    expect(am.offlineBanner, contains('ከመስመር ውጭ'));
+    expect(en.pendingActionsCount(2), contains('2 pending actions'));
+    expect(am.pendingActionsCount(2), contains('2'));
+    expect(en.highContrast, contains('High contrast'));
+    expect(am.highContrast, contains('ከፍተኛ ንፅፅር'));
+    expect(en.t('Offline', 'ከመስመር ውጭ'), 'Offline');
+    expect(am.t('Offline', 'ከመስመር ውጭ'), 'ከመስመር ውጭ');
+  });
+
+  test('high contrast preference persists in local storage', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = AppStorage(await SharedPreferences.getInstance(), const FlutterSecureStorage());
+    expect(storage.highContrast, isFalse);
+    await storage.setHighContrast(true);
+    expect(storage.highContrast, isTrue);
+    await storage.setHighContrast(false);
+    expect(storage.highContrast, isFalse);
   });
 }

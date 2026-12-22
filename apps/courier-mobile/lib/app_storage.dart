@@ -57,6 +57,7 @@ class AppStorage {
   static const _cachePrefix = 'delivery.cache.';
   static const _localeKey = 'delivery.locale.v1';
   static const _themeModeKey = 'delivery.themeMode.v1';
+  static const _highContrastKey = 'delivery.highContrast.v1';
 
   static Future<AppStorage> open() async {
     final preferences = await SharedPreferences.getInstance();
@@ -330,4 +331,9 @@ class AppStorage {
       await _preferences.setString(_themeModeKey, code);
     }
   }
+
+  bool get highContrast => _preferences.getBool(_highContrastKey) ?? false;
+
+  Future<void> setHighContrast(bool enabled) =>
+      _preferences.setBool(_highContrastKey, enabled);
 }
