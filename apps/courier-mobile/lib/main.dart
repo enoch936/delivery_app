@@ -1839,19 +1839,22 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
 
   Widget _todayView(bool online, Map<String, dynamic> availability) {
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
     final status = profile?['status']?.toString() ?? 'pending';
     final approved = status == 'approved';
-    final showStatus = _todayFilter == 'all' || _todayFilter == 'status';
     final showActive = _todayFilter == 'all' || _todayFilter == 'active';
     final showOffers = _todayFilter == 'all' || _todayFilter == 'offers';
     final showParcels = _todayFilter == 'all' || _todayFilter == 'parcels';
+    final locationReady = _locationConsent && _location.backgroundEnabled;
+    final showChecklist = (online || activeDelivery != null) && !locationReady;
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
           child: _todayFilterBar(),
         ),
-        _syncStatusBar(online),
+        _onlineHero(online, approved, l10n),
+        if (showChecklist) _locationChecklistCard(l10n),
         Expanded(
           child: RefreshIndicator(
             onRefresh: _load,
@@ -1863,7 +1866,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   ErrorBanner(message: error!),
                   const SizedBox(height: 12),
                 ],
-                if (showStatus && !approved)
+                if (!approved)
                   Container(
                     margin: const EdgeInsets.only(bottom: 12),
                     padding: const EdgeInsets.all(14),
@@ -1885,7 +1888,8 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                         Text(
                           status == 'pending'
                               ? 'Operations are reviewing your documents. You can go online after approval.'
-                              : profile?['rejectionReason']?.toString() ?? 'Contact support to restore your courier account.',
+                              : profile?['rejectionReason']?.toString() ??
+                                  'Contact support to restore your courier account.',
                           style: TextStyle(
                             color: theme.colorScheme.onSecondaryContainer,
                             fontSize: 13,
@@ -1895,117 +1899,51 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
-                if (showStatus)
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Availability',
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  online ? 'Online' : 'Offline',
-                                  style: theme.textTheme.titleLarge?.copyWith(
-                                    color: online
-                                        ? theme.colorScheme.primary
-                                        : theme.colorScheme.onSurface,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Switch(
-                            value: online,
-                            onChanged: approved && !busy
-                                ? (value) => _setAvailability(
-                                    online: value,
-                                    accepting: value,
-                                  )
-                                : null,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Divider(color: theme.dividerTheme.color, height: 1),
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Accept new offers'),
-                        subtitle: const Text(
-                          'Pause this while you are on a delivery.',
-                        ),
-                        value: availability['acceptingOffers'] == true,
-                        onChanged: online && approved && !busy
-                            ? (value) => _setAvailability(accepting: value)
-                            : null,
-                        activeThumbColor: const Color(0xFF88C9A3),
-                      ),
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed:
-                            busy ||
-                                !_locationConsent ||
-                                (!online && activeDelivery == null)
-                            ? null
-                            : _sendLocation,
-                        icon: const Icon(Icons.my_location),
-                        label: const Text('Send location heartbeat'),
-                      ),
-                    ],
-                  ),
                 const SizedBox(height: 12),
-                if (showStatus)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _statCard(
-                          'Rating',
-                          (profile?['ratingAverage'] as num? ?? 0)
-                              .toStringAsFixed(1),
-                          Icons.star_outline,
-                        ),
+                _onDutyControls(online, approved, availability),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _statCard(
+                        'Rating',
+                        (profile?['ratingAverage'] as num? ?? 0)
+                            .toStringAsFixed(1),
+                        Icons.star_outline,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _statCard(
-                          'Deliveries',
-                          '${profile?['completedDeliveries'] ?? 0}',
-                          Icons.check_circle_outline,
-                        ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _statCard(
+                        'Deliveries',
+                        '${profile?['completedDeliveries'] ?? 0}',
+                        Icons.check_circle_outline,
                       ),
-                    ],
-                  ),
-                if (showStatus)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _statCard(
-                          'Capacity',
-                          '${profile?['capacityUnits'] ?? 1} units',
-                          Icons.inventory_2_outlined,
-                        ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _statCard(
+                        'Capacity',
+                        '${profile?['capacityUnits'] ?? 1} units',
+                        Icons.inventory_2_outlined,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _statCard(
-                          'Workload',
-                          activeDelivery == null ? 'Idle' : 'On delivery',
-                          activeDelivery == null
-                              ? Icons.hourglass_empty_outlined
-                              : Icons.local_shipping_outlined,
-                        ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _statCard(
+                        'Workload',
+                        activeDelivery == null ? 'Idle' : 'On delivery',
+                        activeDelivery == null
+                            ? Icons.hourglass_empty_outlined
+                            : Icons.local_shipping_outlined,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
+                ),
                 if (pendingReviews.isNotEmpty) ...[
                   const SizedBox(height: 20),
                   Text(
@@ -2120,73 +2058,127 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     );
   }
 
-  Widget _syncStatusBar(bool onDuty) {
+  Widget _onlineHero(bool online, bool approved, AppLocalizations l10n) {
     final connected = widget.client.connected.value;
-    final lastSync = widget.client.lastLocationSync.value;
     final pending = widget.client.pendingSync.value;
     final rejected = widget.client.rejectedSync.value;
+    final heroColor = online
+        ? const Color(0xFF1F6A45)
+        : const Color(0xFF5B665D);
+    final lastSync = widget.client.lastLocationSync.value;
     return Container(
       margin: const EdgeInsets.fromLTRB(20, 10, 20, 2),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.fromLTRB(18, 16, 12, 14),
+      decoration: BoxDecoration(
+        color: online ? const Color(0xFFE8F3EB) : const Color(0xFFECEFEA),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: online ? const Color(0xFFB6D9C2) : const Color(0xFFD5DCD3),
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(
-                connected ? Icons.wifi : Icons.wifi_off,
-                size: 18,
-                color: connected
-                    ? const Color(0xFF28744C)
-                    : const Color(0xFFA63A32),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          online ? Icons.radio_button_checked : Icons.power_settings_new,
+                          color: heroColor,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          online ? l10n.online : l10n.offline,
+                          style: DefaultTextStyle.of(context).style.copyWith(
+                            color: heroColor,
+                            fontSize: 26,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      online ? l10n.onlineHint : l10n.offlineHint,
+                      style: TextStyle(
+                        color: heroColor.withValues(alpha: 0.88),
+                        fontSize: 14,
+                        height: 1.3,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _syncChip(connected, pending),
+                        if (lastSync != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.75),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'Sync ${shortDate(lastSync.toIso8601String())}',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  connected
-                      ? 'Network connected'
-                      : 'Offline; saved data available',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
+              Semantics(
+                label: online ? l10n.online : l10n.offline,
+                button: true,
+                child: SizedBox(
+                  width: 84,
+                  height: 64,
+                  child: Center(
+                    child: Transform.scale(
+                      scale: 1.45,
+                      child: Switch(
+                        value: online,
+                        activeThumbColor: const Color(0xFF1F6A45),
+                        inactiveThumbColor: Colors.white,
+                        inactiveTrackColor: const Color(0xFFB8C0B7),
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        onChanged: approved && !busy
+                            ? (value) => _setAvailability(
+                                  online: value,
+                                  accepting: value,
+                                )
+                            : null,
+                      ),
+                    ),
                   ),
                 ),
               ),
-              if (pending > 0)
-                TextButton.icon(
-                  onPressed: () => unawaited(widget.client.flushQueue()),
-                  icon: const Icon(Icons.sync, size: 16),
-                  label: Text('$pending pending'),
-                ),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.only(left: 26),
-            child: Text(
-              'Last location sync: ${lastSync == null ? 'Never' : shortDate(lastSync.toIso8601String())}  ·  ${(onDuty || activeDelivery != null) && _locationConsent ? (_location.backgroundEnabled ? 'Background tracking active' : 'Foreground tracking only') : 'Location sharing off'}',
-              style: const TextStyle(color: Color(0xFF667066), fontSize: 11),
-            ),
-          ),
-          if ((onDuty || activeDelivery != null) && !_locationConsent)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                onPressed: _enableLocationSharing,
-                child: const Text('Enable location updates'),
+          if (!approved) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Available after account approval.',
+              style: TextStyle(
+                color: heroColor.withValues(alpha: 0.85),
+                fontSize: 12,
               ),
             ),
-          if ((onDuty || activeDelivery != null) &&
-              _locationConsent &&
-              !_location.backgroundEnabled)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: _openBackgroundLocationSettings,
-                icon: const Icon(Icons.location_searching, size: 17),
-                label: const Text('Allow background access'),
-              ),
-            ),
-          if (rejected > 0)
+          ],
+          if (rejected > 0) ...[
+            const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
@@ -2197,10 +2189,147 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                 ),
                 style: TextButton.styleFrom(
                   foregroundColor: const Color(0xFFA63A32),
+                  minimumSize: const Size.fromHeight(44),
                 ),
               ),
             ),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _syncChip(bool connected, int pending) {
+    return InkWell(
+      onTap: pending > 0 ? () => unawaited(widget.client.flushQueue()) : null,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.82),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              connected ? Icons.wifi : Icons.wifi_off,
+              size: 13,
+              color: connected
+                  ? const Color(0xFF28744C)
+                  : const Color(0xFFA63A32),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              pending > 0
+                  ? '$pending pending'
+                  : connected
+                      ? 'Synced'
+                      : 'Offline',
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _locationChecklistCard(AppLocalizations l10n) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(20, 8, 20, 2),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFD5DCD3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            l10n.locationChecklistTitle,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 6),
+          _checklistRow(
+            done: _locationConsent,
+            title: l10n.allowLocation,
+            action: _locationConsent ? null : _enableLocationSharing,
+          ),
+          if (_locationConsent)
+            _checklistRow(
+              done: _location.backgroundEnabled,
+              title: l10n.allowBackground,
+              action: _location.backgroundEnabled
+                  ? null
+                  : _openBackgroundLocationSettings,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _checklistRow({
+    required bool done,
+    required String title,
+    required Future<void> Function()? action,
+  }) {
+    return SizedBox(
+      height: 56,
+      child: Row(
+        children: [
+          Icon(
+            done ? Icons.check_circle : Icons.radio_button_unchecked,
+            size: 20,
+            color: done ? const Color(0xFF28744C) : const Color(0xFFB26A00),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (action != null)
+            TextButton(
+              onPressed: () => unawaited(action()),
+              child: const Text('Fix'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _onDutyControls(bool online, bool approved, Map<String, dynamic> availability) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
+        child: Column(
+          children: [
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Accept new offers'),
+              subtitle: const Text('Pause this while you are on a delivery.'),
+              value: availability['acceptingOffers'] == true,
+              onChanged: online && approved && !busy
+                  ? (value) => _setAvailability(accepting: value)
+                  : null,
+              activeThumbColor: const Color(0xFF88C9A3),
+            ),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: OutlinedButton.icon(
+                onPressed:
+                    busy || !_locationConsent || (!online && activeDelivery == null)
+                        ? null
+                        : _sendLocation,
+                icon: const Icon(Icons.my_location),
+                label: const Text('Send location heartbeat'),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

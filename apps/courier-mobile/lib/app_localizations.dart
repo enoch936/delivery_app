@@ -67,7 +67,14 @@ class AppLocalizations {
   String get locationServiceRequired => _t('Turn on location services to receive deliveries.', 'ማድረሻዎችን ለመቀበል የአካባቢ አገልግሎትን ያብሩ።');
   String get locationPermissionRequired => _t('Location permission is required while you are online.', 'በመስመር ላይ ሳለ የአካባቢ ፈቃድ ያስፈልጋል።');
   String get courierLocationTitle => _t('You are online', 'በመስመር ላይ ነዎት');
-  String get courierLocationText => _t('Sharing your location for active deliveries.', 'ለገባሪ ማድረሻዎች አካባቢዎን በማጋራት ላይ።');
+  String get courierLocationText => _t('Sharing your location for active deliveries.', 'ለገባሪ ማዳረሻዎች አካባቢዎን በማጋራት ላይ።');
+  String get online => _t('Online', 'በመስመር ላይ');
+  String get offline => _t('Offline', 'ከመስመር ውጭ');
+  String get onlineHint => _t('You will get offers now', 'አሁን ቅናሾችን ያገኛሉ');
+  String get offlineHint => _t('Go online to receive offers', 'ቅናሾችን ለመቀበል በመስመር ላይ ይሂዱ');
+  String get locationChecklistTitle => _t('Finish setup to get offers', 'ቅናሾችን ለመቀበል ዝግጅቱን ያጠናቅቁ');
+  String get allowLocation => _t('Allow location', 'አካባቢን ይፍቀዱ');
+  String get allowBackground => _t('Allow in background', 'በዳራ መስራት ይፍቀዱ');
 
   static const LocalizationsDelegate<AppLocalizations> delegate = _AppLocalizationsDelegate();
 }
