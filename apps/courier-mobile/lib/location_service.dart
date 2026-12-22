@@ -5,10 +5,19 @@ import 'package:geolocator/geolocator.dart';
 
 class LocationService {
   StreamSubscription<Position>? _subscription;
+  final List<void Function(Position)> _displayListeners = [];
   bool _backgroundEnabled = false;
 
   bool get isRunning => _subscription != null;
   bool get backgroundEnabled => _backgroundEnabled;
+
+  void addDisplayListener(void Function(Position) listener) {
+    _displayListeners.add(listener);
+  }
+
+  void removeDisplayListener(void Function(Position) listener) {
+    _displayListeners.remove(listener);
+  }
 
   Future<LocationPermission> ensurePermission() async {
     if (!await Geolocator.isLocationServiceEnabled()) {
@@ -70,7 +79,12 @@ class LocationService {
               distanceFilter: 50,
               );
     _subscription = Geolocator.getPositionStream(locationSettings: settings).listen(
-      onPosition,
+      (position) {
+        for (final listener in List<void Function(Position)>.of(_displayListeners)) {
+          listener(position);
+        }
+        onPosition(position);
+      },
       onError: onError,
       cancelOnError: false,
     );

@@ -1768,6 +1768,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       MaterialPageRoute(
         builder: (_) => DeliveryExecutionScreen(
           client: widget.client,
+          location: _location,
           orderId: delivery['orderId'].toString(),
           initial: delivery,
         ),

@@ -10,6 +10,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'location_service.dart';
 import 'main.dart';
 import 'navigation_screen.dart';
 import 'design/motion.dart';
@@ -23,11 +24,13 @@ class DeliveryExecutionScreen extends StatefulWidget {
   const DeliveryExecutionScreen({
     super.key,
     required this.client,
+    required this.location,
     required this.orderId,
     this.initial,
   });
 
   final ApiClient client;
+  final LocationService location;
   final String orderId;
   final Map<String, dynamic>? initial;
 
@@ -493,11 +496,16 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
       );
       return;
     }
+    final pickup = asMap(_delivery['pickup']);
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => NavigationScreen(
           client: widget.client,
+          location: widget.location,
           title: fallbackName,
+          pickupLatitude: (pickup['latitude'] as num?)?.toDouble(),
+          pickupLongitude: (pickup['longitude'] as num?)?.toDouble(),
+          pickupName: pickup['name']?.toString(),
           latitude: latitude,
           longitude: longitude,
           address: address,

@@ -1,28 +1,48 @@
-import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'location_service.dart';
 import 'main.dart';
-import 'design/motion.dart';
 
 class NavigationScreen extends StatefulWidget {
   const NavigationScreen({
     super.key,
     required this.client,
+    required this.location,
     required this.title,
+    this.pickupLatitude,
+    this.pickupLongitude,
+    this.pickupName,
     this.latitude,
     this.longitude,
     this.address,
   });
 
   final ApiClient client;
+  final LocationService location;
   final String title;
+  final double? pickupLatitude;
+  final double? pickupLongitude;
+  final String? pickupName;
   final double? latitude;
   final double? longitude;
   final String? address;
+
+  static double straightLineMeters(LatLng a, LatLng b) {
+    const earthRadius = 6371000.0;
+    final lat1 = a.latitude * math.pi / 180;
+    final lat2 = b.latitude * math.pi / 180;
+    final deltaLat = (b.latitude - a.latitude) * math.pi / 180;
+    final deltaLng = (b.longitude - a.longitude) * math.pi / 180;
+    final h = math.sin(deltaLat / 2) * math.sin(deltaLat / 2) +
+        math.cos(lat1) * math.cos(lat2) * math.sin(deltaLng / 2) *
+            math.sin(deltaLng / 2);
+    return 2 * earthRadius * math.asin(math.sqrt(h.clamp(0.0, 1.0)));
+  }
 
   @override
   State<NavigationScreen> createState() => _NavigationScreenState();
@@ -30,8 +50,8 @@ class NavigationScreen extends StatefulWidget {
 
 class _NavigationScreenState extends State<NavigationScreen> {
   MapLibreMapController? _map;
-  Map<String, dynamic>? _route;
   LatLng? _origin;
+  LatLng? _pickup;
   LatLng? _destination;
   String _styleUrl = _absoluteStyle('/api/v1/maps/styles/standard/style.json');
   String? _error;
@@ -42,7 +62,14 @@ class _NavigationScreenState extends State<NavigationScreen> {
   @override
   void initState() {
     super.initState();
+    widget.location.addDisplayListener(_onLivePosition);
     _prepare();
+  }
+
+  @override
+  void dispose() {
+    widget.location.removeDisplayListener(_onLivePosition);
+    super.dispose();
   }
 
   static String _absoluteStyle(String path) {
@@ -58,11 +85,18 @@ class _NavigationScreenState extends State<NavigationScreen> {
         .toString();
   }
 
+  void _onLivePosition(Position position) {
+    if (!mounted) return;
+    setState(() {
+      _origin = LatLng(position.latitude, position.longitude);
+    });
+    _draw();
+  }
+
   Future<void> _prepare() async {
     setState(() {
       _loading = true;
       _drawn = false;
-      _route = null;
       _error = null;
     });
     try {
@@ -74,29 +108,14 @@ class _NavigationScreenState extends State<NavigationScreen> {
           '/api/v1/maps/styles/standard/style.json';
       _styleUrl = _absoluteStyle(path);
 
-      final destination = _destinationFromWidget() ?? await _geocodeAddress();
-      if (destination == null) {
+      _pickup = widget.pickupLatitude != null && widget.pickupLongitude != null
+          ? LatLng(widget.pickupLatitude!, widget.pickupLongitude!)
+          : null;
+      _destination = _destinationFromWidget() ?? await _geocodeAddress();
+      if (_destination == null) {
         throw const FormatException('This stop has no usable map location.');
       }
-      _destination = destination;
-
-      final origin = await _currentLocation();
-      _origin = origin;
-
-      if (origin != null) {
-        final result = await widget.client.post('/v1/maps/route', {
-          'locations': [
-            {'latitude': origin.latitude, 'longitude': origin.longitude},
-            {
-              'latitude': destination.latitude,
-              'longitude': destination.longitude,
-            },
-          ],
-          'profile': 'motorcycle',
-          'alternatives': 0,
-        });
-        _route = asMap(result);
-      }
+      _origin = await _currentLocation();
     } catch (cause) {
       _error = cause.toString().replaceFirst('FormatException: ', '');
     } finally {
@@ -133,21 +152,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
 
   Future<LatLng?> _currentLocation() async {
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) return null;
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return null;
-      }
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 10),
-        ),
-      );
+      final position = await widget.location.currentPosition();
       return LatLng(position.latitude, position.longitude);
     } catch (_) {
       return null;
@@ -157,12 +162,16 @@ class _NavigationScreenState extends State<NavigationScreen> {
   Future<void> _openExternalNavigation() async {
     final destination = _destination;
     if (destination == null) return;
-    final uri = Uri.https('www.google.com', '/maps/dir/', {
+    final query = <String, String>{
       'api': '1',
       'destination': '${destination.latitude},${destination.longitude}',
       'travelmode': 'driving',
       'dir_action': 'navigate',
-    });
+    };
+    if (_origin != null) {
+      query['origin'] = '${_origin!.latitude},${_origin!.longitude}';
+    }
+    final uri = Uri.https('www.google.com', '/maps/dir/', query);
     try {
       final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!opened && mounted) {
@@ -179,22 +188,6 @@ class _NavigationScreenState extends State<NavigationScreen> {
     }
   }
 
-  List<LatLng> _routePoints() {
-    final geometry = asMap(_route?['geometry']);
-    final rawCoordinates = geometry['coordinates'];
-    if (rawCoordinates is! List) return const [];
-    final points = <LatLng>[];
-    for (final coordinate in rawCoordinates) {
-      if (coordinate is! List || coordinate.length < 2) continue;
-      final longitude = (coordinate[0] as num?)?.toDouble();
-      final latitude = (coordinate[1] as num?)?.toDouble();
-      if (latitude != null && longitude != null) {
-        points.add(LatLng(latitude, longitude));
-      }
-    }
-    return points;
-  }
-
   Future<void> _draw() async {
     final map = _map;
     if (!_styleReady || map == null || _drawn) return;
@@ -202,7 +195,17 @@ class _NavigationScreenState extends State<NavigationScreen> {
     try {
       await map.clearLines();
       await map.clearCircles();
-      final points = _routePoints();
+      if (_pickup != null) {
+        await map.addCircle(
+          CircleOptions(
+            geometry: _pickup,
+            circleRadius: 9,
+            circleColor: '#2F6B4F',
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 2.5,
+          ),
+        );
+      }
       if (_origin != null) {
         await map.addCircle(
           CircleOptions(
@@ -225,25 +228,11 @@ class _NavigationScreenState extends State<NavigationScreen> {
           ),
         );
       }
-      if (points.length > 1) {
-        final reduce = mounted ? reduceMotionOf(context) : true;
-        if (reduce || points.length < 8) {
-          await map.addLine(LineOptions(geometry: points, lineColor: '#0B6E99', lineWidth: 5, lineOpacity: 0.8, lineJoin: 'round'));
-        } else {
-          final step = (points.length / 18).ceil().clamp(2, points.length);
-          for (var i = step; i < points.length; i += step) {
-            if (!mounted || _map != map) return;
-            await map.clearLines();
-            await map.addLine(LineOptions(geometry: points.sublist(0, i), lineColor: '#0B6E99', lineWidth: 5, lineOpacity: 0.82, lineJoin: 'round'));
-            await Future<void>.delayed(const Duration(milliseconds: 28));
-          }
-          await map.clearLines();
-          await map.addLine(LineOptions(geometry: points, lineColor: '#0B6E99', lineWidth: 5, lineOpacity: 0.8, lineJoin: 'round'));
-        }
-      }
-      final focus = points.isNotEmpty
-          ? points
-          : <LatLng>[?_origin, ?_destination];
+      final focus = <LatLng>[
+        ?_pickup,
+        ?_origin,
+        ?_destination,
+      ];
       if (focus.isNotEmpty) await _fit(map, focus);
     } catch (_) {
       _drawn = false;
@@ -254,7 +243,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
     if (points.length == 1) {
       await map.animateCamera(
         CameraUpdate.newLatLngZoom(points.first, 15),
-        duration: const Duration(milliseconds: 450),
+        duration: const Duration(milliseconds: 350),
       );
       return;
     }
@@ -277,95 +266,30 @@ class _NavigationScreenState extends State<NavigationScreen> {
         left: 44,
         right: 44,
         top: 44,
-        bottom: 44,
+        bottom: 220,
       ),
-      duration: const Duration(milliseconds: 450),
-    );
-  }
-
-  List<Map<String, dynamic>> get _maneuvers {
-    final maneuvers = <Map<String, dynamic>>[];
-    for (final leg in asList(_route?['legs'])) {
-      maneuvers.addAll(asList(asMap(leg)['maneuvers']));
-    }
-    return maneuvers;
-  }
-
-  String? get _firstInstruction {
-    final maneuvers = _maneuvers;
-    if (maneuvers.isEmpty) return null;
-    return maneuvers.first['instruction']?.toString();
-  }
-
-  void _showSteps() {
-    final maneuvers = _maneuvers;
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: maneuvers.isEmpty
-            ? const Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('Route steps are not available yet.'),
-              )
-            : ListView.separated(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                itemCount: maneuvers.length,
-                separatorBuilder: (_, _) => const Divider(height: 1),
-                itemBuilder: (context, index) {
-                  final step = maneuvers[index];
-                  final meters =
-                      (step['distanceMeters'] as num?)?.toDouble() ?? 0;
-                  final distance = meters < 1000
-                      ? '${meters.round()} m'
-                      : '${(meters / 1000).toStringAsFixed(1)} km';
-                  return ListTile(
-                    leading: CircleAvatar(
-                      radius: 15,
-                      child: Text('${index + 1}'),
-                    ),
-                    title: Text(
-                      step['instruction']?.toString().isNotEmpty == true
-                          ? step['instruction'].toString()
-                          : 'Continue',
-                    ),
-                    subtitle: Text(distance),
-                  );
-                },
-              ),
-      ),
+      duration: const Duration(milliseconds: 350),
     );
   }
 
   String get _distanceLabel {
-    final meters = (_route?['distanceMeters'] as num?)?.toDouble();
-    if (meters == null) return 'Route unavailable';
-    if (meters < 1000) return '${meters.round()} m';
-    return '${(meters / 1000).toStringAsFixed(1)} km';
-  }
-
-  String get _durationLabel {
-    final seconds = (_route?['durationSeconds'] as num?)?.toInt();
-    if (seconds == null) return 'Check connection';
-    final minutes = (seconds / 60).ceil();
-    return _route?['provider'] == 'estimate' ? 'about $minutes min' : '$minutes min';
+    final reference = _origin ?? _pickup;
+    if (reference == null || _destination == null) return 'Pin unavailable';
+    final meters = NavigationScreen.straightLineMeters(reference, _destination!);
+    if (meters < 1000) return '${meters.round()} m straight line';
+    return '${(meters / 1000).toStringAsFixed(1)} km straight line';
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final center = _destination ?? const LatLng(8.9806, 38.7578);
+    final center = _destination ?? _pickup ?? const LatLng(8.9806, 38.7578);
     return Scaffold(
       appBar: AppBar(
         title: Text('Navigate to ${widget.title}'),
         actions: [
           IconButton(
-            tooltip: 'Route steps',
-            onPressed: _maneuvers.isEmpty ? null : _showSteps,
-            icon: const Icon(Icons.format_list_numbered_rounded),
-          ),
-          IconButton(
-            tooltip: 'Recalculate route',
+            tooltip: 'Refresh location',
             onPressed: _loading ? null : _prepare,
             icon: const Icon(Icons.refresh_rounded),
           ),
@@ -404,7 +328,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     Row(
                       children: [
                         Icon(
-                          Icons.route_rounded,
+                          Icons.near_me_rounded,
                           color: theme.colorScheme.primary,
                         ),
                         const SizedBox(width: 8),
@@ -416,26 +340,27 @@ class _NavigationScreenState extends State<NavigationScreen> {
                             ),
                           ),
                         ),
-                        Text(
-                          _durationLabel,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
                       ],
                     ),
-                    if (_firstInstruction != null) ...[
-                      const SizedBox(height: 6),
-                      Text(_firstInstruction!),
-                    ],
-                    if (_route?['provider'] == 'estimate') ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        'This is a rough estimate. Follow the navigation app for road directions.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: [
+                        _legendDot(const Color(0xFF0B6E99), 'You'),
+                        if (_pickup != null)
+                          _legendDot(
+                            const Color(0xFF2F6B4F),
+                            widget.pickupName ?? 'Pickup',
+                          ),
+                        _legendDot(const Color(0xFFE8613D), widget.title),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Your live position updates while you are online or on an active delivery.',
+                      style: theme.textTheme.bodySmall,
+                    ),
                     if (_error != null) ...[
                       const SizedBox(height: 8),
                       Text(
@@ -448,7 +373,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     if (_origin == null && !_loading) ...[
                       const SizedBox(height: 8),
                       Text(
-                        'Current location is unavailable. Enable location access to calculate a route.',
+                        'Current location is unavailable. Enable location access to see your position live.',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: const Color(0xFFB26A00),
                         ),
@@ -470,6 +395,21 @@ class _NavigationScreenState extends State<NavigationScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _legendDot(Color color, String label) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(label, style: const TextStyle(fontSize: 12)),
+      ],
     );
   }
 }
