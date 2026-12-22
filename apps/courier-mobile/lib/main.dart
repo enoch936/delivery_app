@@ -929,7 +929,8 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   bool _locationConsent = false;
   bool? _trackingForDelivery;
   int _lastPendingSync = 0;
-  String _todayFilter = 'all';
+  String _todayFilter = 'offers';
+  bool _todayFilterTouched = false;
   String _earningsFilter = 'all';
   final LocationService _location = LocationService();
   final Set<String> _knownOfferIds = <String>{};
@@ -1046,6 +1047,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         needsOnboarding = false;
       });
       await _refreshParcelData();
+      _autoSelectTodayFilter();
       _startOfferCountdown();
       _syncLocationHeartbeat();
       unawaited(_refreshPendingReviews());
@@ -1114,6 +1116,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       });
       _handleOfferArrival(previousOfferIds, nextOffers);
       await _refreshParcelData();
+      _autoSelectTodayFilter();
       _startOfferCountdown();
       _syncLocationHeartbeat();
       unawaited(_refreshPendingReviews());
@@ -1866,37 +1869,72 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     );
   }
 
+  void _autoSelectTodayFilter() {
+    if (_todayFilterTouched || !mounted) return;
+    final activeCount = (activeDelivery == null ? 0 : 1) +
+        (activeParcel == null ? 0 : 1) +
+        pendingReturns.length;
+    final parcelCount = (activeParcel == null ? 0 : 1) +
+        parcelRequests.length;
+    final next = offers.isNotEmpty
+        ? 'offers'
+        : activeCount > 0
+        ? 'active'
+        : parcelCount > 0
+        ? 'parcels'
+        : 'offers';
+    if (_todayFilter != next) setState(() => _todayFilter = next);
+  }
+
   Widget _todayFilterBar() {
-    const values = ['all', 'status', 'active', 'offers', 'parcels'];
-    final selected = values.indexOf(_todayFilter);
-    return FloatingCategoryBar(
-      semanticsLabel: 'Today view filters',
-      selectedIndex: selected < 0 ? 0 : selected,
-      minItemWidth: 86,
-      onSelected: (value) => setState(() => _todayFilter = values[value]),
-      items: [
-        const FloatingBarItem(icon: Icons.dashboard_outlined, label: 'All'),
-        const FloatingBarItem(icon: Icons.toggle_on_outlined, label: 'Status'),
-        FloatingBarItem(
-          icon: Icons.local_shipping_outlined,
-          label: 'Active',
-          badge: activeDelivery == null ? null : '1',
+    final l10n = AppLocalizations.of(context);
+    final activeCount = (activeDelivery == null ? 0 : 1) +
+        (activeParcel == null ? 0 : 1) +
+        pendingReturns.length;
+    final parcelCount = (activeParcel == null ? 0 : 1) +
+        parcelRequests.length;
+    return SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<String>(
+        segments: [
+          ButtonSegment<String>(
+            value: 'offers',
+            icon: const Icon(Icons.notifications_active_outlined, size: 18),
+            label: Text(
+              '${l10n.offers}${offers.isEmpty ? '' : ' ${offers.length}'}',
+            ),
+          ),
+          ButtonSegment<String>(
+            value: 'active',
+            icon: const Icon(Icons.local_shipping_outlined, size: 18),
+            label: Text(
+              '${l10n.active}${activeCount == 0 ? '' : ' $activeCount'}',
+            ),
+          ),
+          ButtonSegment<String>(
+            value: 'parcels',
+            icon: const Icon(Icons.inventory_2_outlined, size: 18),
+            label: Text(
+              '${l10n.parcels}${parcelCount == 0 ? '' : ' $parcelCount'}',
+            ),
+          ),
+        ],
+        selected: <String>{_todayFilter},
+        showSelectedIcon: false,
+        style: ButtonStyle(
+          minimumSize: const WidgetStatePropertyAll(Size.fromHeight(56)),
+          textStyle: const WidgetStatePropertyAll(
+            TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+          ),
         ),
-        FloatingBarItem(
-          icon: Icons.notifications_active_outlined,
-          label: 'Offers',
-          badge: offers.isEmpty ? null : '${offers.length}',
-        ),
-        FloatingBarItem(
-          icon: Icons.inventory_2_outlined,
-          label: 'Parcels',
-          badge: activeParcel != null
-              ? '1'
-              : parcelRequests.isEmpty
-              ? null
-              : '${parcelRequests.length}',
-        ),
-      ],
+        onSelectionChanged: (selection) {
+          if (selection.isEmpty) return;
+          setState(() {
+            _todayFilter = selection.first;
+            _todayFilterTouched = true;
+          });
+        },
+      ),
     );
   }
 
@@ -1942,9 +1980,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final l10n = AppLocalizations.of(context);
     final status = profile?['status']?.toString() ?? 'pending';
     final approved = status == 'approved';
-    final showActive = _todayFilter == 'all' || _todayFilter == 'active';
-    final showOffers = _todayFilter == 'all' || _todayFilter == 'offers';
-    final showParcels = _todayFilter == 'all' || _todayFilter == 'parcels';
+    final showActive = _todayFilter == 'active';
+    final showOffers = _todayFilter == 'offers';
+    final showParcels = _todayFilter == 'parcels';
     final locationReady = _locationConsent && _location.backgroundEnabled;
     final showChecklist = (online || activeDelivery != null) && !locationReady;
     return Column(
@@ -2078,7 +2116,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                     _activeDeliveryCard(activeDelivery!),
                   const SizedBox(height: 20),
                 ],
-                if (pendingReturns.isNotEmpty) ...[
+                if (showActive && pendingReturns.isNotEmpty) ...[
                   Text(
                     'Returns to merchant',
                     style: theme.textTheme.titleLarge?.copyWith(

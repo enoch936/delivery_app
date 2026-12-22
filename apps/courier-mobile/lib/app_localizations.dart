@@ -75,6 +75,9 @@ class AppLocalizations {
   String get locationChecklistTitle => _t('Finish setup to get offers', 'ቅናሾችን ለመቀበል ዝግጅቱን ያጠናቅቁ');
   String get allowLocation => _t('Allow location', 'አካባቢን ይፍቀዱ');
   String get allowBackground => _t('Allow in background', 'በዳራ መስራት ይፍቀዱ');
+  String get offers => _t('Offers', 'ቅናሾች');
+  String get active => _t('Active', 'ገባሪ');
+  String get parcels => _t('Parcels', 'ፓርሴሎች');
 
   static const LocalizationsDelegate<AppLocalizations> delegate = _AppLocalizationsDelegate();
 }
