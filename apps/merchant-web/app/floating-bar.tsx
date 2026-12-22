@@ -34,19 +34,21 @@ export function FloatingNav({
   items,
   value,
   onChange,
-  label
+  label,
+  appearance = "floating"
 }: {
   items: FloatingItem[];
   value: string;
   onChange: (value: string) => void;
   label: string;
+  appearance?: "floating" | "sidebar";
 }) {
   const selected = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     selected.current?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
   }, [value]);
 
-  return <nav className="floating-bar dark" aria-label={label}>
+  return <nav className={appearance === "sidebar" ? "merchant-sidebar-nav" : "floating-bar dark"} aria-label={label}>
     {items.map((item) => {
       const active = item.value === value;
       return <button

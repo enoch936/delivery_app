@@ -15,6 +15,7 @@ export function MerchantRealtimeNav({
   onOrderChange: () => void;
 }) {
   const [pendingOrders, setPendingOrders] = useState<number | null>(null);
+  const [communityUnread, setCommunityUnread] = useState<number | null>(null);
   const newOrderRef = useRef(onNewOrder);
   const orderChangeRef = useRef(onOrderChange);
   newOrderRef.current = onNewOrder;
@@ -25,6 +26,12 @@ export function MerchantRealtimeNav({
       if (event.type === "snapshot") {
         const snapshot = event.data as unknown as RealtimeSnapshot;
         setPendingOrders(snapshot.pendingOrderCount ?? 0);
+        const categories = snapshot.unreadNotificationsByCategory ?? {};
+        setCommunityUnread(
+          (snapshot.unreadMessages ?? 0) +
+          (categories.social ?? 0) +
+          (categories.community ?? 0),
+        );
         return;
       }
       const notificationType = String(event.data.notificationType ?? "");
@@ -37,8 +44,19 @@ export function MerchantRealtimeNav({
     });
   }, []);
 
-  const liveItems = items.map((item) => item.value === "orders" && pendingOrders !== null
-    ? { ...item, badge: pendingOrders || null }
-    : item);
-  return <FloatingNav items={liveItems} value={value} onChange={onChange} label={label} />;
+  const liveItems = items.map((item) => {
+    if (item.value === "orders" && pendingOrders !== null) {
+      return { ...item, badge: pendingOrders || null };
+    }
+    if (item.value === "community" && communityUnread !== null) {
+      return { ...item, badge: communityUnread || null };
+    }
+    return item;
+  });
+  return <>
+    <FloatingNav items={liveItems} value={value} onChange={onChange} label={label} appearance="sidebar" />
+    <div className="merchant-mobile-dock">
+      <FloatingNav items={liveItems} value={value} onChange={onChange} label={label} />
+    </div>
+  </>;
 }

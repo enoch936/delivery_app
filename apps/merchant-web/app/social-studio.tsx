@@ -29,8 +29,8 @@ async function sha256(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function SocialStudio({ merchantId, merchantName, notify }: { merchantId: string; merchantName: string; notify: (message: string) => void }) {
-  const [tab, setTab] = useState<StudioTab>("publish");
+export function SocialStudio({ merchantId, merchantName, notify, initialTab = "publish" }: { merchantId: string; merchantName: string; notify: (message: string) => void; initialTab?: StudioTab }) {
+  const [tab, setTab] = useState<StudioTab>(initialTab);
   const [profile, setProfile] = useState<SocialProfile | null>(null);
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [feedPosts, setFeedPosts] = useState<SocialPost[]>([]);
