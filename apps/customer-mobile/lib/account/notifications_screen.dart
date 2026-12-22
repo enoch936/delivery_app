@@ -824,10 +824,9 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
   Widget _buildList() {
     if (_loading && _items.isEmpty) return const AccountLoading();
     if (_error != null && _items.isEmpty)
-      return AccountEmpty(
-        icon: Icons.cloud_off_outlined,
-        title: 'Could not load notifications',
-        message: _error!,
+      return ListView(
+        padding: const EdgeInsets.all(20),
+        children: [ErrorBanner(message: _error!, onRetry: () => _load())],
       );
     final visible = _visibleItems;
     return RefreshIndicator(
@@ -838,15 +837,14 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
         children: visible.isEmpty
             ? [
-                SizedBox(
-                  height: 260,
-                  child: Center(
-                    child: Text(
-                      _items.isEmpty
-                          ? 'No notifications yet.'
-                          : 'No ${_filterLabel(_filter).toLowerCase()} notifications.',
-                    ),
-                  ),
+                EmptyState(
+                  icon: Icons.notifications_none_rounded,
+                  title: _items.isEmpty
+                      ? 'No notifications yet'
+                      : 'No matching notifications',
+                  message: _items.isEmpty
+                      ? 'Order and account updates will appear here.'
+                      : 'Try another notification filter.',
                 ),
               ]
             : _groupedRows(visible),
@@ -1050,10 +1048,9 @@ class _NotificationPreferencesScreenState
         builder: (context) {
           if (loading) return const AccountLoading();
           if (error != null)
-            return AccountEmpty(
-              icon: Icons.cloud_off_outlined,
-              title: 'Could not load preferences',
-              message: error!,
+            return ListView(
+              padding: const EdgeInsets.all(20),
+              children: [ErrorBanner(message: error!, onRetry: _load)],
             );
           return ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),

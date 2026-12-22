@@ -76,10 +76,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       final bytes = await picked.readAsBytes();
       if (bytes.length > 2 * 1024 * 1024) {
         if (mounted) {
-          showAccountMessage(
-            context,
-            'Choose a photo smaller than 2 MB.',
-          );
+          showAccountMessage(context, 'Choose a photo smaller than 2 MB.');
         }
         return;
       }
@@ -241,8 +238,8 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                               )
                             : const Icon(Icons.photo_camera_outlined, size: 16),
                         style: IconButton.styleFrom(
-                          minimumSize: const Size(28, 28),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          minimumSize: const Size(48, 48),
+                          tapTargetSize: MaterialTapTargetSize.padded,
                         ),
                       ),
                     ),
@@ -274,7 +271,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                             onPressed: (busy || photoBusy) ? null : changePhoto,
                             style: TextButton.styleFrom(
                               padding: EdgeInsets.zero,
-                              minimumSize: const Size(0, 32),
+                              minimumSize: const Size(0, 48),
                             ),
                             child: const Text('Change photo'),
                           ),
@@ -285,7 +282,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                                   : removePhoto,
                               style: TextButton.styleFrom(
                                 padding: EdgeInsets.zero,
-                                minimumSize: const Size(0, 32),
+                                minimumSize: const Size(0, 48),
                               ),
                               child: const Text('Remove'),
                             ),
@@ -320,7 +317,11 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
             ),
             child: Row(
               children: [
-                const Icon(Icons.phone_iphone_rounded, size: 20, color: accountAccent),
+                const Icon(
+                  Icons.phone_iphone_rounded,
+                  size: 20,
+                  color: accountAccent,
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(

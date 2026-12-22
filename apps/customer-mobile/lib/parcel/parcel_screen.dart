@@ -53,6 +53,8 @@ class _ParcelScreenState extends State<ParcelScreen> {
   String? _pendingIdempotencyKey;
   String? _pendingRequestFingerprint;
   List<Map<String, dynamic>> _recent = [];
+  bool _recentLoading = true;
+  String? _recentError;
   StreamSubscription<RealtimeEvent>? _realtime;
 
   @override
@@ -190,14 +192,22 @@ class _ParcelScreenState extends State<ParcelScreen> {
 
   Future<void> _loadRecent() async {
     if (widget.client.session == null) return;
+    if (mounted) {
+      setState(() {
+        _recentLoading = true;
+        _recentError = null;
+      });
+    }
     try {
       final result = await widget.client.listParcelRequests(
         limit: 10,
         offset: 0,
       );
       if (mounted) setState(() => _recent = asList(result['items']));
-    } catch (_) {
-      // Keep the draft usable if the history endpoint is temporarily unavailable.
+    } catch (cause) {
+      if (mounted) setState(() => _recentError = _message(cause));
+    } finally {
+      if (mounted) setState(() => _recentLoading = false);
     }
   }
 
@@ -639,10 +649,15 @@ class _ParcelScreenState extends State<ParcelScreen> {
               'Sign in to see your requests.',
               style: TextStyle(color: Color(0xFF6B7468)),
             )
+          else if (_recentLoading && _recent.isEmpty)
+            const AppListLoading(itemCount: 2)
+          else if (_recentError != null && _recent.isEmpty)
+            ErrorBanner(message: _recentError!, onRetry: _loadRecent)
           else if (_recent.isEmpty)
-            const Text(
-              'No parcel requests yet.',
-              style: TextStyle(color: Color(0xFF6B7468)),
+            const EmptyState(
+              icon: Icons.inventory_2_outlined,
+              title: 'No parcel requests yet',
+              message: 'Your recent parcel bookings will appear here.',
             )
           else
             ..._recent.map((r) {

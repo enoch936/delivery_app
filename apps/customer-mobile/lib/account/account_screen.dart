@@ -549,7 +549,7 @@ class _AccountScreenState extends State<AccountScreen> {
           ],
           if (error != null) ...[
             const SizedBox(height: 14),
-            ErrorBanner(message: error!),
+            ErrorBanner(message: error!, onRetry: _load),
           ],
           if (loading) ...[const SizedBox(height: 18), const AccountLoading()],
           const SizedBox(height: 20),
@@ -805,12 +805,7 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
           if (loading && methods.isEmpty) const AccountLoading(),
           if (error != null) ...[
             const SizedBox(height: 12),
-            ErrorBanner(message: error!),
-            TextButton.icon(
-              onPressed: _load,
-              icon: const Icon(Icons.refresh),
-              label: const Text('Retry'),
-            ),
+            ErrorBanner(message: error!, onRetry: _load),
           ],
           if (!loading && error == null && methods.isEmpty)
             const AccountEmpty(

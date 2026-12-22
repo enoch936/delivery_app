@@ -466,19 +466,12 @@ class _OrdersScreenState extends State<OrdersScreen> {
                     ),
                   ),
                 ] else if (_error != null) ...[
-                  ErrorBanner(message: _error!),
-                  const SizedBox(height: 12),
-                  Center(
-                    child: OutlinedButton(
-                      onPressed: _load,
-                      child: const Text('Try Again'),
-                    ),
-                  ),
+                  ErrorBanner(message: _error!, onRetry: _load),
                 ],
                 if (_loading && _orders.isEmpty)
                   const Padding(
-                    padding: EdgeInsets.only(top: 100),
-                    child: Center(child: CircularProgressIndicator()),
+                    padding: EdgeInsets.only(top: 24),
+                    child: AppListLoading(itemCount: 3),
                   ),
                 if (!_loading && _orders.isEmpty && _error == null)
                   EmptyState(
@@ -1166,12 +1159,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    ErrorBanner(message: _error!),
-                    const SizedBox(height: 12),
-                    OutlinedButton(
-                      onPressed: _load,
-                      child: const Text('Try Again'),
-                    ),
+                    ErrorBanner(message: _error!, onRetry: _load),
                   ],
                 ),
               ),
@@ -4302,7 +4290,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
           if (_error != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: ErrorBanner(message: _error!),
+              child: ErrorBanner(message: _error!, onRetry: _loadMessages),
             ),
           Expanded(
             child: _loading

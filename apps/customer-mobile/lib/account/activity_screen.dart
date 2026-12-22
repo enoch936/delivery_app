@@ -92,14 +92,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
             return ListView(
               padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
               children: [
-                ErrorBanner(message: error!),
-                const SizedBox(height: 12),
-                Center(
-                  child: FilledButton.tonal(
-                    onPressed: () => _load(reset: true),
-                    child: const Text('Try again'),
-                  ),
-                ),
+                ErrorBanner(message: error!, onRetry: () => _load(reset: true)),
               ],
             );
           }
@@ -111,8 +104,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   AccountEmpty(
                     icon: Icons.history,
                     title: 'No activity yet',
-                    message:
-                        'Your orders, reviews and account changes will appear here.',
+                    message: 'Your orders, reviews and account changes will appear here.',
                   ),
                 ],
               ),
@@ -205,33 +197,9 @@ class _ActivitySkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-      itemCount: 6,
-      separatorBuilder: (_, _) => const SizedBox(height: 18),
-      itemBuilder: (_, _) => Row(
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: accountBorder,
-              borderRadius: BorderRadius.circular(11),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(height: 11, width: 160, color: accountBorder),
-                const SizedBox(height: 8),
-                Container(height: 9, width: 100, color: accountBorder),
-              ],
-            ),
-          ),
-        ],
-      ),
+    return ListView(
+      padding: EdgeInsets.fromLTRB(20, 16, 20, 32),
+      children: const [AppListLoading(itemCount: 6)],
     );
   }
 }

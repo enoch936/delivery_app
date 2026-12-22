@@ -224,6 +224,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
         useMaterial3: true,
         colorScheme: darkScheme,
         scaffoldBackgroundColor: const Color(0xFF101613),
+        visualDensity: VisualDensity.adaptivePlatformDensity,
         cardTheme: const CardThemeData(
           color: Colors.transparent,
           surfaceTintColor: Colors.transparent,
@@ -244,6 +245,21 @@ class _DeliveryAppState extends State<DeliveryApp> {
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
             borderSide: const BorderSide(color: Color(0xFF33403A)),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 50)),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+        ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            tapTargetSize: MaterialTapTargetSize.padded,
           ),
         ),
       ),
@@ -346,7 +362,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
           style: OutlinedButton.styleFrom(
             foregroundColor: const Color(0xFF20261F),
             side: const BorderSide(color: Color(0xFFE6E1D3)),
-            minimumSize: const Size(0, 46),
+            minimumSize: const Size(0, 48),
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
             textStyle: const TextStyle(
               fontWeight: FontWeight.w700,
@@ -360,10 +376,17 @@ class _DeliveryAppState extends State<DeliveryApp> {
         textButtonTheme: TextButtonThemeData(
           style: TextButton.styleFrom(
             foregroundColor: const Color(0xFFE8613D),
+            minimumSize: const Size(48, 48),
             textStyle: const TextStyle(fontWeight: FontWeight.w700),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
+          ),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            tapTargetSize: MaterialTapTargetSize.padded,
           ),
         ),
         chipTheme: const ChipThemeData(
@@ -1433,21 +1456,38 @@ class _LoginScreenState extends State<LoginScreen> {
 }
 
 class ErrorBanner extends StatelessWidget {
-  const ErrorBanner({super.key, required this.message});
+  const ErrorBanner({super.key, required this.message, this.onRetry});
   final String message;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFFFBEAE7),
+        color: scheme.errorContainer,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFEFC7C1)),
+        border: Border.all(color: scheme.error.withValues(alpha: 0.35)),
       ),
-      child: Text(
-        message,
-        style: const TextStyle(color: Color(0xFFA63A32), fontSize: 13),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: scheme.onErrorContainer, fontSize: 13),
+            ),
+          ),
+          if (onRetry != null) ...[
+            const SizedBox(width: 8),
+            TextButton.icon(
+              key: const ValueKey('error-banner-retry'),
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Retry'),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -8254,6 +8294,7 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 56, horizontal: 24),
       child: Column(
@@ -8261,11 +8302,11 @@ class EmptyState extends StatelessWidget {
           Container(
             width: 84,
             height: 84,
-            decoration: const BoxDecoration(
-              color: Color(0xFFF1ECDD),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest,
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 40, color: const Color(0xFF9C9484)),
+            child: Icon(icon, size: 40, color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 16),
           Text(
@@ -8282,7 +8323,7 @@ class EmptyState extends StatelessWidget {
               message,
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
-                color: const Color(0xFF6B7468),
+                color: scheme.onSurfaceVariant,
                 height: 1.4,
               ),
             ),
@@ -8340,7 +8381,10 @@ class _SkeletonBoxState extends State<SkeletonBox>
           width: widget.width,
           height: widget.height,
           decoration: BoxDecoration(
-            color: const Color(0xFFE2DDD0).withValues(alpha: _animation.value),
+            color: Theme.of(context)
+                .colorScheme
+                .onSurface
+                .withValues(alpha: 0.06 + (_animation.value * 0.08)),
             borderRadius: BorderRadius.circular(widget.borderRadius),
           ),
         );
@@ -8354,27 +8398,52 @@ class MerchantCardSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: const [
-            SkeletonBox(width: 66, height: 66, borderRadius: 16),
-            SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    return const AppListLoading(itemCount: 1);
+  }
+}
+
+/// Shared skeleton state for paged and searchable lists.
+class AppListLoading extends StatelessWidget {
+  const AppListLoading({super.key, this.itemCount = 3});
+
+  final int itemCount;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'Loading items',
+      liveRegion: true,
+      child: Column(
+        children: List.generate(
+          itemCount,
+          (index) => Card(
+            key: ValueKey('list-loading-$index'),
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
                 children: [
-                  SkeletonBox(width: 160, height: 16),
-                  SizedBox(height: 8),
-                  SkeletonBox(width: 220, height: 12),
-                  SizedBox(height: 10),
-                  SkeletonBox(width: 180, height: 20),
+                  const SkeletonBox(width: 56, height: 56, borderRadius: 14),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SkeletonBox(
+                          width: 135 + (index.isOdd ? 0 : 20),
+                          height: 15,
+                        ),
+                        const SizedBox(height: 9),
+                        const SkeletonBox(width: 110, height: 12),
+                        const SizedBox(height: 9),
+                        const SkeletonBox(width: 82, height: 12),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

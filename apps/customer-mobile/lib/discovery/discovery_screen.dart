@@ -1884,16 +1884,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   Widget _errorState() {
     return Column(
       children: [
-        ErrorBanner(message: error ?? 'Something went wrong.'),
+        ErrorBanner(
+          message: error ?? 'Something went wrong.',
+          onRetry: _bootstrap,
+        ),
         const SizedBox(height: 12),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            FilledButton.tonalIcon(
-              onPressed: _bootstrap,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Try again'),
-            ),
             const SizedBox(width: 10),
             OutlinedButton.icon(
               onPressed: _showNearbyAgain,
@@ -1934,10 +1932,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (searchError != null) ...[
-          ErrorBanner(message: searchError!),
-          OutlinedButton(
-            onPressed: () => _runSearch(searchController.text.trim()),
-            child: const Text('Retry search'),
+          ErrorBanner(
+            message: searchError!,
+            onRetry: () => _runSearch(searchController.text.trim()),
           ),
         ],
         SizedBox(

@@ -90,6 +90,7 @@ class AccountSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final rows = <Widget>[];
     for (var index = 0; index < children.length; index++) {
       if (index > 0) rows.add(const Divider(height: 1, indent: 56));
@@ -104,7 +105,7 @@ class AccountSection extends StatelessWidget {
             child: Text(
               title!,
               style: theme.textTheme.labelSmall?.copyWith(
-                color: accountMuted,
+                color: scheme.onSurfaceVariant,
                 letterSpacing: 0,
                 fontWeight: FontWeight.w600,
               ),
@@ -142,16 +143,18 @@ class AccountTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = destructive ? accountDanger : accountInk;
+    final scheme = theme.colorScheme;
+    final color = destructive ? scheme.error : scheme.onSurface;
     return ListTile(
       enabled: enabled,
       onTap: onTap,
+      isThreeLine: subtitle != null,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       leading: Container(
         width: 36,
         height: 36,
         decoration: BoxDecoration(
-          color: (destructive ? accountDanger : accountAccent).withValues(
+          color: (destructive ? scheme.error : accountAccent).withValues(
             alpha: 0.1,
           ),
           borderRadius: BorderRadius.circular(11),
@@ -159,11 +162,13 @@ class AccountTile extends StatelessWidget {
         child: Icon(
           icon,
           size: 19,
-          color: destructive ? accountDanger : accountAccent,
+          color: destructive ? scheme.error : accountAccent,
         ),
       ),
       title: Text(
         title,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
         style: theme.textTheme.bodyLarge?.copyWith(
           color: color,
           fontWeight: FontWeight.w600,
@@ -175,14 +180,18 @@ class AccountTile extends StatelessWidget {
               padding: const EdgeInsets.only(top: 2),
               child: Text(
                 subtitle!,
-                style: theme.textTheme.bodySmall?.copyWith(color: accountMuted),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ),
       trailing:
           trailing ??
           (onTap == null
               ? null
-              : const Icon(Icons.chevron_right, color: accountMuted)),
+              : Icon(Icons.chevron_right, color: scheme.onSurfaceVariant)),
     );
   }
 }
@@ -227,28 +236,7 @@ class AccountEmpty extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 24),
-      child: Column(
-        children: [
-          Icon(icon, size: 42, color: const Color(0xFFB7B3AB)),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall?.copyWith(color: accountMuted),
-          ),
-        ],
-      ),
-    );
+    return EmptyState(icon: icon, title: title, message: message);
   }
 }
 
@@ -258,8 +246,8 @@ class AccountLoading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const Padding(
-      padding: EdgeInsets.symmetric(vertical: 60),
-      child: Center(child: CircularProgressIndicator()),
+      padding: EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+      child: AppListLoading(),
     );
   }
 }

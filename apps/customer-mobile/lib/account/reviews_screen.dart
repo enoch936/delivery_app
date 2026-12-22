@@ -55,18 +55,21 @@ class _ReviewsScreenState extends State<ReviewsScreen> {
       body: Builder(
         builder: (context) {
           if (loading) return const AccountLoading();
+          if (error != null && reviews.isEmpty) {
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+              children: [ErrorBanner(message: error!, onRetry: _load)],
+            );
+          }
           return RefreshIndicator(
             onRefresh: _load,
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
               children: [
-                _RatingSummary(
-                  average: ratingAverage,
-                  count: ratingCount,
-                ),
+                _RatingSummary(average: ratingAverage, count: ratingCount),
                 if (error != null) ...[
                   const SizedBox(height: 16),
-                  ErrorBanner(message: error!),
+                  ErrorBanner(message: error!, onRetry: _load),
                 ],
                 const SizedBox(height: 24),
                 const Padding(
@@ -85,8 +88,7 @@ class _ReviewsScreenState extends State<ReviewsScreen> {
                   const AccountEmpty(
                     icon: Icons.star_outline_rounded,
                     title: 'No reviews yet',
-                    message:
-                        'After a delivery you can rate the merchant, the courier and your delivery experience.',
+                    message: 'After a delivery you can rate the merchant, the courier and your delivery experience.',
                   )
                 else
                   ...reviews.map((review) => _ReviewCard(review: review)),
@@ -199,7 +201,11 @@ class _ReviewCard extends StatelessWidget {
                     Text(
                       subjectName?.trim().isNotEmpty == true
                           ? subjectName!
-                          : 'Your ${subjectType == 'courier' ? 'courier' : subjectType == 'merchant' ? 'merchant' : 'delivery'}',
+                          : 'Your ${subjectType == 'courier'
+                                ? 'courier'
+                                : subjectType == 'merchant'
+                                ? 'merchant'
+                                : 'delivery'}',
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 14,
@@ -208,10 +214,7 @@ class _ReviewCard extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       '${_label(subjectType)} · ${shortDate(review['createdAt']?.toString())}',
-                      style: const TextStyle(
-                        color: accountMuted,
-                        fontSize: 11,
-                      ),
+                      style: const TextStyle(color: accountMuted, fontSize: 11),
                     ),
                   ],
                 ),
