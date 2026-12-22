@@ -2955,8 +2955,13 @@ class MerchantScreen extends StatefulWidget {
   State<MerchantScreen> createState() => _MerchantScreenState();
 }
 
-class _MerchantScreenState extends State<MerchantScreen> {
+class _MerchantScreenState extends State<MerchantScreen>
+    with SingleTickerProviderStateMixin {
   Map<String, dynamic>? merchant;
+  Map<String, dynamic> _socialProfile = {};
+  List<Map<String, dynamic>> _socialPosts = [];
+  bool _socialPostsLoading = true;
+  String? _socialPostsError;
   List<Map<String, dynamic>> products = [];
   List<Map<String, dynamic>> categories = [];
   int catalogTotal = 0;
@@ -2972,19 +2977,88 @@ class _MerchantScreenState extends State<MerchantScreen> {
   String _cartCurrency = 'ETB';
   Set<String> favoriteProducts = <String>{};
   bool _initialProductOpened = false;
+  late final TabController _storeTabs;
+  late final _SocialFollowStore _followStore;
+  final Map<String, GlobalKey> _categorySectionKeys = {};
+  final GlobalKey _productListStartKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
+    _storeTabs = TabController(length: 2, vsync: this);
+    _followStore = _SocialFollowStore.forClient(widget.client)
+      ..addListener(_onFollowStoreChanged);
     _load();
     _loadFavoriteProducts();
+    unawaited(_loadSocialProfile());
     unawaited(_refreshCartSummary());
+  }
+
+  void _onFollowStoreChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _followStore.removeListener(_onFollowStoreChanged);
+    _storeTabs.dispose();
     _productSearchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadSocialProfile() async {
+    if (widget.client.session == null) {
+      if (mounted) setState(() => _socialPostsLoading = false);
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _socialPostsLoading = true;
+        _socialPostsError = null;
+      });
+    }
+    try {
+      final result = asMap(
+        await widget.client.get(
+          '/v1/social/merchants/${widget.merchantId}/profile',
+        ),
+      );
+      if (!mounted) return;
+      _followStore.seed(result, type: 'merchant', id: widget.merchantId);
+      setState(() {
+        _socialProfile = _followStore.read(
+          result,
+          type: 'merchant',
+          id: widget.merchantId,
+        );
+        _socialPosts = asList(result['posts']);
+      });
+    } catch (cause) {
+      if (mounted) setState(() => _socialPostsError = cause.toString());
+    } finally {
+      if (mounted) setState(() => _socialPostsLoading = false);
+    }
+  }
+
+  Future<void> _toggleMerchantFollow() async {
+    try {
+      await _followStore.toggle(
+        _socialProfile.isEmpty
+            ? {
+                'id': widget.merchantId,
+                'type': 'merchant',
+                'name': merchant?['displayName'] ?? 'Store',
+              }
+            : _socialProfile,
+        type: 'merchant',
+        id: widget.merchantId,
+      );
+    } catch (cause) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(cause.toString())));
+    }
   }
 
   Future<void> _load() async {
@@ -3758,15 +3832,27 @@ class _MerchantScreenState extends State<MerchantScreen> {
   }
 
   List<Map<String, dynamic>> get _filteredProducts {
-    final categoryId = selectedCategoryId;
-    final subtreeIds = categoryId == null
-        ? null
-        : _categorySubtreeIds(categoryId);
-    return products.where((product) {
-      if (!_matchesProductQuery(product)) return false;
-      if (categoryId == null) return true;
-      return subtreeIds!.contains(product['categoryId']?.toString());
-    }).toList();
+    return products.where(_matchesProductQuery).toList();
+  }
+
+  void _selectCategory(String? categoryId) {
+    setState(() => selectedCategoryId = categoryId);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = categoryId == null
+          ? _productListStartKey.currentContext
+          : _categorySectionKeys.putIfAbsent(categoryId, GlobalKey.new)
+                .currentContext;
+      if (target != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            target,
+            duration: const Duration(milliseconds: 360),
+            curve: Curves.easeInOutCubic,
+            alignment: .08,
+          ),
+        );
+      }
+    });
   }
 
   List<Map<String, dynamic>> _categoryChildren(String? parentId) =>
@@ -3799,22 +3885,6 @@ class _MerchantScreenState extends State<MerchantScreen> {
     return found;
   }
 
-  List<Map<String, dynamic>> get _categoryBreadcrumb {
-    final path = <Map<String, dynamic>>[];
-    final byId = {
-      for (final category in categories) category['id']?.toString(): category,
-    };
-    var current = selectedCategoryId;
-    final seen = <String>{};
-    while (current != null && seen.add(current)) {
-      final category = byId[current];
-      if (category == null) break;
-      path.insert(0, category);
-      current = category['parentId']?.toString();
-    }
-    return path;
-  }
-
   int _categoryProductCount(String categoryId) {
     final ids = _categorySubtreeIds(categoryId);
     return products
@@ -3825,6 +3895,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
   Widget _productsHeader(ThemeData theme) {
     final count = _filteredProducts.length;
     return Column(
+      key: _productListStartKey,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
@@ -3885,101 +3956,6 @@ class _MerchantScreenState extends State<MerchantScreen> {
             ),
           ),
         ),
-        if (categories.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          if (selectedCategoryId != null) ...[
-            Row(
-              children: [
-                IconButton(
-                  tooltip: 'Back one category level',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () {
-                    final selected = categories.firstWhere(
-                      (category) =>
-                          category['id']?.toString() == selectedCategoryId,
-                      orElse: () => <String, dynamic>{},
-                    );
-                    setState(
-                      () =>
-                          selectedCategoryId = selected['parentId']?.toString(),
-                    );
-                  },
-                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        TextButton(
-                          onPressed: () =>
-                              setState(() => selectedCategoryId = null),
-                          child: const Text('All'),
-                        ),
-                        for (final crumb in _categoryBreadcrumb) ...[
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            size: 16,
-                            color: Color(0xFF7B8178),
-                          ),
-                          TextButton(
-                            onPressed: () => setState(
-                              () =>
-                                  selectedCategoryId = crumb['id']?.toString(),
-                            ),
-                            child: Text(
-                              crumb['displayName']?.toString() ?? 'Category',
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          Builder(
-            builder: (context) {
-              final children = _categoryChildren(selectedCategoryId)
-                  .where(
-                    (category) =>
-                        _categoryProductCount(
-                          category['id']?.toString() ?? '',
-                        ) >
-                        0,
-                  )
-                  .toList();
-              if (children.isEmpty && selectedCategoryId == null)
-                return const SizedBox.shrink();
-              return SizedBox(
-                height: 38,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount:
-                      (selectedCategoryId == null ? 1 : 0) + children.length,
-                  separatorBuilder: (context, index) =>
-                      const SizedBox(width: 8),
-                  itemBuilder: (context, index) {
-                    if (selectedCategoryId == null && index == 0) {
-                      return _categoryChip(theme, 'All', null, catalogTotal);
-                    }
-                    final category =
-                        children[index - (selectedCategoryId == null ? 1 : 0)];
-                    return _categoryChip(
-                      theme,
-                      category['displayName']?.toString() ?? 'Category',
-                      category['id']?.toString(),
-                      _categoryProductCount(category['id']?.toString() ?? ''),
-                      selected: false,
-                    );
-                  },
-                ),
-              );
-            },
-          ),
-        ],
-        const SizedBox(height: 6),
       ],
     );
   }
@@ -3994,7 +3970,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
     final isSelected = selected ?? selectedCategoryId == categoryId;
     return InkWell(
       borderRadius: BorderRadius.circular(999),
-      onTap: () => setState(() => selectedCategoryId = categoryId),
+      onTap: () => _selectCategory(categoryId),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
@@ -4019,6 +3995,83 @@ class _MerchantScreenState extends State<MerchantScreen> {
     );
   }
 
+  List<Map<String, dynamic>> get _visibleRootCategories =>
+      _categoryChildren(null)
+          .where((category) =>
+              _categoryProductCount(category['id']?.toString() ?? '') > 0)
+          .toList();
+
+  List<Map<String, dynamic>> get _visibleSelectedChildren =>
+      selectedCategoryId == null
+          ? const <Map<String, dynamic>>[]
+          : _categoryChildren(selectedCategoryId)
+          .where((category) =>
+              _categoryProductCount(category['id']?.toString() ?? '') > 0)
+          .toList();
+
+  Widget _storeStickyHeader(ThemeData theme) {
+    final roots = _visibleRootCategories;
+    final children = _visibleSelectedChildren;
+    return Material(
+      color: theme.colorScheme.surface,
+      child: Column(
+        children: [
+          TabBar(
+            controller: _storeTabs,
+            tabs: const [
+              Tab(icon: Icon(Icons.storefront_outlined), text: 'Shop'),
+              Tab(icon: Icon(Icons.dynamic_feed_outlined), text: 'Posts'),
+            ],
+          ),
+          if (roots.isNotEmpty)
+            SizedBox(
+              height: 46,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+                scrollDirection: Axis.horizontal,
+                itemCount: roots.length + 1,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return _categoryChip(theme, 'All', null, catalogTotal);
+                  }
+                  final category = roots[index - 1];
+                  final id = category['id']?.toString() ?? '';
+                  return _categoryChip(
+                    theme,
+                    category['displayName']?.toString() ?? 'Category',
+                    id,
+                    _categoryProductCount(id),
+                  );
+                },
+              ),
+            ),
+          if (children.isNotEmpty)
+            SizedBox(
+              height: 46,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+                scrollDirection: Axis.horizontal,
+                itemCount: children.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final category = children[index];
+                  final id = category['id']?.toString() ?? '';
+                  return _categoryChip(
+                    theme,
+                    category['displayName']?.toString() ?? 'Category',
+                    id,
+                    _categoryProductCount(id),
+                  );
+                },
+              ),
+            ),
+          Divider(height: 1, color: theme.colorScheme.outlineVariant),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _productGroups(
     ThemeData theme,
     Widget Function(Map<String, dynamic>) buildProduct,
@@ -4033,51 +4086,48 @@ class _MerchantScreenState extends State<MerchantScreen> {
         ),
       ];
     }
-    if (categories.isEmpty) {
-      return filtered.map(buildProduct).toList();
-    }
-    if (selectedCategoryId != null) {
-      final selected = categories.firstWhere(
-        (category) => category['id']?.toString() == selectedCategoryId,
-        orElse: () => <String, dynamic>{},
-      );
-      final label = selected['displayName']?.toString();
-      return [
-        if (label != null && label.isNotEmpty)
-          _productCategoryHeader(theme, label, filtered.length),
-        ...filtered.map(buildProduct),
-      ];
-    }
-    final grouped = <String?, List<Map<String, dynamic>>>{
-      null: <Map<String, dynamic>>[],
-    };
-    for (final category in categories) {
-      grouped[category['id']?.toString()] = <Map<String, dynamic>>[];
-    }
-    for (final product in filtered) {
-      final categoryId = product['categoryId']?.toString();
-      final bucket = grouped[categoryId];
-      if (bucket == null) {
-        grouped[null]!.add(product);
-      } else {
-        bucket.add(product);
-      }
-    }
     final widgets = <Widget>[];
-    for (final category in categories) {
-      final items =
-          grouped[category['id']?.toString()] ?? const <Map<String, dynamic>>[];
-      if (items.isEmpty) continue;
+    final categorizedIds = categories
+        .map((category) => category['id']?.toString())
+        .whereType<String>()
+        .toSet();
+    void appendCategory(Map<String, dynamic> category, int depth) {
+      final id = category['id']?.toString();
+      if (id == null || id.isEmpty) return;
+      final descendants = _categorySubtreeIds(id);
+      final visibleCount = filtered
+          .where((product) => descendants.contains(product['categoryId']?.toString()))
+          .length;
+      if (visibleCount == 0) return;
       widgets.add(
-        _productCategoryHeader(
-          theme,
-          category['displayName']?.toString() ?? 'Category',
-          items.length,
+        KeyedSubtree(
+          key: _categorySectionKeys.putIfAbsent(id, GlobalKey.new),
+          child: _productCategoryHeader(
+            theme,
+            category['displayName']?.toString() ?? 'Category',
+            visibleCount,
+            depth: depth,
+          ),
         ),
       );
-      widgets.addAll(items.map(buildProduct));
+      widgets.addAll(
+        filtered
+            .where((product) => product['categoryId']?.toString() == id)
+            .map(buildProduct),
+      );
+      for (final child in _categoryChildren(id)) {
+        appendCategory(child, depth + 1);
+      }
     }
-    final uncategorised = grouped[null]!;
+    for (final category in _categoryChildren(null)) {
+      appendCategory(category, 0);
+    }
+    final uncategorised = filtered
+        .where((product) {
+          final id = product['categoryId']?.toString();
+          return id == null || !categorizedIds.contains(id);
+        })
+        .toList();
     if (uncategorised.isNotEmpty) {
       widgets.add(
         _productCategoryHeader(theme, 'Other items', uncategorised.length),
@@ -4087,9 +4137,14 @@ class _MerchantScreenState extends State<MerchantScreen> {
     return widgets;
   }
 
-  Widget _productCategoryHeader(ThemeData theme, String label, int count) {
+  Widget _productCategoryHeader(
+    ThemeData theme,
+    String label,
+    int count, {
+    int depth = 0,
+  }) {
     return Padding(
-      padding: const EdgeInsets.only(top: 14, bottom: 8),
+      padding: EdgeInsetsDirectional.fromSTEB(depth * 12.0, 14, 0, 8),
       child: Row(
         children: [
           Container(
@@ -4163,6 +4218,270 @@ class _MerchantScreenState extends State<MerchantScreen> {
     );
   }
 
+  Widget _merchantHero(ThemeData theme) {
+    final data = merchant ?? const <String, dynamic>{};
+    final followerAccount = _followStore.read(
+      {
+        ..._socialProfile,
+        'id': widget.merchantId,
+        'type': 'merchant',
+        'name': data['displayName'] ?? 'Store',
+        'avatarUrl': data['logoUrl'],
+      },
+      type: 'merchant',
+      id: widget.merchantId,
+    );
+    final followerCount =
+        (followerAccount['followerCount'] as num?)?.toInt() ?? 0;
+    final following = followerAccount['isFollowing'] == true;
+    final requested = followerAccount['followStatus'] == 'pending';
+    final ratingCount = (data['ratingCount'] as num?)?.toInt() ?? 0;
+    final rating = (data['rating'] as num?)?.toDouble();
+    final roots = _visibleRootCategories;
+    final category = roots.isNotEmpty
+        ? roots.map((item) => item['displayName']).whereType<String>().join(' · ')
+        : data['businessKind']?.toString() ?? 'Local business';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: SizedBox(
+                  height: 176,
+                  width: double.infinity,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      AppNetworkImage(
+                        url: data['coverImageUrl']?.toString(),
+                        fit: BoxFit.cover,
+                        cacheWidth: 1000,
+                        fallback: Container(
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [Color(0xFFCB8C68), Color(0xFF553C31)],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.storefront_rounded,
+                            size: 48,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Colors.transparent, Color(0xC9000000)],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 14,
+                bottom: -22,
+                child: Material(
+                  color: theme.colorScheme.surface,
+                  shape: const CircleBorder(),
+                  elevation: 3,
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: ClipOval(
+                      child: SizedBox(
+                        width: 62,
+                        height: 62,
+                        child: AppNetworkImage(
+                          url: data['logoUrl']?.toString(),
+                          fit: BoxFit.cover,
+                          cacheWidth: 240,
+                          fallback: Container(
+                            color: const Color(0xFFF0EAD9),
+                            alignment: Alignment.center,
+                            child: Text(
+                              (data['displayName']?.toString() ?? 'S')
+                                  .characters
+                                  .first
+                                  .toUpperCase(),
+                              style: const TextStyle(
+                                color: Color(0xFFE8613D),
+                                fontSize: 28,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 27),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      data['displayName']?.toString() ?? 'Store',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        height: 1.12,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      category,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.client.session != null) ...[
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: _toggleMerchantFollow,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  child: Text(
+                    requested
+                        ? 'Requested'
+                        : following
+                        ? 'Following'
+                        : 'Follow',
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 7),
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _MetaPill(
+                label: ratingCount > 0 && rating != null
+                    ? rating.toStringAsFixed(1)
+                    : 'New',
+                icon: Icons.star_rounded,
+                foreground: const Color(0xFFB26500),
+                background: const Color(0xFFFFF4E0),
+              ),
+              _MetaPill(
+                label: merchantHoursLabel(data),
+                icon: data['isOpen'] == true
+                    ? Icons.schedule_rounded
+                    : Icons.schedule_outlined,
+                foreground: data['isOpen'] == true
+                    ? const Color(0xFF2E7D32)
+                    : const Color(0xFF6B7468),
+                background: data['isOpen'] == true
+                    ? const Color(0xFFE8F5E9)
+                    : const Color(0xFFF0EEE8),
+              ),
+              Text(
+                '$followerCount followers',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _merchantPostsTab(ThemeData theme) {
+    final sessionMissing = widget.client.session == null;
+    return RefreshIndicator(
+      onRefresh: _loadSocialProfile,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        children: [
+          if (sessionMissing)
+            const EmptyState(
+              icon: Icons.lock_outline_rounded,
+              title: 'Sign in to see store posts',
+              message: 'The store feed is available with your customer account.',
+            )
+          else if (_socialPostsLoading && _socialPosts.isEmpty)
+            ...List.generate(
+              3,
+              (_) => const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: SkeletonBox(
+                  width: double.infinity,
+                  height: 210,
+                  borderRadius: 18,
+                ),
+              ),
+            )
+          else if (_socialPostsError != null && _socialPosts.isEmpty) ...[
+            ErrorBanner(message: _socialPostsError!),
+            OutlinedButton.icon(
+              onPressed: _loadSocialProfile,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Retry'),
+            ),
+          ]
+          else if (_socialPosts.isEmpty)
+            const EmptyState(
+              icon: Icons.dynamic_feed_outlined,
+              title: 'No posts yet',
+              message: 'This store’s updates and stories will appear here.',
+            )
+          else ...[
+            for (final post in _socialPosts)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _SocialPostCard(
+                  key: ValueKey('store-post-${post['id']}'),
+                  client: widget.client,
+                  post: post,
+                  onChanged: _loadSocialProfile,
+                  onMessage: (account) => _startSocialConversation(
+                    context,
+                    widget.client,
+                    account,
+                  ),
+                  onNotice: (message) => ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(message))),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -4172,7 +4491,7 @@ class _MerchantScreenState extends State<MerchantScreen> {
     final ownerAvatar = owner['avatarUrl']?.toString();
     return Scaffold(
       appBar: AppBar(
-        title: Text(merchant?['displayName']?.toString() ?? 'Merchant'),
+        title: const Text('Store'),
       ),
       body: loading
           ? ListView(
@@ -4212,9 +4531,17 @@ class _MerchantScreenState extends State<MerchantScreen> {
                 ],
               ),
             )
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: ListView(
+          : Column(
+              children: [
+                _merchantHero(theme),
+                _storeStickyHeader(theme),
+                Expanded(
+                  child: TabBarView(
+                    controller: _storeTabs,
+                    children: [
+                      RefreshIndicator(
+                        onRefresh: _load,
+                        child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 30),
                 children: [
@@ -4513,6 +4840,12 @@ class _MerchantScreenState extends State<MerchantScreen> {
                   _storefrontInfoCard(theme),
                 ],
               ),
+                      ),
+                      _merchantPostsTab(theme),
+                    ],
+                  ),
+                ),
+              ],
             ),
       bottomNavigationBar: _cartItemCount == 0
           ? null
