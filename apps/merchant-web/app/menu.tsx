@@ -1029,7 +1029,10 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
             </button>
           </div>
         </div>{" "}
-        <div className="category-tabs" role="group" aria-label="Filter products by category">
+        <div className="menu-workspace">
+          <div className="menu-categories-pane">
+            <div className="panel-head"><div><p className="eyebrow">CATEGORY TREE</p><h3>Categories</h3></div></div>
+        <div className="category-tabs menu-category-list" role="group" aria-label="Filter products by category">
           {" "}
           <button
             type="button"
@@ -1092,6 +1095,8 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
             </div>
           ))}{" "}
         </div>{" "}
+          </div>
+          <div className="menu-products-pane">
         {archiveCategoryId ? (
           <div className="category-move-panel" role="group" aria-label="Move category contents before archiving">
             {" "}
@@ -1178,66 +1183,34 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
         ) : error ? (
           <p className="form-error">{error}</p>
         ) : menu && menu.products.length > 0 ? (
-          <div className="product-list">
+          <div className="product-card-grid">
             {" "}
-            {visibleProducts.map((product) => (
-              <article key={product.id} className="product-row">
-                {" "}
-                {(() => {
-                  const image =
-                    product.images?.find((item) => item.isPrimary)?.imageUrl ?? product.images?.[0]?.imageUrl ?? product.imageUrl;
-                  const imageUrl = image && image.startsWith("/") ? `${apiBaseUrl().replace(/\/$/, "")}${image}` : image;
-                  return imageUrl ? (
-                    <img className="product-row-thumb" src={imageUrl} alt="" loading="lazy" />
-                  ) : (
-                    <span className="product-row-thumb product-row-thumb-empty" aria-hidden="true">
-                      ▧
-                    </span>
-                  );
-                })()}{" "}
-                <div className="product-main">
-                  {" "}
-                  <strong>{product.displayName}</strong>{" "}
-                  <p>
-                    {categoriesById.get(product.categoryId ?? "") ?? "Uncategorised"} · {money(product.basePriceMinor, product.currency)} ·
-                    prep {product.prepMinutes} min
-                  </p>{" "}
-                </div>{" "}
-                <div className="stock-control">
-                  {" "}
-                  <label>
-                    Stock
-                    <input
-                      type="number"
-                      min={0}
-                      defaultValue={product.quantityAvailable}
-                      onBlur={(event) => {
-                        const value = Number(event.target.value);
-                        if (Number.isInteger(value) && value >= 0 && value !== product.quantityAvailable) void setInventory(product, value);
-                      }}
-                    />
-                  </label>{" "}
-                  <button className={product.isAvailable ? "toggle on" : "toggle"} onClick={() => void toggleProduct(product)}>
-                    {product.isAvailable ? "Available" : "Hidden"}
-                  </button>{" "}
-                </div>{" "}
-                <div className="product-actions">
-                  {" "}
-                  <button className="ghost" onClick={() => void startEdit(product)}>
-                    {editingId === product.id ? "Close" : "Edit"}
-                  </button>{" "}
-                  {product.archivedAt ? (
-                    <button className="ghost" onClick={() => void restoreProduct(product)}>
-                      Restore
-                    </button>
-                  ) : (
-                    <button className="ghost danger" onClick={() => void archiveProduct(product)}>
-                      Archive
-                    </button>
-                  )}{" "}
-                </div>{" "}
-              </article>
-            ))}{" "}
+            {visibleProducts.map((product) => {
+              const image = product.images?.find((item) => item.isPrimary)?.imageUrl ?? product.images?.[0]?.imageUrl ?? product.imageUrl;
+              const imageUrl = image && image.startsWith("/") ? `${apiBaseUrl().replace(/\/$/, "")}${image}` : image;
+              return (
+                <article key={product.id} className="product-card">
+                  {imageUrl ? <img className="product-card-photo" src={imageUrl} alt="" loading="lazy" /> : <div className="product-card-photo-empty" aria-hidden="true">▧</div>}
+                  <div className="product-card-body">
+                    <div className="product-card-top">
+                      <strong>{product.displayName}</strong>
+                      <span className="product-card-price">{money(product.basePriceMinor, product.currency)}</span>
+                    </div>
+                    <p className="product-card-meta">{categoriesById.get(product.categoryId ?? "") ?? "Uncategorised"} · prep {product.prepMinutes} min · stock {product.quantityAvailable}</p>
+                    <div className="product-card-footer">
+                      <label className="availability-switch">
+                        <input type="checkbox" checked={product.isAvailable} onChange={() => void toggleProduct(product)} aria-label={`Set ${product.displayName} availability`} />
+                        <span>{product.isAvailable ? "Available" : "Hidden"}</span>
+                      </label>
+                      <div className="toolbar-inline">
+                        <button className="ghost" type="button" onClick={() => void startEdit(product)}>{editingId === product.id ? "Close" : "Edit"}</button>
+                        {product.archivedAt ? <button className="ghost" type="button" onClick={() => void restoreProduct(product)}>Restore</button> : <button className="ghost danger" type="button" onClick={() => void archiveProduct(product)}>Archive</button>}
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}{" "}
             {!visibleProducts.length ? (
               <div className="empty category-empty">
                 <h3>No products here yet</h3>
@@ -1245,7 +1218,8 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
               </div>
             ) : null}{" "}
             {editingProduct && visibleProducts.some((product) => product.id === editingProduct.id) ? (
-              <section className="panel stack">
+              <div className="order-drawer-backdrop" role="dialog" aria-modal="true" aria-label="Edit product" onClick={() => { setEditingId(null); setEdit(null); }}>
+                <section className="panel stack order-drawer product-editor-drawer" onClick={(event) => event.stopPropagation()}>
                 {" "}
                 <div className="panel-head">
                   {" "}
@@ -1264,6 +1238,8 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
                   </button>{" "}
                 </div>{" "}
                 <form className="stack" onSubmit={saveEdit}>
+                  <p className="eyebrow">BASICS</p>
+                  <h3>Basics</h3>
                   {" "}
                   <label>
                     Name
@@ -1344,6 +1320,7 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
                       </select>
                     </label>{" "}
                     <div className="stack" style={{ gap: "0.3rem" }}>
+                      <p className="eyebrow">AVAILABILITY</p>
                       <span>Availability</span>
                       <div className="stack" style={{ flexDirection: "row", gap: "0.5rem" }}>
                         <button
@@ -1383,11 +1360,23 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
                   <button disabled={creating}>{creating ? "Saving?" : "Save product"}</button>{" "}
                 </form>{" "}
                 <section className="panel stack">
+                  <div className="panel-head"><div><p className="eyebrow">CUSTOMER APP PREVIEW</p><h3>How customers see it</h3></div></div>
+                  <div className="product-preview-card" style={{maxWidth:320}}>
+                    {(() => { const img = edit?.imageUrl || (editingProduct.images?.find((i)=>i.isPrimary)?.imageUrl ?? editingProduct.images?.[0]?.imageUrl ?? ""); const src = img && img.startsWith("/") ? `${apiBaseUrl().replace(/\/$/, "")}${img}` : img; return src ? <img src={src} alt="" /> : <div className="preview-photo-empty">No photo</div>; })()}
+                    <div className="preview-body">
+                      <strong>{edit?.displayName || editingProduct.displayName}</strong>
+                      <span className="product-card-price">{money(Math.round(Number(edit?.basePriceMinor || 0) * 100), editingProduct.currency)}</span>
+                      <p className="product-card-meta">{edit?.description || "No description yet."}</p>
+                      <small className="muted">{edit?.isAvailable ? "Available for customers" : "Hidden from customers"}</small>
+                    </div>
+                  </div>
+                </section>
+                <section className="panel stack">
                   {" "}
                   <div className="panel-head">
                     <div>
-                      <p className="eyebrow">IMAGES</p>
-                      <h2>Product gallery</h2>
+                      <p className="eyebrow">PHOTOS</p>
+                      <h3>Photos</h3>
                     </div>
                   </div>{" "}
                   <div className="stack">
@@ -1765,6 +1754,7 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
                   ) : null}{" "}
                 </section>{" "}
               </section>
+              </div>
             ) : null}{" "}
           </div>
         ) : (
@@ -1773,7 +1763,9 @@ export function Menu({ me, reload, notify }: { me: MerchantMe; reload: () => Pro
             <p>Add the first item using the form.</p>
           </div>
         )}{" "}
-      </section>{" "}
+                </div>
+        </div>
+</section>{" "}
       <aside className="side-stack category-extra-panels">
         {" "}
         <section className="panel">
