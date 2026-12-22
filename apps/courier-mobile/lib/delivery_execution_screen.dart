@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -36,7 +38,6 @@ class DeliveryExecutionScreen extends StatefulWidget {
 
 class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
   Map<String, dynamic>? _detail;
-  bool _loading = true;
   bool _busy = false;
   bool _hasQueuedChanges = false;
   String? _error;
@@ -84,22 +85,13 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
         await widget.client.get('/v1/courier/deliveries/${widget.orderId}'),
       );
       if (!mounted) return;
-      setState(() {
-        _detail = result;
-        _loading = false;
-      });
+      setState(() => _detail = result);
     } on ApiException catch (cause) {
       if (!mounted) return;
-      setState(() {
-        _error = cause.message;
-        _loading = false;
-      });
+      setState(() => _error = cause.message);
     } catch (cause) {
       if (!mounted) return;
-      setState(() {
-        _error = cause.toString();
-        _loading = false;
-      });
+      setState(() => _error = cause.toString());
     }
   }
 
@@ -195,10 +187,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
       'delivery': delivery,
       'allowedActions': allowedActions,
     };
-    setState(() {
-      _detail = detail;
-      _loading = false;
-    });
+    setState(() => _detail = detail);
     await widget.client.storage.cacheResponse(
       '/v1/courier/deliveries/${widget.orderId}',
       detail,
@@ -522,10 +511,25 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     final theme = Theme.of(context);
     final delivery = _delivery;
     final orderNumber = delivery['orderNumber']?.toString() ?? 'Delivery';
-    final assignment = delivery['assignmentStatus']?.toString() ?? '';
-    final pendingReturn =
-        asMap(delivery['failure'])['returnStatus'] == 'pending' &&
-        asMap(delivery['failure'])['returnRequired'] == true;
+    final primary = _primaryAction();
+    final step = _guidedStep(primary, delivery);
+    final atPickup = step <= 1;
+    final target = asMap(atPickup ? delivery['pickup'] : delivery['dropoff']);
+    final targetName = target['name']?.toString().isNotEmpty == true
+        ? target['name'].toString()
+        : (atPickup
+            ? delivery['merchantName']?.toString() ?? 'Merchant'
+            : delivery['customerName']?.toString() ?? 'Customer');
+    final address = target['address']?.toString() ??
+        (atPickup
+            ? delivery['pickupAddress']?.toString()
+            : delivery['deliveryAddress']?.toString()) ??
+        'Address on order';
+    final landmark = target['instructions']?.toString() ??
+        delivery['deliveryInstructions']?.toString();
+    final phone = target['contactPhone'] ??
+        (atPickup ? null : delivery['customerPhone']);
+    final instruction = _guidedInstruction(step, targetName, delivery);
     return Scaffold(
       appBar: AppBar(
         title: Column(
@@ -533,7 +537,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
           children: [
             Text(orderNumber),
             Text(
-              label(assignment),
+              _currentStepLabel(delivery),
               style: const TextStyle(
                 fontSize: 12,
                 color: Color(0xFF6B7468),
@@ -548,219 +552,613 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
             onPressed: _busy ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
+          IconButton(
+            tooltip: 'Delivery details',
+            onPressed: _openDetails,
+            icon: const Icon(Icons.list_alt_outlined),
+          ),
         ],
       ),
-      body: _loading && _detail == null && widget.initial == null
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: ListView(
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (widget.client.pendingSync.value > 0 ||
+                !widget.client.connected.value)
+              _compactSyncBanner(),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),
+                child: ErrorBanner(message: _error!),
+              ),
+            _guidedStepper(theme, step, delivery),
+            Expanded(
+              child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
-                children: [
-                  if (widget.client.pendingSync.value > 0 ||
-                      !widget.client.connected.value)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.secondaryContainer,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.sync,
-                            size: 18,
-                            color: Color(0xFF8A5A00),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              !widget.client.connected.value
-                                  ? 'Offline${widget.client.pendingSync.value > 0 ? ' · ${widget.client.pendingSync.value} updates pending' : '; saved delivery data available'}'
-                                  : '${widget.client.pendingSync.value} update${widget.client.pendingSync.value == 1 ? '' : 's'} waiting for server confirmation',
-                              style: TextStyle(
-                                color: theme.colorScheme.onSecondaryContainer,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          if (widget.client.pendingSync.value > 0)
-                            IconButton(
-                              tooltip: 'Sync pending updates',
-                              onPressed: () =>
-                                  unawaited(widget.client.flushQueue()),
-                              icon: const Icon(Icons.cloud_upload_outlined),
-                            ),
-                        ],
-                      ),
-                    ),
-                  if (_error != null) ...[
-                    ErrorBanner(message: _error!),
-                    const SizedBox(height: 12),
-                  ],
-                  _progressCard(theme, delivery),
-                  const SizedBox(height: 12),
-                  if (pendingReturn) ...[
-                    _pendingReturnCard(theme, delivery),
-                    const SizedBox(height: 12),
-                  ],
-                  _stopsCard(theme, delivery),
-                  const SizedBox(height: 12),
-                  if ((delivery['deliveryInstructions']?.toString() ?? '')
-                      .isNotEmpty)
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.sticky_note_2_outlined,
-                                  size: 18,
-                                  color: Color(0xFFB26A00),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'Delivery instructions',
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              delivery['deliveryInstructions'].toString(),
-                              style: const TextStyle(height: 1.45),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  if ((delivery['deliveryInstructions']?.toString() ?? '')
-                      .isNotEmpty)
-                    const SizedBox(height: 12),
-                  _proofExpectationCard(theme, delivery),
-                  const SizedBox(height: 12),
-                  _actionsCard(theme, delivery),
-                  const SizedBox(height: 12),
-                  _timelineCard(theme, delivery),
-                  if (_detail != null) ...[
-                    const SizedBox(height: 12),
-                    _eventTimeline(theme),
-                  ],
-                ],
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 18),
+                child: _guidedCard(
+                  theme: theme,
+                  step: step,
+                  instruction: instruction,
+                  targetName: targetName,
+                  address: address,
+                  landmark: landmark,
+                  phone: phone,
+                  orderNumber: orderNumber,
+                  target: target,
+                  delivery: delivery,
+                ),
               ),
             ),
+            _bottomAction(primary, delivery),
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _progressCard(ThemeData theme, Map<String, dynamic> delivery) {
-    final assignment = delivery['assignmentStatus']?.toString() ?? '';
-    final order = delivery['orderStatus']?.toString() ?? '';
-    final arrived =
-        delivery['arrivedAt'] != null ||
-        delivery['pickedUpAt'] != null ||
-        delivery['deliveredAt'] != null ||
-        assignment == 'arrived_pickup' ||
-        assignment == 'picked_up' ||
-        assignment == 'delivered';
-    final picked =
-        delivery['pickedUpAt'] != null ||
-        assignment == 'picked_up' ||
-        assignment == 'delivered';
-    final inTransit = order == 'IN_TRANSIT' || order == 'DELIVERED';
-    final delivered = assignment == 'delivered' || order == 'DELIVERED';
-    final steps = <(String, bool)>[
-      ('Accepted', true),
-      ('At merchant', arrived),
-      ('Picked up', picked),
-      ('En route', inTransit),
-      ('Delivered', delivered),
-    ];
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _compactSyncBanner() {
+    final pending = widget.client.pendingSync.value;
+    final connected = widget.client.connected.value;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(18, 6, 18, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFDF3E0),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
+          const Icon(Icons.cloud_off_outlined,
+              size: 17, color: Color(0xFF8A5A00)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              !connected
+                  ? 'Offline · $pending action${pending == 1 ? '' : 's'} saved on this phone'
+                  : '$pending action${pending == 1 ? '' : 's'} saved on this phone, will upload',
+              style: const TextStyle(
+                color: Color(0xFF8A5A00),
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          if (pending > 0)
+            TextButton(
+              onPressed: () => unawaited(widget.client.flushQueue()),
+              child: const Text('Sync'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  int _guidedStep(String? primary, Map<String, dynamic> delivery) {
+    switch (primary) {
+      case 'arrived_pickup':
+        return 0;
+      case 'picked_up':
+        return 1;
+      case 'in_transit':
+      case 'delivered':
+        return 2;
+      default:
+        return delivery['assignmentStatus']?.toString() == 'delivered' ||
+                delivery['deliveredAt'] != null
+            ? 3
+            : 2;
+    }
+  }
+
+  String? _slideAction(String? primary) {
+    switch (primary) {
+      case 'picked_up':
+      case 'delivered':
+      case 'returned':
+        return primary;
+      default:
+        return null;
+    }
+  }
+
+  String _slideLabel(String action) {
+    switch (action) {
+      case 'picked_up':
+        return 'Slide to confirm pickup';
+      case 'delivered':
+        return 'Slide to confirm delivery';
+      case 'returned':
+        return 'Slide to confirm return';
+      default:
+        return _actionLabel(action);
+    }
+  }
+
+  String _guidedInstruction(
+    int step,
+    String targetName,
+    Map<String, dynamic> delivery,
+  ) {
+    final proofMode = delivery['deliveryProofMode']?.toString() ?? 'handoff';
+    return switch (step) {
+      0 => 'Go to pickup',
+      1 => 'Pick up the order',
+      2 => switch (proofMode) {
+            'otp' => 'Go to customer · delivery code required',
+            'qr' => 'Go to customer · QR proof required',
+            'photo' => 'Go to customer · photo proof required',
+            _ => 'Go to customer',
+          },
+      _ => 'Delivered',
+    };
+  }
+
+  Widget _guidedStepper(
+    ThemeData theme,
+    int activeStep,
+    Map<String, dynamic> delivery,
+  ) {
+    const labels = ['Go to pickup', 'Picked up', 'Go to customer', 'Delivered'];
+    final failed = delivery['assignmentStatus']?.toString() == 'failed';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
+      child: Row(
+        children: [
+          for (var i = 0; i < labels.length; i++) ...[
+            Expanded(
+              child: Column(
+                children: [
+                  AnimatedContainer(
+                    duration: AppMotion.normal,
+                    curve: AppMotion.curve,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: i <= activeStep && !failed
+                          ? const Color(0xFF1F6A45)
+                          : const Color(0xFFD5DCD3),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    labels[i],
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: i == activeStep && !failed
+                          ? const Color(0xFF144C30)
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (i < labels.length - 1) const SizedBox(width: 6),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _guidedCard({
+    required ThemeData theme,
+    required int step,
+    required String instruction,
+    required String targetName,
+    required String address,
+    required String? landmark,
+    required Object? phone,
+    required String orderNumber,
+    required Map<String, dynamic> target,
+    required Map<String, dynamic> delivery,
+  }) {
+    final payout = money(
+      delivery['courierEarningMinor'] as num?,
+      delivery['currency']?.toString(),
+    );
+    return Card(
+      elevation: 0,
+      color: const Color(0xFFF4F9F4),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: Color(0xFFB6D9C2)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'STEP ${step + 1} OF 4',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.1,
+                    color: Color(0xFF2F6B4F),
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  payout,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFF144C30),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              instruction,
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w900,
+                color: const Color(0xFF123626),
+                height: 1.15,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              targetName,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              address,
+              style: const TextStyle(
+                fontSize: 15,
+                height: 1.4,
+                color: Color(0xFF36463A),
+              ),
+            ),
+            if (landmark != null && landmark.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF4E5),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Current step',
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _currentStepLabel(delivery),
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        color: theme.colorScheme.onSurface,
-                        fontWeight: FontWeight.w700,
+                    const Icon(Icons.flag_outlined,
+                        size: 18, color: Color(0xFFB26A00)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        landmark,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: Color(0xFF6B4A00),
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-              Text(
-                money(
-                  delivery['courierEarningMinor'] as num?,
-                  delivery['currency']?.toString(),
-                ),
-                style: const TextStyle(fontWeight: FontWeight.w800),
-              ),
             ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              for (var i = 0; i < steps.length; i++)
-                Expanded(
-                  child: Column(
-                    children: [
-                      AnimatedContainer(
-                        duration: AppMotion.normal,
-                        curve: AppMotion.curve,
-                        height: 4,
-                        margin: EdgeInsets.only(
-                          right: i == steps.length - 1 ? 0 : 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: steps[i].$2
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.outlineVariant,
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        steps[i].$1,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: steps[i].$2
-                              ? theme.colorScheme.onSurface
-                              : theme.colorScheme.onSurfaceVariant,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
+            const SizedBox(height: 14),
+            _guidedMiniMap(step, delivery),
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 56,
+              child: FilledButton.icon(
+                onPressed: () => _navigate(target, targetName),
+                icon: const Icon(Icons.navigation_outlined),
+                label: const Text(
+                  'Navigate',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                ),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF1F6A45),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
                   ),
                 ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 56,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _call(phone),
+                      icon: const Icon(Icons.call_outlined),
+                      label: const Text('Call'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: SizedBox(
+                    height: 56,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _message(phone, orderNumber),
+                      icon: const Icon(Icons.chat_bubble_outline),
+                      label: const Text('Chat'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (step == 3) ...[
+              const SizedBox(height: 12),
+              SizedBox(
+                height: 56,
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : _openReviews,
+                  icon: const Icon(Icons.star_outline_rounded),
+                  label: const Text('Rate customer & merchant'),
+                ),
+              ),
             ],
-          ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _guidedMiniMap(int step, Map<String, dynamic> delivery) {
+    final pickup = asMap(delivery['pickup']);
+    final dropoff = asMap(delivery['dropoff']);
+    LatLng? pointOf(Map<String, dynamic> stop) {
+      final lat = stop['latitude'] as num?;
+      final lng = stop['longitude'] as num?;
+      return lat == null || lng == null
+          ? null
+          : LatLng(lat.toDouble(), lng.toDouble());
+    }
+
+    final pickupPoint = pointOf(pickup);
+    final dropoffPoint = pointOf(dropoff);
+    final target = step <= 1 ? pickupPoint : dropoffPoint;
+    final distanceMeters = pickupPoint != null && dropoffPoint != null
+        ? _straightLineMeters(pickupPoint, dropoffPoint)
+        : null;
+    if (target == null) {
+      return Container(
+        height: 92,
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        alignment: Alignment.center,
+        child: const Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.location_on_outlined, color: Color(0xFF2F6B4F)),
+            SizedBox(width: 8),
+            Text('Pin unavailable on this order'),
+          ],
+        ),
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        height: 152,
+        child: Stack(
+          children: [
+            _GuidedMiniMap(
+              styleUrl:
+                  '$apiBaseUrl/v1/maps/styles/standard/style.json',
+              pickup: pickupPoint,
+              dropoff: dropoffPoint,
+              focus: target,
+            ),
+            Positioned(
+              left: 10,
+              bottom: 10,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  distanceMeters == null
+                      ? 'Straight line to destination'
+                      : 'Straight line ${(distanceMeters / 1000).toStringAsFixed(1)} km',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  double _straightLineMeters(LatLng a, LatLng b) {
+    const earthRadius = 6371000.0;
+    final dLat = (b.latitude - a.latitude) * math.pi / 180;
+    final dLng = (b.longitude - a.longitude) * math.pi / 180;
+    final lat1 = a.latitude * math.pi / 180;
+    final lat2 = b.latitude * math.pi / 180;
+    final h = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1) * math.cos(lat2) *
+            math.sin(dLng / 2) * math.sin(dLng / 2);
+    return 2 * earthRadius * math.asin(math.sqrt(h.clamp(0.0, 1.0)));
+  }
+
+  Widget _bottomAction(String? primary, Map<String, dynamic> delivery) {
+    final slideAction = _slideAction(primary);
+    final delivered = delivery['assignmentStatus']?.toString() == 'delivered';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        border: Border(
+          top: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_busy)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: LinearProgressIndicator(minHeight: 3),
+            ),
+          if (slideAction != null)
+            _SlideToConfirm(
+              label: _slideLabel(slideAction),
+              enabled: !_busy,
+              onConfirm: () => unawaited(_handlePrimary()),
+            )
+          else if (primary != null)
+            SizedBox(
+              width: double.infinity,
+              height: 64,
+              child: FilledButton.icon(
+                onPressed: _busy ? null : _handlePrimary,
+                icon: Icon(_actionIcon(primary)),
+                label: Text(
+                  _actionLabel(primary),
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.w900),
+                ),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF1F6A45),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+              ),
+            )
+          else if (delivered)
+            SizedBox(
+              width: double.infinity,
+              height: 56,
+              child: OutlinedButton.icon(
+                onPressed: _busy ? null : _openReviews,
+                icon: const Icon(Icons.star_outline_rounded),
+                label: const Text('Rate customer & merchant'),
+              ),
+            )
+          else
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                'No remaining courier actions for this delivery.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openDetails() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetContext) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.72,
+        minChildSize: 0.4,
+        maxChildSize: 0.92,
+        builder: (_, controller) => ListView(
+          controller: controller,
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 28),
+          children: [
+            Text(
+              'Delivery details',
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w900,
+                  ),
+            ),
+            const SizedBox(height: 12),
+            _paymentSummaryCard(_delivery),
+            const SizedBox(height: 12),
+            _proofExpectationCard(Theme.of(context), _delivery),
+            const SizedBox(height: 12),
+            if (asMap(_delivery['failure'])['returnStatus'] == 'pending' &&
+                asMap(_delivery['failure'])['returnRequired'] == true) ...[
+              _pendingReturnCard(Theme.of(context), _delivery),
+              const SizedBox(height: 12),
+            ],
+            _timelineCard(Theme.of(context), _delivery),
+            if (_detail != null) ...[
+              const SizedBox(height: 12),
+              _eventTimeline(Theme.of(context)),
+            ],
+            if (_can('failed')) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.of(sheetContext).pop();
+                  unawaited(_reportFailure());
+                },
+                icon: const Icon(Icons.report_gmailerrorred_outlined),
+                label: const Text('Report a problem'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(56),
+                  foregroundColor: const Color(0xFFA63A32),
+                  side: const BorderSide(color: Color(0xFFEFC7C1)),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _paymentSummaryCard(Map<String, dynamic> delivery) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Payment & earnings',
+                style: TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            _detailRow('Order total',
+                money(delivery['totalMinor'] as num?, delivery['currency']?.toString())),
+            _detailRow('Payment status',
+                label(delivery['paymentStatus']?.toString())),
+            _detailRow('Your earning',
+                money(delivery['courierEarningMinor'] as num?, delivery['currency']?.toString())),
+            if ((delivery['tipMinor'] as num? ?? 0) > 0)
+              _detailRow('Tip',
+                  money(delivery['tipMinor'] as num?, delivery['currency']?.toString())),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _detailRow(String labelText, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(child: Text(labelText, style: const TextStyle(fontSize: 13))),
+          Text(value,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
         ],
       ),
     );
@@ -814,162 +1212,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
             '${failure['reasonLabel'] ?? 'Delivery failed'}. Hand the goods back to ${delivery['merchantName'] ?? 'the merchant'} and confirm the return.',
             style: const TextStyle(fontSize: 13, height: 1.4),
           ),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: _busy ? null : _handlePrimary,
-            icon: const Icon(Icons.check, size: 18),
-            label: const Text('Confirm return to merchant'),
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF8A5200),
-            ),
-          ),
         ],
       ),
-    );
-  }
-
-  Widget _stopsCard(ThemeData theme, Map<String, dynamic> delivery) {
-    final pickup = asMap(delivery['pickup']);
-    final dropoff = asMap(delivery['dropoff']);
-    final orderNumber = delivery['orderNumber']?.toString() ?? 'delivery';
-    final dropped = delivery['assignmentStatus'] == 'delivered';
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            _stopRow(
-              icon: Icons.storefront,
-              title: 'PICKUP',
-              name: pickup['name']?.toString().isNotEmpty == true
-                  ? pickup['name'].toString()
-                  : delivery['merchantName']?.toString() ?? 'Merchant',
-              address:
-                  pickup['address']?.toString() ??
-                  delivery['pickupAddress']?.toString(),
-              contact: pickup['contactName']?.toString(),
-              phone: pickup['contactPhone'],
-              orderNumber: orderNumber,
-              onNavigate: () => _navigate(pickup, 'Merchant'),
-            ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 10),
-              child: Divider(height: 1),
-            ),
-            _stopRow(
-              icon: Icons.location_on_outlined,
-              title: 'DROP-OFF',
-              name: dropoff['name']?.toString().isNotEmpty == true
-                  ? dropoff['name'].toString()
-                  : delivery['customerName']?.toString() ?? 'Customer',
-              address:
-                  dropoff['address']?.toString() ??
-                  delivery['deliveryAddress']?.toString(),
-              contact: dropoff['contactName']?.toString(),
-              phone: dropoff['contactPhone'] ?? delivery['customerPhone'],
-              orderNumber: orderNumber,
-              onNavigate: () => _navigate(dropoff, 'Customer'),
-              disabled: dropped,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _stopRow({
-    required IconData icon,
-    required String title,
-    required String name,
-    String? address,
-    String? contact,
-    Object? phone,
-    required String orderNumber,
-    required VoidCallback onNavigate,
-    bool disabled = false,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 20, color: const Color(0xFF2F6B4F)),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      color: Color(0xFF6B7468),
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.8,
-                    ),
-                  ),
-                  Text(
-                    name,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  if (contact != null && contact.isNotEmpty)
-                    Text(
-                      contact,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Color(0xFF6B7468),
-                      ),
-                    ),
-                  if (address != null && address.isNotEmpty)
-                    Text(
-                      address,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Color(0xFF6B7468),
-                        height: 1.35,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              onPressed: disabled ? null : onNavigate,
-              icon: const Icon(Icons.navigation_outlined, size: 16),
-              label: const Text('Navigate'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(0, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-            ),
-            OutlinedButton.icon(
-              onPressed: disabled ? null : () => _call(phone),
-              icon: const Icon(Icons.call_outlined, size: 16),
-              label: const Text('Call'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(0, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-            ),
-            OutlinedButton.icon(
-              onPressed: disabled ? null : () => _message(phone, orderNumber),
-              icon: const Icon(Icons.sms_outlined, size: 16),
-              label: const Text('Message'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(0, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-            ),
-          ],
-        ),
-      ],
     );
   }
 
@@ -1010,99 +1254,6 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
           ),
         ),
         subtitle: Text(text, style: const TextStyle(height: 1.4)),
-      ),
-    );
-  }
-
-  Widget _actionsCard(ThemeData theme, Map<String, dynamic> delivery) {
-    final primary = _primaryAction();
-    final canFail = _can('failed');
-    final failure = asMap(delivery['failure']);
-    final delivered =
-        delivery['assignmentStatus']?.toString() == 'delivered' ||
-        delivery['orderStatus']?.toString() == 'DELIVERED';
-    final closed = _allowed.isEmpty;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_busy)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 10),
-                child: LinearProgressIndicator(minHeight: 2),
-              ),
-            if (primary != null)
-              FilledButton.icon(
-                onPressed: _busy ? null : _handlePrimary,
-                icon: Icon(_actionIcon(primary)),
-                label: Text(_actionLabel(primary)),
-              ),
-            if (canFail)
-              Padding(
-                padding: EdgeInsets.only(top: primary == null ? 0 : 8),
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _reportFailure,
-                  icon: const Icon(Icons.report_gmailerrorred_outlined),
-                  label: const Text('Report a problem'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFA63A32),
-                    side: const BorderSide(color: Color(0xFFEFC7C1)),
-                  ),
-                ),
-              ),
-            if (delivered)
-              Padding(
-                padding: EdgeInsets.only(top: primary == null ? 0 : 8),
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _openReviews,
-                  icon: const Icon(Icons.star_outline_rounded),
-                  label: const Text('Rate customer & merchant'),
-                ),
-              ),
-            if (closed && failure['reasonCode'] == null)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  'This delivery has no remaining courier actions.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Color(0xFF6B7468), fontSize: 13),
-                ),
-              ),
-            if (failure['reasonCode'] != null) ...[
-              const Divider(height: 24),
-              Text(
-                'Reported: ${failure['reasonLabel'] ?? label(failure['reasonCode']?.toString())}',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFFA63A32),
-                  fontSize: 13,
-                ),
-              ),
-              if ((failure['notes']?.toString() ?? '').isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    failure['notes'].toString(),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF6B7468),
-                    ),
-                  ),
-                ),
-            ],
-            const SizedBox(height: 8),
-            Text(
-              'Status updates are validated by the server. Offline updates are saved and replayed in order.',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: const Color(0xFF8B9188),
-                fontSize: 11,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -2338,6 +2489,209 @@ Future<void> showCourierReviewFlow(
   if (submitted == true && context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Thanks! Your review was submitted.')),
+    );
+  }
+}
+
+/// Lightweight street map that highlights the active stop with a pin.
+class _GuidedMiniMap extends StatefulWidget {
+  const _GuidedMiniMap({
+    required this.styleUrl,
+    required this.pickup,
+    required this.dropoff,
+    required this.focus,
+  });
+
+  final String styleUrl;
+  final LatLng? pickup;
+  final LatLng? dropoff;
+  final LatLng focus;
+
+  @override
+  State<_GuidedMiniMap> createState() => _GuidedMiniMapState();
+}
+
+class _GuidedMiniMapState extends State<_GuidedMiniMap> {
+  MapLibreMapController? _map;
+  bool _styleReady = false;
+  bool _drawn = false;
+
+  Future<void> _draw() async {
+    final map = _map;
+    if (!_styleReady || map == null || _drawn) return;
+    _drawn = true;
+    try {
+      await map.clearCircles();
+      await map.clearLines();
+      final pickup = widget.pickup;
+      final dropoff = widget.dropoff;
+      if (pickup != null && dropoff != null) {
+        await map.addLine(
+          LineOptions(
+            geometry: [pickup, dropoff],
+            lineColor: '#1F6A45',
+            lineWidth: 3,
+            lineOpacity: 0.8,
+          ),
+        );
+      }
+      if (pickup != null) {
+        await map.addCircle(
+          CircleOptions(
+            geometry: pickup,
+            circleRadius: pickup == widget.focus ? 11 : 7,
+            circleColor: '#1F6A45',
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 2.5,
+          ),
+        );
+      }
+      if (dropoff != null) {
+        await map.addCircle(
+          CircleOptions(
+            geometry: dropoff,
+            circleRadius: dropoff == widget.focus ? 11 : 7,
+            circleColor: '#E8613D',
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 2.5,
+          ),
+        );
+      }
+      await map.animateCamera(
+        CameraUpdate.newLatLngZoom(widget.focus, 15),
+        duration: const Duration(milliseconds: 250),
+      );
+    } catch (_) {
+      _drawn = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MapLibreMap(
+      styleString: widget.styleUrl,
+      initialCameraPosition:
+          CameraPosition(target: widget.focus, zoom: 15),
+      rotateGesturesEnabled: false,
+      tiltGesturesEnabled: false,
+      scrollGesturesEnabled: false,
+      zoomGesturesEnabled: false,
+      doubleClickZoomEnabled: false,
+      onMapCreated: (controller) {
+        _map = controller;
+        unawaited(_draw());
+      },
+      onStyleLoadedCallback: () {
+        _styleReady = true;
+        _drawn = false;
+        unawaited(_draw());
+      },
+    );
+  }
+}
+
+/// Requires a deliberate horizontal slide so a pocket tap cannot confirm an
+/// irreversible delivery step.
+class _SlideToConfirm extends StatefulWidget {
+  const _SlideToConfirm({
+    required this.label,
+    required this.enabled,
+    required this.onConfirm,
+  });
+
+  final String label;
+  final bool enabled;
+  final VoidCallback onConfirm;
+
+  @override
+  State<_SlideToConfirm> createState() => _SlideToConfirmState();
+}
+
+class _SlideToConfirmState extends State<_SlideToConfirm> {
+  double _dragX = 0;
+  double _maxDrag = 0;
+  bool _completed = false;
+
+  void _endDrag(DragEndDetails details) {
+    if (!widget.enabled || _completed) return;
+    if (_maxDrag > 0 && _dragX >= _maxDrag * 0.72) {
+      setState(() {
+        _dragX = _maxDrag;
+        _completed = true;
+      });
+      HapticFeedback.heavyImpact();
+      widget.onConfirm();
+    } else {
+      setState(() => _dragX = 0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final thumbSize = 56.0;
+        _maxDrag = (constraints.maxWidth - thumbSize).clamp(0.0, 10000.0);
+        final progress = _maxDrag > 0 ? (_dragX / _maxDrag).clamp(0.0, 1.0) : 0.0;
+        return GestureDetector(
+          onHorizontalDragStart: widget.enabled ? (_) {} : null,
+          onHorizontalDragUpdate: widget.enabled && !_completed
+              ? (details) {
+                  setState(() {
+                    _dragX =
+                        (_dragX + details.delta.dx).clamp(0.0, _maxDrag);
+                  });
+                }
+              : null,
+          onHorizontalDragEnd: widget.enabled && !_completed ? _endDrag : null,
+          child: AnimatedContainer(
+            duration: AppMotion.normal,
+            height: 64,
+            decoration: BoxDecoration(
+              color: widget.enabled
+                  ? const Color(0xFF1F6A45)
+                  : const Color(0xFF96A89C),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                AnimatedPositioned(
+                  duration: _completed ? Duration.zero : AppMotion.normal,
+                  left: _dragX,
+                  top: 4,
+                  child: Container(
+                    width: thumbSize,
+                    height: thumbSize,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.chevron_right_rounded,
+                      color: Color(0xFF1F6A45),
+                      size: 30,
+                    ),
+                  ),
+                ),
+                Center(
+                  child: Opacity(
+                    opacity: (1 - progress * 1.4).clamp(0.0, 1.0),
+                    child: Text(
+                      widget.label,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
