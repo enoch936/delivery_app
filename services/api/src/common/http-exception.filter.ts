@@ -34,8 +34,10 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
       }
       code = this.mapStatus(status);
     } else if (exception instanceof Error) {
-      message = exception.message;
-      this.logger.error(exception.stack);
+      this.logger.error({ err: exception, requestId }, "Unhandled request error");
+      message = "Internal server error";
+      code = ErrorCode.INTERNAL_SERVER_ERROR;
+      status = HttpStatus.INTERNAL_SERVER_ERROR;
     }
 
     if (Array.isArray(message)) {
