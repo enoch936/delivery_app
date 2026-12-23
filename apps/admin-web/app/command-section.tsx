@@ -113,6 +113,7 @@ export function LiveOperationsPanel({
       reasonLabel="Cancellation reason"
       reasonPlaceholder="Why is this order being cancelled?"
       reasonRequired
+      presets={["Customer requested cancellation", "Courier unavailable", "Address unreachable", "Duplicate order"]}
       onConfirm={confirmCancelLiveOrder}
       onCancel={() => setCancelOrderId(null)}
     />

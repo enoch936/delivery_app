@@ -124,6 +124,7 @@ export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: Pa
       reasonLabel="Rejection reason"
       reasonPlaceholder="Why is this merchant being rejected?"
       reasonRequired
+      presets={["Incomplete documents", "Invalid business license", "Repeated policy violations", "Fraud or suspicious activity"]}
       onConfirm={confirmRejectMerchant}
       onCancel={() => setRejectingMerchant(null)}
     />
@@ -136,17 +137,20 @@ export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: Pa
       reasonLabel="Suspension reason"
       reasonPlaceholder="Why is this merchant being suspended?"
       reasonRequired
+      presets={["Quality or safety concern", "Payment default", "Repeated late orders", "Under investigation"]}
       onConfirm={confirmSuspendMerchant}
       onCancel={() => setSuspendingMerchant(null)}
     />
     <ReasonDialog
       open={rejectingDocument != null}
       title="Reject this document?"
-      description="Optional notes help the merchant understand what to fix."
+      description="Explain what the merchant needs to fix before resubmitting."
       confirmLabel="Reject document"
       tone="danger"
       reasonLabel="Review notes"
       reasonPlaceholder="What needs to be corrected?"
+      reasonRequired
+      presets={["Blurry or unreadable", "Expired document", "Name or detail mismatch", "Missing page"]}
       onConfirm={(notes) => rejectingDocument ? reviewMerchantDocument(rejectingDocument, "rejected", notes) : Promise.resolve()}
       onCancel={() => setRejectingDocument(null)}
     />
@@ -156,6 +160,8 @@ export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: Pa
 export function CouriersPanel({ statusFilter, refreshKey, notify, onError }: PanelProps & { statusFilter: string }) {
   const [couriers, setCouriers] = useState<CourierRow[]>([]);
   const [documents, setDocuments] = useState<{ courier: CourierRow; items: DocumentRow[] } | null>(null);
+  const [courierDecision, setCourierDecision] = useState<{ courier: CourierRow; decision: "reject" | "suspend" } | null>(null);
+  const [rejectingCourierDocument, setRejectingCourierDocument] = useState<DocumentRow | null>(null);
 
   const load = useCallback(async () => {
     onError("");
@@ -167,12 +173,16 @@ export function CouriersPanel({ statusFilter, refreshKey, notify, onError }: Pan
 
   useEffect(() => { void load(); }, [load, refreshKey]);
 
-  async function reviewCourier(courier: CourierRow, decision: "approve" | "reject" | "suspend") {
+  async function reviewCourier(courier: CourierRow, decision: "approve" | "reject" | "suspend", reason?: string) {
     try {
-      await api(`/v1/admin/couriers/${courier.userId}/review`, { method: "POST", body: JSON.stringify({ decision }) });
+      await api(`/v1/admin/couriers/${courier.userId}/review`, { method: "POST", body: JSON.stringify({ decision, reason: reason || undefined }) });
       notify(`${courier.fullName ?? "Courier"} ${decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "suspended"}.`);
+      setCourierDecision(null);
       setDocuments(null); void load();
-    } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not review courier."); }
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not review courier.");
+      throw cause;
+    }
   }
 
   async function openDocuments(courier: CourierRow) {
@@ -182,12 +192,16 @@ export function CouriersPanel({ statusFilter, refreshKey, notify, onError }: Pan
     } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not load documents."); }
   }
 
-  async function reviewDocument(document: DocumentRow, status: "approved" | "rejected") {
+  async function reviewDocument(document: DocumentRow, status: "approved" | "rejected", notes?: string) {
     try {
-      await api(`/v1/admin/courier-documents/${document.id}/review`, { method: "PATCH", body: JSON.stringify({ status }) });
+      await api(`/v1/admin/courier-documents/${document.id}/review`, { method: "PATCH", body: JSON.stringify({ status, notes: notes || undefined }) });
       notify(`Document ${status}.`);
+      setRejectingCourierDocument(null);
       if (documents) await openDocuments(documents.courier);
-    } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not review document."); }
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not review document.");
+      throw cause;
+    }
   }
 
   return <section className="stack">
@@ -201,8 +215,8 @@ export function CouriersPanel({ statusFilter, refreshKey, notify, onError }: Pan
           <td><span className={`status-pill ${courier.status}`}>{courier.status}</span></td>
           <td className="actions">
             {courier.status !== "approved" && <button className="ghost" onClick={() => void reviewCourier(courier, "approve")}>Approve</button>}
-            {courier.status === "pending" && <button className="ghost danger" onClick={() => void reviewCourier(courier, "reject")}>Reject</button>}
-            {courier.status === "approved" && <button className="ghost danger" onClick={() => void reviewCourier(courier, "suspend")}>Suspend</button>}
+            {courier.status === "pending" && <button className="ghost danger" onClick={() => setCourierDecision({ courier, decision: "reject" })}>Reject</button>}
+            {courier.status === "approved" && <button className="ghost danger" onClick={() => setCourierDecision({ courier, decision: "suspend" })}>Suspend</button>}
           </td>
         </tr>)}</tbody>
       </table>
@@ -219,11 +233,39 @@ export function CouriersPanel({ statusFilter, refreshKey, notify, onError }: Pan
           <span className={`status-pill ${document.status}`}>{document.status}</span>
           <div className="actions">
             <button className="ghost" onClick={() => void reviewDocument(document, "approved")}>Approve</button>
-            <button className="ghost danger" onClick={() => void reviewDocument(document, "rejected")}>Reject</button>
+            <button className="ghost danger" onClick={() => setRejectingCourierDocument(document)}>Reject</button>
           </div>
         </div>)}
       </div>}
     </div>}
+    <ReasonDialog
+      open={courierDecision != null}
+      title={courierDecision?.decision === "suspend" ? "Suspend this courier?" : "Reject this courier?"}
+      description={courierDecision ? `${courierDecision.courier.fullName ?? "This courier"} will be ${courierDecision.decision === "suspend" ? "suspended and taken offline" : "rejected"}. The reason is stored in the audit trail.` : undefined}
+      confirmLabel={courierDecision?.decision === "suspend" ? "Suspend courier" : "Reject courier"}
+      tone="danger"
+      reasonLabel={courierDecision?.decision === "suspend" ? "Suspension reason" : "Rejection reason"}
+      reasonPlaceholder="Why is this decision being made?"
+      reasonRequired
+      presets={courierDecision?.decision === "suspend"
+        ? ["Safety or quality concern", "Delivery fraud or claim without movement", "Repeated late deliveries", "Under investigation"]
+        : ["Incomplete documents", "Vehicle does not meet requirements", "Failed background or license check", "Duplicate application"]}
+      onConfirm={(reason) => courierDecision ? reviewCourier(courierDecision.courier, courierDecision.decision, reason) : Promise.resolve()}
+      onCancel={() => setCourierDecision(null)}
+    />
+    <ReasonDialog
+      open={rejectingCourierDocument != null}
+      title="Reject this courier document?"
+      description="Explain what the courier needs to fix before resubmitting."
+      confirmLabel="Reject document"
+      tone="danger"
+      reasonLabel="Review notes"
+      reasonPlaceholder="What needs to be corrected?"
+      reasonRequired
+      presets={["Blurry or unreadable", "Expired document", "Name or detail mismatch", "Missing page"]}
+      onConfirm={(notes) => rejectingCourierDocument ? reviewDocument(rejectingCourierDocument, "rejected", notes) : Promise.resolve()}
+      onCancel={() => setRejectingCourierDocument(null)}
+    />
   </section>;
 }
 

@@ -286,13 +286,17 @@ export class AdminService {
   }
 
   async reviewMerchantDocument(actorUserId: string, documentId: string, status: "approved" | "rejected", notes: string | null, requestId: string | null) {
+    const normalizedNotes = notes?.trim() || null;
+    if (status === "rejected" && !normalizedNotes) {
+      throw new BadRequestException("A reason is required when rejecting a merchant document.");
+    }
     const result = await this.database.query(
       "UPDATE merchant_documents SET status = $2, review_notes = $3, reviewed_by = $4, reviewed_at = now() WHERE id = $1 RETURNING merchant_id",
-      [documentId, status, notes, actorUserId]
+      [documentId, status, normalizedNotes, actorUserId]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Document not found.");
-    await this.audit.record({ actorUserId, action: `admin.merchant_document_${status}`, entityType: "merchant_document", entityId: documentId, requestId, metadata: { merchantId: row.merchant_id as string, notes } });
+    await this.audit.record({ actorUserId, action: `admin.merchant_document_${status}`, entityType: "merchant_document", entityId: documentId, requestId, metadata: { merchantId: row.merchant_id as string, notes: normalizedNotes } });
     return { documentId, status };
   }
 
@@ -318,6 +322,10 @@ export class AdminService {
   }
 
   async reviewCourier(actorUserId: string, courierUserId: string, decision: "approve" | "reject" | "suspend" | "reactivate", reason: string | null, requestId: string | null) {
+    const normalizedReason = reason?.trim() || null;
+    if ((decision === "reject" || decision === "suspend") && !normalizedReason) {
+      throw new BadRequestException("A reason is required for this courier decision.");
+    }
     const status = decision === "approve" || decision === "reactivate" ? "approved" : decision === "reject" ? "rejected" : "suspended";
     const profile = await this.database.query<{ status: string }>("SELECT status FROM courier_profiles WHERE user_id = $1", [courierUserId]);
     const fromStatus = profile.rows[0]?.status ?? null;
@@ -330,16 +338,16 @@ export class AdminService {
               reactivated_at = CASE WHEN $2 = 'approved' AND $6 = 'reactivate' THEN now() ELSE reactivated_at END,
               updated_at = now()
        WHERE user_id = $1`,
-      [courierUserId, status, decision === "approve" || decision === "reactivate" ? null : reason, reason, actorUserId, decision]
+      [courierUserId, status, decision === "approve" || decision === "reactivate" ? null : normalizedReason, normalizedReason, actorUserId, decision]
     );
     if (result.rowCount === 0) throw new NotFoundException("Courier not found.");
     if (status !== "approved") {
       await this.database.query("UPDATE courier_availability SET is_online = false, accepting_offers = false WHERE courier_user_id = $1", [courierUserId]);
       await this.redis?.del(courierAvailabilityKey(courierUserId));
     }
-    await this.database.query("INSERT INTO courier_verification_events (courier_user_id, actor_user_id, from_status, to_status, reason, metadata) VALUES ($1,$2,$3,$4,$5,$6)", [courierUserId, actorUserId, fromStatus, status, reason, JSON.stringify({ decision })]);
-    await this.audit.record({ actorUserId, action: `admin.courier_${status}`, entityType: "courier", entityId: courierUserId, requestId, metadata: { reason, decision } });
-    await this.notifications.create({ userId: courierUserId, type: `courier.${status}`, title: `Courier account ${status}`, body: reason ? `Your courier account was ${status}: ${reason}` : `Your courier account was ${status}.`, data: { status, reason } });
+    await this.database.query("INSERT INTO courier_verification_events (courier_user_id, actor_user_id, from_status, to_status, reason, metadata) VALUES ($1,$2,$3,$4,$5,$6)", [courierUserId, actorUserId, fromStatus, status, normalizedReason, JSON.stringify({ decision })]);
+    await this.audit.record({ actorUserId, action: `admin.courier_${status}`, entityType: "courier", entityId: courierUserId, requestId, metadata: { reason: normalizedReason, decision } });
+    await this.notifications.create({ userId: courierUserId, type: `courier.${status}`, title: `Courier account ${status}`, body: normalizedReason ? `Your courier account was ${status}: ${normalizedReason}` : `Your courier account was ${status}.`, data: { status, reason: normalizedReason } });
     return { courierUserId, status };
   }
 
@@ -352,15 +360,19 @@ export class AdminService {
   }
 
   async reviewDocument(actorUserId: string, documentId: string, status: "approved" | "rejected", notes: string | null, requestId: string | null) {
+    const normalizedNotes = notes?.trim() || null;
+    if (status === "rejected" && !normalizedNotes) {
+      throw new BadRequestException("A reason is required when rejecting a courier document.");
+    }
     const result = await this.database.query(
       "UPDATE courier_documents SET status = $2, review_notes = $3, reviewed_by = $4, reviewed_at = now() WHERE id = $1 RETURNING courier_user_id, document_type",
-      [documentId, status, notes, actorUserId]
+      [documentId, status, normalizedNotes, actorUserId]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Document not found.");
-    await this.database.query("INSERT INTO courier_verification_events (courier_user_id, document_id, actor_user_id, from_status, to_status, reason, metadata) VALUES ($1,$2,$3,'pending',$4,$5,$6)", [row.courier_user_id, documentId, actorUserId, status, notes, JSON.stringify({ documentType: row.document_type })]);
-    await this.audit.record({ actorUserId, action: `admin.document_${status}`, entityType: "courier_document", entityId: documentId, requestId, metadata: { courierUserId: row.courier_user_id, notes } });
-    await this.notifications.create({ userId: row.courier_user_id, type: `courier.document_${status}`, title: `Document ${status}`, body: notes ? `Your ${String(row.document_type).replaceAll("_", " ")} was ${status}: ${notes}` : `Your ${String(row.document_type).replaceAll("_", " ")} was ${status}.`, data: { documentId, status, notes } });
+    await this.database.query("INSERT INTO courier_verification_events (courier_user_id, document_id, actor_user_id, from_status, to_status, reason, metadata) VALUES ($1,$2,$3,'pending',$4,$5,$6)", [row.courier_user_id, documentId, actorUserId, status, normalizedNotes, JSON.stringify({ documentType: row.document_type })]);
+    await this.audit.record({ actorUserId, action: `admin.document_${status}`, entityType: "courier_document", entityId: documentId, requestId, metadata: { courierUserId: row.courier_user_id, notes: normalizedNotes } });
+    await this.notifications.create({ userId: row.courier_user_id, type: `courier.document_${status}`, title: `Document ${status}`, body: normalizedNotes ? `Your ${String(row.document_type).replaceAll("_", " ")} was ${status}: ${normalizedNotes}` : `Your ${String(row.document_type).replaceAll("_", " ")} was ${status}.`, data: { documentId, status, notes: normalizedNotes } });
     return { documentId, status };
   }
 

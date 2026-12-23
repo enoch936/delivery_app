@@ -743,6 +743,10 @@ export class PaymentsService {
   }
 
   async reviewRefund(input: Readonly<{ refundId: string; actorUserId: string; decision: "approve" | "reject"; note?: string | undefined; requestId: string | null }>) {
+    const note = input.note?.trim() || null;
+    if (input.decision === "reject" && !note) {
+      throw new BadRequestException("A reason is required when rejecting a refund.");
+    }
     const staged = await this.database.withTransaction(async (client) => {
       const result = await client.query<{ id: string; payment_id: string; order_id: string; amount_minor: string; currency: string; status: string; reason: string }>(
         "SELECT * FROM refunds WHERE id = $1 FOR UPDATE", [input.refundId]
@@ -751,9 +755,9 @@ export class PaymentsService {
       if (!refund) throw new NotFoundException("Refund not found.");
       if (refund.status !== "PENDING") throw new ConflictException("Only pending refunds can be reviewed.");
       if (input.decision === "reject") {
-        await client.query("UPDATE refunds SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), updated_at = now(), failure_reason = $3 WHERE id = $1", [refund.id, input.actorUserId, input.note ?? null]);
+        await client.query("UPDATE refunds SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), updated_at = now(), failure_reason = $3 WHERE id = $1", [refund.id, input.actorUserId, note]);
         await client.query("UPDATE orders SET status = 'CANCELLED' WHERE id = $1 AND status = 'REFUND_PENDING'", [refund.order_id]);
-        await this.audit.record({ actorUserId: input.actorUserId, action: "refund.rejected", entityType: "refund", entityId: refund.id, requestId: input.requestId, metadata: { note: input.note ?? null } }, client);
+        await this.audit.record({ actorUserId: input.actorUserId, action: "refund.rejected", entityType: "refund", entityId: refund.id, requestId: input.requestId, metadata: { note } }, client);
         return null;
       }
       await client.query("UPDATE refunds SET status = 'PROCESSING', reviewed_by = $2, reviewed_at = now(), updated_at = now() WHERE id = $1", [refund.id, input.actorUserId]);

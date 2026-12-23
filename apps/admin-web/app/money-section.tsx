@@ -354,6 +354,7 @@ export function PayoutBatchesPanel({ refreshKey, notify, onError }: PanelProps) 
       reasonLabel={payoutItemDialog?.status === "failed" ? "Failure reason" : "Provider reference"}
       reasonPlaceholder={payoutItemDialog?.status === "failed" ? "Why did the payout fail?" : "Bank/wallet provider reference"}
       reasonRequired={payoutItemDialog?.status === "failed"}
+      presets={payoutItemDialog?.status === "failed" ? ["Invalid bank account", "Provider timeout", "Account closed", "Insufficient funds"] : undefined}
       onConfirm={(note) => {
         if (!payoutItemDialog) return Promise.resolve();
         return completePayoutItem(payoutItemDialog.batchId, payoutItemDialog.itemId, payoutItemDialog.status, note);

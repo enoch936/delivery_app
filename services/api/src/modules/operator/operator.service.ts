@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { courierAvailabilityKey } from "../../redis/latest-location.service.js";
@@ -229,6 +229,10 @@ export class OperatorService {
 
   /** Operator-initiated order cancellation with mandatory reason and permission check */
   async cancelOrder(actorUserId: string, orderId: string, reason: string, reqId: string | null) {
+    const normalizedReason = reason?.trim() || "";
+    if (normalizedReason.length < 3) {
+      throw new BadRequestException("A cancellation reason is required.");
+    }
     const order = await this.database.query<{ id: string; status: string; user_id: string }>(
       "SELECT id, status, user_id FROM orders WHERE id = $1", [orderId]
     );
@@ -240,7 +244,7 @@ export class OperatorService {
     const releasedCouriers = await this.database.withTransaction(async (client) => {
       await client.query(
         "UPDATE orders SET status = 'CANCELLED', cancelled_at = now(), cancellation_reason = $2 WHERE id = $1",
-        [orderId, reason]
+        [orderId, normalizedReason]
       );
       await client.query(
         "UPDATE delivery_assignments SET status = 'cancelled' WHERE order_id = $1 AND status NOT IN ('delivered','cancelled','failed')",
@@ -257,7 +261,7 @@ export class OperatorService {
       return freed.rows.map((row) => row.courier_user_id);
     });
     await Promise.all(releasedCouriers.map((id) => this.redis?.del(courierAvailabilityKey(id))));
-    await this.audit.record({ actorUserId, action: "operator.cancel_order", entityType: "order", entityId: orderId, requestId: reqId, metadata: { reason, previousStatus: status } });
+    await this.audit.record({ actorUserId, action: "operator.cancel_order", entityType: "order", entityId: orderId, requestId: reqId, metadata: { reason: normalizedReason, previousStatus: status } });
     return { orderId, cancelled: true };
   }
 
