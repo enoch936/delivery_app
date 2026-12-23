@@ -9,10 +9,61 @@ import {
   type ReconciliationSummary, type SettlementPreview, type SubscriptionPlanRow,
   type SubscriptionRow, type WebhookEventRow
 } from "./admin-types";
+import { DataTable, type TableColumn } from "./data-table";
 import { Metric } from "./overview";
 import { ReasonDialog } from "./reason-dialog";
+import { StatusBadge } from "./status-badge";
 
 type PanelProps = { refreshKey: number; notify: (message: string) => void; onError: (message: string) => void };
+
+const SETTLEMENT_PERIOD = (row: { periodStart: string; periodEnd: string }) =>
+  `${new Date(row.periodStart).toLocaleDateString()} → ${new Date(row.periodEnd).toLocaleDateString()}`;
+
+const MERCHANT_SETTLEMENT_COLUMNS: TableColumn<MerchantSettlementRow>[] = [
+  { key: "period", label: "Period", render: SETTLEMENT_PERIOD, sort: (row) => row.periodStart },
+  { key: "merchant", label: "Merchant", render: (row) => <><strong>{row.merchantName}</strong>{row.paymentReference ? <small className="block">{row.paymentReference}</small> : null}</>, sort: (row) => row.merchantName },
+  { key: "orders", label: "Orders", render: (row) => row.orderCount, sort: (row) => row.orderCount, align: "right" },
+  { key: "gross", label: "Gross", render: (row) => money(row.grossMinor, row.currency), sort: (row) => row.grossMinor, align: "right" },
+  { key: "commission", label: "Commission", render: (row) => money(row.commissionMinor, row.currency), sort: (row) => row.commissionMinor, align: "right" },
+  { key: "net", label: "Net", render: (row) => <strong>{money(row.netPayableMinor, row.currency)}</strong>, sort: (row) => row.netPayableMinor, align: "right" },
+  { key: "status", label: "Status", render: (row) => <StatusBadge status={row.status} />, sort: (row) => row.status }
+];
+
+const COURIER_PAYOUT_COLUMNS: TableColumn<CourierPayoutRow>[] = [
+  { key: "period", label: "Period", render: SETTLEMENT_PERIOD, sort: (row) => row.periodStart },
+  { key: "courier", label: "Courier", render: (row) => <><strong>{row.courierName ?? "Unnamed courier"}</strong><small className="block">{row.courierPhone ?? ""}{row.paymentReference ? ` · ${row.paymentReference}` : ""}</small></>, sort: (row) => row.courierName ?? row.courierPhone ?? "" },
+  { key: "orders", label: "Orders", render: (row) => row.orderCount, sort: (row) => row.orderCount, align: "right" },
+  { key: "earnings", label: "Earnings", render: (row) => money(row.grossMinor, row.currency), sort: (row) => row.grossMinor, align: "right" },
+  { key: "tips", label: "Tips", render: (row) => money(row.tipsMinor, row.currency), sort: (row) => row.tipsMinor, align: "right" },
+  { key: "net", label: "Net", render: (row) => <strong>{money(row.netPayableMinor, row.currency)}</strong>, sort: (row) => row.netPayableMinor, align: "right" },
+  { key: "status", label: "Status", render: (row) => <StatusBadge status={row.status} />, sort: (row) => row.status }
+];
+
+const COD_COLUMNS: TableColumn<CodRow>[] = [
+  { key: "order", label: "Order", render: (row) => <small>{row.orderId.slice(0, 8)}…</small>, sort: (row) => row.orderId },
+  { key: "amount", label: "Amount", render: (row) => <strong>{money(row.amountMinor, row.currency)}</strong>, sort: (row) => row.amountMinor, align: "right" },
+  { key: "status", label: "Status", render: (row) => <StatusBadge status={row.status} />, sort: (row) => row.status },
+  { key: "collected", label: "Collected", render: (row) => row.collectedAt ? shortDate(row.collectedAt) : "—", sort: (row) => row.collectedAt ?? "" },
+  { key: "remitted", label: "Remitted", render: (row) => row.remittedAt ? shortDate(row.remittedAt) : "—", sort: (row) => row.remittedAt ?? "" },
+  { key: "ref", label: "Ref", render: (row) => row.remittanceReference ?? "—", sort: (row) => row.remittanceReference ?? "" }
+];
+
+const LEDGER_BALANCE_COLUMNS: TableColumn<LedgerBalance>[] = [
+  { key: "account", label: "Account", render: (row) => <strong>{row.accountCode}</strong>, sort: (row) => row.accountCode },
+  { key: "type", label: "Type", render: (row) => row.accountType, sort: (row) => row.accountType },
+  { key: "debit", label: "Debit", render: (row) => money(row.debitMinor), sort: (row) => row.debitMinor, align: "right" },
+  { key: "credit", label: "Credit", render: (row) => money(row.creditMinor), sort: (row) => row.creditMinor, align: "right" },
+  { key: "net", label: "Net", render: (row) => <strong>{money(row.netMinor)}</strong>, sort: (row) => row.netMinor, align: "right" }
+];
+
+const LEDGER_ENTRY_COLUMNS: TableColumn<LedgerEntryRow>[] = [
+  { key: "when", label: "When", render: (row) => shortDate(row.occurredAt), sort: (row) => row.occurredAt },
+  { key: "account", label: "Account", render: (row) => <><strong>{row.accountCode}</strong><small className="block">{row.accountType}</small></>, sort: (row) => row.accountCode },
+  { key: "description", label: "Description", render: (row) => row.description ?? "—", sort: (row) => row.description ?? "" },
+  { key: "debit", label: "Debit", render: (row) => row.debitMinor ? money(row.debitMinor, row.currency) : "—", sort: (row) => row.debitMinor, align: "right" },
+  { key: "credit", label: "Credit", render: (row) => row.creditMinor ? money(row.creditMinor, row.currency) : "—", sort: (row) => row.creditMinor, align: "right" },
+  { key: "ref", label: "Ref", render: (row) => row.referenceType ? <small>{row.referenceType}/{row.referenceId?.slice(0, 8)}</small> : "—", sort: (row) => row.referenceType ?? "" }
+];
 
 export function SettlementsPanel({ statusFilter, refreshKey, notify, onError }: PanelProps & { statusFilter: string }) {
   const [from, setFrom] = useState(inputDate(29));
@@ -70,6 +121,14 @@ export function SettlementsPanel({ statusFilter, refreshKey, notify, onError }: 
     }
   }
 
+  function settlementActions(kind: "merchant" | "courier", id: string, status: string) {
+    return <div className="actions">
+      {status === "PENDING" && <button type="button" className="ghost" onClick={() => void transitionSettlement(kind, id, "approve")}>Approve</button>}
+      {status === "APPROVED" && <button type="button" onClick={() => setPayDialog({ kind, id })}>Mark paid</button>}
+      {(status === "PENDING" || status === "APPROVED") && <button type="button" className="ghost danger" onClick={() => void transitionSettlement(kind, id, "fail")}>Fail</button>}
+    </div>;
+  }
+
   return <section className="stack">
     <div className="panel">
       <div className="panel-head">
@@ -93,42 +152,66 @@ export function SettlementsPanel({ statusFilter, refreshKey, notify, onError }: 
       <p className="fine-print">Only delivered orders paid through the platform are included. Each order can be settled once; pending periods can be topped up before approval.</p>
     </div>
 
-    <div className="panel table-wrap">
+    <div className="panel">
       <div className="panel-head"><div><p className="eyebrow">MERCHANTS</p><h2>Settlement batches</h2></div></div>
-      <table><thead><tr><th>Period</th><th>Merchant</th><th>Orders</th><th>Gross</th><th>Commission</th><th>Net</th><th>Status</th><th /></tr></thead>
-        <tbody>{merchantSettlements.map((row) => <tr key={row.id}>
-          <td>{new Date(row.periodStart).toLocaleDateString()} → {new Date(row.periodEnd).toLocaleDateString()}</td>
-          <td><strong>{row.merchantName}</strong>{row.paymentReference ? <small className="block">{row.paymentReference}</small> : null}</td>
-          <td>{row.orderCount}</td><td>{money(row.grossMinor, row.currency)}</td><td>{money(row.commissionMinor, row.currency)}</td>
-          <td><strong>{money(row.netPayableMinor, row.currency)}</strong></td>
-          <td><span className={`status-pill ${row.status.toLowerCase()}`}>{row.status}</span></td>
-          <td className="actions">
-            {row.status === "PENDING" && <button className="ghost" onClick={() => void transitionSettlement("merchant", row.id, "approve")}>Approve</button>}
-            {row.status === "APPROVED" && <button onClick={() => setPayDialog({ kind: "merchant", id: row.id })}>Mark paid</button>}
-            {(row.status === "PENDING" || row.status === "APPROVED") && <button className="ghost danger" onClick={() => void transitionSettlement("merchant", row.id, "fail")}>Fail</button>}
-          </td>
-        </tr>)}</tbody>
-      </table>
-      {merchantSettlements.length === 0 && <p className="empty">No merchant settlements in this filter.</p>}
+      <DataTable
+        tableId="merchant-settlements"
+        rows={merchantSettlements}
+        columns={MERCHANT_SETTLEMENT_COLUMNS}
+        rowKey={(row) => row.id}
+        rowTitle={(row) => `${row.merchantName} · ${money(row.netPayableMinor, row.currency)}`}
+        statusOf={(row) => row.status}
+        searchPlaceholder="Search merchant or reference"
+        emptyMessage="No merchant settlements in this filter."
+        onError={onError}
+        renderDrawer={(row, close) => <div className="stack">
+          <dl className="detail-list">
+            <div><dt>Status</dt><dd><StatusBadge status={row.status} /></dd></div>
+            <div><dt>Period</dt><dd>{SETTLEMENT_PERIOD(row)}</dd></div>
+            <div><dt>Orders</dt><dd>{row.orderCount}</dd></div>
+            <div><dt>Gross</dt><dd>{money(row.grossMinor, row.currency)}</dd></div>
+            <div><dt>Commission</dt><dd>{money(row.commissionMinor, row.currency)}</dd></div>
+            <div><dt>Refunds</dt><dd>{money(row.refundsMinor, row.currency)}</dd></div>
+            <div><dt>Net payable</dt><dd>{money(row.netPayableMinor, row.currency)}</dd></div>
+            <div><dt>Reference</dt><dd>{row.paymentReference ?? "—"}</dd></div>
+            {row.notes ? <div><dt>Notes</dt><dd>{row.notes}</dd></div> : null}
+            <div><dt>Paid at</dt><dd>{shortDate(row.paidAt)}</dd></div>
+          </dl>
+          {settlementActions("merchant", row.id, row.status)}
+          <div className="actions"><button type="button" className="ghost" onClick={close}>Close details</button></div>
+        </div>}
+      />
     </div>
 
-    <div className="panel table-wrap">
+    <div className="panel">
       <div className="panel-head"><div><p className="eyebrow">COURIERS</p><h2>Payout batches</h2></div></div>
-      <table><thead><tr><th>Period</th><th>Courier</th><th>Orders</th><th>Earnings</th><th>Tips</th><th>Net</th><th>Status</th><th /></tr></thead>
-        <tbody>{courierPayouts.map((row) => <tr key={row.id}>
-          <td>{new Date(row.periodStart).toLocaleDateString()} → {new Date(row.periodEnd).toLocaleDateString()}</td>
-          <td><strong>{row.courierName ?? "Unnamed courier"}</strong><small className="block">{row.courierPhone ?? ""}{row.paymentReference ? ` · ${row.paymentReference}` : ""}</small></td>
-          <td>{row.orderCount}</td><td>{money(row.grossMinor, row.currency)}</td><td>{money(row.tipsMinor, row.currency)}</td>
-          <td><strong>{money(row.netPayableMinor, row.currency)}</strong></td>
-          <td><span className={`status-pill ${row.status.toLowerCase()}`}>{row.status}</span></td>
-          <td className="actions">
-            {row.status === "PENDING" && <button className="ghost" onClick={() => void transitionSettlement("courier", row.id, "approve")}>Approve</button>}
-            {row.status === "APPROVED" && <button onClick={() => setPayDialog({ kind: "courier", id: row.id })}>Mark paid</button>}
-            {(row.status === "PENDING" || row.status === "APPROVED") && <button className="ghost danger" onClick={() => void transitionSettlement("courier", row.id, "fail")}>Fail</button>}
-          </td>
-        </tr>)}</tbody>
-      </table>
-      {courierPayouts.length === 0 && <p className="empty">No courier payouts in this filter.</p>}
+      <DataTable
+        tableId="courier-payouts"
+        rows={courierPayouts}
+        columns={COURIER_PAYOUT_COLUMNS}
+        rowKey={(row) => row.id}
+        rowTitle={(row) => `${row.courierName ?? "Unnamed courier"} · ${money(row.netPayableMinor, row.currency)}`}
+        statusOf={(row) => row.status}
+        searchPlaceholder="Search courier or reference"
+        emptyMessage="No courier payouts in this filter."
+        onError={onError}
+        renderDrawer={(row, close) => <div className="stack">
+          <dl className="detail-list">
+            <div><dt>Status</dt><dd><StatusBadge status={row.status} /></dd></div>
+            <div><dt>Period</dt><dd>{SETTLEMENT_PERIOD(row)}</dd></div>
+            <div><dt>Orders</dt><dd>{row.orderCount}</dd></div>
+            <div><dt>Earnings</dt><dd>{money(row.grossMinor, row.currency)}</dd></div>
+            <div><dt>Deductions</dt><dd>{money(row.deductionsMinor, row.currency)}</dd></div>
+            <div><dt>Tips</dt><dd>{money(row.tipsMinor, row.currency)}</dd></div>
+            <div><dt>Net payable</dt><dd>{money(row.netPayableMinor, row.currency)}</dd></div>
+            <div><dt>Reference</dt><dd>{row.paymentReference ?? "—"}</dd></div>
+            {row.notes ? <div><dt>Notes</dt><dd>{row.notes}</dd></div> : null}
+            <div><dt>Paid at</dt><dd>{shortDate(row.paidAt)}</dd></div>
+          </dl>
+          {settlementActions("courier", row.id, row.status)}
+          <div className="actions"><button type="button" className="ghost" onClick={close}>Close details</button></div>
+        </div>}
+      />
     </div>
     <ReasonDialog
       open={payDialog != null}
@@ -408,23 +491,37 @@ export function CodPanel({ refreshKey, notify, onError }: PanelProps) {
         <Metric label="Remitted" value={String(codRows.filter((c) => c.status === "REMITTED" || c.status === "RECONCILED").length)} note="Cash remitted" />
       </div>
     </div>
-    <div className="panel table-wrap">
-      <table><thead><tr><th>Order</th><th>Amount</th><th>Status</th><th>Collected</th><th>Remitted</th><th>Ref</th><th /></tr></thead>
-        <tbody>{codRows.map((row) => <tr key={row.id}>
-          <td><small>{row.orderId.slice(0, 8)}…</small></td>
-          <td><strong>{money(row.amountMinor, row.currency)}</strong></td>
-          <td><span className={`status-pill ${row.status.toLowerCase()}`}>{row.status}</span></td>
-          <td>{row.collectedAt ? shortDate(row.collectedAt) : "—"}</td>
-          <td>{row.remittedAt ? shortDate(row.remittedAt) : "—"}</td>
-          <td>{row.remittanceReference ?? "—"}</td>
-          <td className="actions">
-            {row.status === "PENDING" && <button className="ghost" onClick={() => void codAction(row.orderId, "collect")}>Collect</button>}
-            {row.status === "COLLECTED" && <button onClick={() => setRemitOrderId(row.orderId)}>Remit</button>}
-            {(row.status === "REMITTED") && <button className="ghost" onClick={() => void codAction(row.orderId, "reconcile")}>Reconcile</button>}
-          </td>
-        </tr>)}</tbody>
-      </table>
-      {codRows.length === 0 && <p className="empty">No COD entries.</p>}
+    <div className="panel">
+      <div className="panel-head"><div><p className="eyebrow">ENTRIES</p><h2>COD ledger</h2></div></div>
+      <DataTable
+        tableId="cod"
+        rows={codRows}
+        columns={COD_COLUMNS}
+        rowKey={(row) => row.id}
+        rowTitle={(row) => `COD ${money(row.amountMinor, row.currency)}`}
+        statusOf={(row) => row.status}
+        searchPlaceholder="Search order or reference"
+        emptyMessage="No COD entries."
+        onError={onError}
+        renderDrawer={(row, close) => <div className="stack">
+          <dl className="detail-list">
+            <div><dt>Status</dt><dd><StatusBadge status={row.status} /></dd></div>
+            <div><dt>Order</dt><dd>{row.orderId}</dd></div>
+            <div><dt>Amount</dt><dd>{money(row.amountMinor, row.currency)}</dd></div>
+            <div><dt>Collected by</dt><dd>{row.collectedBy ?? "—"}</dd></div>
+            <div><dt>Collected at</dt><dd>{shortDate(row.collectedAt)}</dd></div>
+            <div><dt>Remitted at</dt><dd>{shortDate(row.remittedAt)}</dd></div>
+            <div><dt>Remittance reference</dt><dd>{row.remittanceReference ?? "—"}</dd></div>
+            <div><dt>Reconciled at</dt><dd>{shortDate(row.reconciledAt)}</dd></div>
+          </dl>
+          <div className="actions">
+            {row.status === "PENDING" && <button type="button" className="ghost" onClick={() => void codAction(row.orderId, "collect")}>Collect</button>}
+            {row.status === "COLLECTED" && <button type="button" onClick={() => setRemitOrderId(row.orderId)}>Remit</button>}
+            {row.status === "REMITTED" && <button type="button" className="ghost" onClick={() => void codAction(row.orderId, "reconcile")}>Reconcile</button>}
+            <button type="button" className="ghost" onClick={close}>Close details</button>
+          </div>
+        </div>}
+      />
     </div>
     <ReasonDialog
       open={remitOrderId != null}
@@ -521,32 +618,44 @@ export function LedgerPanel({ refreshKey, onError }: Omit<PanelProps, "notify">)
         <Metric label="Accounts" value={String(ledgerBalances.length)} note="Ledger accounts" />
       </div>
     </div>
-    <div className="panel table-wrap">
+    <div className="panel">
       <div className="panel-head"><div><p className="eyebrow">BALANCES</p><h2>Account balances</h2></div></div>
-      <table><thead><tr><th>Account</th><th>Type</th><th>Debit</th><th>Credit</th><th>Net</th></tr></thead>
-        <tbody>{ledgerBalances.map((bal) => <tr key={bal.accountCode}>
-          <td><strong>{bal.accountCode}</strong></td>
-          <td>{bal.accountType}</td>
-          <td>{money(bal.debitMinor)}</td>
-          <td>{money(bal.creditMinor)}</td>
-          <td><strong>{money(bal.netMinor)}</strong></td>
-        </tr>)}</tbody>
-      </table>
-      {ledgerBalances.length === 0 && <p className="empty">No balances.</p>}
+      <DataTable
+        tableId="ledger-balances"
+        rows={ledgerBalances}
+        columns={LEDGER_BALANCE_COLUMNS}
+        rowKey={(row) => row.accountCode}
+        rowTitle={(row) => row.accountCode}
+        searchPlaceholder="Search account code or type"
+        emptyMessage="No balances."
+        onError={onError}
+      />
     </div>
-    <div className="panel table-wrap">
+    <div className="panel">
       <div className="panel-head"><div><p className="eyebrow">ENTRIES</p><h2>Recent ledger entries</h2></div></div>
-      <table><thead><tr><th>When</th><th>Account</th><th>Description</th><th>Debit</th><th>Credit</th><th>Ref</th></tr></thead>
-        <tbody>{ledgerEntries.map((entry) => <tr key={entry.id}>
-          <td>{shortDate(entry.occurredAt)}</td>
-          <td><strong>{entry.accountCode}</strong><small className="block">{entry.accountType}</small></td>
-          <td>{entry.description ?? "—"}</td>
-          <td>{entry.debitMinor ? money(entry.debitMinor, entry.currency) : "—"}</td>
-          <td>{entry.creditMinor ? money(entry.creditMinor, entry.currency) : "—"}</td>
-          <td>{entry.referenceType ? <small>{entry.referenceType}/{entry.referenceId?.slice(0, 8)}</small> : "—"}</td>
-        </tr>)}</tbody>
-      </table>
-      {ledgerEntries.length === 0 && <p className="empty">No ledger entries.</p>}
+      <DataTable
+        tableId="ledger-entries"
+        rows={ledgerEntries}
+        columns={LEDGER_ENTRY_COLUMNS}
+        rowKey={(row) => row.id}
+        rowTitle={(row) => row.description ?? row.accountCode}
+        searchPlaceholder="Search account, description or reference"
+        emptyMessage="No ledger entries."
+        onError={onError}
+        renderDrawer={(entry, close) => <div className="stack">
+          <dl className="detail-list">
+            <div><dt>When</dt><dd>{shortDate(entry.occurredAt)}</dd></div>
+            <div><dt>Account</dt><dd>{entry.accountCode} ({entry.accountType})</dd></div>
+            <div><dt>Description</dt><dd>{entry.description ?? "—"}</dd></div>
+            <div><dt>Debit</dt><dd>{entry.debitMinor ? money(entry.debitMinor, entry.currency) : "—"}</dd></div>
+            <div><dt>Credit</dt><dd>{entry.creditMinor ? money(entry.creditMinor, entry.currency) : "—"}</dd></div>
+            <div><dt>Reference</dt><dd>{entry.referenceType ? `${entry.referenceType}/${entry.referenceId ?? ""}` : "—"}</dd></div>
+            <div><dt>Posted</dt><dd>{shortDate(entry.postedAt)}</dd></div>
+            <div><dt>Ledger</dt><dd>{entry.ledgerId}</dd></div>
+          </dl>
+          <div className="actions"><button type="button" className="ghost" onClick={close}>Close details</button></div>
+        </div>}
+      />
     </div>
   </section>;
 }

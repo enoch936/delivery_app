@@ -366,3 +366,46 @@ tbody tr:hover{ background: rgba(32,38,31,0.025); }
 .reason-presets .preset-chip{border:1px solid var(--line);background:var(--surface-2,transparent);color:inherit;border-radius:999px;padding:.35rem .7rem;font-size:.82rem;cursor:pointer}
 .reason-presets .preset-chip:hover,.reason-presets .preset-chip.selected{border-color:var(--accent);background:var(--accent-soft,rgba(0,0,0,.06))}
 .reason-audit-note{margin:.5rem 0 0;font-size:.82rem;color:var(--muted);display:flex;gap:.4rem;align-items:baseline}
+
+/* Shared status tones and operations data table */
+.status-pill.status-good{background:var(--green-soft);color:var(--green)}
+.status-pill.status-bad{background:#f7e3e0;color:var(--red)}
+.status-pill.status-warn{background:#f4edda;color:var(--amber)}
+.status-pill.status-info{background:#e6eff5;color:#2c5f7c}
+.status-pill.status-neutral{background:#eee7d6;color:var(--amber)}
+.status-text.status-good{color:var(--green)}
+.status-text.status-bad{color:var(--red)}
+.status-text.status-warn{color:var(--amber)}
+.status-text.status-info{color:#2c5f7c}
+
+.ops-table{display:grid;gap:.75rem}
+.ops-table-controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:flex-end;position:relative}
+.ops-table-search{flex:1 1 210px;max-width:340px;padding:.5rem .75rem;font-size:.85rem;text-transform:none;letter-spacing:normal}
+.ops-table-filter{font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);gap:.25rem}
+.ops-table-filter select{padding:.45rem .6rem;font-size:.8rem;min-width:120px}
+.ops-column-picker{position:relative}
+.ops-column-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:210px;max-height:280px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 28px rgba(32,38,31,.16);padding:.6rem;display:grid;gap:.4rem}
+.ops-column-menu .check{flex-direction:row;align-items:center;text-transform:none;letter-spacing:normal;font-size:.82rem;font-weight:500;color:var(--ink);cursor:pointer}
+.ops-column-menu .check input{width:auto}
+.ops-table-controls>.ghost,.ops-column-picker>.ghost{padding:.52rem .8rem;font-size:.78rem;white-space:nowrap}
+.ops-bulk-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem;background:var(--sidebar);color:var(--sidebar-ink);border-radius:12px;padding:.6rem .85rem;font-size:.84rem}
+.ops-bulk-bar .ghost{color:var(--sidebar-ink);border-color:rgba(255,255,255,.35)}
+.ops-bulk-bar .link-button{color:#c8d0c7}
+.ops-table-scroll{max-height:min(62vh,680px);overflow:auto;border:1px solid var(--line);border-radius:12px}
+.ops-table-scroll .table-wrap{overflow:visible}
+.ops-table-scroll table{border-collapse:separate;border-spacing:0}
+.ops-table-scroll thead th{position:sticky;top:0;z-index:2;background:var(--panel);border-bottom:1px solid var(--line);padding:.45rem .6rem;white-space:nowrap}
+.ops-table-scroll th.ops-right,.ops-table-scroll td.ops-right{text-align:right}
+.ops-table-scroll th.ops-check-col,.ops-table-scroll td.ops-check-col{width:36px;text-align:center}
+.ops-table-scroll input[type="checkbox"]{width:16px;height:16px;cursor:pointer}
+.ops-sort{background:transparent;border:0;color:var(--muted);padding:0;font-size:inherit;font-weight:inherit;letter-spacing:inherit;text-transform:inherit;white-space:nowrap}
+.ops-sort:hover{color:var(--ink);transform:none;filter:none}
+.ops-table-footer{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.6rem;font-size:.8rem;color:var(--muted)}
+.ops-cursor-label{font-family:monospace;font-size:.72rem}
+.ops-drawer-backdrop{position:fixed;inset:0;z-index:1150;display:flex;justify-content:flex-end;background:rgba(24,28,22,.32);backdrop-filter:blur(2px)}
+.ops-drawer{width:min(100%,520px);max-height:100vh;overflow:auto;border-radius:0;border-top:0;border-bottom:0;border-right:0;padding:1.25rem;box-shadow:-12px 0 32px rgba(24,28,22,.16)}
+.ops-drawer .detail-list{margin:0}
+@media (max-width:720px){
+  .ops-table-search{max-width:none;flex-basis:100%}
+  .ops-drawer{width:100%}
+}

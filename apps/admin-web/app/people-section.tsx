@@ -6,9 +6,38 @@ import {
   ROLES, USER_STATUSES,
   type CourierRow, type DocumentRow, type MerchantDocumentRow, type MerchantRow, type UserRow
 } from "./admin-types";
+import { DataTable, type TableColumn } from "./data-table";
 import { ReasonDialog } from "./reason-dialog";
+import { StatusBadge } from "./status-badge";
 
 type PanelProps = { refreshKey: number; notify: (message: string) => void; onError: (message: string) => void };
+
+const MERCHANT_COLUMNS: TableColumn<MerchantRow>[] = [
+  { key: "merchant", label: "Merchant", render: (row) => <><strong>{row.displayName}</strong><small className="block">{row.slug}</small></>, sort: (row) => row.displayName },
+  { key: "owner", label: "Owner", render: (row) => row.ownerPhone ?? "—", sort: (row) => row.ownerPhone ?? "" },
+  { key: "orders", label: "Orders", render: (row) => row.orderCount, sort: (row) => row.orderCount, align: "right" },
+  { key: "rating", label: "Rating", render: (row) => <>{row.rating.toFixed(1)} <small>({row.ratingCount})</small></>, sort: (row) => row.rating, align: "right" },
+  { key: "status", label: "Status", render: (row) => <><StatusBadge status={row.status} />{row.rejectionReason || row.suspensionReason ? <small className="block">{row.rejectionReason ?? row.suspensionReason}</small> : null}</>, sort: (row) => row.status },
+  { key: "docs", label: "Docs", render: (row) => row.pendingDocuments, sort: (row) => row.pendingDocuments, align: "right" },
+  { key: "joined", label: "Joined", render: (row) => shortDate(row.createdAt), sort: (row) => row.createdAt }
+];
+
+const COURIER_COLUMNS: TableColumn<CourierRow>[] = [
+  { key: "courier", label: "Courier", render: (row) => <><strong>{row.fullName ?? "Unnamed courier"}</strong><small className="block">{row.phoneE164}{row.isOnline ? " · online" : ""}</small></>, sort: (row) => row.fullName ?? row.phoneE164 ?? "" },
+  { key: "vehicle", label: "Vehicle", render: (row) => <>{row.vehicleType ?? "—"}<small className="block">{row.vehiclePlate ?? ""}</small></>, sort: (row) => row.vehicleType ?? "" },
+  { key: "rating", label: "Rating", render: (row) => row.rating.toFixed(1), sort: (row) => row.rating, align: "right" },
+  { key: "deliveries", label: "Deliveries", render: (row) => row.completedDeliveries, sort: (row) => row.completedDeliveries, align: "right" },
+  { key: "docs", label: "Pending docs", render: (row) => row.pendingDocuments, sort: (row) => row.pendingDocuments, align: "right" },
+  { key: "status", label: "Status", render: (row) => <StatusBadge status={row.status} />, sort: (row) => row.status }
+];
+
+const USER_COLUMNS: TableColumn<UserRow>[] = [
+  { key: "user", label: "User", render: (row) => <strong>{row.displayName ?? "Unnamed"}</strong>, sort: (row) => row.displayName ?? "" },
+  { key: "contact", label: "Contact", render: (row) => <>{row.phoneE164 ?? "—"}<small className="block">{row.email ?? ""}</small></>, sort: (row) => row.phoneE164 ?? row.email ?? "" },
+  { key: "roles", label: "Roles", render: (row) => Array.isArray(row.roles) ? row.roles.join(", ") || "—" : "—", sort: (row) => row.roles.join(", ") },
+  { key: "status", label: "Status", render: (row) => <StatusBadge status={row.accountStatus} />, sort: (row) => row.accountStatus },
+  { key: "joined", label: "Joined", render: (row) => shortDate(row.createdAt), sort: (row) => row.createdAt }
+];
 
 export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: PanelProps & { statusFilter: string }) {
   const [merchants, setMerchants] = useState<MerchantRow[]>([]);
@@ -80,41 +109,54 @@ export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: Pa
   }
 
   return <section className="stack">
-    <div className="panel table-wrap">
-      <table><thead><tr><th>Merchant</th><th>Owner</th><th>Orders</th><th>Rating</th><th>Status</th><th>Joined</th><th /></tr></thead>
-        <tbody>{merchants.map((merchant) => <tr key={merchant.id}>
-          <td><strong>{merchant.displayName}</strong><small className="block">{merchant.slug}</small></td>
-          <td>{merchant.ownerPhone ?? "—"}</td><td>{merchant.orderCount}</td>
-          <td>{merchant.rating.toFixed(1)} <small>({merchant.ratingCount})</small></td>
-          <td><span className={`status-pill ${merchant.status}`}>{merchant.status}</span>{merchant.rejectionReason ? <small className="block">{merchant.rejectionReason}</small> : null}{merchant.suspensionReason ? <small className="block">{merchant.suspensionReason}</small> : null}</td>
-          <td>{shortDate(merchant.createdAt)}</td>
-          <td className="actions">
-            {merchant.status === "pending" && <button className="ghost" onClick={() => void setMerchantStatus(merchant, "active")}>Approve</button>}
-            {merchant.status === "pending" && <button className="ghost danger" onClick={() => setRejectingMerchant(merchant)}>Reject</button>}
-            {merchant.status === "suspended" && <button className="ghost" onClick={() => void setMerchantStatus(merchant, "active")}>Reactivate</button>}
-            {merchant.status !== "closed" && <button className="ghost danger" onClick={() => setSuspendingMerchant(merchant)}>Suspend</button>}
-            <button className="ghost" onClick={() => void openMerchantDocuments(merchant)}>{merchant.pendingDocuments} docs</button>
-          </td>
-        </tr>)}</tbody>
-      </table>
-      {merchants.length === 0 && <p className="empty">No merchants match this filter.</p>}
-    </div>
-    {merchantDocuments && <div className="panel">
-      <div className="panel-head">
-        <div><p className="eyebrow">MERCHANT DOCUMENTS</p><h2>{merchantDocuments.merchant.displayName}</h2></div>
-        <button className="ghost" onClick={() => setMerchantDocuments(null)}>Close</button>
-      </div>
-      {merchantDocuments.items.length === 0 ? <p className="muted">No documents uploaded.</p> : <div className="stack">
-        {merchantDocuments.items.map((document) => <div className="document-row" key={document.id}>
-          <div><strong>{document.documentType.replaceAll("_", " ")}</strong><small className="block">{document.storageKey}</small>{document.reviewNotes ? <small className="block">Review: {document.reviewNotes}</small> : null}</div>
-          <span className={`status-pill ${document.status}`}>{document.status}</span>
+    <div className="panel">
+      <div className="panel-head"><div><p className="eyebrow">MERCHANTS</p><h2>Merchant directory</h2></div></div>
+      <DataTable
+        tableId="merchants"
+        rows={merchants}
+        columns={MERCHANT_COLUMNS}
+        rowKey={(row) => row.id}
+        rowTitle={(row) => row.displayName}
+        statusOf={(row) => row.status}
+        searchPlaceholder="Search name, slug or owner"
+        emptyMessage="No merchants match this filter."
+        onError={onError}
+        filters={[{ key: "docs", label: "Pending docs", options: [{ value: "yes", label: "Has pending docs" }], match: (row, value) => value === "yes" && row.pendingDocuments > 0 }]}
+        bulkActions={[{
+          label: "Approve pending",
+          onClick: (selected) => { for (const merchant of selected) if (merchant.status === "pending") void setMerchantStatus(merchant, "active"); }
+        }]}
+        renderDrawer={(merchant) => <div className="stack">
+          <dl className="detail-list">
+            <div><dt>Status</dt><dd><StatusBadge status={merchant.status} /></dd></div>
+            <div><dt>Owner</dt><dd>{merchant.ownerPhone ?? "—"}</dd></div>
+            <div><dt>Orders</dt><dd>{merchant.orderCount}</dd></div>
+            <div><dt>Rating</dt><dd>{merchant.rating.toFixed(1)} ({merchant.ratingCount})</dd></div>
+            <div><dt>Joined</dt><dd>{shortDate(merchant.createdAt)}</dd></div>
+            {merchant.rejectionReason ? <div><dt>Rejection reason</dt><dd>{merchant.rejectionReason}</dd></div> : null}
+            {merchant.suspensionReason ? <div><dt>Suspension reason</dt><dd>{merchant.suspensionReason}</dd></div> : null}
+          </dl>
           <div className="actions">
-            <button className="ghost" onClick={() => void reviewMerchantDocument(document, "approved")}>Approve</button>
-            <button className="ghost danger" onClick={() => setRejectingDocument(document)}>Reject</button>
+            {merchant.status === "pending" && <button type="button" className="ghost" onClick={() => void setMerchantStatus(merchant, "active")}>Approve</button>}
+            {merchant.status === "pending" && <button type="button" className="ghost danger" onClick={() => setRejectingMerchant(merchant)}>Reject</button>}
+            {merchant.status === "suspended" && <button type="button" className="ghost" onClick={() => void setMerchantStatus(merchant, "active")}>Reactivate</button>}
+            {merchant.status !== "closed" && <button type="button" className="ghost danger" onClick={() => setSuspendingMerchant(merchant)}>Suspend</button>}
+            <button type="button" className="ghost" onClick={() => void openMerchantDocuments(merchant)}>Review documents ({merchant.pendingDocuments})</button>
           </div>
-        </div>)}
-      </div>}
-    </div>}
+          {merchantDocuments?.merchant.id === merchant.id ? <div className="stack">
+            <p className="eyebrow">DOCUMENTS</p>
+            {merchantDocuments.items.length === 0 ? <p className="muted">No documents uploaded.</p> : merchantDocuments.items.map((document) => <div className="document-row" key={document.id}>
+              <div><strong>{document.documentType.replaceAll("_", " ")}</strong><small className="block">{document.storageKey}</small>{document.reviewNotes ? <small className="block">Review: {document.reviewNotes}</small> : null}</div>
+              <StatusBadge status={document.status} />
+              <div className="actions">
+                <button type="button" className="ghost" onClick={() => void reviewMerchantDocument(document, "approved")}>Approve</button>
+                <button type="button" className="ghost danger" onClick={() => setRejectingDocument(document)}>Reject</button>
+              </div>
+            </div>)}
+          </div> : null}
+        </div>}
+      />
+    </div>
     <ReasonDialog
       open={rejectingMerchant != null}
       title="Reject this merchant?"
@@ -205,39 +247,54 @@ export function CouriersPanel({ statusFilter, refreshKey, notify, onError }: Pan
   }
 
   return <section className="stack">
-    <div className="panel table-wrap">
-      <table><thead><tr><th>Courier</th><th>Vehicle</th><th>Rating</th><th>Deliveries</th><th>Docs</th><th>Status</th><th /></tr></thead>
-        <tbody>{couriers.map((courier) => <tr key={courier.userId}>
-          <td><strong>{courier.fullName ?? "Unnamed courier"}</strong><small className="block">{courier.phoneE164}{courier.isOnline ? " · online" : ""}</small></td>
-          <td>{courier.vehicleType ?? "—"}<small className="block">{courier.vehiclePlate ?? ""}</small></td>
-          <td>{courier.rating.toFixed(1)}</td><td>{courier.completedDeliveries}</td>
-          <td><button className="ghost" onClick={() => void openDocuments(courier)}>{courier.pendingDocuments} pending</button></td>
-          <td><span className={`status-pill ${courier.status}`}>{courier.status}</span></td>
-          <td className="actions">
-            {courier.status !== "approved" && <button className="ghost" onClick={() => void reviewCourier(courier, "approve")}>Approve</button>}
-            {courier.status === "pending" && <button className="ghost danger" onClick={() => setCourierDecision({ courier, decision: "reject" })}>Reject</button>}
-            {courier.status === "approved" && <button className="ghost danger" onClick={() => setCourierDecision({ courier, decision: "suspend" })}>Suspend</button>}
-          </td>
-        </tr>)}</tbody>
-      </table>
-      {couriers.length === 0 && <p className="empty">No couriers match this filter.</p>}
-    </div>
-    {documents && <div className="panel">
-      <div className="panel-head">
-        <div><p className="eyebrow">DOCUMENT REVIEW</p><h2>{documents.courier.fullName ?? "Courier"}</h2></div>
-        <button className="ghost" onClick={() => setDocuments(null)}>Close</button>
-      </div>
-      {documents.items.length === 0 ? <p className="muted">No documents uploaded.</p> : <div className="stack">
-        {documents.items.map((document) => <div className="document-row" key={document.id}>
-          <div><strong>{document.document_type.replaceAll("_", " ")}</strong><small className="block">{document.storage_key}</small></div>
-          <span className={`status-pill ${document.status}`}>{document.status}</span>
+    <div className="panel">
+      <div className="panel-head"><div><p className="eyebrow">COURIERS</p><h2>Courier directory</h2></div></div>
+      <DataTable
+        tableId="couriers"
+        rows={couriers}
+        columns={COURIER_COLUMNS}
+        rowKey={(row) => row.userId}
+        rowTitle={(row) => row.fullName ?? row.phoneE164 ?? "Courier"}
+        statusOf={(row) => row.status}
+        searchPlaceholder="Search name, phone or plate"
+        emptyMessage="No couriers match this filter."
+        onError={onError}
+        filters={[{ key: "online", label: "Availability", options: [{ value: "online", label: "Online" }, { value: "offline", label: "Offline" }], match: (row, value) => value === "online" ? row.isOnline : !row.isOnline }]}
+        bulkActions={[{
+          label: "Approve pending",
+          onClick: (selected) => { for (const courier of selected) if (courier.status === "pending") void reviewCourier(courier, "approve"); }
+        }]}
+        renderDrawer={(courier) => <div className="stack">
+          <dl className="detail-list">
+            <div><dt>Status</dt><dd><StatusBadge status={courier.status} /></dd></div>
+            <div><dt>Phone</dt><dd>{courier.phoneE164 ?? "—"}</dd></div>
+            <div><dt>Vehicle</dt><dd>{courier.vehicleType ?? "—"} {courier.vehiclePlate ?? ""}</dd></div>
+            <div><dt>Rating</dt><dd>{courier.rating.toFixed(1)}</dd></div>
+            <div><dt>Completed deliveries</dt><dd>{courier.completedDeliveries}</dd></div>
+            <div><dt>Availability</dt><dd>{courier.isOnline ? "Online" : "Offline"}</dd></div>
+            <div><dt>Joined</dt><dd>{shortDate(courier.createdAt)}</dd></div>
+            {courier.rejectionReason ? <div><dt>Rejection reason</dt><dd>{courier.rejectionReason}</dd></div> : null}
+          </dl>
           <div className="actions">
-            <button className="ghost" onClick={() => void reviewDocument(document, "approved")}>Approve</button>
-            <button className="ghost danger" onClick={() => setRejectingCourierDocument(document)}>Reject</button>
+            {courier.status !== "approved" && <button type="button" className="ghost" onClick={() => void reviewCourier(courier, "approve")}>Approve</button>}
+            {courier.status === "pending" && <button type="button" className="ghost danger" onClick={() => setCourierDecision({ courier, decision: "reject" })}>Reject</button>}
+            {courier.status === "approved" && <button type="button" className="ghost danger" onClick={() => setCourierDecision({ courier, decision: "suspend" })}>Suspend</button>}
+            <button type="button" className="ghost" onClick={() => void openDocuments(courier)}>Review documents ({courier.pendingDocuments})</button>
           </div>
-        </div>)}
-      </div>}
-    </div>}
+          {documents?.courier.userId === courier.userId ? <div className="stack">
+            <p className="eyebrow">DOCUMENT REVIEW</p>
+            {documents.items.length === 0 ? <p className="muted">No documents uploaded.</p> : documents.items.map((document) => <div className="document-row" key={document.id}>
+              <div><strong>{document.document_type.replaceAll("_", " ")}</strong><small className="block">{document.storage_key}</small></div>
+              <StatusBadge status={document.status} />
+              <div className="actions">
+                <button type="button" className="ghost" onClick={() => void reviewDocument(document, "approved")}>Approve</button>
+                <button type="button" className="ghost danger" onClick={() => setRejectingCourierDocument(document)}>Reject</button>
+              </div>
+            </div>)}
+          </div> : null}
+        </div>}
+      />
+    </div>
     <ReasonDialog
       open={courierDecision != null}
       title={courierDecision?.decision === "suspend" ? "Suspend this courier?" : "Reject this courier?"}
@@ -301,26 +358,46 @@ export function UsersPanel({ refreshKey, notify, onError }: PanelProps) {
   }
 
   return <section className="stack">
-    <form className="toolbar-inline" onSubmit={(event) => { event.preventDefault(); void load(); }}>
-      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search phone, email or name" />
-      <button>Search</button>
-    </form>
-    {editingUser && <div className="panel">
-      <div className="panel-head"><div><p className="eyebrow">ROLE ASSIGNMENT</p><h2>{editingUser.displayName ?? editingUser.phoneE164}</h2></div><button className="ghost" onClick={() => setEditingUser(null)}>Cancel</button></div>
-      <div className="role-grid">{ROLES.map((role) => <label className="check" key={role}><input type="checkbox" checked={draftRoles.includes(role)} onChange={(event) => setDraftRoles((current) => event.target.checked ? [...current, role] : current.filter((item) => item !== role))} /> {role.replaceAll("_", " ")}</label>)}</div>
-      <button onClick={() => void saveRoles()}>Save roles</button>
-    </div>}
-    <div className="panel table-wrap">
-      <table><thead><tr><th>User</th><th>Contact</th><th>Roles</th><th>Status</th><th>Joined</th><th /></tr></thead>
-        <tbody>{users.map((user) => <tr key={user.id}>
-          <td><strong>{user.displayName ?? "Unnamed"}</strong></td><td>{user.phoneE164 ?? "—"}<small className="block">{user.email ?? ""}</small></td>
-          <td>{Array.isArray(user.roles) ? user.roles.join(", ") || "—" : "—"}</td>
-          <td><select value={user.accountStatus} onChange={(event) => void setUserStatus(user, event.target.value)}>{USER_STATUSES.map((status) => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}</select></td>
-          <td>{shortDate(user.createdAt)}</td>
-          <td><button className="ghost" onClick={() => { setEditingUser(user); setDraftRoles(user.roles); }}>Edit roles</button></td>
-        </tr>)}</tbody>
-      </table>
-      {users.length === 0 && <p className="empty">No users found.</p>}
+    <div className="panel">
+      <div className="panel-head">
+        <div><p className="eyebrow">USERS</p><h2>Accounts & roles</h2></div>
+        <form className="toolbar-inline" onSubmit={(event) => { event.preventDefault(); void load(); }}>
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search phone, email or name" />
+          <button type="submit">Search</button>
+        </form>
+      </div>
+      <DataTable
+        tableId="users"
+        rows={users}
+        columns={USER_COLUMNS}
+        rowKey={(row) => row.id}
+        rowTitle={(row) => row.displayName ?? row.phoneE164 ?? "User"}
+        statusOf={(row) => row.accountStatus}
+        searchPlaceholder="Search loaded accounts"
+        emptyMessage="No users found."
+        onError={onError}
+        renderDrawer={(user) => <div className="stack">
+          <dl className="detail-list">
+            <div><dt>Status</dt><dd><StatusBadge status={user.accountStatus} /></dd></div>
+            <div><dt>Phone</dt><dd>{user.phoneE164 ?? "—"}</dd></div>
+            <div><dt>Email</dt><dd>{user.email ?? "—"}</dd></div>
+            <div><dt>Roles</dt><dd>{user.roles.join(", ") || "—"}</dd></div>
+            <div><dt>Joined</dt><dd>{shortDate(user.createdAt)}</dd></div>
+          </dl>
+          <label>Account status
+            <select value={user.accountStatus} onChange={(event) => void setUserStatus(user, event.target.value)}>
+              {USER_STATUSES.map((status) => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}
+            </select>
+          </label>
+          {editingUser?.id === user.id ? <div className="stack">
+            <p className="eyebrow">ROLE ASSIGNMENT</p>
+            <div className="role-grid">{ROLES.map((role) => <label className="check" key={role}><input type="checkbox" checked={draftRoles.includes(role)} onChange={(event) => setDraftRoles((current) => event.target.checked ? [...current, role] : current.filter((item) => item !== role))} /> {role.replaceAll("_", " ")}</label>)}</div>
+            <div className="actions"><button type="button" onClick={() => void saveRoles()}>Save roles</button><button type="button" className="ghost" onClick={() => setEditingUser(null)}>Cancel</button></div>
+          </div> : <div className="actions">
+            <button type="button" className="ghost" onClick={() => { setEditingUser(user); setDraftRoles(user.roles); }}>Edit roles</button>
+          </div>}
+        </div>}
+      />
     </div>
   </section>;
 }

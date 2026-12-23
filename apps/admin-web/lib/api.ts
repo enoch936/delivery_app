@@ -66,6 +66,11 @@ export function saveSession(session: Session | null): void {
   else window.localStorage.removeItem(STORAGE_KEY);
 }
 
+/** Stable identifier for per-user saved table views, falling back to "anonymous" before sign-in. */
+export function currentUserId(): string {
+  return loadSession()?.user.id || "anonymous";
+}
+
 async function parse<T>(response: Response): Promise<T> {
   const text = await response.text();
   const body = text ? JSON.parse(text) : null;
