@@ -5,6 +5,7 @@ import { api, logout, shortDate, type Session } from "../lib/api";
 import { AccountPhoto } from "./account-photo";
 import type { BusinessAccount, FleetDriver, FleetSnapshot, FleetVehicle } from "./admin-types";
 import { Metric } from "./overview";
+import { ReasonDialog } from "./reason-dialog";
 
 export function FleetWorkspace({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
   const [accounts, setAccounts] = useState<BusinessAccount[]>([]);
@@ -13,6 +14,7 @@ export function FleetWorkspace({ session, onSignedOut }: { session: Session; onS
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [driverToRemove, setDriverToRemove] = useState<FleetDriver | null>(null);
   const [toast, setToast] = useState("");
   const [vehicleDraft, setVehicleDraft] = useState({
     label: "", vehicleType: "van", makeModel: "", plateNumber: "",
@@ -139,15 +141,17 @@ export function FleetWorkspace({ session, onSignedOut }: { session: Session; onS
     }
   }
 
-  async function removeDriver(driver: FleetDriver) {
-    if (!fleet || !canManage || !window.confirm(`Remove ${driver.name ?? driver.phoneE164 ?? "this driver"} from this fleet?`)) return;
+  async function confirmRemoveDriver() {
+    if (!fleet || !canManage || !driverToRemove) return;
     setError("");
     try {
-      await api(`/v1/business/accounts/${fleet.account.id}/members/${driver.userId}`, { method: "DELETE" });
+      await api(`/v1/business/accounts/${fleet.account.id}/members/${driverToRemove.userId}`, { method: "DELETE" });
       notify("Driver removed from fleet eligibility.");
+      setDriverToRemove(null);
       await loadFleet();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not remove driver.");
+      throw cause;
     }
   }
 
@@ -250,7 +254,7 @@ export function FleetWorkspace({ session, onSignedOut }: { session: Session; onS
                   <td>{driver.vehicleType ?? "—"}</td>
                   <td><span className={`status-pill ${driver.available ? "active" : driver.eligible ? "pending" : "suspended"}`}>{driver.available ? "Available" : driver.eligible ? driver.hasActiveDelivery ? "On delivery" : driver.isOnline ? "Unavailable" : "Offline" : "Not eligible"}</span></td>
                   <td>{driver.deliveries} delivered<small className="block">{driver.deliveries ? Math.round(driver.onTimeDeliveries / driver.deliveries * 100) : 0}% on time</small></td>
-                  <td>{canManage && <button className="ghost danger" type="button" disabled={driver.hasActiveDelivery} onClick={() => void removeDriver(driver)}>Remove</button>}</td>
+                  <td>{canManage && <button className="ghost danger" type="button" disabled={driver.hasActiveDelivery} onClick={() => setDriverToRemove(driver)}>Remove</button>}</td>
                 </tr>)}
               </tbody></table>
               {!fleet.drivers.length && <p className="empty">Add a business member with the driver role, then ensure their courier profile is approved.</p>}
@@ -319,6 +323,15 @@ export function FleetWorkspace({ session, onSignedOut }: { session: Session; onS
         </section>
       </> : null}
     </main>
+    <ReasonDialog
+      open={driverToRemove != null}
+      title="Remove this driver?"
+      description={driverToRemove ? `${driverToRemove.name ?? driverToRemove.phoneE164 ?? "This driver"} will lose fleet eligibility. Active deliveries cannot be removed.` : undefined}
+      confirmLabel="Remove driver"
+      tone="danger"
+      onConfirm={() => confirmRemoveDriver()}
+      onCancel={() => setDriverToRemove(null)}
+    />
     {toast && <div className="toast" role="status">{toast}</div>}
   </div>;
 }

@@ -5,6 +5,7 @@ import { api, type Session } from "../lib/api";
 import type { LiveSnapshot } from "./admin-types";
 import { LiveMap } from "./live-map";
 import { Metric } from "./overview";
+import { ReasonDialog } from "./reason-dialog";
 
 export function LiveOperationsPanel({
   session,
@@ -18,6 +19,7 @@ export function LiveOperationsPanel({
   onError: (message: string) => void;
 }) {
   const [live, setLive] = useState<LiveSnapshot | null>(null);
+  const [cancelOrderId, setCancelOrderId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     onError("");
@@ -47,14 +49,17 @@ export function LiveOperationsPanel({
     } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not request the courier."); }
   }
 
-  async function cancelLiveOrder(orderId: string) {
-    const reason = window.prompt("Cancellation reason");
-    if (!reason) return;
+  async function confirmCancelLiveOrder(reason: string) {
+    if (!cancelOrderId) return;
     try {
-      await api(`/v1/operator/orders/${orderId}/cancel`, { method: "POST", body: JSON.stringify({ reason }) });
+      await api(`/v1/operator/orders/${cancelOrderId}/cancel`, { method: "POST", body: JSON.stringify({ reason }) });
       notify("Order cancelled and audit logged.");
+      setCancelOrderId(null);
       void load();
-    } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not cancel order."); }
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not cancel order.");
+      throw cause;
+    }
   }
 
   return <section className="stack">
@@ -93,11 +98,23 @@ export function LiveOperationsPanel({
           {live?.exceptions.map((exception) => <tr key={exception.id}>
             <td><strong>{exception.orderNumber}</strong><small className="block">{exception.merchantName}</small></td>
             <td>{exception.courierName ?? "Unassigned"}</td><td>{exception.ageMinutes} min</td>
-            <td><button className="ghost danger" onClick={() => void cancelLiveOrder(exception.id)}>Cancel</button></td>
+            <td><button className="ghost danger" onClick={() => setCancelOrderId(exception.id)}>Cancel</button></td>
           </tr>)}
         </tbody></table>
         {!live?.exceptions.length && <p className="empty">No delayed deliveries.</p>}
       </div>
     </div>
+    <ReasonDialog
+      open={cancelOrderId != null}
+      title="Cancel this order?"
+      description="This cancels the live order and records an audit entry. The reason is required."
+      confirmLabel="Cancel order"
+      tone="danger"
+      reasonLabel="Cancellation reason"
+      reasonPlaceholder="Why is this order being cancelled?"
+      reasonRequired
+      onConfirm={confirmCancelLiveOrder}
+      onCancel={() => setCancelOrderId(null)}
+    />
   </section>;
 }

@@ -10,6 +10,7 @@ import {
   type SubscriptionRow, type WebhookEventRow
 } from "./admin-types";
 import { Metric } from "./overview";
+import { ReasonDialog } from "./reason-dialog";
 
 type PanelProps = { refreshKey: number; notify: (message: string) => void; onError: (message: string) => void };
 
@@ -21,6 +22,7 @@ export function SettlementsPanel({ statusFilter, refreshKey, notify, onError }: 
   const [courierPayouts, setCourierPayouts] = useState<CourierPayoutRow[]>([]);
   const [merchantPreview, setMerchantPreview] = useState<SettlementPreview | null>(null);
   const [courierPreview, setCourierPreview] = useState<SettlementPreview | null>(null);
+  const [payDialog, setPayDialog] = useState<{ kind: "merchant" | "courier"; id: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true); onError("");
@@ -54,20 +56,18 @@ export function SettlementsPanel({ statusFilter, refreshKey, notify, onError }: 
     } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not generate settlements."); }
   }
 
-  async function transitionSettlement(kind: "merchant" | "courier", id: string, decision: "approve" | "fail" | "pay") {
-    let paymentReference: string | undefined;
-    if (decision === "pay") {
-      const reference = window.prompt("Bank or wallet payment reference");
-      if (!reference) return;
-      paymentReference = reference;
-    }
+  async function transitionSettlement(kind: "merchant" | "courier", id: string, decision: "approve" | "fail" | "pay", paymentReference?: string) {
     try {
       await api(`/v1/admin/settlements/${kind === "merchant" ? "merchants" : "couriers"}/${id}/transition`, {
-        method: "POST", body: JSON.stringify({ decision, paymentReference })
+        method: "POST", body: JSON.stringify({ decision, paymentReference: paymentReference || undefined })
       });
       notify(`${kind === "merchant" ? "Settlement" : "Payout"} ${decision === "pay" ? "marked paid" : decision === "approve" ? "approved" : "failed"}.`);
+      setPayDialog(null);
       void load();
-    } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not update settlement."); }
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not update settlement.");
+      throw cause;
+    }
   }
 
   return <section className="stack">
@@ -104,7 +104,7 @@ export function SettlementsPanel({ statusFilter, refreshKey, notify, onError }: 
           <td><span className={`status-pill ${row.status.toLowerCase()}`}>{row.status}</span></td>
           <td className="actions">
             {row.status === "PENDING" && <button className="ghost" onClick={() => void transitionSettlement("merchant", row.id, "approve")}>Approve</button>}
-            {row.status === "APPROVED" && <button onClick={() => void transitionSettlement("merchant", row.id, "pay")}>Mark paid</button>}
+            {row.status === "APPROVED" && <button onClick={() => setPayDialog({ kind: "merchant", id: row.id })}>Mark paid</button>}
             {(row.status === "PENDING" || row.status === "APPROVED") && <button className="ghost danger" onClick={() => void transitionSettlement("merchant", row.id, "fail")}>Fail</button>}
           </td>
         </tr>)}</tbody>
@@ -123,13 +123,27 @@ export function SettlementsPanel({ statusFilter, refreshKey, notify, onError }: 
           <td><span className={`status-pill ${row.status.toLowerCase()}`}>{row.status}</span></td>
           <td className="actions">
             {row.status === "PENDING" && <button className="ghost" onClick={() => void transitionSettlement("courier", row.id, "approve")}>Approve</button>}
-            {row.status === "APPROVED" && <button onClick={() => void transitionSettlement("courier", row.id, "pay")}>Mark paid</button>}
+            {row.status === "APPROVED" && <button onClick={() => setPayDialog({ kind: "courier", id: row.id })}>Mark paid</button>}
             {(row.status === "PENDING" || row.status === "APPROVED") && <button className="ghost danger" onClick={() => void transitionSettlement("courier", row.id, "fail")}>Fail</button>}
           </td>
         </tr>)}</tbody>
       </table>
       {courierPayouts.length === 0 && <p className="empty">No courier payouts in this filter.</p>}
     </div>
+    <ReasonDialog
+      open={payDialog != null}
+      title={`Mark ${payDialog?.kind ?? "settlement"} payout as paid?`}
+      description="Record the bank or wallet payment reference. This action is audited."
+      confirmLabel="Mark paid"
+      reasonLabel="Payment reference"
+      reasonPlaceholder="Bank transfer / wallet reference"
+      reasonRequired
+      onConfirm={(reference) => {
+        if (!payDialog) return Promise.resolve();
+        return transitionSettlement(payDialog.kind, payDialog.id, "pay", reference);
+      }}
+      onCancel={() => setPayDialog(null)}
+    />
   </section>;
 }
 
@@ -224,6 +238,7 @@ export function PayoutBatchesPanel({ refreshKey, notify, onError }: PanelProps) 
   const [payoutAccounts, setPayoutAccounts] = useState<PayoutAccountRow[]>([]);
   const [payoutBatches, setPayoutBatches] = useState<PayoutBatchRow[]>([]);
   const [payoutBatchDetail, setPayoutBatchDetail] = useState<PayoutBatchRow | null>(null);
+  const [payoutItemDialog, setPayoutItemDialog] = useState<{ batchId: string; itemId: string; status: "succeeded" | "failed" } | null>(null);
 
   const load = useCallback(async () => {
     onError("");
@@ -247,14 +262,24 @@ export function PayoutBatchesPanel({ refreshKey, notify, onError }: PanelProps) 
     } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not submit batch."); }
   }
 
-  async function completePayoutItem(batchId: string, itemId: string, status: "succeeded" | "failed") {
+  async function completePayoutItem(batchId: string, itemId: string, status: "succeeded" | "failed", note?: string) {
     try {
-      const providerReference = status === "succeeded" ? window.prompt("Provider reference") ?? undefined : undefined;
-      const failureReason = status === "failed" ? window.prompt("Failure reason") ?? undefined : undefined;
-      await api(`/v1/admin/payouts/batches/${batchId}/items/${itemId}/complete`, { method: "POST", body: JSON.stringify({ status, providerReference, failureReason }) });
+      await api(`/v1/admin/payouts/batches/${batchId}/items/${itemId}/complete`, {
+        method: "POST",
+        body: JSON.stringify({
+          status,
+          providerReference: status === "succeeded" ? (note || undefined) : undefined,
+          failureReason: status === "failed" ? (note || undefined) : undefined
+        })
+      });
       notify(`Item ${status}.`);
+      setPayoutItemDialog(null);
+      if (payoutBatchDetail?.id === batchId) await viewPayoutBatch(batchId);
       void load();
-    } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not complete item."); }
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not complete item.");
+      throw cause;
+    }
   }
 
   async function viewPayoutBatch(batchId: string) {
@@ -315,16 +340,32 @@ export function PayoutBatchesPanel({ refreshKey, notify, onError }: PanelProps) 
           <td><span className={`status-pill ${item.status.toLowerCase()}`}>{item.status}</span></td>
           <td>{item.providerReference ?? item.failureReason ?? "—"}</td>
           <td className="actions">
-            {item.status === "QUEUED" && <><button className="ghost" onClick={() => void completePayoutItem(payoutBatchDetail.id, item.id, "succeeded")}>Mark succeeded</button><button className="ghost danger" onClick={() => void completePayoutItem(payoutBatchDetail.id, item.id, "failed")}>Mark failed</button></>}
+            {item.status === "QUEUED" && <><button className="ghost" onClick={() => setPayoutItemDialog({ batchId: payoutBatchDetail.id, itemId: item.id, status: "succeeded" })}>Mark succeeded</button><button className="ghost danger" onClick={() => setPayoutItemDialog({ batchId: payoutBatchDetail.id, itemId: item.id, status: "failed" })}>Mark failed</button></>}
           </td>
         </tr>)}</tbody>
       </table>
     </div>}
+    <ReasonDialog
+      open={payoutItemDialog != null}
+      title={payoutItemDialog?.status === "failed" ? "Mark payout item as failed?" : "Mark payout item as succeeded?"}
+      description={payoutItemDialog?.status === "failed" ? "Record why the payout failed. This is stored for audit and support." : "Optionally record the provider reference for this payout."}
+      confirmLabel={payoutItemDialog?.status === "failed" ? "Mark failed" : "Mark succeeded"}
+      tone={payoutItemDialog?.status === "failed" ? "danger" : "default"}
+      reasonLabel={payoutItemDialog?.status === "failed" ? "Failure reason" : "Provider reference"}
+      reasonPlaceholder={payoutItemDialog?.status === "failed" ? "Why did the payout fail?" : "Bank/wallet provider reference"}
+      reasonRequired={payoutItemDialog?.status === "failed"}
+      onConfirm={(note) => {
+        if (!payoutItemDialog) return Promise.resolve();
+        return completePayoutItem(payoutItemDialog.batchId, payoutItemDialog.itemId, payoutItemDialog.status, note);
+      }}
+      onCancel={() => setPayoutItemDialog(null)}
+    />
   </section>;
 }
 
 export function CodPanel({ refreshKey, notify, onError }: PanelProps) {
   const [codRows, setCodRows] = useState<CodRow[]>([]);
+  const [remitOrderId, setRemitOrderId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     onError("");
@@ -335,14 +376,26 @@ export function CodPanel({ refreshKey, notify, onError }: PanelProps) {
 
   useEffect(() => { void load(); }, [load, refreshKey]);
 
-  async function codAction(orderId: string, action: "collect" | "reconcile", remittanceReference?: string) {
+  async function codAction(orderId: string, action: "collect" | "reconcile") {
     try {
       if (action === "collect") await api(`/v1/admin/cod/${orderId}/collect`, { method: "POST" });
       if (action === "reconcile") await api(`/v1/admin/cod/${orderId}/reconcile`, { method: "POST" });
-      if (remittanceReference) await api(`/v1/admin/cod/${orderId}/remit`, { method: "POST", body: JSON.stringify({ remittanceReference }) });
       notify("COD updated.");
       void load();
     } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not update COD."); }
+  }
+
+  async function remitCod(remittanceReference: string) {
+    if (!remitOrderId) return;
+    try {
+      await api(`/v1/admin/cod/${remitOrderId}/remit`, { method: "POST", body: JSON.stringify({ remittanceReference }) });
+      notify("COD remittance recorded.");
+      setRemitOrderId(null);
+      void load();
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not update COD.");
+      throw cause;
+    }
   }
 
   return <section className="stack">
@@ -365,13 +418,24 @@ export function CodPanel({ refreshKey, notify, onError }: PanelProps) {
           <td>{row.remittanceReference ?? "—"}</td>
           <td className="actions">
             {row.status === "PENDING" && <button className="ghost" onClick={() => void codAction(row.orderId, "collect")}>Collect</button>}
-            {row.status === "COLLECTED" && <button onClick={() => { const ref = window.prompt("Remittance reference"); if (ref) void codAction(row.orderId, "collect", ref); }}>Remit</button>}
+            {row.status === "COLLECTED" && <button onClick={() => setRemitOrderId(row.orderId)}>Remit</button>}
             {(row.status === "REMITTED") && <button className="ghost" onClick={() => void codAction(row.orderId, "reconcile")}>Reconcile</button>}
           </td>
         </tr>)}</tbody>
       </table>
       {codRows.length === 0 && <p className="empty">No COD entries.</p>}
     </div>
+    <ReasonDialog
+      open={remitOrderId != null}
+      title="Record COD remittance"
+      description="Enter the remittance reference before marking this cash as remitted."
+      confirmLabel="Record remittance"
+      reasonLabel="Remittance reference"
+      reasonPlaceholder="Bank/wallet reference"
+      reasonRequired
+      onConfirm={remitCod}
+      onCancel={() => setRemitOrderId(null)}
+    />
   </section>;
 }
 

@@ -122,6 +122,11 @@ export class PayoutsService {
   }
 
   async completeBatchItem(input: Readonly<{ batchId: string; itemId: string; status: "succeeded" | "failed"; providerReference?: string; failureReason?: string; actorUserId: string; requestId: string | null }>) {
+    const providerReference = input.providerReference?.trim() || null;
+    const failureReason = input.failureReason?.trim() || null;
+    if (input.status === "failed" && !failureReason) {
+      throw new BadRequestException("A failure reason is required when marking a payout item as failed.");
+    }
     return this.database.withTransaction(async (client) => {
       const item = await client.query("SELECT * FROM payout_batch_items WHERE id = $1 AND batch_id = $2 FOR UPDATE", [input.itemId, input.batchId]);
       const itemRow = item.rows[0];
@@ -129,7 +134,7 @@ export class PayoutsService {
       if (itemRow.status !== "PROCESSING") throw new ConflictException("Only processing items can be completed.");
       await client.query(
         "UPDATE payout_batch_items SET status = $2, provider_reference = $3, failure_reason = $4, updated_at = now() WHERE id = $1",
-        [input.itemId, input.status === "succeeded" ? "SUCCEEDED" : "FAILED", input.providerReference ?? null, input.failureReason ?? null]
+        [input.itemId, input.status === "succeeded" ? "SUCCEEDED" : "FAILED", providerReference, failureReason]
       );
       if (input.status === "succeeded") {
         if (itemRow.settlement_kind === "merchant") {
@@ -148,7 +153,7 @@ export class PayoutsService {
             }
             await client.query(
               "UPDATE merchant_settlements SET status = 'PAID', paid_by = $2, paid_at = now(), payment_reference = $3, updated_at = now() WHERE id = $1",
-              [s.id, input.actorUserId, input.providerReference ?? null]
+              [s.id, input.actorUserId, providerReference]
             );
           }
         } else {
@@ -170,7 +175,7 @@ export class PayoutsService {
             }
             await client.query(
               "UPDATE courier_payouts SET status = 'PAID', paid_by = $2, paid_at = now(), payment_reference = $3, updated_at = now() WHERE id = $1",
-              [p.id, input.actorUserId, input.providerReference ?? null]
+              [p.id, input.actorUserId, providerReference]
             );
           }
         }

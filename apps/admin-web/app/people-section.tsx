@@ -6,12 +6,16 @@ import {
   ROLES, USER_STATUSES,
   type CourierRow, type DocumentRow, type MerchantDocumentRow, type MerchantRow, type UserRow
 } from "./admin-types";
+import { ReasonDialog } from "./reason-dialog";
 
 type PanelProps = { refreshKey: number; notify: (message: string) => void; onError: (message: string) => void };
 
 export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: PanelProps & { statusFilter: string }) {
   const [merchants, setMerchants] = useState<MerchantRow[]>([]);
   const [merchantDocuments, setMerchantDocuments] = useState<{ merchant: MerchantRow; items: MerchantDocumentRow[] } | null>(null);
+  const [rejectingMerchant, setRejectingMerchant] = useState<MerchantRow | null>(null);
+  const [suspendingMerchant, setSuspendingMerchant] = useState<MerchantRow | null>(null);
+  const [rejectingDocument, setRejectingDocument] = useState<MerchantDocumentRow | null>(null);
 
   const load = useCallback(async () => {
     onError("");
@@ -30,14 +34,30 @@ export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: Pa
     } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not update merchant."); }
   }
 
-  async function rejectMerchant(merchant: MerchantRow) {
-    const reason = window.prompt("Rejection reason for the merchant");
-    if (reason === null) return;
+  async function confirmRejectMerchant(reason: string) {
+    if (!rejectingMerchant) return;
     try {
-      await api(`/v1/admin/merchants/${merchant.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "closed", reason }) });
-      notify(`${merchant.displayName} rejected.`);
+      await api(`/v1/admin/merchants/${rejectingMerchant.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "closed", reason }) });
+      notify(`${rejectingMerchant.displayName} rejected.`);
+      setRejectingMerchant(null);
       void load();
-    } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not reject merchant."); }
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not reject merchant.");
+      throw cause;
+    }
+  }
+
+  async function confirmSuspendMerchant(reason: string) {
+    if (!suspendingMerchant) return;
+    try {
+      await api(`/v1/admin/merchants/${suspendingMerchant.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "suspended", reason }) });
+      notify(`${suspendingMerchant.displayName} suspended.`);
+      setSuspendingMerchant(null);
+      void load();
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not suspend merchant.");
+      throw cause;
+    }
   }
 
   async function openMerchantDocuments(merchant: MerchantRow) {
@@ -47,12 +67,16 @@ export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: Pa
     } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not load merchant documents."); }
   }
 
-  async function reviewMerchantDocument(document: MerchantDocumentRow, status: "approved" | "rejected") {
+  async function reviewMerchantDocument(document: MerchantDocumentRow, status: "approved" | "rejected", notes?: string) {
     try {
-      await api(`/v1/admin/merchant-documents/${document.id}/review`, { method: "PATCH", body: JSON.stringify({ status, notes: status === "rejected" ? window.prompt("Review notes (optional)") ?? undefined : undefined }) });
+      await api(`/v1/admin/merchant-documents/${document.id}/review`, { method: "PATCH", body: JSON.stringify({ status, notes: notes || undefined }) });
       notify(`Document ${status}.`);
+      setRejectingDocument(null);
       if (merchantDocuments) await openMerchantDocuments(merchantDocuments.merchant);
-    } catch (cause) { onError(cause instanceof Error ? cause.message : "Could not review merchant document."); }
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not review merchant document.");
+      throw cause;
+    }
   }
 
   return <section className="stack">
@@ -66,9 +90,9 @@ export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: Pa
           <td>{shortDate(merchant.createdAt)}</td>
           <td className="actions">
             {merchant.status === "pending" && <button className="ghost" onClick={() => void setMerchantStatus(merchant, "active")}>Approve</button>}
-            {merchant.status === "pending" && <button className="ghost danger" onClick={() => void rejectMerchant(merchant)}>Reject</button>}
+            {merchant.status === "pending" && <button className="ghost danger" onClick={() => setRejectingMerchant(merchant)}>Reject</button>}
             {merchant.status === "suspended" && <button className="ghost" onClick={() => void setMerchantStatus(merchant, "active")}>Reactivate</button>}
-            {merchant.status !== "closed" && <button className="ghost danger" onClick={() => void setMerchantStatus(merchant, "suspended")}>Suspend</button>}
+            {merchant.status !== "closed" && <button className="ghost danger" onClick={() => setSuspendingMerchant(merchant)}>Suspend</button>}
             <button className="ghost" onClick={() => void openMerchantDocuments(merchant)}>{merchant.pendingDocuments} docs</button>
           </td>
         </tr>)}</tbody>
@@ -86,11 +110,46 @@ export function MerchantsPanel({ statusFilter, refreshKey, notify, onError }: Pa
           <span className={`status-pill ${document.status}`}>{document.status}</span>
           <div className="actions">
             <button className="ghost" onClick={() => void reviewMerchantDocument(document, "approved")}>Approve</button>
-            <button className="ghost danger" onClick={() => void reviewMerchantDocument(document, "rejected")}>Reject</button>
+            <button className="ghost danger" onClick={() => setRejectingDocument(document)}>Reject</button>
           </div>
         </div>)}
       </div>}
     </div>}
+    <ReasonDialog
+      open={rejectingMerchant != null}
+      title="Reject this merchant?"
+      description={rejectingMerchant ? `${rejectingMerchant.displayName} will be closed. The reason is stored in the audit trail.` : undefined}
+      confirmLabel="Reject merchant"
+      tone="danger"
+      reasonLabel="Rejection reason"
+      reasonPlaceholder="Why is this merchant being rejected?"
+      reasonRequired
+      onConfirm={confirmRejectMerchant}
+      onCancel={() => setRejectingMerchant(null)}
+    />
+    <ReasonDialog
+      open={suspendingMerchant != null}
+      title="Suspend this merchant?"
+      description={suspendingMerchant ? `${suspendingMerchant.displayName} will be suspended until reactivated. The reason is stored in the audit trail.` : undefined}
+      confirmLabel="Suspend merchant"
+      tone="danger"
+      reasonLabel="Suspension reason"
+      reasonPlaceholder="Why is this merchant being suspended?"
+      reasonRequired
+      onConfirm={confirmSuspendMerchant}
+      onCancel={() => setSuspendingMerchant(null)}
+    />
+    <ReasonDialog
+      open={rejectingDocument != null}
+      title="Reject this document?"
+      description="Optional notes help the merchant understand what to fix."
+      confirmLabel="Reject document"
+      tone="danger"
+      reasonLabel="Review notes"
+      reasonPlaceholder="What needs to be corrected?"
+      onConfirm={(notes) => rejectingDocument ? reviewMerchantDocument(rejectingDocument, "rejected", notes) : Promise.resolve()}
+      onCancel={() => setRejectingDocument(null)}
+    />
   </section>;
 }
 

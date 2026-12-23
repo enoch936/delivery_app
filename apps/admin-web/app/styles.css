@@ -356,3 +356,9 @@ tbody tr:hover{ background: rgba(32,38,31,0.025); }
 @media (prefers-reduced-motion: reduce){
   .panel,.metric,.order-row,.menu-row,.location-row,.support-row,.review-row,.payout-row,.courier-card,.moderation-card,.card,button,tbody tr{ transition:none !important; transform:none !important; }
 }
+
+/* reason dialog */
+.reason-dialog-backdrop{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:1rem;background:rgba(24,28,22,.38);backdrop-filter:blur(2px)}
+.reason-dialog{width:min(100%,560px);max-height:calc(100vh - 2rem);overflow:auto;margin:0}
+.reason-dialog textarea{width:100%;resize:vertical;min-height:84px}
+.reason-dialog .form-error{margin:.25rem 0 0;color:#8f2d1f;font-size:.86rem}

@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -239,13 +239,17 @@ export class AdminService {
   }
 
   async setMerchantStatus(actorUserId: string, merchantId: string, status: "active" | "suspended" | "closed", reason: string | null, requestId: string | null) {
+    const normalizedReason = reason?.trim() || null;
+    if ((status === "closed" || status === "suspended") && !normalizedReason) {
+      throw new BadRequestException("A reason is required for this merchant status change.");
+    }
     const result = await this.database.query(
       `UPDATE merchants SET status = $2,
-              rejection_reason = CASE WHEN $2 = 'closed' THEN COALESCE($3, 'Application rejected by operator.') ELSE NULL END,
+              rejection_reason = CASE WHEN $2 = 'closed' THEN $3 ELSE NULL END,
               suspension_reason = CASE WHEN $2 = 'suspended' THEN $3 ELSE NULL END,
               updated_at = now()
        WHERE id = $1 RETURNING id, business_kind`,
-      [merchantId, status, reason]
+      [merchantId, status, normalizedReason]
     );
     const row = result.rows[0] as { id: string; business_kind: string } | undefined;
     if (!row) throw new NotFoundException("Merchant not found.");
@@ -255,17 +259,17 @@ export class AdminService {
               rejection_reason = CASE WHEN $2='rejected' THEN COALESCE($3, rejection_reason) ELSE rejection_reason END,
               reviewed_by = $4, reviewed_at = now(), updated_at = now()
        WHERE merchant_id = $1 AND status IN ('submitted','under_review','approved')`,
-      [merchantId, appStatus, reason, actorUserId]
+      [merchantId, appStatus, normalizedReason, actorUserId]
     ).catch(() => undefined);
     await this.database.query(
       `INSERT INTO business_applications (applicant_user_id, application_type, merchant_id, requested_business_kind, status, rejection_reason, review_notes, reviewed_by, submitted_at, reviewed_at)
        SELECT COALESCE((SELECT user_id FROM merchant_members WHERE merchant_id = $1 ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END, created_at LIMIT 1), $4),
               'merchant', $1, $2, $3, $5, $6, $4, now(), now()
        WHERE NOT EXISTS (SELECT 1 FROM business_applications WHERE merchant_id = $1)`,
-      [merchantId, row.business_kind, appStatus, actorUserId, status === "closed" ? reason ?? "Application rejected by operator." : null, status === "suspended" ? reason : null]
+      [merchantId, row.business_kind, appStatus, actorUserId, status === "closed" ? normalizedReason : null, status === "suspended" ? normalizedReason : null]
     ).catch(() => undefined);
-    await this.audit.record({ actorUserId, action: `admin.merchant_${status}`, entityType: "merchant", entityId: merchantId, requestId, metadata: { reason } });
-    return { merchantId, status, rejectionReason: status === "closed" ? reason ?? "Application rejected by operator." : null, suspensionReason: status === "suspended" ? reason : null };
+    await this.audit.record({ actorUserId, action: `admin.merchant_${status}`, entityType: "merchant", entityId: merchantId, requestId, metadata: { reason: normalizedReason } });
+    return { merchantId, status, rejectionReason: status === "closed" ? normalizedReason : null, suspensionReason: status === "suspended" ? normalizedReason : null };
   }
 
   async merchantDocuments(merchantId: string) {
