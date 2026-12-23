@@ -94,6 +94,13 @@ function OverviewTab({ refreshKey, onError }: { refreshKey: number; onError: (me
   return <Overview dashboard={dashboard} daily={daily} finance={finance} maxDaily={maxDaily} from={from} to={to} setFrom={setFrom} setTo={setTo} />;
 }
 
+function PlaceholderPanel({ title, body }: { title: string; body: string }) {
+  return <section className="panel">
+    <div className="panel-head"><div><p className="eyebrow">WORKSPACE</p><h2>{title}</h2></div></div>
+    <p className="muted">{body}</p>
+  </section>;
+}
+
 function Console({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
   const [tab, setTab] = useState<Tab>("overview");
   const [groupSelection, setGroupSelection] = useState<Partial<Record<NavGroupId, Tab>>>({});
@@ -153,14 +160,20 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
 
       {tab === "overview" && <OverviewTab refreshKey={refreshKey} onError={onError} />}
       {tab === "live" && <LiveOperationsPanel session={session} refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "dispatch" && <LiveOperationsPanel session={session} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "orders" && <OrdersPanel statusFilter={statusFilter} refreshKey={refreshKey} onError={onError} />}
       {tab === "merchants" && <MerchantsPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "couriers" && <CouriersPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "users" && <UsersPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "approvals" && <section className="panel-grid"><MerchantsPanel statusFilter="pending" refreshKey={refreshKey} notify={notify} onError={onError} /><CouriersPanel statusFilter="pending" refreshKey={refreshKey} notify={notify} onError={onError} /></section>}
       {tab === "settlements" && <SettlementsPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "reconciliation" && <ReconciliationPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "support" && <SupportPanel isAdmin={isAdmin} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "social" && <SocialModeration notify={notify} />}
+      {tab === "announcements" && <PlaceholderPanel title="Announcements" body="Announcements are not wired yet. Use Support for direct user replies until the announcements API is added." />}
+      {tab === "offers" && <PlaceholderPanel title="Offers and banners" body="Offers, promotions, and banners are not wired in the admin web yet. This section is reserved so the navigation stays truthful." />}
+      {tab === "campaigns" && <PlaceholderPanel title="Campaigns" body="Campaign controls are not wired in the admin web yet. Existing promotion APIs can be connected here next." />}
+      {tab === "zones" && <ConfigPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "config" && <ConfigPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "payout-batches" && <PayoutBatchesPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "cod" && <CodPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
