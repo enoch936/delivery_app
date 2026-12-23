@@ -6,8 +6,8 @@ import { AccountPhoto } from "./account-photo";
 import { Login, NoWorkspace } from "./admin-auth";
 import { AdminRealtimeNav } from "./admin-realtime-nav";
 import {
-  ADMIN_NAV, STATUS_FILTERS, TABS, canViewTab, inputDate, queryRange,
-  type BusinessAccount, type DailyRow, type Dashboard, type Finance, type Tab
+  STATUS_FILTERS, TABS, groupForTab, inputDate, queryRange, visibleNavGroups,
+  type BusinessAccount, type DailyRow, type Dashboard, type Finance, type NavGroupId, type Tab
 } from "./admin-types";
 import { LiveOperationsPanel } from "./command-section";
 import { FleetWorkspace } from "./fleet-workspace";
@@ -96,13 +96,15 @@ function OverviewTab({ refreshKey, onError }: { refreshKey: number; onError: (me
 
 function Console({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
   const [tab, setTab] = useState<Tab>("overview");
+  const [groupSelection, setGroupSelection] = useState<Partial<Record<NavGroupId, Tab>>>({});
   const [statusFilter, setStatusFilter] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
 
   const isAdmin = session.user.roles.includes("admin");
-  const visibleNav = ADMIN_NAV.filter((item) => canViewTab(item.value, session.user.roles));
+  const visibleGroups = visibleNavGroups(session.user.roles);
+  const activeGroup = groupForTab(tab);
   const notify = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(""), 4000);
@@ -170,10 +172,21 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
     <FloatingDock>
       <AdminRealtimeNav
         session={session}
-        items={visibleNav}
-        value={tab}
-        onChange={(value) => { setTab(value as Tab); setStatusFilter(""); setError(""); }}
-        label="Operations sections"
+        groups={visibleGroups}
+        activeGroup={activeGroup}
+        activeTab={tab}
+        onGroupChange={(group) => {
+          const entry = visibleGroups.find((item) => item.group.id === group);
+          const remembered = groupSelection[group];
+          const next = remembered && entry?.items.some((item) => item.value === remembered)
+            ? remembered
+            : entry?.items[0]?.value as Tab | undefined;
+          if (next) { setTab(next); setStatusFilter(""); setError(""); }
+        }}
+        onTabChange={(value) => {
+          setGroupSelection((current) => ({ ...current, [activeGroup]: value }));
+          setTab(value); setStatusFilter(""); setError("");
+        }}
         onNewOrder={() => notify("New order received")}
         onOrderChange={refresh}
       />

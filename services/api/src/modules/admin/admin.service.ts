@@ -101,6 +101,7 @@ export class AdminService {
       platformRevenueMinor: Number(row?.platform_revenue ?? 0),
       refundLiabilityMinor: Number(row?.refund_liability ?? 0),
       cancellationRateToday: totalOrdersToday > 0 ? Math.round((cancelledOrdersToday / totalOrdersToday) * 10000) / 10000 : 0,
+      failedPaymentsToday,
       paymentFailureRateToday: totalPaymentsToday > 0 ? Math.round((failedPaymentsToday / totalPaymentsToday) * 10000) / 10000 : 0,
       operationalAlerts
     };

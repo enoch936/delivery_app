@@ -1,9 +1,10 @@
-import type { FloatingItem } from "./floating-bar";
+import type { FloatingIcon, FloatingItem } from "./floating-bar";
 
 export type Dashboard = {
   ordersToday: number; gmvTodayMinor: number; activeOrders: number; onlineCouriers: number;
   pendingMerchants: number; pendingCouriers: number; openTickets: number; pendingRefunds: number;
-  deliveriesToday: number; newUsersToday: number;
+  deliveriesToday: number; newUsersToday: number; failedPaymentsToday?: number | undefined;
+  unassignedOrders?: number | undefined;
 };
 export type DailyRow = { day: string; orders: number; delivered: number; gmvMinor: number };
 export type Summary = {
@@ -176,34 +177,80 @@ export type WebhookEventRow = {
 };
 
 export const TABS = [
-  ["overview", "Overview"], ["live", "Live operations"], ["orders", "Orders & reports"], ["merchants", "Merchants"],
-  ["couriers", "Couriers"], ["users", "Users"], ["settlements", "Settlements"],
+  ["overview", "Overview"], ["live", "Live map"], ["dispatch", "Dispatch board"], ["orders", "Orders & reports"],
+  ["merchants", "Merchants"], ["couriers", "Couriers"], ["users", "Users"], ["approvals", "Approval queues"],
+  ["settlements", "Settlements"],
   ["payout-batches", "Payout Batches"], ["cod", "COD"], ["subscriptions", "Subscriptions"], ["social", "Social reports"],
-  ["ledger", "Ledger"], ["reconciliation", "Reconciliation"], ["support", "Support"], ["config", "Configuration"], ["audit", "Audit trail"]
+  ["ledger", "Ledger"], ["reconciliation", "Reconciliation"], ["support", "Support"], ["announcements", "Announcements"],
+  ["offers", "Offers & banners"], ["campaigns", "Campaigns"], ["zones", "Zones & pricing"], ["config", "Configuration"], ["audit", "Audit trail"]
 ] as const;
 export type Tab = (typeof TABS)[number][0];
+
+export type NavGroupId = "command" | "orders" | "people" | "money" | "community" | "growth" | "system";
+export type NavGroup = {
+  id: NavGroupId;
+  label: string;
+  icon: FloatingIcon;
+  items: readonly { value: Tab; label: string; icon: FloatingIcon }[];
+};
 
 export const ROLES = ["customer", "courier", "merchant_staff", "admin", "support", "operations", "finance", "business_admin"];
 export const USER_STATUSES = ["active", "suspended", "disabled", "pending", "deletion_requested"];
 
-export const ADMIN_NAV: FloatingItem[] = [
-  { value: "overview", label: "Overview", icon: "overview" },
-  { value: "live", label: "Live", icon: "live" },
-  { value: "orders", label: "Orders", icon: "orders" },
-  { value: "merchants", label: "Merchants", icon: "merchants" },
-  { value: "couriers", label: "Couriers", icon: "couriers" },
-  { value: "users", label: "Users", icon: "users" },
-  { value: "settlements", label: "Settlements", icon: "settlements" },
-  { value: "payout-batches", label: "Batches", icon: "batches" },
-  { value: "cod", label: "COD", icon: "cod" },
-  { value: "subscriptions", label: "Subscriptions", icon: "subscriptions" },
-  { value: "social", label: "Social review", icon: "support" },
-  { value: "ledger", label: "Ledger", icon: "ledger" },
-  { value: "reconciliation", label: "Reconciliation", icon: "reconciliation" },
-  { value: "support", label: "Support", icon: "support" },
-  { value: "config", label: "Config", icon: "config" },
-  { value: "audit", label: "Audit", icon: "audit" }
+export const NAV_GROUPS: readonly NavGroup[] = [
+  {
+    id: "command", label: "Command", icon: "overview",
+    items: [{ value: "overview", label: "Overview", icon: "overview" }, { value: "live", label: "Live map", icon: "live" }, { value: "dispatch", label: "Dispatch", icon: "delivered" }]
+  },
+  { id: "orders", label: "Orders", icon: "orders", items: [{ value: "orders", label: "Orders & reports", icon: "orders" }] },
+  {
+    id: "people", label: "People", icon: "users",
+    items: [
+      { value: "merchants", label: "Merchants", icon: "merchants" },
+      { value: "couriers", label: "Couriers", icon: "couriers" },
+      { value: "users", label: "Users", icon: "users" },
+      { value: "approvals", label: "Approvals", icon: "approved" }
+    ]
+  },
+  {
+    id: "money", label: "Money", icon: "settlements",
+    items: [
+      { value: "settlements", label: "Settlements", icon: "settlements" },
+      { value: "payout-batches", label: "Batches", icon: "batches" },
+      { value: "cod", label: "COD", icon: "cod" },
+      { value: "subscriptions", label: "Subscriptions", icon: "subscriptions" },
+      { value: "ledger", label: "Ledger", icon: "ledger" },
+      { value: "reconciliation", label: "Reconciliation", icon: "reconciliation" }
+    ]
+  },
+  {
+    id: "community", label: "Community", icon: "support",
+    items: [
+      { value: "social", label: "Social review", icon: "support" },
+      { value: "support", label: "Support", icon: "support" },
+      { value: "announcements", label: "Announcements", icon: "new" }
+    ]
+  },
+  {
+    id: "growth", label: "Growth", icon: "merchants",
+    items: [
+      { value: "offers", label: "Offers & banners", icon: "paid" },
+      { value: "campaigns", label: "Campaigns", icon: "subscriptions" },
+      { value: "zones", label: "Zones & pricing", icon: "live" }
+    ]
+  },
+  { id: "system", label: "System", icon: "config", items: [{ value: "config", label: "Configuration", icon: "config" }, { value: "audit", label: "Audit trail", icon: "audit" }] }
 ];
+
+export const ADMIN_NAV: FloatingItem[] = NAV_GROUPS.flatMap((group) => group.items.map((item) => ({ ...item })));
+
+export type AttentionCounts = {
+  approvals: number;
+  openTickets: number;
+  flaggedPosts: number;
+  failedPayments: number;
+  unassignedOrders: number;
+};
 
 export const STATUS_FILTERS: Partial<Record<Tab, FloatingItem[]>> = {
   orders: [
@@ -261,7 +308,29 @@ export function queryRange(from: string, to: string): string {
 export function canViewTab(tab: string, roles: readonly string[]): boolean {
   if (roles.includes("admin")) return true;
   if (roles.includes("operations")) return tab !== "ledger";
-  if (roles.includes("finance")) return ["overview", "orders", "settlements", "payout-batches", "ledger", "reconciliation", "audit"].includes(tab);
-  if (roles.includes("support")) return ["overview", "orders", "merchants", "couriers", "users", "support", "audit"].includes(tab);
+  if (roles.includes("finance")) return ["overview", "orders", "settlements", "payout-batches", "ledger", "reconciliation", "audit", "offers", "campaigns", "zones"].includes(tab);
+  if (roles.includes("support")) return ["overview", "orders", "merchants", "couriers", "users", "approvals", "social", "support", "announcements", "audit"].includes(tab);
   return false;
+}
+
+export function visibleNavGroups(roles: readonly string[]): { group: NavGroup; items: FloatingItem[] }[] {
+  return NAV_GROUPS
+    .map((group) => ({
+      group,
+      items: group.items.filter((item) => canViewTab(item.value, roles)).map((item) => ({ ...item }))
+    }))
+    .filter((entry) => entry.items.length > 0);
+}
+
+export function groupForTab(tab: Tab): NavGroupId {
+  return NAV_GROUPS.find((group) => group.items.some((item) => item.value === tab))?.id ?? "command";
+}
+
+export function groupBadge(id: NavGroupId, counts: AttentionCounts | null): number {
+  if (!counts) return 0;
+  if (id === "command") return counts.unassignedOrders;
+  if (id === "people") return counts.approvals;
+  if (id === "money") return counts.failedPayments;
+  if (id === "community") return counts.openTickets + counts.flaggedPosts;
+  return 0;
 }

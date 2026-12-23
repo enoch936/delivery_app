@@ -2,20 +2,32 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, apiBaseUrl, loadSession, type Session } from "../lib/api";
-import { FloatingNav, type FloatingItem } from "./floating-bar";
+import { groupBadge, type AttentionCounts, type Dashboard, type NavGroup, type NavGroupId, type Tab } from "./admin-types";
+import { FloatingCategoryBar, FloatingNav, type FloatingItem } from "./floating-bar";
+
+export type NavGroupEntry = { group: NavGroup; items: FloatingItem[] };
 
 export function AdminRealtimeNav({
-  session, items, value, onChange, label, onNewOrder, onOrderChange
+  session,
+  groups,
+  activeGroup,
+  activeTab,
+  onGroupChange,
+  onTabChange,
+  onNewOrder,
+  onOrderChange
 }: {
   session: Session;
-  items: FloatingItem[];
-  value: string;
-  onChange: (value: string) => void;
-  label: string;
+  groups: NavGroupEntry[];
+  activeGroup: NavGroupId;
+  activeTab: string;
+  onGroupChange: (group: NavGroupId) => void;
+  onTabChange: (tab: Tab) => void;
   onNewOrder: () => void;
   onOrderChange: () => void;
 }) {
   const [pendingOrders, setPendingOrders] = useState<number | null>(null);
+  const [counts, setCounts] = useState<AttentionCounts | null>(null);
   const newOrderRef = useRef(onNewOrder);
   const orderChangeRef = useRef(onOrderChange);
   newOrderRef.current = onNewOrder;
@@ -57,8 +69,44 @@ export function AdminRealtimeNav({
     return () => { stopped = true; window.clearTimeout(timer); socket?.close(); };
   }, [session.accessToken]);
 
-  const liveItems = items.map((item) => item.value === "orders" && pendingOrders !== null
-    ? { ...item, badge: pendingOrders || null }
-    : item);
-  return <FloatingNav items={liveItems} value={value} onChange={onChange} label={label} />;
+  useEffect(() => {
+    let stopped = false;
+    const loadAttention = async () => {
+      try {
+        const dashboard = await api<Dashboard>("/v1/admin/dashboard");
+        let flaggedPosts = 0;
+        if (session.user.roles.includes("admin")) {
+          try {
+            const reports = await api<{ items: unknown[] }>("/v1/social/admin/reports?status=open&limit=100");
+            flaggedPosts = reports.items.length;
+          } catch { /* flagged post reports require the admin role */ }
+        }
+        if (stopped) return;
+        setCounts({
+          approvals: dashboard.pendingMerchants + dashboard.pendingCouriers,
+          openTickets: dashboard.openTickets,
+          flaggedPosts,
+          failedPayments: dashboard.failedPaymentsToday ?? 0,
+          unassignedOrders: dashboard.unassignedOrders ?? 0
+        });
+      } catch { /* keep last known badges when a refresh fails */ }
+    };
+    void loadAttention();
+    return () => { stopped = true; };
+  }, [session.accessToken, activeTab, session.user.roles]);
+
+  const groupItems: FloatingItem[] = groups.map(({ group }) => ({
+    value: group.id,
+    label: group.label,
+    icon: group.icon,
+    badge: groupBadge(group.id, counts) || null
+  }));
+  const subItems = (groups.find((entry) => entry.group.id === activeGroup)?.items ?? []).map((item) =>
+    item.value === "orders" && pendingOrders !== null ? { ...item, badge: pendingOrders || null } : item
+  );
+
+  return <>
+    <FloatingNav items={groupItems} value={activeGroup} onChange={(value) => onGroupChange(value as NavGroupId)} label="Operations areas" />
+    {subItems.length > 1 ? <FloatingCategoryBar items={subItems} value={activeTab} onChange={(value) => onTabChange(value as Tab)} label="Area sections" /> : null}
+  </>;
 }
