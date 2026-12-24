@@ -512,6 +512,30 @@ class Session {
   };
 }
 
+String apiErrorMessage(dynamic body, int status) {
+  if (body is Map) {
+    final error = body['error'];
+    if (error is Map) {
+      final details = error['details'];
+      if (details is List && details.isNotEmpty) {
+        return details.map((item) => item.toString()).join(', ');
+      }
+      if (details is String && details.trim().isNotEmpty) return details;
+      final message = error['message'];
+      if (message is List && message.isNotEmpty) {
+        return message.map((item) => item.toString()).join(', ');
+      }
+      if (message != null) return message.toString();
+    }
+    final message = body['message'];
+    if (message is List && message.isNotEmpty) {
+      return message.map((item) => item.toString()).join(', ');
+    }
+    if (message != null) return message.toString();
+  }
+  return 'Request failed ($status)';
+}
+
 class ApiException implements Exception {
   ApiException(this.message, [this.statusCode = 0]);
   final String message;
@@ -844,19 +868,7 @@ class ApiClient {
     }
   }
 
-  String _message(dynamic body, int status) {
-    if (body is Map) {
-      if (body['error'] is Map && body['error']['message'] != null) {
-        return body['error']['message'].toString();
-      }
-      if (body['message'] != null) {
-        final message = body['message'];
-        if (message is List) return message.join(', ');
-        return message.toString();
-      }
-    }
-    return 'Request failed ($status)';
-  }
+  String _message(dynamic body, int status) => apiErrorMessage(body, status);
 
   Future<Map<String, dynamic>> requestOtp(String phone) async {
     final result = await _send(

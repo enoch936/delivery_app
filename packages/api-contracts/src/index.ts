@@ -41,3 +41,32 @@ export interface ProductSummary {
   isAvailable: boolean;
   quantityAvailable: number | null;
 }
+
+export type ApiErrorEnvelope = {
+  success?: false;
+  error?: { code?: string; message?: string | string[]; details?: unknown };
+  message?: string | string[];
+};
+
+export function apiErrorMessage(body: unknown, status: number): string {
+  if (body && typeof body === "object") {
+    const envelope = body as ApiErrorEnvelope;
+    const error = envelope.error;
+    if (error && typeof error === "object") {
+      const details = error.details;
+      if (Array.isArray(details) && details.length > 0) {
+        return details.map((item) => String(item)).join(", ");
+      }
+      if (typeof details === "string" && details.trim()) return details;
+      if (Array.isArray(error.message) && error.message.length > 0) {
+        return error.message.map((item) => String(item)).join(", ");
+      }
+      if (typeof error.message === "string" && error.message.trim()) return error.message;
+    }
+    if (Array.isArray(envelope.message) && envelope.message.length > 0) {
+      return envelope.message.map((item) => String(item)).join(", ");
+    }
+    if (typeof envelope.message === "string" && envelope.message.trim()) return envelope.message;
+  }
+  return `Request failed (${status})`;
+}

@@ -1,3 +1,5 @@
+import { apiErrorMessage } from "@delivery-app/api-contracts";
+
 export type SessionUser = {
   id: string;
   phoneE164: string | null;
@@ -49,10 +51,7 @@ async function parse<T>(response: Response): Promise<T> {
   const text = await response.text();
   const body = text ? JSON.parse(text) : null;
   if (!response.ok) {
-    const message = body && typeof body === "object" && "message" in body
-      ? Array.isArray(body.message) ? body.message.join(", ") : String(body.message)
-      : `Request failed (${response.status})`;
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, apiErrorMessage(body, response.status));
   }
   return body as T;
 }
@@ -102,16 +101,11 @@ export async function apiRaw(path: string, init: RequestInit = {}, retry = true)
   }
   const text = await response.text();
   if (!response.ok) {
-    let message = `Request failed (${response.status})`;
+    let body: unknown = null;
     try {
-      const body = text ? JSON.parse(text) : null;
-      if (body && typeof body === "object" && "message" in body) {
-        message = Array.isArray(body.message) ? body.message.join(", ") : String(body.message);
-      }
-    } catch {
-      // Keep the fallback message for non-JSON error bodies.
-    }
-    throw new ApiError(response.status, message);
+      body = text ? JSON.parse(text) : null;
+    } catch {}
+    throw new ApiError(response.status, apiErrorMessage(body, response.status));
   }
   return text;
 }
@@ -129,14 +123,11 @@ export async function apiBlob(path: string, init: RequestInit = {}, retry = true
   }
   if (!response.ok) {
     const text = await response.text();
-    let message = `Request failed (${response.status})`;
+    let body: unknown = null;
     try {
-      const body = text ? JSON.parse(text) : null;
-      if (body && typeof body === "object" && "message" in body) {
-        message = Array.isArray((body as any).message) ? (body as any).message.join(", ") : String((body as any).message);
-      }
+      body = text ? JSON.parse(text) : null;
     } catch {}
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, apiErrorMessage(body, response.status));
   }
   return response.blob();
 }

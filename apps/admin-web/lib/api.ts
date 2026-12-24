@@ -1,3 +1,5 @@
+import { apiErrorMessage } from "@delivery-app/api-contracts";
+
 export type SessionUser = {
   id: string;
   phoneE164: string | null;
@@ -75,10 +77,7 @@ async function parse<T>(response: Response): Promise<T> {
   const text = await response.text();
   const body = text ? JSON.parse(text) : null;
   if (!response.ok) {
-    const message = body && typeof body === "object" && "message" in body
-      ? Array.isArray(body.message) ? body.message.join(", ") : String(body.message)
-      : `Request failed (${response.status})`;
-    throw new Error(message);
+    throw new Error(apiErrorMessage(body, response.status));
   }
   return body as T;
 }
