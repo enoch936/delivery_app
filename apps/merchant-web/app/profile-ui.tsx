@@ -1,18 +1,11 @@
 "use client";
 
+import { resolveApiMediaUrl } from "@delivery-app/api-contracts";
 import { useEffect, useRef, useState } from "react";
 import { api, apiBaseUrl } from "../lib/api";
 
 export function apiAssetUrl(value: string | null | undefined): string | null {
-  const raw = value?.trim();
-  if (!raw) return null;
-  if (raw.startsWith("/")) return new URL(raw, apiBaseUrl().replace(/\/api\/?$/, "")).toString();
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
+  return resolveApiMediaUrl(value, apiBaseUrl());
 }
 
 export function ProfileAvatar({ name, url, size = 40 }: { name: string | null; url: string | null; size?: number }) {

@@ -2065,7 +2065,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           color: const Color(0xFFF0EAD9),
                           child: product['imageUrl'] != null
                               ? Image.network(
-                                  product['imageUrl'].toString(),
+                                  resolveMediaUrl(product['imageUrl'].toString()) ??
+                                      product['imageUrl'].toString(),
                                   fit: BoxFit.cover,
                                   errorBuilder: (context, error, stack) =>
                                       const Icon(

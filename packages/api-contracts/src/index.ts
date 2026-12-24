@@ -48,6 +48,17 @@ export type ApiErrorEnvelope = {
   message?: string | string[];
 };
 
+export function resolveApiMediaUrl(
+  url: string | null | undefined,
+  apiBaseUrl: string
+): string | null {
+  const raw = url?.trim();
+  if (!raw) return null;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const base = apiBaseUrl.replace(/\/$/, "");
+  return `${base}${raw.startsWith("/") ? raw : `/${raw}`}`;
+}
+
 export function apiErrorMessage(body: unknown, status: number): string {
   if (body && typeof body === "object") {
     const envelope = body as ApiErrorEnvelope;

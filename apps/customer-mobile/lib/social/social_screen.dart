@@ -2,10 +2,7 @@ part of '../main.dart';
 
 enum _SocialSection { feed, discover, communities, inbox }
 
-String? _socialAbsoluteUrl(String? url) {
-  if (url == null || url.isEmpty) return null;
-  return url.startsWith('/') ? '$apiBaseUrl$url' : url;
-}
+String? _socialAbsoluteUrl(String? url) => resolveMediaUrl(url);
 
 Future<void> openNotificationDestination(
   BuildContext context,
@@ -6137,8 +6134,12 @@ class _SocialVideoState extends State<_SocialVideo> {
             httpHeaders: headers,
           )
           ..initialize()
-              .then((_) {
-                if (mounted) setState(() {});
+              .then((_) async {
+                if (!mounted) return;
+                await controller?.setLooping(true);
+                if (!mounted) return;
+                setState(() {});
+                await controller?.play();
               })
               .catchError((Object cause) {
                 if (mounted) setState(() => error = cause.toString());

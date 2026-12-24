@@ -1051,7 +1051,9 @@ export class SocialService {
               WHEN p.author_business_account_id IS NOT NULL THEN (SELECT af.status FROM social_entity_follows af WHERE af.follower_user_id=$1 AND af.business_account_id=p.author_business_account_id)
               ELSE (SELECT af.status FROM social_follows af WHERE af.follower_user_id=$1 AND af.following_user_id=p.author_user_id) END AS author_follow_status,
          p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,
+         COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id=pr.id ORDER BY pi.is_primary DESC,pi.sort_order,pi.created_at LIMIT 1),pr.image_url) AS product_image_url,
          COALESCE(p.author_merchant_id,pr.merchant_id) AS merchant_id,COALESCE(m.display_name,pm.display_name) AS merchant_name,
+         COALESCE(m.cover_image_url,pm.cover_image_url) AS merchant_cover_image_url,
          p.promotion_id,promo.display_name AS promotion_name,promo.code AS promotion_code,
          p.community_id,c.name AS community_name,
          (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,

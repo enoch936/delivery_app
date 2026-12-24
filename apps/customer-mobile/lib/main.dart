@@ -44,6 +44,14 @@ const apiBaseUrl = String.fromEnvironment(
   defaultValue: 'https://delivery-app-api-v2i0.onrender.com/api',
 );
 
+String? resolveMediaUrl(String? value) {
+  final raw = value?.trim();
+  if (raw == null || raw.isEmpty) return null;
+  if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  final base = apiBaseUrl.replaceAll(RegExp(r'/+$'), '');
+  return '$base${raw.startsWith('/') ? raw : '/$raw'}';
+}
+
 final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 Future<void> main() async {
@@ -1695,11 +1703,10 @@ class _CustomerHomeState extends State<CustomerHome> {
           icon: CircleAvatar(
             radius: 17,
             backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-            backgroundImage:
-                user['avatarUrl']?.toString().startsWith('http') == true
-                ? NetworkImage(user['avatarUrl'].toString())
+            backgroundImage: resolveMediaUrl(user['avatarUrl']?.toString()) != null
+                ? NetworkImage(resolveMediaUrl(user['avatarUrl']?.toString())!)
                 : null,
-            child: user['avatarUrl']?.toString().startsWith('http') == true
+            child: resolveMediaUrl(user['avatarUrl']?.toString()) != null
                 ? null
                 : Text(
                     (user['displayName']?.toString().trim().isNotEmpty == true
@@ -4715,7 +4722,7 @@ class _MerchantScreenState extends State<MerchantScreen>
                           if (ownerAvatar != null && ownerAvatar.isNotEmpty)
                             ClipOval(
                               child: Image.network(
-                                ownerAvatar,
+                                resolveMediaUrl(ownerAvatar) ?? ownerAvatar,
                                 width: 30,
                                 height: 30,
                                 fit: BoxFit.cover,
@@ -4866,7 +4873,8 @@ class _MerchantScreenState extends State<MerchantScreen>
                                     borderRadius: BorderRadius.circular(14),
                                     child: product['imageUrl'] != null
                                         ? Image.network(
-                                            product['imageUrl'].toString(),
+                                            resolveMediaUrl(product['imageUrl'].toString()) ??
+                                                product['imageUrl'].toString(),
                                             fit: BoxFit.cover,
                                             errorBuilder:
                                                 (
@@ -8546,8 +8554,8 @@ class AppNetworkImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final value = url?.trim();
-    if (value == null || value.isEmpty) return fallback;
+    final value = resolveMediaUrl(url);
+    if (value == null) return fallback;
     return Image.network(
       value,
       fit: fit,

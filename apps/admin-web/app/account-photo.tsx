@@ -1,15 +1,13 @@
 "use client";
 
+import { resolveApiMediaUrl } from "@delivery-app/api-contracts";
 import { useEffect, useRef, useState } from "react";
 import { api, apiBaseUrl } from "../lib/api";
 
 type SelfProfile = { displayName: string | null; avatarUrl: string | null; phoneE164: string | null };
 
 function avatarSource(url: string | null): string | null {
-  const raw = url?.trim();
-  if (!raw) return null;
-  // Photos are stored as server-relative paths; the console talks to a different origin.
-  return raw.startsWith("/") ? new URL(raw, apiBaseUrl().replace(/\/api$/, "")).toString() : raw;
+  return resolveApiMediaUrl(url, apiBaseUrl());
 }
 
 /** Downscale in the browser so uploads stay small, fast and within server limits. */

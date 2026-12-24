@@ -30,6 +30,14 @@ const apiBaseUrl = String.fromEnvironment(
   defaultValue: 'https://delivery-app-api-v2i0.onrender.com/api',
 );
 
+String? resolveMediaUrl(String? value) {
+  final raw = value?.trim();
+  if (raw == null || raw.isEmpty) return null;
+  if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  final base = apiBaseUrl.replaceAll(RegExp(r'/+$'), '');
+  return '$base${raw.startsWith('/') ? raw : '/$raw'}';
+}
+
 final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 Future<void> main() async {
@@ -3947,15 +3955,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     }
   }
 
-  String _resolveApiUrl(String value) {
-    if (value.startsWith('http://') || value.startsWith('https://')) {
-      return value;
-    }
-    final base = Uri.parse(apiBaseUrl);
-    final origin =
-        '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
-    return '$origin$value';
-  }
+  String _resolveApiUrl(String value) => resolveMediaUrl(value) ?? value;
 
   Future<void> _uploadProfilePhoto() async {
     final picked = await ImagePicker().pickImage(
