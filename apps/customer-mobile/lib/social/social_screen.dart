@@ -5921,13 +5921,29 @@ class _SocialMediaViewer extends StatefulWidget {
   State<_SocialMediaViewer> createState() => _SocialMediaViewerState();
 }
 
-class _SocialMediaViewerState extends State<_SocialMediaViewer> {
+class _SocialMediaViewerState extends State<_SocialMediaViewer>
+    with WidgetsBindingObserver {
   late final PageController controller = PageController(
     initialPage: widget.initialIndex,
   );
   late int index = widget.initialIndex;
+  bool inForeground = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground != inForeground) setState(() => inForeground = foreground);
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     controller.dispose();
     super.dispose();
   }
@@ -5949,9 +5965,19 @@ class _SocialMediaViewerState extends State<_SocialMediaViewer> {
           final item = asMap(widget.media[i]);
           final type = item['contentType']?.toString() ?? '';
           final path = item['url']?.toString() ?? '';
+          final policy = SocialVideoPolicy(
+            index: i,
+            activeIndex: index,
+            inForeground: inForeground,
+          );
           if (type.startsWith('video/'))
             return Center(
-              child: _SocialVideo(client: widget.client, path: path),
+              child: _SocialVideo(
+                client: widget.client,
+                path: path,
+                active: policy.active,
+                preload: policy.preload,
+              ),
             );
           return InteractiveViewer(
             child: Center(
@@ -6107,10 +6133,37 @@ class _SocialMediaTileState extends State<_SocialMediaTile> {
   }
 }
 
+class SocialVideoPolicy {
+  const SocialVideoPolicy({
+    required this.index,
+    required this.activeIndex,
+    required this.inForeground,
+  });
+
+  final int index;
+  final int activeIndex;
+  final bool inForeground;
+
+  bool get active => inForeground && index == activeIndex;
+  bool get preload => (index - activeIndex).abs() <= 1;
+
+  static bool shouldLoop(Duration duration) =>
+      duration <= const Duration(seconds: 30);
+
+  static double volumeFor({required bool muted}) => muted ? 0 : 1;
+}
+
 class _SocialVideo extends StatefulWidget {
-  const _SocialVideo({required this.client, required this.path});
+  const _SocialVideo({
+    required this.client,
+    required this.path,
+    this.active = true,
+    this.preload = true,
+  });
   final ApiClient client;
   final String path;
+  final bool active;
+  final bool preload;
 
   @override
   State<_SocialVideo> createState() => _SocialVideoState();
@@ -6119,10 +6172,42 @@ class _SocialVideo extends StatefulWidget {
 class _SocialVideoState extends State<_SocialVideo> {
   VideoPlayerController? controller;
   String? error;
+  bool muted = true;
 
   @override
   void initState() {
     super.initState();
+    if (widget.preload) _initialize();
+  }
+
+  @override
+  void didUpdateWidget(_SocialVideo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) {
+      controller?.dispose();
+      controller = null;
+      error = null;
+      muted = true;
+      if (widget.preload) _initialize();
+      return;
+    }
+    if (!widget.preload && controller != null) {
+      unawaited(controller!.pause());
+      controller!.dispose();
+      controller = null;
+      return;
+    }
+    if (widget.preload && controller == null && error == null) _initialize();
+    final player = controller;
+    if (player == null || !player.value.isInitialized) return;
+    if (widget.active && !player.value.isPlaying) {
+      unawaited(player.play());
+    } else if (!widget.active && player.value.isPlaying) {
+      unawaited(player.pause());
+    }
+  }
+
+  void _initialize() {
     final token = widget.client.accessToken;
     final headers = <String, String>{
       'x-device-id': widget.client.storage.ensureDeviceId(),
@@ -6136,10 +6221,15 @@ class _SocialVideoState extends State<_SocialVideo> {
           ..initialize()
               .then((_) async {
                 if (!mounted) return;
-                await controller?.setLooping(true);
+                final player = controller;
+                if (player == null) return;
+                await player.setLooping(
+                  SocialVideoPolicy.shouldLoop(player.value.duration),
+                );
+                await player.setVolume(SocialVideoPolicy.volumeFor(muted: muted));
                 if (!mounted) return;
                 setState(() {});
-                await controller?.play();
+                if (widget.active) await player.play();
               })
               .catchError((Object cause) {
                 if (mounted) setState(() => error = cause.toString());
@@ -6186,6 +6276,26 @@ class _SocialVideoState extends State<_SocialVideo> {
                   size: 34,
                 ),
               ),
+            Positioned(
+              right: 12,
+              top: 12,
+              child: GestureDetector(
+                onTap: () async {
+                  final nextMuted = !muted;
+                  await player.setVolume(
+                    SocialVideoPolicy.volumeFor(muted: nextMuted),
+                  );
+                  if (mounted) setState(() => muted = nextMuted);
+                },
+                child: CircleAvatar(
+                  backgroundColor: const Color(0xAA20261F),
+                  child: Icon(
+                    muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
             Positioned(
               left: 12,
               right: 12,
