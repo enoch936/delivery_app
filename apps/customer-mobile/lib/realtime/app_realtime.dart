@@ -82,7 +82,7 @@ class AppRealtimeService {
     late final WebSocketChannel socket;
     try {
       socket = WebSocketChannel.connect(uri);
-      await socket.ready;
+      await socket.ready.timeout(const Duration(seconds: 15));
     } catch (_) {
       _connecting = false;
       _scheduleReconnect();

@@ -5,7 +5,6 @@ import { RedisService } from "../../redis/redis.service.js";
 import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 @ApiTags("health")
-@UseGuards(RateLimitGuard)
 @Controller("health")
 export class HealthController {
   constructor(
@@ -19,6 +18,7 @@ export class HealthController {
     return { status: "ok", timestamp: new Date().toISOString() };
   }
 
+  @UseGuards(RateLimitGuard)
   @Get("ready")
   @ApiOkResponse({ description: "The API process can serve persisted requests." })
   async ready(): Promise<{

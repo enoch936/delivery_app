@@ -53,8 +53,9 @@ Future<void> main() async {
     hasSession: () => client.session != null,
     messengerKey: scaffoldMessengerKey,
   );
-  await push.initialize();
   runApp(CourierApp(client: client, storage: storage, push: push));
+  unawaited(client.warmUp());
+  unawaited(push.initialize());
 }
 
 class CourierApp extends StatefulWidget {
@@ -422,6 +423,29 @@ class ApiClient {
   Session? session;
   bool _flushing = false;
   bool offline = false;
+  bool _warmedUp = false;
+
+  Future<void> warmUp() async {
+    if (_warmedUp) return;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final request = await _http
+            .getUrl(Uri.parse('$apiBaseUrl/health/live'))
+            .timeout(const Duration(seconds: 10));
+        final response = await request.close().timeout(const Duration(seconds: 10));
+        await response.drain<void>();
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          _warmedUp = true;
+          offline = false;
+          connected.value = true;
+          return;
+        }
+      } catch (_) {}
+      if (attempt < 2) {
+        await Future<void>.delayed(Duration(milliseconds: 500 << attempt));
+      }
+    }
+  }
 
   Future<dynamic> get(String path) => _send('GET', path);
 
@@ -577,11 +601,15 @@ class ApiClient {
     bool auth = true,
     bool retry = true,
   }) async {
+    final maxAttempts = method == 'GET' ? 3 : 1;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      final request = await _http.openUrl(
-        method,
-        Uri.parse('$apiBaseUrl$path'),
-      );
+      final request = await _http
+          .openUrl(
+            method,
+            Uri.parse('$apiBaseUrl$path'),
+          )
+          .timeout(const Duration(seconds: 20));
       final hasBody = body != null;
       if (hasBody) request.headers.contentType = ContentType.json;
       if (headers != null) headers.forEach(request.headers.set);
@@ -589,8 +617,8 @@ class ApiClient {
         request.headers.set('authorization', 'Bearer ${session!.accessToken}');
       }
       if (hasBody) request.write(jsonEncode(body));
-      final response = await request.close();
-      final text = await utf8.decoder.bind(response).join();
+      final response = await request.close().timeout(const Duration(seconds: 20));
+      final text = await utf8.decoder.bind(response).join().timeout(const Duration(seconds: 20));
       dynamic decoded;
       if (text.isNotEmpty) {
         try {
@@ -622,17 +650,37 @@ class ApiClient {
         session = null;
         await storage.clearSession();
       }
+      if (response.statusCode >= 500 &&
+          method == 'GET' &&
+          attempt < maxAttempts - 1) {
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+        continue;
+      }
       throw ApiException(
         _message(decoded, response.statusCode),
         response.statusCode,
       );
     } on SocketException catch (error) {
+      if (method == 'GET' && attempt < maxAttempts - 1) {
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+        continue;
+      }
       return _networkFailure(method, path, error.message);
     } on HttpException catch (error) {
+      if (method == 'GET' && attempt < maxAttempts - 1) {
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+        continue;
+      }
       return _networkFailure(method, path, error.message);
     } on TimeoutException {
+      if (method == 'GET' && attempt < maxAttempts - 1) {
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+        continue;
+      }
       return _networkFailure(method, path, 'The request timed out.');
     }
+    }
+    throw ApiException('You are offline. The request failed.', 0);
   }
 
   Future<dynamic> _networkFailure(
@@ -849,6 +897,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final codeController = TextEditingController();
   String? challengeId;
   bool busy = false;
+  bool connecting = false;
   String? error;
 
   @override
@@ -861,9 +910,13 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> sendCode() async {
     setState(() {
       busy = true;
+      connecting = true;
       error = null;
     });
     try {
+      await widget.client.warmUp();
+      if (!mounted) return;
+      setState(() => connecting = false);
       final challenge = await widget.client.requestOtp(
         phoneController.text.trim(),
       );
@@ -871,7 +924,10 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (cause) {
       setState(() => error = cause.toString());
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() {
+        busy = false;
+        connecting = false;
+      });
     }
   }
 
@@ -958,7 +1014,11 @@ class _LoginScreenState extends State<LoginScreen> {
               const SizedBox(height: 20),
               FilledButton(
                 onPressed: busy ? null : sendCode,
-                child: Text(busy ? l10n.sending : l10n.sendSignInCode),
+                child: Text(connecting
+                    ? l10n.connecting
+                    : busy
+                        ? l10n.sending
+                        : l10n.sendSignInCode),
               ),
             ] else ...[
               TextField(

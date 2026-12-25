@@ -67,6 +67,7 @@ Future<void> main() async {
     messengerKey: scaffoldMessengerKey,
   );
   runApp(DeliveryApp(client: client, storage: storage, push: push));
+  unawaited(client.warmUp());
   unawaited(client.startSync());
   unawaited(push.initialize());
 }
@@ -565,6 +566,26 @@ class ApiClient {
   StreamSubscription<List<ConnectivityResult>>? _connectivity;
   bool _flushing = false;
   bool offline = false;
+  bool _warmedUp = false;
+
+  Future<void> warmUp() async {
+    if (_warmedUp) return;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final response = await _http
+            .get(Uri.parse('$apiBaseUrl/health/live'))
+            .timeout(const Duration(seconds: 10));
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          _warmedUp = true;
+          offline = false;
+          return;
+        }
+      } catch (_) {}
+      if (attempt < 2) {
+        await Future<void>.delayed(Duration(milliseconds: 500 << attempt));
+      }
+    }
+  }
 
   Future<dynamic> get(String path) => _send('GET', path);
 
@@ -769,6 +790,8 @@ class ApiClient {
     bool cacheResponse = true,
   }) async {
     final cacheAccountId = session?.user['id']?.toString();
+    final maxAttempts = method == 'GET' ? 3 : 1;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       final uri = Uri.parse('$apiBaseUrl$path');
       final requestHeaders = <String, String>{'x-device-id': storage.ensureDeviceId(), ...?headers};
@@ -820,11 +843,21 @@ class ApiClient {
         await storage.clearApiCache();
         pendingSync.value = storage.queue().length;
       }
+      if (response.statusCode >= 500 &&
+          method == 'GET' &&
+          attempt < maxAttempts - 1) {
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+        continue;
+      }
       throw ApiException(
         _message(decoded, response.statusCode),
         response.statusCode,
       );
     } on http.ClientException catch (error) {
+      if (method == 'GET' && attempt < maxAttempts - 1) {
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+        continue;
+      }
       return _networkFailure(
         method,
         path,
@@ -832,6 +865,10 @@ class ApiClient {
         allowCache: cacheResponse,
       );
     } on TimeoutException {
+      if (method == 'GET' && attempt < maxAttempts - 1) {
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+        continue;
+      }
       return _networkFailure(
         method,
         path,
@@ -839,6 +876,8 @@ class ApiClient {
         allowCache: cacheResponse,
       );
     }
+    }
+    throw ApiException('You are offline. The request failed.', 0);
   }
 
   dynamic _networkFailure(
@@ -1291,6 +1330,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final codeController = TextEditingController();
   String? challengeId;
   bool busy = false;
+  bool connecting = false;
   int resendSeconds = 0;
   Timer? resendTimer;
   String? error;
@@ -1323,9 +1363,13 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> sendCode() async {
     setState(() {
       busy = true;
+      connecting = true;
       error = null;
     });
     try {
+      await widget.client.warmUp();
+      if (!mounted) return;
+      setState(() => connecting = false);
       final challenge = await widget.client.requestOtp(
         phoneController.text.trim(),
       );
@@ -1333,12 +1377,15 @@ class _LoginScreenState extends State<LoginScreen> {
       _startResendCooldown();
     } catch (cause) {
       setState(() => error = cause.toString());
-    } finally {
-      if (mounted) setState(() => busy = false);
+      } finally {
+        if (mounted) setState(() {
+          busy = false;
+          connecting = false;
+        });
+      }
     }
-  }
 
-  Future<void> verify() async {
+    Future<void> verify() async {
     setState(() {
       busy = true;
       error = null;
@@ -1428,7 +1475,11 @@ class _LoginScreenState extends State<LoginScreen> {
               const SizedBox(height: 20),
               FilledButton(
                 onPressed: busy ? null : sendCode,
-                child: Text(busy ? l10n.sending : l10n.sendSignInCode),
+                child: Text(connecting
+                    ? l10n.connecting
+                    : busy
+                        ? l10n.sending
+                        : l10n.sendSignInCode),
               ),
             ] else ...[
               TextField(

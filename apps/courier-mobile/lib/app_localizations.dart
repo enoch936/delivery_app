@@ -49,6 +49,7 @@ class AppLocalizations {
   String get phoneNumber => _t('Phone number', 'የስልክ ቁጥር');
   String get oneTimeCode => _t('One-time code', 'የአንድ ጊዜ ኮድ');
   String get sendSignInCode => _t('Send sign-in code', 'የመግቢያ ኮድ ላክ');
+  String get connecting => _t('Connecting…', 'በመገናኘት ላይ…');
   String get sending => _t('Sending…', 'በመላክ ላይ…');
   String get verifying => _t('Verifying…', 'በማረጋገጥ ላይ…');
   String get continueLabel => _t('Continue', 'ቀጥል');
