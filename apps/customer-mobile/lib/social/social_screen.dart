@@ -2222,6 +2222,7 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
           'contentType': _mimeForName(avatarFile!.name),
           'dataBase64': base64Encode(avatarBytes!),
         });
+        await widget.client.storage.clearApiCache();
       }
       await widget.client.post('/v1/social/profile', {
         'handle': handle.text.trim().isEmpty ? null : handle.text.trim(),

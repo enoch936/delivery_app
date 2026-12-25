@@ -111,7 +111,12 @@ class _AccountScreenState extends State<AccountScreen> {
   }
 
   void _updateProfile(Map<String, dynamic> updated) {
-    setState(() => profile = updated);
+    setState(() {
+      profile = updated;
+      if (socialProfile.isNotEmpty) {
+        socialProfile = {...socialProfile, 'avatarUrl': updated['avatarUrl']};
+      }
+    });
   }
 
   Future<void> _open(Widget screen) async {

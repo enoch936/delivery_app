@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import sharp from "sharp";
+import { AuditService } from "../src/common/audit.service.js";
+import { DatabaseService } from "../src/database/database.service.js";
 import { decodeAvatarImage, MAX_AVATAR_BYTES, optimizeAvatarImage } from "../src/modules/users/avatar-image.js";
+import { UsersService } from "../src/modules/users/users.service.js";
 
 function png(width: number, height: number, padding = 64): Buffer {
   const buffer = Buffer.alloc(Math.max(33, padding));
@@ -115,4 +118,36 @@ test("avatar optimization never enlarges a small image", async () => {
 
 test("avatar optimization rejects bytes that are not a real image", async () => {
   await assert.rejects(() => optimizeAvatarImage(Buffer.from("definitely not an image")), /could not be processed/);
+});
+
+test("account avatar upload and removal clear a custom social avatar override", async () => {
+  const queries: string[] = [];
+  const database = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql.startsWith("SELECT avatar_storage_key")) {
+        return { rowCount: 1, rows: [{ avatar_storage_key: null }] };
+      }
+      return { rowCount: 0, rows: [] };
+    }
+  } as unknown as DatabaseService;
+  const service = new UsersService(database, { record: async () => {} } as unknown as AuditService);
+  Object.defineProperty(service, "profile", { value: async () => ({ avatarUrl: "/v1/users/me/avatar?v=1" }) });
+
+  const source = await sharp({
+    create: { width: 320, height: 320, channels: 3, background: { r: 232, g: 97, b: 61 } }
+  })
+    .png()
+    .toBuffer();
+
+  await service.uploadAvatar("8f0e2e4c-1f0b-4a6a-9d1e-6c2f5f9a0b11", {
+    fileName: "me.png",
+    contentType: "image/png",
+    dataBase64: source.toString("base64")
+  });
+  assert.ok(queries.some((sql) => sql.includes("UPDATE social_profiles SET avatar_url = NULL")));
+
+  queries.length = 0;
+  await service.removeAvatar("8f0e2e4c-1f0b-4a6a-9d1e-6c2f5f9a0b11");
+  assert.ok(queries.some((sql) => sql.includes("UPDATE social_profiles SET avatar_url = NULL")));
 });
