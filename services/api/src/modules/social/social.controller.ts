@@ -295,6 +295,11 @@ export class SocialController {
     return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0,undefined,undefined,false,undefined,query.cursor);
   }
 
+  @Get("posts/:postId")
+  post(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) {
+    return this.social.getPost(requireUser(request).id, id);
+  }
+
   @Patch("posts/:postId")
   editPost(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: EditPostDto) {
     return this.social.editPost(requireUser(request).id,id,body,requestId(request));

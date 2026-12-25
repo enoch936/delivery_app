@@ -283,7 +283,9 @@ export class SocialService {
       longitude: number | string | null;
       opening_hours: Record<string, unknown> | null;
     }>(
-      `SELECT m.description,m.logo_url,m.rating,m.rating_count,m.is_verified,m.business_phone,m.business_email,m.website_url,
+      `SELECT m.description,m.logo_url,m.rating,m.rating_count,
+              EXISTS (SELECT 1 FROM merchant_documents d WHERE d.merchant_id = m.id AND d.status = 'approved') AS is_verified,
+              m.business_phone,m.business_email,m.website_url,
               ml.name AS location_name,ml.address_line,
               ST_Y(ml.location::geometry) AS latitude,ST_X(ml.location::geometry) AS longitude,ml.opening_hours
        FROM merchants m
@@ -296,18 +298,16 @@ export class SocialService {
       [merchantId],
     );
     const row = result.rows[0];
-    if (!row) throw new NotFoundException("Merchant profile not found.");
-    const days = [
-      ["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"],
-      ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"],
-    ] as const;
-    const openingHours = row.opening_hours ?? {};
+    if (!row) return null;
+    const rawHours = row.opening_hours;
+    const openingHours = typeof rawHours === "object" && rawHours !== null ? (rawHours as Record<string, unknown>) : {};
+    const days = [["monday", "Mon"], ["tuesday", "Tue"], ["wednesday", "Wed"], ["thursday", "Thu"], ["friday", "Fri"], ["saturday", "Sat"], ["sunday", "Sun"]] as const;
     return {
       description: row.description,
       logoUrl: row.logo_url,
       rating: row.rating === null ? null : Number(row.rating),
       ratingCount: row.rating_count === null ? 0 : Number(row.rating_count),
-      isVerified: row.is_verified,
+      isVerified: row.is_verified === true,
       businessPhone: row.business_phone,
       businessEmail: row.business_email,
       websiteUrl: row.website_url,
