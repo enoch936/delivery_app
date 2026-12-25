@@ -77,6 +77,12 @@ Register a Stripe webhook endpoint for `checkout.session.completed`, `checkout.s
 
 To use Telebirr instead, set `PAYMENTS_PROVIDER=telebirr` and configure `TELEBIRR_ENVIRONMENT`, `TELEBIRR_FABRIC_APP_ID`, `TELEBIRR_APP_SECRET`, `TELEBIRR_MERCHANT_APP_ID`, `TELEBIRR_MERCHANT_CODE`, `TELEBIRR_PRIVATE_KEY`, and the merchant/public key in `TELEBIRR_PUBLIC_KEY`. The webhook endpoint is `https://<api-host>/api/v1/payments/webhooks/telebirr`; it must be reachable from the Telebirr gateway. The test gateway is restricted to `NODE_ENV=development` or `test`.
 
+## Media storage
+
+Durable media uploads currently use the private S3-compatible Neon Object Storage bucket configured by `SOCIAL_MEDIA_STORAGE_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, and `AWS_REGION`. Set all four `AWS_*` variables together on the API service; local development and tests use `SOCIAL_MEDIA_STORAGE_DIR` when they are absent.
+
+Cloudinary credentials are reserved for a future optional media-provider adapter. `.env.example` lists `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, and `CLOUDINARY_FOLDER`; no runtime code reads them yet. Keep secrets in the deployment environment only, never in the repository.
+
 ## Portals on Vercel
 
 Create one project per app with `apps/merchant-web` and `apps/admin-web` as the project root directories. Set `NEXT_PUBLIC_API_BASE_URL=https://<api-host>/api` for the Production environment before building.
