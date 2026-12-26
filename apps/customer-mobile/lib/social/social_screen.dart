@@ -956,6 +956,14 @@ class _SocialScreenState extends State<SocialScreen> {
   Future<void> _startMessage(Map<String, dynamic> account) async {
     final id = account['id']?.toString() ?? '';
     final type = account['type']?.toString() ?? 'user';
+    if (id.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This profile is not available right now.')),
+        );
+      }
+      return;
+    }
     final target = switch (type) {
       'merchant' => {'merchantId': id},
       'business' => {'businessAccountId': id},
@@ -4030,6 +4038,14 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
   Future<void> _startMessage(Map<String, dynamic> account) async {
     final id = account['id']?.toString() ?? '';
     final type = account['type']?.toString() ?? 'user';
+    if (id.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This profile is not available right now.')),
+        );
+      }
+      return;
+    }
     final target = switch (type) {
       'merchant' => {'merchantId': id},
       'business' => {'businessAccountId': id},
@@ -4694,6 +4710,14 @@ class _SocialConnectionListScreenState
   Future<void> _startMessage(Map<String, dynamic> account) async {
     final id = account['id']?.toString() ?? '';
     final type = account['type']?.toString() ?? 'user';
+    if (id.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This profile is not available right now.')),
+        );
+      }
+      return;
+    }
     final target = switch (type) {
       'merchant' => {'merchantId': id},
       'business' => {'businessAccountId': id},
@@ -4915,12 +4939,15 @@ class _SocialGridVideoThumbState extends State<_SocialGridVideoThumb> {
   @override
   void initState() {
     super.initState();
+    final resolved = resolveMediaUrl(widget.path) ?? widget.path;
+    final isApiMedia = resolved.startsWith(apiBaseUrl) && resolved.contains('/v1/');
     final token = widget.client.accessToken;
-    final headers = token == null
-        ? <String, String>{}
-        : {'Authorization': 'Bearer $token'};
+    final headers = <String, String>{
+      if (isApiMedia) 'x-device-id': widget.client.storage.ensureDeviceId(),
+      if (isApiMedia && token != null) 'authorization': 'Bearer $token',
+    };
     final video = VideoPlayerController.networkUrl(
-      Uri.parse('$apiBaseUrl${widget.path}'),
+      Uri.parse(resolved),
       httpHeaders: headers,
     );
     controller = video;
@@ -4942,7 +4969,10 @@ class _SocialGridVideoThumbState extends State<_SocialGridVideoThumb> {
   Widget build(BuildContext context) {
     final video = controller;
     if (video == null || !video.value.isInitialized) {
-      return Container(color: const Color(0xFF20261F));
+      return Container(
+        color: const Color(0xFF20261F),
+        child: const Center(child: Icon(Icons.play_circle_outline_rounded, color: Colors.white70, size: 34)),
+      );
     }
     return Stack(
       fit: StackFit.expand,
@@ -6083,46 +6113,78 @@ class _SocialImage extends StatefulWidget {
 }
 
 class _SocialImageState extends State<_SocialImage> {
-  late Future<Uint8List> bytes;
+  Future<Uint8List>? _bytes;
+
   @override
   void initState() {
     super.initState();
-    bytes = widget.client.getBytes(widget.path);
+    _prepare();
   }
 
   @override
+  void didUpdateWidget(covariant _SocialImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) _prepare();
+  }
+
+  void _prepare() {
+    final resolved = resolveMediaUrl(widget.path) ?? widget.path.trim();
+    final needsAuth = resolved.startsWith(apiBaseUrl) && resolved.contains('/v1/');
+    _bytes = needsAuth ? widget.client.getBytes(_pathOnly(resolved)) : null;
+  }
+
+  String _pathOnly(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return widget.path;
+    if (uri.hasScheme) return '${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
+    return url;
+  }
+
+  Widget _loading() => Container(
+        height: widget.height ?? 220,
+        color: const Color(0xFFF2F2EF),
+        child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      );
+
+  Widget _error() => Container(
+        height: widget.height ?? 180,
+        color: const Color(0xFFF2F2EF),
+        alignment: Alignment.center,
+        child: const Icon(Icons.broken_image_outlined, color: Color(0xFF7A8379)),
+      );
+
+  @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Uint8List>(
-      future: bytes,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Container(
-            height: widget.height ?? 180,
-            color: const Color(0xFFF2F2EF),
-            child: const Center(child: Icon(Icons.broken_image_outlined)),
+    final resolved = resolveMediaUrl(widget.path) ?? widget.path.trim();
+    if (resolved.isEmpty) return _error();
+    if (_bytes != null) {
+      return FutureBuilder<Uint8List>(
+        future: _bytes,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) return _error();
+          if (!snapshot.hasData) return _loading();
+          return Image.memory(
+            snapshot.data!,
+            fit: BoxFit.cover,
+            width: double.infinity,
+            height: widget.height,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => _error(),
           );
-        }
-        if (!snapshot.hasData) {
-          return Container(
-            height: widget.height ?? 220,
-            color: const Color(0xFFF2F2EF),
-            child: const Center(
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-          );
-        }
-        return Image.memory(
-          snapshot.data!,
-          fit: BoxFit.cover,
-          width: double.infinity,
-          height: widget.height,
-          errorBuilder: (_, _, _) => Container(
-            height: widget.height ?? 180,
-            color: const Color(0xFFF2F2EF),
-            child: const Center(child: Icon(Icons.broken_image_outlined)),
-          ),
-        );
+        },
+      );
+    }
+    return Image.network(
+      resolved,
+      fit: BoxFit.cover,
+      width: double.infinity,
+      height: widget.height,
+      gaplessPlayback: true,
+      loadingBuilder: (context, child, progress) {
+        if (progress == null) return child;
+        return _loading();
       },
+      errorBuilder: (_, _, _) => _error(),
     );
   }
 }
@@ -6517,8 +6579,9 @@ class _VisibleSocialVideoState extends State<_VisibleSocialVideo>
         client: widget.client,
         path: widget.path,
         active: active,
-        preload: _visibleFraction > 0,
-        interactive: false,
+        preload: _visibleFraction > 0.01,
+        interactive: true,
+        showProgress: false,
       ),
     );
   }
@@ -6531,12 +6594,14 @@ class _SocialVideo extends StatefulWidget {
     this.active = true,
     this.preload = true,
     this.interactive = true,
+    this.showProgress = true,
   });
   final ApiClient client;
   final String path;
   final bool active;
   final bool preload;
   final bool interactive;
+  final bool showProgress;
 
   @override
   State<_SocialVideo> createState() => _SocialVideoState();
@@ -6694,20 +6759,21 @@ class _SocialVideoState extends State<_SocialVideo>
                 ),
               ),
             ),
-            Positioned(
-              left: 12,
-              right: 12,
-              bottom: 8,
-              child: VideoProgressIndicator(
-                player,
-                allowScrubbing: true,
-                colors: const VideoProgressColors(
-                  playedColor: Color(0xFFE8613D),
-                  bufferedColor: Colors.white54,
-                  backgroundColor: Colors.black26,
+            if (widget.showProgress)
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 8,
+                child: VideoProgressIndicator(
+                  player,
+                  allowScrubbing: true,
+                  colors: const VideoProgressColors(
+                    playedColor: Color(0xFFE8613D),
+                    bufferedColor: Colors.white54,
+                    backgroundColor: Colors.black26,
+                  ),
                 ),
               ),
-            ),
           ],
         ],
       ),
