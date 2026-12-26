@@ -2104,49 +2104,38 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           if (offlineNow || pendingCount > 0)
             _syncStatusBanner(l10n, offlineNow, pendingCount),
           Expanded(
-            child: IndexedStack(
-              index: index,
-              children: [
+            child: Builder(builder: (context) {
+              final driverEnabled = profile?['driverEnabled'] == true || profile?['driver_enabled'] == true;
+              final tabs = <Widget>[
                 _todayView(online, availability),
                 _earningsView(),
-                _driverView(online, availability),
+                if (driverEnabled) _driverView(online, availability),
                 _profileView(roles),
-              ],
-            ),
+              ];
+              final safeIndex = index >= tabs.length ? tabs.length - 1 : index;
+              return IndexedStack(index: safeIndex, children: tabs);
+            }),
           ),
         ],
       ),
       bottomNavigationBar: FloatingBarDock(
         contextual: _safetyQuickActions(),
-        primary: FloatingNavigationBar(
-          semanticsLabel: 'Courier navigation',
-          selectedIndex: index,
-          onSelected: (value) => setState(() => index = value),
-          items: [
-            FloatingBarItem(
-              icon: Icons.two_wheeler_outlined,
-              selectedIcon: Icons.two_wheeler,
-              label: l10n.today,
-              badge: activeDelivery == null ? null : '1',
-            ),
-            FloatingBarItem(
-              icon: Icons.payments_outlined,
-              selectedIcon: Icons.payments,
-              label: l10n.earnings,
-            ),
-            FloatingBarItem(
-              icon: Icons.local_taxi_outlined,
-              selectedIcon: Icons.local_taxi,
-              label: 'Driver',
-              badge: offers.isEmpty ? null : '',
-            ),
-            FloatingBarItem(
-              icon: Icons.person_outline,
-              selectedIcon: Icons.person,
-              label: l10n.profile,
-            ),
-          ],
-        ),
+        primary: Builder(builder: (context) {
+          final driverEnabled = profile?['driverEnabled'] == true || profile?['driver_enabled'] == true;
+          final items = <FloatingBarItem>[
+            FloatingBarItem(icon: Icons.two_wheeler_outlined, selectedIcon: Icons.two_wheeler, label: l10n.today, badge: activeDelivery == null ? null : '1'),
+            FloatingBarItem(icon: Icons.payments_outlined, selectedIcon: Icons.payments, label: l10n.earnings),
+            if (driverEnabled) FloatingBarItem(icon: Icons.local_taxi_outlined, selectedIcon: Icons.local_taxi, label: 'Driver', badge: offers.isEmpty ? null : ''),
+            FloatingBarItem(icon: Icons.person_outline, selectedIcon: Icons.person, label: l10n.profile),
+          ];
+          final safeIndex = index >= items.length ? items.length - 1 : index;
+          return FloatingNavigationBar(
+            semanticsLabel: 'Courier navigation',
+            selectedIndex: safeIndex,
+            onSelected: (value) => setState(() => index = value),
+            items: items,
+          );
+        }),
       ),
     );
   }
