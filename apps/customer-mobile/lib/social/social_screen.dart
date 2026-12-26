@@ -4960,7 +4960,6 @@ class _SocialPostCardState extends State<_SocialPostCard>
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
       builder: (_) => _SocialCommentsSheet(
         client: client,
         postId: post['id'].toString(),
@@ -6440,6 +6439,12 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   String? replyToId;
   String? replyToName;
   String? editingId;
+  bool showEmoji = false;
+  static const List<String> _emojiPalette = [
+    '😀', '😂', '🥰', '😍', '🤩', '😎', '🤔', '😢',
+    '🙏', '👏', '👍', '❤️', '🔥', '✨', '🎉', '💯',
+    '🚚', '📦', '🛍️', '🍲', '☕', '🌱', '🛡️', '🤝',
+  ];
 
   StreamSubscription<RealtimeEvent>? _sub;
   @override
@@ -6591,6 +6596,19 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
     }
   }
 
+  void _insertEmoji(String emoji) {
+    final text = controller.text;
+    final selection = controller.selection;
+    final start = selection.start < 0 ? text.length : selection.start;
+    final end = selection.end < 0 ? text.length : selection.end;
+    final next = text.substring(0, start) + emoji + text.substring(end);
+    if (next.length > 2000) return;
+    controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+  }
+
   Future<void> _toggleReaction(Map<String, dynamic> item) async {
     final id = item['id']?.toString() ?? '';
     final reacted = item['viewerReacted'] == true;
@@ -6647,15 +6665,6 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
         height: MediaQuery.sizeOf(context).height * .72,
         child: Column(
           children: [
-            Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFD8D8D2),
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ),
             Text(
               'Comments',
               style: Theme.of(context).textTheme.titleLarge
@@ -6888,8 +6897,40 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                 ),
               ),
             const SizedBox(height: 8),
+            if (showEmoji)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SizedBox(
+                  height: 44,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _emojiPalette.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 4),
+                    itemBuilder: (_, index) => InkWell(
+                      onTap: () => _insertEmoji(_emojiPalette[index]),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Center(
+                        child: Text(
+                          _emojiPalette[index],
+                          style: const TextStyle(fontSize: 22),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                IconButton(
+                  tooltip: 'Emoji',
+                  onPressed: () => setState(() => showEmoji = !showEmoji),
+                  icon: Icon(
+                    showEmoji
+                        ? Icons.keyboard_rounded
+                        : Icons.emoji_emotions_outlined,
+                  ),
+                ),
                 Expanded(
                   child: TextField(
                     controller: controller,
@@ -6902,18 +6943,41 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                           ? 'Write a reply...'
                           : 'Write a comment',
                       counterText: '',
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
                     ),
                   ),
                 ),
-                IconButton(
-                  onPressed: sending ? null : _send,
-                  icon: sending
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.send_rounded),
+                const SizedBox(width: 8),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: controller,
+                  builder: (context, value, _) => FilledButton.icon(
+                    onPressed: sending || value.text.trim().isEmpty
+                        ? null
+                        : _send,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFE8613D),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 44),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    ),
+                    icon: sending
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.send_rounded, size: 18),
+                    label: Text(editingId != null ? 'Save' : 'Send'),
+                  ),
                 ),
               ],
             ),

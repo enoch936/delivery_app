@@ -282,6 +282,14 @@ class _DeliveryAppState extends State<DeliveryApp> {
             tapTargetSize: MaterialTapTargetSize.padded,
           ),
         ),
+        bottomSheetTheme: const BottomSheetThemeData(
+          backgroundColor: Color(0xFF171E19),
+          surfaceTintColor: Colors.transparent,
+          showDragHandle: true,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+          ),
+        ),
       ),
       theme: ThemeData(
         useMaterial3: true,
