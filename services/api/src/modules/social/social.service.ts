@@ -5,6 +5,7 @@ import { decodeKeysetCursor, encodeKeysetCursor } from "../../common/cursor.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { RedisService } from "../../redis/redis.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import type { CommunitiesService } from "../communities/communities.service.js";
 import { SocialEvents, type SocialRealtimeEvent } from "./social.events.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
 
@@ -31,7 +32,8 @@ export class SocialService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     @Optional() events?: SocialEvents,
-    @Optional() private readonly redis: RedisService | null = null
+    @Optional() private readonly redis: RedisService | null = null,
+    @Optional() private readonly communityService?: CommunitiesService
   ) {
     this.events = events ?? new SocialEvents();
   }
@@ -1380,8 +1382,8 @@ export class SocialService {
       if (input.merchantId) await this.requireMerchantManager(userId, input.merchantId, query);
       if (input.businessAccountId) await this.requireBusinessAdministrator(userId, input.businessAccountId, query);
       const inserted = await query<{ id: string }>(
-        `INSERT INTO social_communities (slug,name,description,visibility,owner_user_id,owner_merchant_id,owner_business_account_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [slug,name,description,input.visibility,userId,input.merchantId ?? null,input.businessAccountId ?? null]
+        `INSERT INTO social_communities (slug,name,description,visibility,join_requires_approval,owner_user_id,owner_merchant_id,owner_business_account_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [slug,name,description,input.visibility,input.visibility === "private",userId,input.merchantId ?? null,input.businessAccountId ?? null]
       );
       const id = inserted.rows[0]?.id;
       if (!id) throw new Error("Community could not be created.");
@@ -1410,10 +1412,10 @@ export class SocialService {
   async joinCommunity(userId: string, communityId: string) {
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
-      const community = await query<{ visibility: string }>("SELECT visibility FROM social_communities WHERE id=$1 FOR SHARE", [communityId]);
+      const community = await query<{ visibility: string; join_requires_approval: boolean }>("SELECT visibility,join_requires_approval FROM social_communities WHERE id=$1 FOR SHARE", [communityId]);
       const row = community.rows[0];
       if (!row) throw new NotFoundException("Community not found.");
-      const status = row.visibility === "public" ? "active" : "pending";
+      const status = row.visibility === "public" && !row.join_requires_approval ? "active" : "pending";
       await query(
         `INSERT INTO social_community_members (community_id,user_id,status,responded_at) VALUES ($1,$2,$3,CASE WHEN $3='active' THEN now() ELSE NULL END)
          ON CONFLICT (community_id,user_id) DO UPDATE SET status=EXCLUDED.status,created_at=now(),responded_at=EXCLUDED.responded_at
@@ -1422,6 +1424,7 @@ export class SocialService {
       const current = await query<{ status: string }>("SELECT status FROM social_community_members WHERE community_id=$1 AND user_id=$2", [communityId,userId]);
       return current.rows[0]?.status ?? status;
     });
+    this.publishRealtime({ type: "community.join.changed", communityId, actorUserId: userId, memberUserId: userId, status: result === "active" ? "active" : "pending" });
     return { status: result };
   }
 
@@ -1441,7 +1444,8 @@ export class SocialService {
   }
 
   async respondCommunityRequest(userId: string, communityId: string, memberUserId: string, decision: "accept" | "decline", requestId: string | null) {
-    await this.requireCommunityManager(userId, communityId);
+    if (this.communityService) await this.communityService.assertJoinApprover(userId, communityId);
+    else await this.requireCommunityManager(userId, communityId);
     const result = await this.database.query(
       "UPDATE social_community_members SET status=$3,responded_at=now() WHERE community_id=$1 AND user_id=$2 AND status='pending' RETURNING user_id",
       [communityId,memberUserId,decision === "accept" ? "active" : "declined"]
@@ -1449,6 +1453,7 @@ export class SocialService {
     if (!result.rows[0]) throw new ConflictException("This community request is no longer pending.");
     await this.audit.record({ actorUserId: userId, action: `social.community_member_${decision}`, entityType: "social_community", entityId: communityId, requestId, metadata: { memberUserId } });
     await this.notifyUser(memberUserId, `social.community_${decision}`, decision === "accept" ? "Community request accepted" : "Community request declined", decision === "accept" ? "Your request to join was accepted." : "Your request to join was declined.", { communityId });
+    this.publishRealtime({ type: "community.join.changed", communityId, actorUserId: userId, memberUserId, status: decision === "accept" ? "active" : "declined" });
     return { status: decision === "accept" ? "active" : "declined" };
   }
 
@@ -1631,6 +1636,7 @@ export class SocialService {
   }
 
   private async requireCommunityManager(userId: string, communityId: string) {
+    if (this.communityService) return this.communityService.assertJoinApprover(userId, communityId);
     const result = await this.database.query<{ owner_user_id: string; owner_merchant_id: string | null; owner_business_account_id: string | null; member_role: string | null }>(
       `SELECT c.owner_user_id,c.owner_merchant_id,c.owner_business_account_id,cm.member_role FROM social_communities c
        LEFT JOIN social_community_members cm ON cm.community_id=c.id AND cm.user_id=$2 AND cm.status='active' WHERE c.id=$1`, [communityId,userId]

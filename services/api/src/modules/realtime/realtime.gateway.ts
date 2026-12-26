@@ -7,6 +7,8 @@ import { RedisService } from "../../redis/redis.service.js";
 import { AuthService } from "../auth/auth.service.js";
 import type { AuthSession } from "../auth/auth.types.js";
 import { SocialEvents, type SocialRealtimeEvent } from "../social/social.events.js";
+import { CommunitiesService, type CommunityRealtimeEvent } from "../communities/communities.service.js";
+import { CommunityEventOrderedQueue } from "./community-subscriptions.js";
 import { TrackingService } from "../tracking/tracking.service.js";
 
 const REALTIME_PATH = /^\/api\/v1\/social\/ws$/;
@@ -60,6 +62,14 @@ type ClientState = {
   heartbeat: NodeJS.Timeout;
   trackedCourierId: string | null;
   subscriptions: Map<string, SubscriptionState>;
+  communityRooms: Map<string, CommunityRoomState>;
+};
+
+type CommunityRoomState = {
+  communityId: string;
+  channelId: string | null;
+  queue: CommunityEventOrderedQueue;
+  timer: NodeJS.Timeout | null;
 };
 
 export function shouldPushLocation(
@@ -107,6 +117,7 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
   const events = app.get(SocialEvents);
   const redis = app.get(RedisService);
   const tracking = app.get(TrackingService);
+  const communities = app.get(CommunitiesService);
   const logger = new Logger("RealtimeGateway");
   const server = app.getHttpAdapter().getInstance().server as Server;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 8_192 });
@@ -131,6 +142,10 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
       if (sub.timer) clearInterval(sub.timer);
     }
     state.subscriptions.clear();
+    for (const room of state.communityRooms.values()) {
+      if (room.timer) clearInterval(room.timer);
+    }
+    state.communityRooms.clear();
     clients.delete(client);
     if (client.readyState === WebSocket.OPEN) client.close(code, reason);
   };
@@ -194,6 +209,19 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
       if (state.mode !== "app") continue;
       const match = (typeof event.userId === "string" && state.userId === event.userId) || targetRoles.some((role) => state.roles.includes(role));
       if (match && client.readyState === WebSocket.OPEN) client.send(serialized);
+    }
+  }).then(() => undefined).catch(() => undefined);
+
+  void redis.subscribe("community:events", (payload) => {
+    const event = payload as CommunityRealtimeEvent | null;
+    if (!event || typeof event.seq !== "number" || typeof event.communityId !== "string") return;
+    for (const [client, state] of clients) {
+      if (state.mode !== "app" || state.closed || client.readyState !== WebSocket.OPEN) continue;
+      const room = state.communityRooms.get(event.communityId);
+      if (!room) continue;
+      for (const ordered of room.queue.push(event)) {
+        client.send(JSON.stringify({ type: "community.event", data: ordered, seq: ordered.seq }));
+      }
     }
   }).then(() => undefined).catch(() => undefined);
 
@@ -275,13 +303,22 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
         if (client.readyState === WebSocket.OPEN) client.ping();
       }, HEARTBEAT_INTERVAL_MS),
       trackedCourierId: courierUserIdFromSnapshot(context.snapshot),
-      subscriptions: new Map<string, SubscriptionState>()
+      subscriptions: new Map<string, SubscriptionState>(),
+      communityRooms: new Map<string, CommunityRoomState>()
     };
     clients.set(client, state);
 
     if (state.mode === "app") {
-      client.on("message", (raw) => handleAppMessage(client, state, tracking, redis.configured, raw));
+      client.on("message", (raw) => { void handleAppMessage(client, state, tracking, communities, redis.configured, raw); });
       send(client, state, { type: "ready" }, true);
+      const url = new URL(_request.url ?? "/", "http://localhost");
+      const resumeCommunityId = url.searchParams.get("communityId");
+      if (resumeCommunityId && /^[0-9a-f-]{36}$/i.test(resumeCommunityId)) {
+        const since = Number(url.searchParams.get("sinceSeq") ?? "0");
+        const resumeChannelId = url.searchParams.get("channelId");
+        const channelId = resumeChannelId && /^[0-9a-f-]{36}$/i.test(resumeChannelId) ? resumeChannelId : null;
+        void subscribeCommunity(client, state, communities, redis.configured, resumeCommunityId, channelId, Number.isFinite(since) ? since : 0);
+      }
     } else if (state.mode === "participants") {
       send(client, state, { type: "snapshot", data: context.snapshot }, true);
       if (!redis.configured) {
@@ -308,9 +345,84 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
   logger.log("Realtime WebSocket gateway attached (app + tracking + participants).");
 }
 
-function handleAppMessage(client: WebSocket, state: ClientState, tracking: TrackingService, redisConfigured: boolean, raw: WebSocket.RawData): void {
+async function subscribeCommunity(
+  client: WebSocket,
+  state: ClientState,
+  communities: CommunitiesService,
+  redisConfigured: boolean,
+  communityId: string,
+  channelId: string | null,
+  sinceSeq: number
+): Promise<void> {
+  const existing = state.communityRooms.get(communityId);
+  if (existing) {
+    existing.channelId = channelId;
+    return;
+  }
+  if (state.communityRooms.size >= 8) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify({ type: "community.error", data: { communityId, channelId, message: "Too many active community subscriptions." } }));
+    }
+    return;
+  }
+  try {
+    await communities.assertMember(state.userId, communityId);
+    const events = await communities.eventsSince(state.userId, communityId, sinceSeq, 200);
+    const cursor = Math.max(0, Math.floor(sinceSeq), ...events.map((event) => event.seq));
+    const room: CommunityRoomState = {
+      communityId,
+      channelId,
+      queue: new CommunityEventOrderedQueue(cursor),
+      timer: null
+    };
+    state.communityRooms.set(communityId, room);
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify({ type: "community.resume", data: { communityId, channelId, cursor, events } }));
+    }
+    if (!redisConfigured) {
+      room.timer = setInterval(() => {
+        if (state.closed || client.readyState !== WebSocket.OPEN) return;
+        void communities.eventsSince(state.userId, communityId, room.queue.cursor, 100)
+          .then((next) => {
+            for (const event of next) {
+              for (const ordered of room.queue.push(event)) {
+                if (client.readyState === WebSocket.OPEN) {
+                  client.send(JSON.stringify({ type: "community.event", data: ordered, seq: ordered.seq }));
+                }
+              }
+            }
+          })
+          .catch(() => undefined);
+      }, 3_000);
+    }
+  } catch (error) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify({
+        type: "community.error",
+        data: { communityId, channelId, message: error instanceof Error ? error.message : "Community subscription rejected." }
+      }));
+    }
+  }
+}
+
+async function handleAppMessage(client: WebSocket, state: ClientState, tracking: TrackingService, communities: CommunitiesService, redisConfigured: boolean, raw: WebSocket.RawData): Promise<void> {
   let message: { type?: unknown; data?: unknown };
   try { message = JSON.parse(raw.toString()) as { type?: unknown; data?: unknown }; } catch { return; }
+  if (message.type === "community.subscribe" || message.type === "community.unsubscribe") {
+    const data = message.data && typeof message.data === "object" ? message.data as Record<string, unknown> : {};
+    const communityId = typeof data.communityId === "string" && /^[0-9a-f-]{36}$/i.test(data.communityId) ? data.communityId : null;
+    if (!communityId) return;
+    const channelId = typeof data.channelId === "string" && /^[0-9a-f-]{36}$/i.test(data.channelId) ? data.channelId : null;
+    if (message.type === "community.unsubscribe") {
+      const room = state.communityRooms.get(communityId);
+      if (room?.timer) clearInterval(room.timer);
+      state.communityRooms.delete(communityId);
+      return;
+    }
+    const sinceSeq = typeof data.sinceSeq === "number" && Number.isFinite(data.sinceSeq) ? data.sinceSeq : 0;
+    await subscribeCommunity(client, state, communities, redisConfigured, communityId, channelId, sinceSeq);
+    return;
+  }
   if (message.type !== "tracking.subscribe" && message.type !== "tracking.unsubscribe") return;
   const data = message.data && typeof message.data === "object" ? message.data as { kind?: unknown; id?: unknown } : {};
   if ((data.kind !== "order" && data.kind !== "parcel") || typeof data.id !== "string" || !/^[0-9a-f-]{36}$/i.test(data.id)) return;
