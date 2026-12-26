@@ -1,4 +1,4 @@
-﻿BEGIN;
+BEGIN;
 
 CREATE TABLE IF NOT EXISTS business_bookings (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
