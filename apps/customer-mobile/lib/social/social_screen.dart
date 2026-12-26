@@ -3157,6 +3157,8 @@ class _SocialComposerState extends State<_SocialComposer> {
   String visibility = 'public';
   bool busy = false;
   bool loadingTagProducts = false;
+  bool recordingAudio = false;
+  final AudioRecorder _audioRecorder = AudioRecorder();
   List<Map<String, dynamic>> tagProducts = [];
   String? productId;
   String? progress;
@@ -3171,6 +3173,7 @@ class _SocialComposerState extends State<_SocialComposer> {
   @override
   void dispose() {
     body.dispose();
+    unawaited(_audioRecorder.dispose());
     super.dispose();
   }
 
@@ -3273,6 +3276,48 @@ class _SocialComposerState extends State<_SocialComposer> {
     if (file != null) await _addFile(file, 'video/mp4');
   }
 
+  Future<void> _toggleAudio() async {
+    if (recordingAudio) {
+      final path = await _audioRecorder.stop();
+      if (mounted) setState(() => recordingAudio = false);
+      if (path == null) return;
+      await _addFile(
+        XFile(path, name: 'voice-post.m4a', mimeType: 'audio/mp4'),
+        'audio/mp4',
+      );
+      return;
+    }
+    if (media.any((entry) => entry.contentType.startsWith('audio/'))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Only one audio attachment can be added.')),
+      );
+      return;
+    }
+    final allowed = await _audioRecorder.hasPermission();
+    if (!allowed) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Microphone permission is needed to record audio.'),
+          ),
+        );
+      }
+      return;
+    }
+    final dir = await Directory.systemTemp.createTemp('social-audio-');
+    final path =
+        '${dir.path}${Platform.pathSeparator}voice-post-${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _audioRecorder.start(
+      const RecordConfig(
+        encoder: AudioEncoder.aacLc,
+        bitRate: 96000,
+        sampleRate: 44100,
+      ),
+      path: path,
+    );
+    if (mounted) setState(() => recordingAudio = true);
+  }
+
   Future<void> _cropImage(int index) async {
     final item = media[index];
     if (item.contentType.startsWith('video/')) return;
@@ -3361,9 +3406,28 @@ class _SocialComposerState extends State<_SocialComposer> {
   }
 
   Future<void> _addFile(XFile file, String fallbackType) async {
-    final type = file.mimeType?.toLowerCase() ?? fallbackType;
+    final lower = file.name.toLowerCase();
+    final type = (file.mimeType?.toLowerCase() ?? fallbackType).trim();
     final isVideo = type.startsWith('video/');
-    final maximum = isVideo ? 25 * 1024 * 1024 : 8 * 1024 * 1024;
+    final isAudio = type.startsWith('audio/') ||
+        lower.endsWith('.m4a') ||
+        lower.endsWith('.mp3') ||
+        lower.endsWith('.wav') ||
+        lower.endsWith('.ogg');
+    final resolvedType = isAudio && !type.startsWith('audio/')
+        ? (lower.endsWith('.mp3')
+            ? 'audio/mpeg'
+            : lower.endsWith('.wav')
+                ? 'audio/wav'
+                : lower.endsWith('.ogg')
+                    ? 'audio/ogg'
+                    : 'audio/mp4')
+        : type;
+    final maximum = isVideo
+        ? 25 * 1024 * 1024
+        : isAudio
+            ? 10 * 1024 * 1024
+            : 8 * 1024 * 1024;
     final length = await file.length();
     if (length < 1 || length > maximum) {
       if (mounted) {
@@ -3372,7 +3436,9 @@ class _SocialComposerState extends State<_SocialComposer> {
             content: Text(
               isVideo
                   ? 'Video must be 25 MB or smaller.'
-                  : 'Image must be 8 MB or smaller.',
+                  : isAudio
+                      ? 'Audio must be 10 MB or smaller.'
+                      : 'Image must be 8 MB or smaller.',
             ),
           ),
         );
@@ -3385,11 +3451,18 @@ class _SocialComposerState extends State<_SocialComposer> {
       'image/webp',
       'video/mp4',
       'video/webm',
-    }.contains(type)) {
+      'audio/mpeg',
+      'audio/mp4',
+      'audio/ogg',
+      'audio/wav',
+      'audio/webm',
+    }.contains(resolvedType)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Choose a JPEG, PNG, WebP, MP4, or WebM file.'),
+            content: Text(
+              'Choose a JPEG, PNG, WebP, MP4, WebM, or audio file.',
+            ),
           ),
         );
       }
@@ -3400,9 +3473,9 @@ class _SocialComposerState extends State<_SocialComposer> {
         () => media.add(
           _PickedSocialMedia(
             file: file,
-            contentType: type,
+            contentType: resolvedType,
             sizeBytes: length,
-            sourceContentType: type,
+            sourceContentType: resolvedType,
           ),
         ),
       );
@@ -3561,6 +3634,20 @@ class _SocialComposerState extends State<_SocialComposer> {
                 icon: const Icon(Icons.video_library_outlined),
                 label: const Text('Video'),
               ),
+              OutlinedButton.icon(
+                onPressed:
+                    busy ||
+                        media.length >= 5 ||
+                        media.any(
+                          (entry) => entry.contentType.startsWith('audio/'),
+                        )
+                    ? null
+                    : _toggleAudio,
+                icon: Icon(
+                  recordingAudio ? Icons.stop_circle_outlined : Icons.mic_none_rounded,
+                ),
+                label: Text(recordingAudio ? 'Stop' : 'Audio'),
+              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -3642,6 +3729,7 @@ class _SocialComposerState extends State<_SocialComposer> {
                 itemBuilder: (context, index) {
                   final item = media[index];
                   final isVideo = item.contentType.startsWith('video/');
+                  final isAudio = item.contentType.startsWith('audio/');
                   return Stack(
                     children: [
                       ClipRRect(
@@ -3651,15 +3739,44 @@ class _SocialComposerState extends State<_SocialComposer> {
                           height: 92,
                           color: const Color(0xFFEDEAE1),
                           child: isVideo
-                              ? const Icon(Icons.videocam_rounded, color: Color(0xFF68716B))
-                              : (item.preparedBytes != null
-                                  ? Image.memory(item.preparedBytes!, fit: BoxFit.cover)
-                                  : FutureBuilder<Uint8List>(
-                                      future: item.file.readAsBytes(),
-                                      builder: (context, snapshot) => snapshot.hasData
-                                          ? Image.memory(snapshot.data!, fit: BoxFit.cover)
-                                          : const Icon(Icons.image_outlined, color: Color(0xFF68716B)),
-                                    )),
+                              ? const Icon(
+                                  Icons.videocam_rounded,
+                                  color: Color(0xFF68716B),
+                                )
+                              : isAudio
+                                  ? const Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          Icons.graphic_eq_rounded,
+                                          color: Color(0xFFE8613D),
+                                        ),
+                                        SizedBox(height: 4),
+                                        Text(
+                                          'Audio',
+                                          style: TextStyle(fontSize: 11),
+                                        ),
+                                      ],
+                                    )
+                                  : (item.preparedBytes != null
+                                      ? Image.memory(
+                                          item.preparedBytes!,
+                                          fit: BoxFit.cover,
+                                        )
+                                      : FutureBuilder<Uint8List>(
+                                          future: item.file.readAsBytes(),
+                                          builder: (context, snapshot) =>
+                                              snapshot.hasData
+                                                  ? Image.memory(
+                                                      snapshot.data!,
+                                                      fit: BoxFit.cover,
+                                                    )
+                                                  : const Icon(
+                                                      Icons.image_outlined,
+                                                      color: Color(0xFF68716B),
+                                                    ),
+                                        )),
                         ),
                       ),
                       Positioned(
@@ -4037,8 +4154,9 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
         final post = asMap(items[itemIndex]);
         final media = asList(post['media']).map(asMap).toList();
         final firstMedia = media.isEmpty ? <String, dynamic>{} : media.first;
-        final isVideo = (firstMedia['contentType']?.toString() ?? '')
-            .startsWith('video/');
+        final firstType = firstMedia['contentType']?.toString() ?? '';
+        final isVideo = firstType.startsWith('video/');
+        final isAudio = firstType.startsWith('audio/');
         return GestureDetector(
           onTap: () => _openPost(items, itemIndex),
           child: Stack(
@@ -4068,6 +4186,17 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                   child: _SocialGridVideoThumb(
                     client: widget.client,
                     path: firstMedia['url']?.toString() ?? '',
+                  ),
+                )
+              else if (isAudio)
+                Container(
+                  color: const Color(0xFFF1F0E9),
+                  child: const Center(
+                    child: Icon(
+                      Icons.graphic_eq_rounded,
+                      color: Color(0xFFE8613D),
+                      size: 34,
+                    ),
                   ),
                 )
               else
@@ -6070,6 +6199,14 @@ class _SocialMediaViewerState extends State<_SocialMediaViewer>
               ),
             );
           }
+          if (type.startsWith('audio/')) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: _InlineAudioPlayer(url: path),
+              ),
+            );
+          }
           return InteractiveViewer(
             child: Center(
               child: _SocialImage(
@@ -6152,11 +6289,27 @@ class _RepostPreview extends StatelessWidget {
                   child: SizedBox(
                     height: 140,
                     width: double.infinity,
-                    child: _SocialImage(
-                      client: client,
-                      path: asMap(media.first)['url']?.toString() ?? '',
-                      height: 140,
-                    ),
+                    child: () {
+                      final first = asMap(media.first);
+                      final type = first['contentType']?.toString() ?? '';
+                      final path = first['url']?.toString() ?? '';
+                      if (type.startsWith('video/')) {
+                        return _SocialVideo(
+                          client: client,
+                          path: path,
+                          active: false,
+                          preload: false,
+                        );
+                      }
+                      if (type.startsWith('audio/')) {
+                        return Center(child: _InlineAudioPlayer(url: path));
+                      }
+                      return _SocialImage(
+                        client: client,
+                        path: path,
+                        height: 140,
+                      );
+                    }(),
                   ),
                 ),
               ),
@@ -6242,6 +6395,65 @@ class SocialVideoPolicy {
       duration <= const Duration(seconds: 30);
 
   static double volumeFor({required bool muted}) => muted ? 0 : 1;
+}
+
+class _InlineAudioPlayer extends StatefulWidget {
+  const _InlineAudioPlayer({required this.url});
+  final String url;
+
+  @override
+  State<_InlineAudioPlayer> createState() => _InlineAudioPlayerState();
+}
+
+class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
+  final AudioPlayer _player = AudioPlayer();
+  bool _playing = false;
+
+  @override
+  void dispose() {
+    unawaited(_player.dispose());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final resolved = _socialAbsoluteUrl(widget.url) ?? widget.url;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF4F1E8),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE3E3DE)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton.filledTonal(
+            onPressed: () async {
+              try {
+                if (_playing) {
+                  await _player.pause();
+                  if (mounted) setState(() => _playing = false);
+                } else {
+                  await _player.play(UrlSource(resolved));
+                  if (mounted) setState(() => _playing = true);
+                  _player.onPlayerComplete.first.then((_) {
+                    if (mounted) setState(() => _playing = false);
+                  });
+                }
+              } catch (_) {}
+            },
+            icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+          ),
+          const SizedBox(width: 12),
+          const Text(
+            'Audio post',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _SocialVideoPlaybackCoordinator {
@@ -6714,6 +6926,12 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
     await _uploadCommentMedia(file);
   }
 
+  Future<void> _pickCommentVideo() async {
+    final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+    if (file == null) return;
+    await _uploadCommentMedia(file);
+  }
+
   Future<void> _toggleVoice() async {
     if (recording) {
       final path = await _recorder.stop();
@@ -6740,21 +6958,29 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
     try {
       final bytes = await file.readAsBytes();
       final lower = file.name.toLowerCase();
-      final contentType = file.mimeType ?? (lower.endsWith('.png')
-          ? 'image/png'
-          : lower.endsWith('.webp')
-              ? 'image/webp'
-              : lower.endsWith('.mp4') || lower.endsWith('.m4a')
-                  ? 'audio/mp4'
-                  : lower.endsWith('.webm')
-                      ? 'audio/webm'
-                      : lower.endsWith('.ogg')
-                          ? 'audio/ogg'
-                          : lower.endsWith('.wav')
-                              ? 'audio/wav'
-                              : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-                                  ? 'image/jpeg'
-                                  : 'audio/mpeg');
+      final contentType = file.mimeType != null &&
+              (file.mimeType!.startsWith('audio/') ||
+                  file.mimeType!.startsWith('video/') ||
+                  file.mimeType!.startsWith('image/'))
+          ? file.mimeType!
+          : (lower.endsWith('.png')
+              ? 'image/png'
+              : lower.endsWith('.webp')
+                  ? 'image/webp'
+                  : lower.endsWith('.mp4')
+                      ? 'video/mp4'
+                      : lower.endsWith('.m4a')
+                          ? 'audio/mp4'
+                          : lower.endsWith('.webm')
+                              ? 'video/webm'
+                              : lower.endsWith('.ogg')
+                                  ? 'audio/ogg'
+                                  : lower.endsWith('.wav')
+                                      ? 'audio/wav'
+                                      : lower.endsWith('.jpg') ||
+                                              lower.endsWith('.jpeg')
+                                          ? 'image/jpeg'
+                                          : 'audio/mpeg');
       final checksum = sha256.convert(bytes).toString();
       final upload = asMap(await widget.client.post('/v1/social/media/uploads', {
         'fileName': file.name,
@@ -6989,6 +7215,31 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                                             ),
                                           );
                                         }
+                                        if (type.startsWith('video/')) {
+                                          final id =
+                                              media['id']?.toString() ?? url;
+                                          final active =
+                                              _playingCommentMedia == id;
+                                          return Padding(
+                                            padding: const EdgeInsets.only(
+                                                top: 6),
+                                            child: ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              child: GestureDetector(
+                                                onTap: () => setState(() =>
+                                                    _playingCommentMedia =
+                                                        active ? null : id),
+                                                child: _SocialVideo(
+                                                  client: widget.client,
+                                                  path: url,
+                                                  active: active,
+                                                  preload: active,
+                                                ),
+                                              ),
+                                            ),
+                                          );
+                                        }
                                         final id = media['id']?.toString() ?? url;
                                         final playing = _playingCommentMedia == id;
                                         return Padding(
@@ -7209,6 +7460,11 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                   tooltip: 'Attach image',
                   onPressed: uploadingMedia || recording ? null : _pickCommentImage,
                   icon: const Icon(Icons.attach_file_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Attach video',
+                  onPressed: uploadingMedia || recording ? null : _pickCommentVideo,
+                  icon: const Icon(Icons.videocam_outlined),
                 ),
                 IconButton(
                   tooltip: recording ? 'Stop recording' : 'Record voice',

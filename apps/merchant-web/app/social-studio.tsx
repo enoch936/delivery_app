@@ -412,16 +412,15 @@ function SecureSocialMedia({ media }: { media: { id: string; contentType: string
   if (error) return <div className="social-media-placeholder">Media unavailable</div>;
   if (!src) return <div className="social-media-placeholder">Loading media…</div>;
   return <>
-    <button type="button" className="social-media-frame social-media-preview-button" onClick={() => setOpen(true)} aria-label={isVideo ? "Open video preview" : "Open image preview"}>
-      {isVideo ? <>
-        {poster ? <img src={poster} alt="Video poster frame" loading="lazy" /> : <video src={src} muted playsInline preload="metadata" aria-hidden="true" />}
-        <span className="social-play-button" aria-hidden="true"><span>▶</span></span>
-      </> : <img src={src} alt="Post media preview" loading="lazy" />}
-    </button>
-    {open ? <div className="social-media-lightbox-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
-      <div className="social-media-lightbox" role="dialog" aria-modal="true" aria-label={isVideo ? "Video preview" : "Image preview"}>
+    {isVideo ? <div className="social-media-frame" style={{ borderRadius: 12, overflow: "hidden", background: "#111" }}>
+      <video src={src} controls playsInline preload="metadata" style={{ width: "100%", display: "block", maxHeight: 420 }} />
+    </div> : <button type="button" className="social-media-frame social-media-preview-button" onClick={() => setOpen(true)} aria-label="Open image preview">
+      <img src={src} alt="Post media preview" loading="lazy" />
+    </button>}
+    {open && !isVideo ? <div className="social-media-lightbox-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
+      <div className="social-media-lightbox" role="dialog" aria-modal="true" aria-label="Image preview">
         <button type="button" className="social-media-lightbox-close" onClick={() => setOpen(false)} aria-label="Close media preview">×</button>
-        {isVideo ? <video src={src} controls autoPlay playsInline /> : <img src={src} alt="Expanded post media" />}
+        <img src={src} alt="Expanded post media" />
       </div>
     </div> : null}
   </>;
@@ -458,6 +457,8 @@ function MerchantSocialPostCard({ post, notify, onChanged, ownerActions }: {
   ownerActions?: (action: "edit" | "visibility" | "delete", post: SocialPost) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [showComment, setShowComment] = useState(false);
+  const [commentDraft, setCommentDraft] = useState("");
   async function action(kind: "like" | "bookmark" | "repost" | "share" | "comment") {
     if (busy) return;
     setBusy(true);
@@ -466,9 +467,11 @@ function MerchantSocialPostCard({ post, notify, onChanged, ownerActions }: {
       if (kind === "bookmark") await api(`/v1/social/posts/${post.id}/bookmark`, { method: post.viewerBookmarked ? "DELETE" : "POST" });
       if (kind === "repost") await api(`/v1/social/posts/${post.id}/repost`, { method: post.viewerReposted ? "DELETE" : "POST", ...(post.viewerReposted ? {} : { body: JSON.stringify({ caption: "" }) }) });
       if (kind === "comment") {
-        const body = window.prompt("Write a comment");
-        if (body === null || !body.trim()) return;
-        await api(`/v1/social/posts/${post.id}/comments`, { method: "POST", body: JSON.stringify({ body: body.trim() }) });
+        const body = commentDraft.trim();
+        if (!body) return;
+        await api(`/v1/social/posts/${post.id}/comments`, { method: "POST", body: JSON.stringify({ body }) });
+        setCommentDraft("");
+        setShowComment(false);
       }
       if (kind === "share") {
         const merchantPost = post.authorType === "merchant" && post.authorEntityId;
@@ -506,10 +509,19 @@ function MerchantSocialPostCard({ post, notify, onChanged, ownerActions }: {
     <div className="merchant-social-counts">{post.likeCount} likes · {post.commentCount} comments · {post.shareCount} shares · {post.repostCount} reposts</div>
     <div className="merchant-social-actions">
       <button disabled={busy} className={post.viewerLiked ? "selected" : "ghost"} onClick={() => void action("like")}>{post.viewerLiked ? "♥ Liked" : "♡ Like"}</button>
-      <button disabled={busy} className="ghost" onClick={() => void action("comment")}>Comment</button>
+      <button disabled={busy} className="ghost" onClick={() => setShowComment((value) => !value)}>Comment</button>
       <button disabled={busy} className={post.viewerReposted ? "selected" : "ghost"} onClick={() => void action("repost")}>{post.viewerReposted ? "Reposted" : "Repost"}</button>
       <button disabled={busy} className="ghost" onClick={() => void action("share")}>Share</button>
       <button disabled={busy} className={post.viewerBookmarked ? "selected" : "ghost"} onClick={() => void action("bookmark")}>{post.viewerBookmarked ? "Saved" : "Save"}</button>
     </div>
+    {showComment ? <div className="comment-composer" style={{ marginTop: 10, padding: 12, borderRadius: 14, background: "#f7f7f2", border: "1px solid #e3e3de" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+        {["😀", "❤️", "🔥", "👏", "🎉"].map((emoji) => <button key={emoji} type="button" className="ghost" onClick={() => setCommentDraft((value) => `${value}${emoji}`)}>{emoji}</button>)}
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+        <textarea value={commentDraft} onChange={(event) => setCommentDraft(event.target.value)} maxLength={2000} placeholder="Write a comment…" rows={2} style={{ flex: 1, resize: "vertical" }} />
+        <button disabled={busy || !commentDraft.trim()} onClick={() => void action("comment")}>Post</button>
+      </div>
+    </div> : null}
   </article>;
 }

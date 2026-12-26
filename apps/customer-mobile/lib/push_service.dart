@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 const firebaseApiKey = String.fromEnvironment('FIREBASE_API_KEY');
@@ -95,7 +96,9 @@ class PushService {
       );
     } catch (error) {
       _initialized = false;
-      debugPrint('Push notifications are unavailable: $error');
+      if (kDebugMode) {
+        debugPrint('Push notifications are unavailable: $error');
+      }
     }
   }
 
@@ -118,7 +121,9 @@ class PushService {
         ),
       });
     } catch (error) {
-      debugPrint('Device push registration failed: $error');
+      if (kDebugMode) {
+        debugPrint('Device push registration failed: $error');
+      }
     }
   }
 

@@ -1280,25 +1280,32 @@ class _LoginScreenState extends State<LoginScreen> {
       error = null;
     });
     try {
-      await widget.client.warmUp();
-      if (!mounted) return;
-      setState(() => connecting = false);
+      unawaited(widget.client.warmUp());
       final challenge = await widget.client.requestOtp(
         phoneController.text.trim(),
       );
-      setState(() => challengeId = challenge['challengeId'] as String?);
+      if (!mounted) return;
+      setState(() {
+        challengeId = challenge['challengeId'] as String?;
+        connecting = false;
+      });
       _startResendCooldown();
     } catch (cause) {
-      setState(() => error = cause.toString());
-      } finally {
-        if (mounted) {
-          setState(() {
+      if (mounted) {
+        setState(() {
+          error = cause.toString();
+          connecting = false;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
           busy = false;
           connecting = false;
         });
-        }
       }
     }
+  }
 
     Future<void> verify() async {
     setState(() {
@@ -5896,6 +5903,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   final orderInstructionsController = TextEditingController();
 
   int tipMinor = 0;
+  final tipController = TextEditingController();
   String? appliedPromoCode;
   String? paymentMethod;
   late final String _orderKey;
@@ -5984,6 +5992,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     addressController.dispose();
     instructionsController.dispose();
     orderInstructionsController.dispose();
+    tipController.dispose();
     super.dispose();
   }
 
@@ -6417,6 +6426,10 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                     HapticFeedback.selectionClick();
                     setState(() {
                       fulfillmentType = selection.first;
+                      if (fulfillmentType == 'pickup') {
+                        tipMinor = 0;
+                        tipController.clear();
+                      }
                       quote = null;
                       _checkoutStep = 0;
                     });
@@ -6715,7 +6728,24 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                       ),
                     ),
                   const SizedBox(height: 12),
-                  if (widget.qrFulfillmentMode != 'table') ...[
+                  if (fulfillmentType == 'pickup') ...[
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.check_circle_outline,
+                          size: 18,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Pickup at the counter · no delivery fee',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else if (widget.qrFulfillmentMode != 'table') ...[
                     Text(
                       'Courier tip',
                       style: theme.textTheme.bodyMedium?.copyWith(
@@ -6736,12 +6766,48 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                                 HapticFeedback.selectionClick();
                                 setState(() {
                                   tipMinor = amount;
+                                  final text =
+                                      amount == 0 ? '' : '${amount ~/ 100}';
+                                  if (tipController.text != text) {
+                                    tipController.value = TextEditingValue(
+                                      text: text,
+                                      selection: TextSelection.collapsed(
+                                        offset: text.length,
+                                      ),
+                                    );
+                                  }
                                   quote = null;
                                 });
                               },
                             ),
                           )
                           .toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: tipController,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(
+                          RegExp(r'^\d{0,5}(\.\d{0,2})?$'),
+                        ),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: 'Custom tip in ETB (optional)',
+                        hintText: 'Up to 10,000 ETB',
+                        prefixText: 'ETB ',
+                      ),
+                      onChanged: (value) {
+                        final parsed = double.tryParse(value.trim());
+                        final minor = parsed == null
+                            ? 0
+                            : (parsed * 100).round().clamp(0, 1000000);
+                        setState(() {
+                          tipMinor = minor;
+                          quote = null;
+                        });
+                      },
                     ),
                   ],
                   if (fulfillmentType == 'delivery') ...[

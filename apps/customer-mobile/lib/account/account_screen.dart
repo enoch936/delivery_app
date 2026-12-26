@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../app_localizations.dart';
@@ -749,7 +750,7 @@ class _AccountScreenState extends State<AccountScreen> {
           ),
           const SizedBox(height: 20),
           Text(
-            '${l10n.connectedTo} $apiBaseUrl',
+            kDebugMode ? '${l10n.connectedTo} $apiBaseUrl' : l10n.connectedTo,
             textAlign: TextAlign.center,
             style: const TextStyle(color: accountMuted, fontSize: 11),
           ),
