@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useState } from "react";
 import { api, loadSession, logout, saveSession, type Session } from "../lib/api";
@@ -162,8 +162,7 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       {tab === "overview" && <OverviewTab refreshKey={refreshKey} onError={onError} />}
       {tab === "live" && <LiveOperationsPanel session={session} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "dispatch" && <LiveOperationsPanel session={session} refreshKey={refreshKey} notify={notify} onError={onError} />}
-      {tab === "orders" && <BookingsSection />
-      <OrdersPanel statusFilter={statusFilter} refreshKey={refreshKey} onError={onError} />}
+      {tab === "orders" && <><BookingsSection /><OrdersPanel statusFilter={statusFilter} refreshKey={refreshKey} onError={onError} /></>}
       {tab === "merchants" && <MerchantsPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "couriers" && <CouriersPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "users" && <UsersPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
@@ -210,3 +209,4 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
     {toast && <div className="toast">{toast}</div>}
   </div>;
 }
+

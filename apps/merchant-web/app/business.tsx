@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useState } from "react";
 import { api, apiBaseUrl, apiBlob } from "../lib/api";
@@ -8,6 +8,7 @@ import type { FulfillmentSettings, MerchantClosure, MerchantDocument, MerchantLo
 export function Business({ me, reload, notify }: { me: MerchantMe; reload: () => Promise<void>; notify: (message: string) => void }) {
   const m = me.merchant;
   const [displayName, setDisplayName] = useState(m.displayName);
+  const [businessKind, setBusinessKind] = useState(m.businessKind ?? "restaurant");
   const [description, setDescription] = useState(m.description ?? "");
   const [logoUrl, setLogoUrl] = useState(m.logoUrl ?? "");
   const [coverImageUrl, setCoverImageUrl] = useState(m.coverImageUrl ?? "");
@@ -379,8 +380,51 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
         <button disabled={savingDocument}>{savingDocument ? "Uploading…" : "Upload for review"}</button>
       </form>
     </section>
+    <CategoriesPanel notify={notify} />
     <BookingsPanel merchantId={me.merchant.id} notify={notify} />
   </div>;
+}
+
+function CategoriesPanel({ notify }: { notify: (message: string) => void }) {
+  const [items, setItems] = useState<any[]>([]);
+  const [name, setName] = useState('');
+  const [parentId, setParentId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const load = async () => {
+    setLoading(true);
+    try { const r = await api<{ items: any[] }>('/v1/merchant/categories'); setItems(r.items ?? []); }
+    catch (e) { notify(e instanceof Error ? e.message : 'Could not load categories.'); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  const create = async (e: { preventDefault(): void }) => {
+    e.preventDefault();
+    try {
+      await api('/v1/merchant/categories', { method:'POST', body: JSON.stringify({ displayName: name.trim(), ...(parentId ? { parentCategoryId: parentId } : {}) }) });
+      setName(''); setParentId(''); notify('Category saved.'); await load();
+    } catch (err) { notify(err instanceof Error ? err.message : 'Could not save category.'); }
+  };
+  const roots = items.filter((c) => !c.parentCategoryId && !c.parentId);
+  return <section className="panel">
+    <h2>Categories</h2>
+    <p className="muted">Create main categories and subcategories for your business catalog.</p>
+    {loading ? <p className="muted">Loading categories…</p> : <div className="stack">
+      {roots.length === 0 ? <p className="muted">No categories yet.</p> : roots.map((c) => <div key={c.id} className="row gap" style={{justifyContent:'space-between'}}><div><strong>{c.displayName ?? c.name}</strong><p className="muted" style={{margin:0}}>Main category</p></div></div>)}
+      {items.filter((c) => c.parentCategoryId || c.parentId).map((c) => <div key={c.id} className="row gap" style={{justifyContent:'space-between'}}><div><strong>{c.displayName ?? c.name}</strong><p className="muted" style={{margin:0}}>Subcategory</p></div></div>)}
+    </div>}
+    <form className="stack" onSubmit={create}>
+      <div className="form-grid">
+        <label>Category name<input value={name} onChange={(e)=>setName(e.target.value)} required /></label>
+        <label>Parent (optional, for subcategory)
+          <select value={parentId} onChange={(e)=>setParentId(e.target.value)}>
+            <option value="">Main category</option>
+            {roots.map((c) => <option key={c.id} value={c.id}>{c.displayName ?? c.name}</option>)}
+          </select>
+        </label>
+      </div>
+      <button type="submit">Save category</button>
+    </form>
+  </section>;
 }
 
 function BookingsPanel({ merchantId, notify }: { merchantId: string; notify: (message: string) => void }) {
@@ -389,7 +433,7 @@ function BookingsPanel({ merchantId, notify }: { merchantId: string; notify: (me
   const load = async () => {
     setLoading(true);
     try {
-      const result = await api<{ items: any[] }>(/v1/bookings/merchant/?limit=50);
+      const result = await api<{ items: any[] }>(`/v1/bookings/merchant/${merchantId}?limit=50`);
       setItems(result.items ?? []);
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not load bookings.");
@@ -397,7 +441,7 @@ function BookingsPanel({ merchantId, notify }: { merchantId: string; notify: (me
   };
   useEffect(() => { void load(); }, [merchantId]);
   const confirm = async (id: string) => {
-    try { await api(/v1/bookings//confirm, { method: "PATCH" }); notify("Booking confirmed."); await load(); }
+    try { await api(`/v1/bookings/${id}/confirm`, { method: "PATCH" }); notify("Booking confirmed."); await load(); }
     catch (error) { notify(error instanceof Error ? error.message : "Could not confirm booking."); }
   };
   return <section className="panel">
@@ -407,12 +451,15 @@ function BookingsPanel({ merchantId, notify }: { merchantId: string; notify: (me
       {items.map((b) => <div key={b.id} className="row gap" style={{justifyContent:"space-between", alignItems:"center"}}>
         <div>
           <strong>{b.customerName ?? "Customer"}</strong>
-          <p className="muted" style={{margin:0}}>Check-in: {b.checkInDate}{b.checkOutDate ?  • Check-out:  : ""} • Guests: {b.guestCount} • {b.status}</p>
+          <p className="muted" style={{margin:0}}>Check-in: {b.checkInDate}{b.checkOutDate ? ` • Check-out: ${b.checkOutDate}` : ""} • Guests: {b.guestCount} • {b.status}</p>
           {b.specialRequests ? <p className="muted" style={{margin:0}}>{b.specialRequests}</p> : null}
         </div>
-        {b.status === "requested" ? <button onClick={() => void confirm(b.id)}>Confirm</button> : <span className={status-pill }>{b.status}</span>}
+        {b.status === "requested" ? <button onClick={() => void confirm(b.id)}>Confirm</button> : <span className={`status-pill ${b.status}`}>{b.status}</span>}
       </div>)}
     </div>}
   </section>;
 }
+
+
+
 

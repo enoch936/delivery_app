@@ -1,4 +1,4 @@
-﻿import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
+﻿import { Body, Controller, ForbiddenException, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { IsDateString, IsInt, IsOptional, IsString, Length, Max, Min } from "class-validator";
@@ -44,5 +44,12 @@ export class BookingsController {
   @Patch(":bookingId/confirm")
   confirm(@Req() request: AuthenticatedRequest, @Param("bookingId", ParseUUIDPipe) bookingId: string) {
     return this.bookings.confirm(requireUser(request).id, bookingId, requestId(request));
+  }
+  @Get("admin")
+  adminList(@Req() request: AuthenticatedRequest, @Query() query: ListQuery) {
+    const user = requireUser(request);
+    const role = (user as any).role;
+    if (role !== "admin" && role !== "support" && role !== "ops") throw new ForbiddenException("Admin access required.");
+    return this.bookings.listForAdmin(query.limit ?? 50, query.offset ?? 0);
   }
 }

@@ -71,4 +71,17 @@ export class BookingsService {
     await this.audit.record({ actorUserId: userId, action: "booking.confirmed", entityType: "business_booking", entityId: bookingId, requestId, metadata: { merchantId } });
     return { id: bookingId, status: "confirmed" };
   }
+
+  async listForAdmin(limit: number, offset: number) {
+    const result = await this.database.query<any>(
+      `SELECT b.id,b.status,b.check_in_date,b.check_out_date,b.guest_count,b.room_type,b.special_requests,b.created_at,
+              u.display_name as customer_name,u.phone_e164,m.id as merchant_id,m.display_name as merchant_name,m.business_kind
+       FROM business_bookings b
+       JOIN users u ON u.id=b.user_id
+       JOIN merchants m ON m.id=b.merchant_id
+       ORDER BY b.created_at DESC LIMIT $1 OFFSET $2`,
+      [limit, offset]
+    );
+    return { items: result.rows.map((r) => ({ id: r.id, status: r.status, checkInDate: r.check_in_date, checkOutDate: r.check_out_date, guestCount: r.guest_count, roomType: r.room_type, specialRequests: r.special_requests, createdAt: r.created_at.toISOString(), customerName: r.customer_name, customerPhone: r.phone_e164, merchant: { id: r.merchant_id, displayName: r.merchant_name, businessKind: r.business_kind } })) };
+  }
 }
