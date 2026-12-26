@@ -254,14 +254,21 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        profile['displayName']?.toString().isNotEmpty == true
-                            ? profile['displayName'].toString()
-                            : 'Delivery customer',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
+                      Row(children: [
+                        Expanded(child: Text(
+                          profile['displayName']?.toString().isNotEmpty == true
+                              ? profile['displayName'].toString()
+                              : 'Delivery customer',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                        )),
+                        if (emailVerified)
+                          const Padding(
+                            padding: EdgeInsets.only(left: 6),
+                            child: Icon(Icons.verified_rounded, size: 18, color: accountSuccess),
+                          ),
+                      ]),
                       const SizedBox(height: 2),
                       Text(
                         phone,
@@ -402,6 +409,21 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
               ],
             ),
           ],
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: accountSurface, borderRadius: BorderRadius.circular(14), border: Border.all(color: accountBorder)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                const Icon(Icons.verified_user_outlined, color: accountSuccess),
+                const SizedBox(width: 8),
+                const Expanded(child: Text('Verification', style: TextStyle(fontWeight: FontWeight.w800))),
+                TextButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => VerificationStatusScreen(profile: profile))), child: const Text('View')),
+              ]),
+              const SizedBox(height: 6),
+              Text(emailVerified ? 'Email verified • Phone verified' : 'Phone verified • Email not verified yet', style: const TextStyle(color: accountMuted, fontSize: 12)),
+            ]),
+          ),
           const SizedBox(height: 24),
           FilledButton(
             onPressed: busy ? null : save,
@@ -744,6 +766,43 @@ class _PhoneChangeDialogState extends State<_PhoneChangeDialog> {
             child: Text(busy ? 'Working…' : 'Verify & change'),
           ),
       ],
+    );
+  }
+}
+
+class VerificationStatusScreen extends StatelessWidget {
+  const VerificationStatusScreen({super.key, required this.profile});
+  final Map<String, dynamic> profile;
+
+  @override
+  Widget build(BuildContext context) {
+    final emailVerified = profile['emailVerified'] == true;
+    final phone = (profile['phone'] ?? profile['phoneE164'] ?? '').toString();
+    final email = (profile['email'] ?? '').toString();
+    Widget row(String title, String subtitle, bool ok) {
+      return ListTile(
+        leading: Icon(ok ? Icons.verified_rounded : Icons.error_outline_rounded, color: ok ? accountSuccess : Colors.orange),
+        title: Text(title),
+        subtitle: Text(subtitle),
+        trailing: ok ? const StatusPill(label: 'Verified', color: accountSuccess) : const StatusPill(label: 'Not verified', color: Colors.orange),
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('Verification')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text('Verification helps keep your account secure and trusted.', style: TextStyle(color: accountMuted)),
+          const SizedBox(height: 12),
+          Card(child: Column(children: [
+            row('Phone number', phone.isEmpty ? 'No phone number' : phone, phone.isNotEmpty),
+            const Divider(height: 1),
+            row('Email', email.isEmpty ? 'No email added' : email, emailVerified),
+            const Divider(height: 1),
+            row('Account identity', 'Use your real name and photo for a trusted profile.', (profile['displayName'] ?? '').toString().trim().isNotEmpty),
+          ])),
+        ],
+      ),
     );
   }
 }
