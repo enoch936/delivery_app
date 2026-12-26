@@ -65,6 +65,7 @@ export function LiveMap({ session }: { session: Session }) {
   const [searchError, setSearchError] = useState("");
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [visibleLayers, setVisibleLayers] = useState<VisibleLayers>({ courier: true, merchant: true, customer: true, operator: true });
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [connection, setConnection] = useState<"connecting" | "live" | "offline">("connecting");
   const [error, setError] = useState("");
 
@@ -215,6 +216,9 @@ export function LiveMap({ session }: { session: Session }) {
     setSearchQuery(result.formattedAddress);
   };
 
+  const visibleParticipants = participants.filter((participant) => visibleLayers[participant.kind]);
+  const selected = visibleParticipants.find((participant) => participant.id === selectedId) ?? visibleParticipants[0] ?? null;
+
   return (
     <div className="live-map-shell">
       <div className="live-map-toolbar">
@@ -240,23 +244,65 @@ export function LiveMap({ session }: { session: Session }) {
         <span className={`status-pill ${connection === "live" ? "active" : "pending"}`}>
           {connection === "live" ? "Live" : connection === "connecting" ? "Connecting" : "Reconnecting"}
         </span>
-        <span className="fine-print">{participants.length} participants · updated {new Date().toLocaleTimeString()}</span>
+        <span className="fine-print">{visibleParticipants.length} visible · {participants.length} total</span>
       </div>
-      <div ref={containerRef} className="live-map-canvas" />
-      <div className="live-map-legend">
-        {LAYERS.map(({ kind, label }) => (
-          <label className="map-layer-toggle" key={kind}>
-            <input
-              type="checkbox"
-              checked={visibleLayers[kind]}
-              onChange={(event) => setVisibleLayers((current) => ({ ...current, [kind]: event.target.checked }))}
-            />
-            <i className={`dot ${kind}`} /> {label}
-          </label>
-        ))}
-        <span className="fine-print">Participants cluster together at low zoom.</span>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 320px", gap: 12, alignItems: "stretch" }}>
+        <div>
+          <div ref={containerRef} className="live-map-canvas" />
+          {error && <p className="map-error">{error}</p>}
+        </div>
+        <aside style={{ border: "1px solid #e3e3de", borderRadius: 16, background: "#fff", padding: 12, minHeight: 320 }}>
+          <p className="eyebrow" style={{ marginBottom: 8 }}>TYPE FILTER</p>
+          <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+            {LAYERS.map(({ kind, label }) => (
+              <label className="map-layer-toggle" key={kind}>
+                <input
+                  type="checkbox"
+                  checked={visibleLayers[kind]}
+                  onChange={(event) => setVisibleLayers((current) => ({ ...current, [kind]: event.target.checked }))}
+                />
+                <i className={`dot ${kind}`} /> {label}
+              </label>
+            ))}
+          </div>
+          <p className="eyebrow" style={{ marginBottom: 8 }}>COURIER / PARTICIPANT</p>
+          <div style={{ maxHeight: 180, overflow: "auto", display: "grid", gap: 6, marginBottom: 12 }}>
+            {visibleParticipants.slice(0, 30).map((participant) => (
+              <button
+                type="button"
+                key={participant.id}
+                onClick={() => {
+                  setSelectedId(participant.id);
+                  mapRef.current?.flyTo({ center: [participant.longitude, participant.latitude], zoom: 15, essential: true });
+                }}
+                style={{
+                  textAlign: "left",
+                  padding: "8px 10px",
+                  borderRadius: 10,
+                  border: participant.id === selected?.id ? "1px solid #e8613d" : "1px solid #e7e7e2",
+                  background: participant.id === selected?.id ? "#fff6f2" : "#fafaf7"
+                }}
+              >
+                <strong style={{ display: "block", fontSize: 13 }}>{participant.label}</strong>
+                <span className="fine-print">{participant.kind} · {participant.status}</span>
+              </button>
+            ))}
+            {!visibleParticipants.length && <p className="fine-print">No participants for the selected types.</p>}
+          </div>
+          {selected ? <div style={{ display: "grid", gap: 6 }}>
+            <strong>{selected.label}</strong>
+            <span className="fine-print">Type: {selected.kind}</span>
+            <span className="fine-print">Status: {selected.status}</span>
+            <span className="fine-print">Order: {selected.orderNumber || selected.orderId}</span>
+            <span className="fine-print">Location: {selected.latitude.toFixed(5)}, {selected.longitude.toFixed(5)}</span>
+            <span className="fine-print">Updated: {selected.updatedAt ? new Date(selected.updatedAt).toLocaleString() : "Unknown"}</span>
+            <span className="fine-print">Speed: {selected.speedMps == null ? "—" : `${selected.speedMps.toFixed(1)} m/s`}</span>
+            <span className="fine-print">Accuracy: {selected.accuracyMeters == null ? "—" : `${Math.round(selected.accuracyMeters)} m`}</span>
+            <span className="fine-print">{selected.stale ? "Signal is stale." : "Signal is fresh."}</span>
+            <span className="fine-print">Assignment action permissions are enforced by the API; this console shows live location context.</span>
+          </div> : <p className="fine-print">Select a participant to see details.</p>}
+        </aside>
       </div>
-      {error && <p className="map-error">{error}</p>}
     </div>
   );
 }

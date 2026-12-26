@@ -12,7 +12,7 @@ type FollowRequest = { userId: string; displayName: string | null; handle: strin
 type Conversation = { id: string; status: string; latestMessage: string | null; counterpartName: string | null; counterpartType: string; lastMessageAt: string | null };
 type Message = { id: string; senderUserId: string; senderName: string | null; body: string; createdAt: string };
 
-type StudioTab = "publish" | "feed" | "posts" | "requests" | "inbox";
+type StudioTab = "publish" | "feed" | "posts" | "requests" | "inbox" | "audience";
 
 function encodeBase64(bytes: Uint8Array): string {
   const parts: string[] = [];
@@ -46,6 +46,7 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
   const [bio, setBio] = useState("");
   const [visibility, setVisibility] = useState("public");
   const [postVisibility, setPostVisibility] = useState("public");
+  const [followersList, setFollowersList] = useState<FollowRequest[]>([]);
   const [productId, setProductId] = useState("");
   const [promotionId, setPromotionId] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -56,6 +57,19 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
   const [error, setError] = useState<string | null>(null);
 
   const root = `/v1/social/merchants/${merchantId}`;
+
+  async function loadAudience() {
+    setBusy(true);
+    setError(null);
+    try {
+      const followersResult = await api<{ items?: FollowRequest[] }>(`${root}/followers?limit=100`);
+      setFollowersList(Array.isArray(followersResult.items) ? followersResult.items : []);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load followers.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const load = useCallback(async () => {
     setError(null);
@@ -277,7 +291,7 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
 
     <section className="panel stack">
       <div className="toolbar-inline">
-        {(["publish", "feed", "posts", "requests", "inbox"] as const).map((value) => <button key={value} className={tab === value ? "selected" : "ghost"} onClick={() => { setTab(value); if (value === "feed") void loadFeed(); }}>{({ publish: "Publish", feed: "Feed", posts: "My posts", requests: "Follow requests", inbox: "Inbox" })[value]}{value === "requests" && requests.length ? ` · ${requests.length}` : ""}</button>)}
+        {(["publish", "feed", "posts", "requests", "inbox", "audience"] as const).map((value) => <button key={value} className={tab === value ? "selected" : "ghost"} onClick={() => { setTab(value); if (value === "feed") void loadFeed(); if (value === "audience") void loadAudience(); }}>{({ publish: "Publish", feed: "Feed", posts: "My posts", requests: "Follow requests", inbox: "Inbox", audience: "Audience" })[value]}{value === "requests" && requests.length ? ` · ${requests.length}` : ""}</button>)}
       </div>
 
       {tab === "publish" ? <div className="two-column">
@@ -353,6 +367,17 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
             <div className="stack" style={{ maxHeight: "25rem", overflowY: "auto" }}>{messages.map((message) => <div className="panel" key={message.id}><strong>{message.senderName ?? "Member"}</strong><p>{message.body}</p><small>{new Date(message.createdAt).toLocaleString()}</small></div>)}</div>
             {selectedConversation.status === "active" ? <form className="stack" onSubmit={sendReply}><label>Reply<textarea value={reply} onChange={(event) => setReply(event.target.value)} rows={2} maxLength={4000} required /></label><button disabled={busy}>Send reply</button></form> : null}
           </> : <div className="panel empty"><h3>Choose a conversation</h3><p>Open a customer message to read and reply.</p></div>}
+        </div>
+      </div> : null}
+
+      {tab === "audience" ? <div className="two-column">
+        <div className="stack">
+          <div className="panel-head"><div><p className="eyebrow">FOLLOWERS</p><h3>Followers</h3></div><button className="ghost" onClick={() => void loadAudience()}>Refresh</button></div>
+          {!followersList.length ? <p className="muted">No followers to show yet.</p> : followersList.map((item) => <div className="flag-row" key={item.userId}><div><strong>{item.displayName ?? "delivery_app member"}</strong><p>@{item.handle ?? "member"}</p></div><span className="status-pill active">Follower</span></div>)}
+        </div>
+        <div className="stack">
+          <div className="panel-head"><div><p className="eyebrow">FOLLOWING</p><h3>Following</h3></div></div>
+          <div className="panel"><strong>{followingCount}</strong><p className="muted">Accounts this business is following. Count is live from the social profile; a merchant following list endpoint can be added when needed.</p></div>
         </div>
       </div> : null}
     </section>
