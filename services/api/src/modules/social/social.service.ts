@@ -1111,13 +1111,13 @@ export class SocialService {
       authorName: row.author_name, authorHandle: row.handle, authorAvatarUrl: row.author_avatar_url, authorVisibility: row.author_visibility,
       authorFollowerCount: Number(row.author_follower_count), authorIsFollowing: Boolean(row.author_is_following), authorFollowStatus: row.author_follow_status,
       body: row.body, visibility: row.visibility,
-      createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null,
+      createdAt: new Date(row.created_at as string | Date).toISOString(), editedAt: row.edited_at ? new Date(row.edited_at as string | Date).toISOString() : null,
       likeCount: Number(row.like_count), commentCount: Number(row.comment_count), shareCount: Number(row.share_count), repostCount: Number(row.repost_count),
       viewerLiked: Boolean(row.viewer_liked), viewerBookmarked: Boolean(row.viewer_bookmarked), viewerReposted: Boolean(row.viewer_reposted), media: row.media ?? [],
       product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
       promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, imageUrl: row.merchant_cover_image_url, merchantName: row.merchant_name } : null,
       community: row.community_id ? { id: row.community_id, name: row.community_name } : null,
-      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: row.original_created_at ? (row.original_created_at as Date).toISOString() : null, authorUserId: row.original_author_user_id, authorEntityId: row.original_author_entity_id, authorAvatarUrl: row.original_author_avatar_url, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
+      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: row.original_created_at ? new Date(row.original_created_at as string | Date).toISOString() : null, authorUserId: row.original_author_user_id, authorEntityId: row.original_author_entity_id, authorAvatarUrl: row.original_author_avatar_url, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
     };
   }
 
@@ -1156,7 +1156,7 @@ export class SocialService {
          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$2 AND b.blocked_user_id=c.author_user_id) OR (b.blocker_user_id=c.author_user_id AND b.blocked_user_id=$2))
        ORDER BY COALESCE(c.parent_comment_id,c.id), c.created_at ASC,c.id ASC LIMIT $3 OFFSET $4`, [postId,userId,lim,off]
     );
-    return { items: result.rows.map((row) => ({ id: row.id, postId, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, authorAvatarUrl: row.avatar_url, body: row.body, parentCommentId: row.parent_comment_id, createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null, reactionCount: Number(row.reaction_count), viewerReacted: Boolean(row.viewer_reacted), media: row.media ?? [] })) };
+    return { items: result.rows.map((row) => ({ id: row.id, postId, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, authorAvatarUrl: row.avatar_url, body: row.body, parentCommentId: row.parent_comment_id, createdAt: new Date(row.created_at as string | Date).toISOString(), editedAt: row.edited_at ? new Date(row.edited_at as string | Date).toISOString() : null, reactionCount: Number(row.reaction_count), viewerReacted: Boolean(row.viewer_reacted), media: row.media ?? [] })) };
   }
 
   async comment(userId: string, postId: string, body: string, parentCommentId: string | null, requestId: string | null, mediaUploadIds: string[] = []) {

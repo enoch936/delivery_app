@@ -2962,170 +2962,116 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
   @override
   Widget build(BuildContext context) {
     final currentProfile = _followStore.read(profile, type: type, id: id);
-    final name =
-        currentProfile['displayName']?.toString() ??
-        widget.account['name']?.toString() ??
-        'Profile';
-    final bio =
-        (profile['bio'] ?? profile['description'])?.toString().trim() ?? '';
-    final isMerchant = type == 'merchant';
+    final name = currentProfile['name']?.toString() ?? 'Profile';
+    final bio = currentProfile['bio']?.toString() ?? '';
+    final avatar = currentProfile['avatarUrl']?.toString();
     final isFollowing = currentProfile['isFollowing'] == true;
-    final isPending = waitingFollow;
-    final avatar = profile['avatarUrl']?.toString();
-    return Scaffold(
-      appBar: AppBar(
-        actions: [
-          IconButton(
-            tooltip: 'Refresh profile',
-            onPressed: _load,
-            icon: const Icon(Icons.refresh_rounded),
+    final isPending = currentProfile['isPending'] == true;
+    final isMerchant = type == 'merchant';
+    final scheme = Theme.of(context).colorScheme;
+
+    final header = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _profileAvatar(name),
+              const SizedBox(width: 18),
+              Expanded(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _profileStat('Posts', '${profile['postCount'] ?? posts.length}'),
+                    _profileStat('Followers', '${currentProfile['followerCount'] ?? 0}', onTap: () => _openConnections('followers')),
+                    if (type == 'user')
+                      _profileStat('Following', '${currentProfile['followingCount'] ?? 0}', onTap: () => _openConnections('following')),
+                  ],
+                ),
+              ),
+            ],
           ),
+          const SizedBox(height: 10),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            children: [
+              Text(name, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+              if (profile['isVerified'] == true || profile['verified'] == true || merchantDetails['isVerified'] == true)
+                Icon(Icons.verified_rounded, size: 18, color: scheme.primary),
+              if (isMerchant || type == 'business' || profile['isBusinessAccount'] == true)
+                const Icon(Icons.storefront_rounded, size: 18),
+              if (profile['visibility'] == 'private')
+                const Icon(Icons.lock_outline_rounded, size: 17),
+            ],
+          ),
+          if ((profile['handle']?.toString() ?? '').isNotEmpty) Text('@${profile['handle']}'),
+          if (bio.isNotEmpty) ...[const SizedBox(height: 5), Text(bio, maxLines: 3, overflow: TextOverflow.ellipsis)],
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(child: FilledButton.tonal(onPressed: _toggleFollow, child: Text(isPending ? 'Requested' : isFollowing ? 'Following' : 'Follow'))),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => widget.onMessage({'id': id, 'type': type, 'name': name, 'avatarUrl': avatar}),
+                  icon: const Icon(Icons.chat_bubble_outline_rounded),
+                  label: const Text('Message'),
+                ),
+              ),
+            ],
+          ),
+          if (error != null)
+            Padding(padding: const EdgeInsets.only(top: 6), child: Text(error!, style: TextStyle(color: scheme.error))),
         ],
       ),
-      body: loading && profile.isEmpty
+    );
+
+    final tabBar = TabBar(
+      controller: tabs,
+      tabs: isMerchant || type == 'business'
+          ? [_iconTab(Icons.storefront_outlined, 'Shop'), _iconTab(Icons.grid_on_rounded, 'Posts'), _iconTab(Icons.info_outline_rounded, 'About')]
+          : [_iconTab(Icons.grid_on_rounded, 'Posts'), _iconTab(Icons.video_library_outlined, 'Media'), _iconTab(Icons.info_outline_rounded, 'About')],
+    );
+
+    return Scaffold(
+      appBar: AppBar(title: Text(name)),
+      body: loading
           ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          _profileAvatar(name),
-                          const SizedBox(width: 18),
-                          Expanded(
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                              children: [
-                                _profileStat(
-                                  'Posts',
-                                  '${profile['postCount'] ?? posts.length}',
-                                ),
-                                _profileStat(
-                                  'Followers',
-                                  '${currentProfile['followerCount'] ?? 0}',
-                                  onTap: () => _openConnections('followers'),
-                                ),
-                                if (type == 'user')
-                                  _profileStat(
-                                    'Following',
-                                    '${currentProfile['followingCount'] ?? 0}',
-                                    onTap: () => _openConnections('following'),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 6,
-                        children: [
-                          Text(
-                            name,
-                            style: Theme.of(context).textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w800),
-                          ),
-                          if (profile['isVerified'] == true ||
-                              profile['verified'] == true ||
-                              merchantDetails['isVerified'] == true)
-                            Icon(
-                              Icons.verified_rounded,
-                              size: 18,
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
-                          if (isMerchant ||
-                              type == 'business' ||
-                              profile['isBusinessAccount'] == true)
-                            const Icon(Icons.storefront_rounded, size: 18),
-                          if (profile['visibility'] == 'private')
-                            const Icon(Icons.lock_outline_rounded, size: 17),
-                        ],
-                      ),
-                      if ((profile['handle']?.toString() ?? '').isNotEmpty)
-                        Text('@${profile['handle']}'),
-                      if (bio.isNotEmpty) ...[
-                        const SizedBox(height: 5),
-                        Text(bio, maxLines: 3, overflow: TextOverflow.ellipsis),
-                      ],
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FilledButton.tonal(
-                              onPressed: _toggleFollow,
-                              child: Text(
-                                isPending
-                                    ? 'Requested'
-                                    : isFollowing
-                                    ? 'Following'
-                                    : 'Follow',
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () => widget.onMessage({
-                                'id': id,
-                                'type': type,
-                                'name': name,
-                                'avatarUrl': avatar,
-                              }),
-                              icon: const Icon(
-                                Icons.chat_bubble_outline_rounded,
-                              ),
-                              label: const Text('Message'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (error != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            error!,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                TabBar(
-                  controller: tabs,
-                  tabs: isMerchant || type == 'business'
-                      ? [
-                          _iconTab(Icons.storefront_outlined, 'Shop'),
-                          _iconTab(Icons.grid_on_rounded, 'Posts'),
-                          _iconTab(Icons.info_outline_rounded, 'About'),
-                        ]
-                      : [
-                          _iconTab(Icons.grid_on_rounded, 'Posts'),
-                          _iconTab(Icons.video_library_outlined, 'Media'),
-                          _iconTab(Icons.info_outline_rounded, 'About'),
-                        ],
-                ),
-                Expanded(
-                  child: TabBarView(
-                    controller: tabs,
-                    children: isMerchant || type == 'business'
-                        ? [_shopTab(), _postsTab(), _aboutTab(name)]
-                        : [
-                            _postsTab(),
-                            _postsTab(mediaOnly: true),
-                            _aboutTab(name),
-                          ],
-                  ),
+          : NestedScrollView(
+              headerSliverBuilder: (context, innerBoxIsScrolled) => [
+                SliverToBoxAdapter(child: header),
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: _PinnedTabBarDelegate(tabBar: tabBar, background: scheme.surface),
                 ),
               ],
+              body: TabBarView(
+                controller: tabs,
+                children: isMerchant || type == 'business'
+                    ? [_shopTab(), _postsTab(), _aboutTab(name)]
+                    : [_postsTab(), _postsTab(mediaOnly: true), _aboutTab(name)],
+              ),
             ),
     );
   }
+}
+
+class _PinnedTabBarDelegate extends SliverPersistentHeaderDelegate {
+  _PinnedTabBarDelegate({required this.tabBar, required this.background});
+  final TabBar tabBar;
+  final Color background;
+  @override
+  double get minExtent => tabBar.preferredSize.height;
+  @override
+  double get maxExtent => tabBar.preferredSize.height;
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    return Container(color: background, child: tabBar);
+  }
+  @override
+  bool shouldRebuild(covariant _PinnedTabBarDelegate oldDelegate) => oldDelegate.tabBar != tabBar || oldDelegate.background != background;
 }
 
 class _PickedSocialMedia {
