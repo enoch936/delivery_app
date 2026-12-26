@@ -113,7 +113,7 @@ class _SupportScreenState extends State<SupportScreen> {
   int _statusCount(String status) => tickets.where((ticket) => ticket['status']?.toString() == status).length;
 
   Widget _ticketFilterBar() {
-    const values = ['all', 'OPEN', 'IN_PROGRESS', 'WAITING_FOR_CUSTOMER', 'RESOLVED'];
+    const values = ['all', 'OPEN', 'IN_PROGRESS', 'WAITING_CUSTOMER', 'RESOLVED'];
     final selected = values.indexOf(statusFilter);
     return FloatingCategoryBar(
       semanticsLabel: 'Support ticket filters',
@@ -127,7 +127,7 @@ class _SupportScreenState extends State<SupportScreen> {
         FloatingBarItem(icon: Icons.inbox_outlined, label: 'All', badge: tickets.isEmpty ? null : '${tickets.length}'),
         FloatingBarItem(icon: Icons.mark_email_unread_outlined, label: 'Open', badge: _statusCount('OPEN') > 0 ? '${_statusCount('OPEN')}' : null),
         FloatingBarItem(icon: Icons.pending_actions_outlined, label: 'Active', badge: _statusCount('IN_PROGRESS') > 0 ? '${_statusCount('IN_PROGRESS')}' : null),
-        FloatingBarItem(icon: Icons.reply_outlined, label: 'Waiting', badge: _statusCount('WAITING_FOR_CUSTOMER') > 0 ? '${_statusCount('WAITING_FOR_CUSTOMER')}' : null),
+        FloatingBarItem(icon: Icons.reply_outlined, label: 'Waiting', badge: _statusCount('WAITING_CUSTOMER') + _statusCount('WAITING_FOR_CUSTOMER') > 0 ? '${_statusCount('WAITING_CUSTOMER') + _statusCount('WAITING_FOR_CUSTOMER')}' : null),
         FloatingBarItem(icon: Icons.task_alt_rounded, label: 'Resolved', badge: _statusCount('RESOLVED') + _statusCount('CLOSED') > 0 ? '${_statusCount('RESOLVED') + _statusCount('CLOSED')}' : null),
         const FloatingBarItem(icon: Icons.add_rounded, label: 'New ticket'),
       ],
@@ -412,6 +412,14 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
       if (mounted) { Navigator.of(context).pop(); showAccountMessage(context, cause.toString()); }
     }
   }
+
+  List<Map<String, dynamic>> _messageAttachments(Map<String, dynamic> message) {
+    final nested = asList(message['attachments']);
+    if (nested.isNotEmpty) return nested;
+    final messageId = message['id']?.toString();
+    return attachments.where((attachment) => attachment['messageId']?.toString() == messageId).toList();
+  }
+
   Future<void> _rate() async {
     int rating = 5;
     final controller = TextEditingController();
@@ -452,6 +460,7 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
             if (ticket['category'] != null) StatusPill(label: _categoryLabel(ticket['category']?.toString()), color: const Color(0xFF4A5D52)),
           ]),
           if (ticket['orderNumber'] != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text('Order ${ticket['orderNumber']}', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468), fontWeight: FontWeight.w600))),
+          if ((ticket['assigneeName']?.toString() ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text('Assigned to ${ticket['assigneeName']}', style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468), fontWeight: FontWeight.w600))),
           if ((ticket['resolutionNote']?.toString() ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Resolution: ${ticket['resolutionNote']}', style: const TextStyle(fontSize: 12, color: Color(0xFF2E7D5B)))),
           if (canReopen || canRate) Padding(padding: const EdgeInsets.only(top: 8), child: Wrap(spacing: 8, children: [if (canRate) OutlinedButton.icon(onPressed: _rate, icon: const Icon(Icons.star_outline_rounded), label: const Text('Rate support')), if (canReopen) OutlinedButton.icon(onPressed: _reopen, icon: const Icon(Icons.refresh_rounded), label: const Text('Reopen'))])),
         ])),
@@ -465,7 +474,7 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
             const Divider(height: 20),
           ],
           if (messages.isEmpty) const Padding(padding: EdgeInsets.only(top: 24), child: Center(child: Text('No replies yet. Send a message and we will respond shortly.')))
-          else ...messages.map((message) => _SupportMessageBubble(message: message, mine: message['senderRole']?.toString() == 'CUSTOMER', attachments: attachments.where((a) => a['messageId']?.toString() == message['id']?.toString()).toList(), onOpenAttachment: _openAttachment)),
+          else ...messages.map((message) => _SupportMessageBubble(message: message, mine: isSupportRequesterMessage(message), attachments: _messageAttachments(message), onOpenAttachment: _openAttachment)),
           const SizedBox(height: 12),
         ]))),
         if (_sendError != null) Container(width: double.infinity, padding: const EdgeInsets.fromLTRB(12, 0, 12, 6), child: Row(children: [Expanded(child: Text(_sendError!, style: const TextStyle(color: Colors.red, fontSize: 12))), TextButton(onPressed: sending ? null : _send, child: const Text('Retry'))])),
@@ -697,18 +706,29 @@ List<Map<String, dynamic>> _fallbackCategories() => const [
   {'code': 'OTHER', 'label': 'Other', 'subcategories': []},
 ];
 
+bool isSupportRequesterMessage(Map<String, dynamic> message) {
+  final role = message['senderRole']?.toString().toLowerCase();
+  return role == 'requester' || role == 'customer';
+}
+
 String _statusLabel(String? status) => switch (status) {
+  'ASSIGNED' => 'Assigned',
   'OPEN' => 'Open',
   'IN_PROGRESS' => 'In progress',
+  'WAITING_CUSTOMER' => 'Waiting for you',
   'WAITING_FOR_CUSTOMER' => 'Waiting for you',
-  'WAITING_FOR_SUPPORT' => 'Waiting for support',
+  'WAITING_MERCHANT' => 'Waiting for merchant',
+  'WAITING_COURIER' => 'Waiting for courier',
+  'WAITING_THIRD_PARTY' => 'Waiting for reply',
   'RESOLVED' => 'Resolved',
   'CLOSED' => 'Closed',
+  'CANCELLED' => 'Cancelled',
+  'REOPENED' => 'Reopened',
   'ESCALATED' => 'Escalated',
   _ => status ?? 'Open',
 };
 
-String _categoryLabel(String? code) => switch (code) {
+String _categoryLabel(String? code) => switch (code?.toUpperCase()) {
   'ORDER_ISSUE' => 'Order',
   'PAYMENT_ISSUE' => 'Payment',
   'DELIVERY_ISSUE' => 'Delivery',
@@ -737,18 +757,26 @@ String _eventLabel(Map<String, dynamic> event) {
 Color _supportStatusColor(String? status) {
   switch (status) {
     case 'OPEN': return const Color(0xFFE8613D);
+    case 'ASSIGNED':
     case 'IN_PROGRESS':
+    case 'WAITING_MERCHANT':
+    case 'WAITING_COURIER':
+    case 'WAITING_THIRD_PARTY':
     case 'WAITING_FOR_SUPPORT': return const Color(0xFF0B6E99);
+    case 'WAITING_CUSTOMER':
     case 'WAITING_FOR_CUSTOMER': return const Color(0xFFB26A00);
     case 'RESOLVED': return const Color(0xFF2E7D5B);
     case 'ESCALATED': return const Color(0xFFA63A32);
     case 'CLOSED': return const Color(0xFF6B7468);
+    case 'CANCELLED': return const Color(0xFF6B7468);
+    case 'REOPENED': return const Color(0xFFE8613D);
     default: return const Color(0xFF6B7468);
   }
 }
 
 Color _supportPriorityColor(String? priority) {
   switch (priority) {
+    case 'CRITICAL':
     case 'URGENT': return const Color(0xFFA63A32);
     case 'HIGH': return const Color(0xFFB26A00);
     case 'NORMAL': return const Color(0xFF4A5D52);
