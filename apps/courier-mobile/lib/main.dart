@@ -2098,6 +2098,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       ),
       body: Column(
         children: [
+          _CourierConnectionStatusBadge(client: widget.client),
           if (offlineNow || pendingCount > 0)
             _syncStatusBanner(l10n, offlineNow, pendingCount),
           Expanded(
@@ -5952,6 +5953,32 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
                 ],
               ],
             ),
+    );
+  }
+}
+
+class _CourierConnectionStatusBadge extends StatelessWidget {
+  const _CourierConnectionStatusBadge({required this.client});
+  final ApiClient client;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: client.connected,
+      builder: (context, connected, _) {
+        final color = connected ? const Color(0xFF2E7D52) : const Color(0xFFC62828);
+        final label = connected ? 'Connected' : 'Offline — reconnecting';
+        return Container(
+          width: double.infinity,
+          color: color,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+          ),
+        );
+      },
     );
   }
 }

@@ -3593,42 +3593,79 @@ class _SocialComposerState extends State<_SocialComposer> {
             ),
           if (media.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: media
-                  .asMap()
-                  .entries
-                  .map(
-                    (entry) => InputChip(
-                      avatar: Icon(
-                        entry.value.contentType.startsWith('video/')
-                            ? Icons.videocam_outlined
-                            : Icons.image_outlined,
-                        size: 18,
+            SizedBox(
+              height: 92,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: media.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final item = media[index];
+                  final isVideo = item.contentType.startsWith('video/');
+                  return Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          width: 92,
+                          height: 92,
+                          color: const Color(0xFFEDEAE1),
+                          child: isVideo
+                              ? const Icon(Icons.videocam_rounded, color: Color(0xFF68716B))
+                              : (item.preparedBytes != null
+                                  ? Image.memory(item.preparedBytes!, fit: BoxFit.cover)
+                                  : FutureBuilder<Uint8List>(
+                                      future: item.file.readAsBytes(),
+                                      builder: (context, snapshot) => snapshot.hasData
+                                          ? Image.memory(snapshot.data!, fit: BoxFit.cover)
+                                          : const Icon(Icons.image_outlined, color: Color(0xFF68716B)),
+                                    )),
+                        ),
                       ),
-                      label: Text(
-                        '${entry.value.preparedBytes == null ? 'Crop' : 'Edit crop'}: ${entry.value.file.name}',
-                        overflow: TextOverflow.ellipsis,
+                      Positioned(
+                        right: 2,
+                        top: 2,
+                        child: InkWell(
+                          onTap: busy ? null : () => setState(() => media.removeAt(index)),
+                          child: const CircleAvatar(
+                            radius: 12,
+                            backgroundColor: Color(0xCC20261F),
+                            child: Icon(Icons.close, size: 14, color: Colors.white),
+                          ),
+                        ),
                       ),
-                      onPressed:
-                          busy || entry.value.contentType.startsWith('video/')
-                          ? null
-                          : () => _cropImage(entry.key),
-                      onDeleted: busy
-                          ? null
-                          : () => setState(() => media.removeAt(entry.key)),
-                    ),
-                  )
-                  .toList(),
+                      if (!isVideo)
+                        Positioned(
+                          left: 4,
+                          bottom: 4,
+                          child: InkWell(
+                            onTap: busy ? null : () => _cropImage(index),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(color: const Color(0xCC20261F), borderRadius: BorderRadius.circular(8)),
+                              child: Text(
+                                item.preparedBytes == null ? 'Crop' : 'Edit',
+                                style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
             ),
           ],
           if (progress != null)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                progress!,
-                style: const TextStyle(color: Color(0xFF68716B)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(progress!, style: const TextStyle(color: Color(0xFF68716B))),
+                  const SizedBox(height: 6),
+                  const LinearProgressIndicator(minHeight: 4),
+                ],
               ),
             ),
           const SizedBox(height: 8),
