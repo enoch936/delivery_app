@@ -1384,20 +1384,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         final term = searchController.text.trim();
         if (term.isNotEmpty) _runSearch(term);
       },
-      items: [
-        const FloatingBarItem(
-          icon: Icons.grid_view_rounded,
-          label: 'Everything',
-        ),
-        const FloatingBarItem(icon: Icons.storefront_outlined, label: 'Stores'),
-        const FloatingBarItem(
-          icon: Icons.shopping_basket_outlined,
-          label: 'Products',
-        ),
-        const FloatingBarItem(
-          icon: Icons.build_circle_outlined,
-          label: 'Services',
-        ),
+      items: const [
+        FloatingBarItem(icon: Icons.grid_view_rounded, label: 'Everything'),
+        FloatingBarItem(icon: Icons.storefront_outlined, label: 'Businesses'),
+        FloatingBarItem(icon: Icons.shopping_basket_outlined, label: 'Products'),
+        FloatingBarItem(icon: Icons.build_circle_outlined, label: 'Services'),
       ],
     );
   }
@@ -1608,9 +1599,34 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     final available = <(String, String, int)>[
       ('for_you', 'For you', merchants.length),
       (
+        'order_again',
+        'Orders',
+        merchants
+            .where(
+              (item) => _orderAgainMerchantIds.contains(item['id']?.toString()),
+            )
+            .length,
+      ),
+      (
+        'popular',
+        'Popular',
+        merchants
+            .where((item) => ((item['ratingCount'] as num?)?.toInt() ?? 0) > 0)
+            .length,
+      ),
+      (
         'featured',
-        'Featured',
+        'Features',
         merchants.where((item) => item['isFeatured'] == true).length,
+      ),
+      (
+        'community_picks',
+        'Community picks',
+        merchants
+            .where(
+              (item) => _communityMerchantIds.contains(item['id']?.toString()),
+            )
+            .length,
       ),
       (
         'new',
@@ -1624,31 +1640,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 DateTime.now().subtract(const Duration(days: 30)),
               );
         }).length,
-      ),
-      (
-        'popular',
-        'Popular',
-        merchants
-            .where((item) => ((item['ratingCount'] as num?)?.toInt() ?? 0) > 0)
-            .length,
-      ),
-      (
-        'order_again',
-        'Order again',
-        merchants
-            .where(
-              (item) => _orderAgainMerchantIds.contains(item['id']?.toString()),
-            )
-            .length,
-      ),
-      (
-        'community_picks',
-        'Community picks',
-        merchants
-            .where(
-              (item) => _communityMerchantIds.contains(item['id']?.toString()),
-            )
-            .length,
       ),
     ].where((option) => option.$3 > 0).toList();
     return ValueListenableBuilder<String>(
@@ -1685,10 +1676,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (sort != 'recommended') 'Sort: ${_sortLabel(sort)}',
     ];
     final filterLabel = switch (browseFilter) {
-      'featured' => 'Featured businesses',
+      'featured' => 'Features',
       'new' => 'New businesses',
-      'popular' => 'Popular businesses',
-      'order_again' => 'Order again',
+      'popular' => 'Popular',
+      'order_again' => 'Orders',
       'community_picks' => 'Community picks',
       _ =>
         selectedBusinessKind != null
@@ -1708,13 +1699,16 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               ?.copyWith(fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 3),
-        Text(
+        Row(children: [
+          Expanded(child: Text(
           '${_browseMerchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} stores · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-        ),
+        )),
+          TextButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SavedBusinessesScreen(client: widget.client))), icon: const Icon(Icons.favorite_border_rounded, size: 18), label: const Text('Saved')),
+        ]),
       ],
     );
   }
@@ -2208,4 +2202,82 @@ class _PinnedBrowseFilterDelegate extends SliverPersistentHeaderDelegate {
       color != oldDelegate.color ||
       horizontalPadding != oldDelegate.horizontalPadding ||
       child != oldDelegate.child;
+}
+
+class SavedBusinessesScreen extends StatefulWidget {
+  const SavedBusinessesScreen({super.key, required this.client});
+  final ApiClient client;
+  @override
+  State<SavedBusinessesScreen> createState() => _SavedBusinessesScreenState();
+}
+
+class _SavedBusinessesScreenState extends State<SavedBusinessesScreen> {
+  bool loading = true;
+  String? error;
+  List<Map<String, dynamic>> items = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final result = await widget.client.get('/v1/favorites');
+      final list = asList(result).map(asMap).toList();
+      if (!mounted) return;
+      setState(() { items = list; loading = false; });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { error = e.toString(); loading = false; });
+    }
+  }
+
+  Future<void> _remove(String merchantId) async {
+    try {
+      await widget.client.delete('/v1/favorites/$merchantId');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Saved businesses')),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null
+              ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [Text(error!, textAlign: TextAlign.center), const SizedBox(height: 12), FilledButton(onPressed: _load, child: const Text('Retry'))])))
+              : items.isEmpty
+                  ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No saved businesses yet. Tap the heart on a store to save it here.', textAlign: TextAlign.center)))
+                  : RefreshIndicator(
+                      onRefresh: _load,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (context, index) {
+                          final merchant = items[index];
+                          final name = (merchant['displayName'] ?? merchant['name'] ?? 'Business').toString();
+                          final id = (merchant['id'] ?? '').toString();
+                          final kind = (merchant['businessKind'] ?? '').toString();
+                          final isBooking = kind == 'hotel' || kind == 'guest_house' || kind == 'pension';
+                          return ListTile(
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant)),
+                            leading: const Icon(Icons.storefront_outlined),
+                            title: Text(name),
+                            subtitle: Text(isBooking ? 'Booking' : 'Delivery / pickup'),
+                            trailing: IconButton(icon: const Icon(Icons.favorite_rounded, color: Colors.redAccent), onPressed: id.isEmpty ? null : () => _remove(id)),
+                            onTap: id.isEmpty ? null : () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => MerchantScreen(client: widget.client, merchantId: id))),
+                          );
+                        },
+                      ),
+                    ),
+    );
+  }
 }
