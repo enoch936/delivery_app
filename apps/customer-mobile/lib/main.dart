@@ -3056,6 +3056,11 @@ class _MerchantScreenState extends State<MerchantScreen>
   final Map<String, GlobalKey> _categorySectionKeys = {};
   final GlobalKey _productListStartKey = GlobalKey();
 
+  bool get _isBookingBusiness {
+    final kind = merchant?['businessKind']?.toString();
+    return kind == 'hotel' || kind == 'guest_house' || kind == 'pension';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -3534,6 +3539,11 @@ class _MerchantScreenState extends State<MerchantScreen>
                       onPressed: missing.isNotEmpty || available == 0
                           ? null
                           : () async {
+                              if (_isBookingBusiness) {
+                                Navigator.of(sheetContext).pop();
+                                await _openBookingSheet();
+                                return;
+                              }
                               final productId = product['id']?.toString();
                               if (productId == null ||
                                   _addingProductIds.contains(productId)) {
@@ -3572,8 +3582,8 @@ class _MerchantScreenState extends State<MerchantScreen>
                                 }
                               }
                             },
-                      icon: const Icon(Icons.shopping_bag_outlined),
-                      label: Text('Add · $multipleUnits'),
+                      icon: Icon(_isBookingBusiness ? Icons.calendar_month_rounded : Icons.shopping_bag_outlined),
+                      label: Text(_isBookingBusiness ? 'Book this stay' : 'Add · $multipleUnits'),
                     ),
                   ),
                 ],
@@ -3895,6 +3905,97 @@ class _MerchantScreenState extends State<MerchantScreen>
       ),
     );
     if (mounted) await _refreshCartSummary();
+  }
+
+  Future<void> _openBookingSheet() async {
+    if (widget.client.session == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Sign in to make a booking.')));
+      return;
+    }
+    final checkIn = ValueNotifier<DateTime>(DateTime.now().add(const Duration(days: 1)));
+    final checkOut = ValueNotifier<DateTime?>(DateTime.now().add(const Duration(days: 2)));
+    final guests = ValueNotifier<int>(1);
+    final notes = TextEditingController();
+    final roomType = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    var saving = false;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => StatefulBuilder(builder: (sheetContext, setSheetState) {
+        Future<void> pickDate({required bool isOut}) async {
+          final initial = isOut ? (checkOut.value ?? checkIn.value.add(const Duration(days: 1))) : checkIn.value;
+          final picked = await showDatePicker(
+            context: sheetContext,
+            initialDate: initial,
+            firstDate: DateTime.now(),
+            lastDate: DateTime.now().add(const Duration(days: 365)),
+          );
+          if (picked == null) return;
+          if (isOut) {
+            checkOut.value = picked;
+          } else {
+            checkIn.value = picked;
+            if (checkOut.value != null && !checkOut.value!.isAfter(picked)) {
+              checkOut.value = picked.add(const Duration(days: 1));
+            }
+          }
+          setSheetState(() {});
+        }
+        return Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.viewInsetsOf(sheetContext).bottom),
+          child: Form(
+            key: formKey,
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Book your stay', style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                Text('This business uses booking (not delivery).', style: Theme.of(sheetContext).textTheme.bodyMedium),
+                const SizedBox(height: 14),
+                ListTile(contentPadding: EdgeInsets.zero, title: const Text('Check-in'), subtitle: Text('${checkIn.value.year}-${checkIn.value.month.toString().padLeft(2,'0')}-${checkIn.value.day.toString().padLeft(2,'0')}'), trailing: const Icon(Icons.calendar_today_rounded), onTap: () => pickDate(isOut: false)),
+                ListTile(contentPadding: EdgeInsets.zero, title: const Text('Check-out'), subtitle: Text(checkOut.value == null ? 'Select date' : '${checkOut.value!.year}-${checkOut.value!.month.toString().padLeft(2,'0')}-${checkOut.value!.day.toString().padLeft(2,'0')}'), trailing: const Icon(Icons.calendar_today_rounded), onTap: () => pickDate(isOut: true)),
+                Row(children: [const Expanded(child: Text('Guests')), IconButton(onPressed: guests.value > 1 ? () { guests.value--; setSheetState(() {}); } : null, icon: const Icon(Icons.remove_circle_outline)), Text('${guests.value}'), IconButton(onPressed: guests.value < 50 ? () { guests.value++; setSheetState(() {}); } : null, icon: const Icon(Icons.add_circle_outline))]),
+                const SizedBox(height: 8),
+                TextFormField(controller: roomType, decoration: const InputDecoration(labelText: 'Room type (optional)')),
+                const SizedBox(height: 10),
+                TextFormField(controller: notes, decoration: const InputDecoration(labelText: 'Special requests (optional)'), maxLines: 3),
+                const SizedBox(height: 16),
+                SizedBox(width: double.infinity, child: FilledButton(
+                  onPressed: saving ? null : () async {
+                    if (checkOut.value != null && !checkOut.value!.isAfter(checkIn.value)) {
+                      ScaffoldMessenger.of(sheetContext).showSnackBar(const SnackBar(content: Text('Check-out must be after check-in.')));
+                      return;
+                    }
+                    setSheetState(() => saving = true);
+                    try {
+                      await widget.client.post('/v1/bookings', {
+                        'merchantId': widget.merchantId,
+                        'checkInDate': '${checkIn.value.year}-${checkIn.value.month.toString().padLeft(2,'0')}-${checkIn.value.day.toString().padLeft(2,'0')}',
+                        if (checkOut.value != null) 'checkOutDate': '${checkOut.value!.year}-${checkOut.value!.month.toString().padLeft(2,'0')}-${checkOut.value!.day.toString().padLeft(2,'0')}',
+                        'guestCount': guests.value,
+                        if (roomType.text.trim().isNotEmpty) 'roomType': roomType.text.trim(),
+                        if (notes.text.trim().isNotEmpty) 'specialRequests': notes.text.trim(),
+                      });
+                      if (!mounted) return;
+                      if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Booking request sent. The business will confirm it.')));
+                    } catch (e) {
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                    } finally {
+                      if (sheetContext.mounted) setSheetState(() => saving = false);
+                    }
+                  },
+                  child: Text(saving ? 'Sending...' : 'Request booking'),
+                )),
+              ]),
+            ),
+          ),
+        );
+      }),
+    );
   }
 
   bool _matchesProductQuery(Map<String, dynamic> product) {
@@ -4981,7 +5082,19 @@ class _MerchantScreenState extends State<MerchantScreen>
                 ),
               ],
             ),
-      bottomNavigationBar: _cartItemCount == 0
+      bottomNavigationBar: _isBookingBusiness
+          ? SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                child: FilledButton.icon(
+                  onPressed: _openBookingSheet,
+                  icon: const Icon(Icons.calendar_month_rounded),
+                  label: const Text('Book stay / visit'),
+                ),
+              ),
+            )
+          : _cartItemCount == 0
           ? null
           : SafeArea(
               top: false,
