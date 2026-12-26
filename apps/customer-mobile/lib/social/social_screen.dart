@@ -621,6 +621,7 @@ class _SocialScreenState extends State<SocialScreen> {
   List<Map<String, dynamic>> posts = [];
   List<Map<String, dynamic>> trending = [];
   List<Map<String, dynamic>> communities = [];
+  Map<String, dynamic> communityDetails = {};
   List<Map<String, dynamic>> conversations = [];
   List<Map<String, dynamic>> followRequests = [];
   Map<String, dynamic> actors = {};
@@ -665,6 +666,10 @@ class _SocialScreenState extends State<SocialScreen> {
         unawaited(_handleRealtime(event.data));
       }
       if (event.type == RealtimeEventType.reconnected) unawaited(_load());
+      if (event.type == RealtimeEventType.communityEvent ||
+          event.type == RealtimeEventType.communityResume) {
+        unawaited(_load());
+      }
     });
     unawaited(_load());
   }
@@ -795,6 +800,12 @@ class _SocialScreenState extends State<SocialScreen> {
         _sharedData
             .loadNearby(_sharedData.nearbyPath, refresh: refreshDiscovery)
             .catchError((_) => <String, dynamic>{}),
+        selectedCommunityId == null
+            ? Future<Map<String, dynamic>>.value(const {})
+            : widget.client
+                .get('/v1/communities/$selectedCommunityId')
+                .then(asMap)
+                .catchError((_) => <String, dynamic>{}),
       ]);
       if (!mounted) return;
       setState(() {
@@ -806,6 +817,7 @@ class _SocialScreenState extends State<SocialScreen> {
         followRequests = asList(asMap(results[5])['items']);
         discoveryHome = asMap(results[6]);
         nearbyBusinesses = asList(asMap(results[7])['items']);
+        communityDetails = asMap(results[8]);
       });
       widget.client.realtime.seedPostStats([...posts, ...trending]);
       if (section == _SocialSection.discover) await _searchPeople();
@@ -1648,7 +1660,11 @@ class _SocialScreenState extends State<SocialScreen> {
         contentPadding: const EdgeInsets.symmetric(horizontal: 4),
         leading: const Icon(Icons.groups_rounded),
         title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: const Text('Community discussion'),
+        subtitle: Text(
+          communityDetails['rules']?.toString() ?? 'Community discussion',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         trailing: IconButton(
           tooltip: 'Back to your feed',
           onPressed: () {
@@ -1991,6 +2007,22 @@ class _SocialScreenState extends State<SocialScreen> {
                         icon: const Icon(Icons.how_to_reg_outlined),
                         label: const Text('Requests'),
                       ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => _CommunityManagementScreen(
+                              client: widget.client,
+                              community: asMap(community),
+                              onChanged: () => unawaited(_load()),
+                            ),
+                          ),
+                        );
+                        await _load();
+                      },
+                      icon: const Icon(Icons.tune_outlined),
+                      label: const Text('Manage'),
+                    ),
                     if (joined)
                       OutlinedButton.icon(
                         onPressed: () {

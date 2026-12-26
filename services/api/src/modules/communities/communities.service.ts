@@ -5,7 +5,7 @@ import { DatabaseService } from "../../database/database.service.js";
 import { RedisService } from "../../redis/redis.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
-import { canDelegate, canPerform, type Capability, type PermissionScope } from "./community-permissions.js";
+import { canDelegate, canPerform, CHANNEL_CAPABILITIES, type Capability, type PermissionScope } from "./community-permissions.js";
 
 type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
 type EmitEvent = (eventType: string, payload: Record<string, unknown>, channelId?: string | null) => Promise<void>;
@@ -197,6 +197,20 @@ export class CommunitiesService {
           [communityId]
         )).rows[0]?.count ?? 0)
       : 0;
+    const channelGrants = await this.database.query<{ channel_id: string; capability: string }>(
+      `SELECT channel_id,capability FROM community_permission_grants
+       WHERE community_id=$1 AND user_id=$2 AND scope_type='channel'`,
+      [communityId,userId]
+    );
+    const channelPermissions: Record<string, string[]> = {};
+    for (const row of channelGrants.rows) {
+      (channelPermissions[row.channel_id] ??= []).push(row.capability);
+    }
+    for (const channel of channels) {
+      if (channel.ownerUserId === userId) {
+        channelPermissions[channel.id] = [...CHANNEL_CAPABILITIES];
+      }
+    }
     return {
       id: auth.community.id,
       slug: auth.community.slug,
@@ -210,6 +224,7 @@ export class CommunitiesService {
       memberRole: auth.memberRole,
       isOwner: auth.isOwner,
       permissions: [...auth.capabilities],
+      channelPermissions,
       pendingRequestCount: pendingCount,
       channels
     };

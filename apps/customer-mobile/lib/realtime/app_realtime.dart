@@ -14,6 +14,9 @@ enum RealtimeEventType {
   courierUpdate,
   postStats,
   socialEvent,
+  communityEvent,
+  communityResume,
+  communityError,
   other,
 }
 
@@ -41,6 +44,9 @@ class AppRealtimeService {
   final StreamController<RealtimeEvent> _events = StreamController.broadcast();
   final Map<String, void Function(Map<String, dynamic>)> _trackingSubscribers =
       {};
+  final Map<String, ({String? channelId, int sinceSeq})>
+      _communitySubscriptions = {};
+  final Map<String, int> _communityCursors = {};
   WebSocketChannel? _socket;
   Timer? _reconnect;
   bool _disposed = false;
@@ -62,6 +68,8 @@ class AppRealtimeService {
     _socket?.sink.close();
     _socket = null;
     _trackingSubscribers.clear();
+    _communitySubscriptions.clear();
+    _communityCursors.clear();
   }
 
   Future<void> _connect() async {
@@ -107,6 +115,14 @@ class AppRealtimeService {
         _sendTracking('tracking.subscribe', split[0], split[1]);
       }
     }
+    for (final entry in _communitySubscriptions.entries) {
+      _sendCommunity(
+        'community.subscribe',
+        entry.key,
+        entry.value.channelId,
+        _communityCursors[entry.key] ?? entry.value.sinceSeq,
+      );
+    }
     await _refreshSnapshot();
     if (!_disposed) {
       _events.add(
@@ -136,6 +152,39 @@ class AppRealtimeService {
           postStats.value = {...postStats.value, postId: social};
           _events.add(RealtimeEvent(RealtimeEventType.postStats, social));
         }
+        return;
+      }
+      if (type == 'community.resume') {
+        final communityId = data['communityId']?.toString();
+        if (communityId != null) {
+          final events = asList(data['events']);
+          final cursor = (data['cursor'] as num?)?.toInt() ?? 0;
+          final previous = _communityCursors[communityId] ?? 0;
+          _communityCursors[communityId] = max(previous, cursor);
+          for (final item in events) {
+            final event = asMap(item);
+            final seq = (event['seq'] as num?)?.toInt() ?? 0;
+            if (seq <= previous) continue;
+            _events.add(RealtimeEvent(RealtimeEventType.communityEvent, event));
+          }
+          _events.add(RealtimeEvent(RealtimeEventType.communityResume, data));
+        }
+        return;
+      }
+      if (type == 'community.event') {
+        final communityId = data['communityId']?.toString();
+        final seq = (envelope['seq'] as num?)?.toInt() ??
+            (data['seq'] as num?)?.toInt();
+        if (communityId != null && seq != null) {
+          final last = _communityCursors[communityId] ?? 0;
+          if (seq <= last) return;
+          _communityCursors[communityId] = seq;
+        }
+        _events.add(RealtimeEvent(RealtimeEventType.communityEvent, data));
+        return;
+      }
+      if (type == 'community.error') {
+        _events.add(RealtimeEvent(RealtimeEventType.communityError, data));
         return;
       }
       if (type == 'tracking') {
@@ -259,6 +308,49 @@ class AppRealtimeService {
         }),
       );
     }
+  }
+
+  /// Subscribe to a community's ordered event stream. On reconnect, the stored
+  /// cursor is sent as `sinceSeq` so missed events are replayed without gaps.
+  void subscribeCommunity(
+    String communityId, {
+    String? channelId,
+    int sinceSeq = 0,
+  }) {
+    final previous = _communitySubscriptions[communityId];
+    final cursor = _communityCursors[communityId] ?? sinceSeq;
+    _communitySubscriptions[communityId] = (
+      channelId: channelId,
+      sinceSeq: sinceSeq,
+    );
+    _sendCommunity('community.subscribe', communityId, channelId, cursor);
+    if (previous == null) _communityCursors.remove(communityId);
+  }
+
+  void unsubscribeCommunity(String communityId) {
+    _communitySubscriptions.remove(communityId);
+    _communityCursors.remove(communityId);
+    _sendCommunity('community.unsubscribe', communityId, null, 0);
+  }
+
+  void _sendCommunity(
+    String type,
+    String communityId,
+    String? channelId,
+    int sinceSeq,
+  ) {
+    final socket = _socket;
+    if (socket == null) return;
+    socket.sink.add(
+      jsonEncode({
+        'type': type,
+        'data': {
+          'communityId': communityId,
+          'channelId': ?channelId,
+          'sinceSeq': sinceSeq,
+        },
+      }),
+    );
   }
 
   Future<void> _refreshSnapshot() async {

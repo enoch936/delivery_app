@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show min;
+import 'dart:math' show max, min;
 
 import 'package:app_links/app_links.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -41,6 +41,7 @@ import 'push_service.dart';
 part 'orders/courier_profile_screen.dart';
 part 'orders/order_experience.dart';
 part 'social/social_screen.dart';
+part 'social/community_management_sheet.dart';
 part 'realtime/app_realtime.dart';
 
 const apiBaseUrl = String.fromEnvironment(
