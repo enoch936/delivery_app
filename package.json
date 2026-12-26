@@ -14,7 +14,7 @@
     "services/*"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm run build --workspace @delivery-app/api-contracts --workspace @delivery-app/domain --workspace @delivery-app/validation --workspace @delivery-app/api --if-present && npm run build --workspace @delivery-app/admin-web --workspace @delivery-app/merchant-web --if-present",
     "test": "node --test scripts/migration-files.test.mjs && npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run typecheck",
