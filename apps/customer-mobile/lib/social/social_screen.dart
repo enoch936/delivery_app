@@ -7140,24 +7140,41 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   @override
   Widget build(BuildContext context) {
     final myId = widget.client.session?.user['id']?.toString();
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        8,
-        16,
-        MediaQuery.viewInsetsOf(context).bottom + 12,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final surface = scheme.surface;
+    return Container(
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * .72,
-        child: Column(
-          children: [
-            Text(
-              'Comments',
-              style: Theme.of(context).textTheme.titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 8),
-            Expanded(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          8,
+          16,
+          MediaQuery.viewInsetsOf(context).bottom + 12,
+        ),
+        child: SizedBox(
+          height: MediaQuery.sizeOf(context).height * .72,
+          child: Column(
+            children: [
+              Container(
+                width: 42,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 10),
+                decoration: BoxDecoration(
+                  color: scheme.outlineVariant,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              Text(
+                'Comments',
+                style: theme.textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
               child: loading
                   ? const Center(child: CircularProgressIndicator())
                   : comments.isEmpty
@@ -7519,7 +7536,14 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                   ],
                 ),
               ),
-            Row(
+            Container(
+              padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.7)),
+              ),
+              child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 IconButton(
@@ -7599,8 +7623,10 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                 ),
               ],
             ),
+            ),
           ],
         ),
+      ),
       ),
     );
   }
