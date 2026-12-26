@@ -2105,11 +2105,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
             _syncStatusBanner(l10n, offlineNow, pendingCount),
           Expanded(
             child: Builder(builder: (context) {
-              final driverEnabled = profile?['driverEnabled'] == true || profile?['driver_enabled'] == true;
               final tabs = <Widget>[
                 _todayView(online, availability),
                 _earningsView(),
-                if (driverEnabled) _driverView(online, availability),
+                _driverView(online, availability),
                 _profileView(roles),
               ];
               final safeIndex = index >= tabs.length ? tabs.length - 1 : index;
@@ -2121,11 +2120,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       bottomNavigationBar: FloatingBarDock(
         contextual: _safetyQuickActions(),
         primary: Builder(builder: (context) {
-          final driverEnabled = profile?['driverEnabled'] == true || profile?['driver_enabled'] == true;
           final items = <FloatingBarItem>[
             FloatingBarItem(icon: Icons.two_wheeler_outlined, selectedIcon: Icons.two_wheeler, label: l10n.today, badge: activeDelivery == null ? null : '1'),
             FloatingBarItem(icon: Icons.payments_outlined, selectedIcon: Icons.payments, label: l10n.earnings),
-            if (driverEnabled) FloatingBarItem(icon: Icons.local_taxi_outlined, selectedIcon: Icons.local_taxi, label: 'Driver', badge: offers.isEmpty ? null : ''),
+            FloatingBarItem(icon: Icons.local_taxi_outlined, selectedIcon: Icons.local_taxi, label: 'Driver', badge: offers.isEmpty ? null : ''),
             FloatingBarItem(icon: Icons.person_outline, selectedIcon: Icons.person, label: l10n.profile),
           ];
           final safeIndex = index >= items.length ? items.length - 1 : index;
@@ -4136,6 +4134,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
 
   Widget _driverView(bool online, Map<String, dynamic> availability) {
     final acceptingOffers = availability['acceptingOffers'] == true;
+    final driverEnabled = profile?['driverEnabled'] == true || profile?['driver_enabled'] == true;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -4144,10 +4143,22 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         Text(online ? (acceptingOffers ? 'You are online. New driver/package requests will appear here.' : 'You are online but not accepting offers.') : 'Go online to receive driver requests.'),
         const SizedBox(height: 12),
         Card(child: SwitchListTile(
+          title: const Text('Enable driver mode'),
+          subtitle: const Text('Optional. Register as a driver to receive driver requests.'),
+          value: driverEnabled,
+          onChanged: busy ? null : (value) async {
+            try {
+              final updated = asMap(await widget.client.put('/v1/courier/me', {'driverEnabled': value}));
+              if (!mounted) return;
+              setState(() => profile = {...?profile, ...updated});
+            } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
+          },
+        )),
+        Card(child: SwitchListTile(
           title: const Text('Accept driver/package requests'),
-          subtitle: const Text('Optional driver mode for couriers'),
+          subtitle: const Text('Turn on to receive offers'),
           value: acceptingOffers,
-          onChanged: _working ? null : (value) => _setAvailability(acceptingOffers: value),
+          onChanged: (busy || !online) ? null : (value) => _setAvailability(accepting: value),
         )),
         const SizedBox(height: 12),
         if (offers.isEmpty)
