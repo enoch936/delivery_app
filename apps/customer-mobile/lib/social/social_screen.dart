@@ -4072,6 +4072,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
           ),
         ),
       );
+      await _load();
     } catch (cause) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -4744,6 +4745,7 @@ class _SocialConnectionListScreenState
           ),
         ),
       );
+      await _load();
     } catch (cause) {
       if (mounted) {
         ScaffoldMessenger.of(context)
