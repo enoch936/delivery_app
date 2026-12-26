@@ -160,9 +160,10 @@ Future<void> openNotificationDestination(
       MaterialPageRoute<void>(builder: (_) => SocialScreen(client: client)),
     );
   } catch (cause) {
-    if (context.mounted)
+    if (context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(cause.toString())));
+    }
   }
 }
 
@@ -660,8 +661,9 @@ class _SocialScreenState extends State<SocialScreen> {
     if (widget.openInbox) section = _SocialSection.inbox;
     _realtime = _SocialRealtime(widget.client)..connect();
     _realtimeSub = _realtime!.stream.listen((event) {
-      if (event.type == RealtimeEventType.socialEvent)
+      if (event.type == RealtimeEventType.socialEvent) {
         unawaited(_handleRealtime(event.data));
+      }
       if (event.type == RealtimeEventType.reconnected) unawaited(_load());
     });
     unawaited(_load());
@@ -744,14 +746,18 @@ class _SocialScreenState extends State<SocialScreen> {
           final p = asMap(raw);
           if (p['id']?.toString() != postId) return p;
           final next = Map<String, dynamic>.from(p);
-          if (event['likeCount'] != null)
+          if (event['likeCount'] != null) {
             next['likeCount'] = event['likeCount'];
-          if (event['commentCount'] != null)
+          }
+          if (event['commentCount'] != null) {
             next['commentCount'] = event['commentCount'];
-          if (event['shareCount'] != null)
+          }
+          if (event['shareCount'] != null) {
             next['shareCount'] = event['shareCount'];
-          if (event['repostCount'] != null)
+          }
+          if (event['repostCount'] != null) {
             next['repostCount'] = event['repostCount'];
+          }
           return next;
         }
 
@@ -2185,6 +2191,7 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
     );
     if (picked == null || !mounted) return;
     final bytes = await picked.readAsBytes();
+    if (!mounted) return;
     if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Choose a photo smaller than 2 MB.')),
@@ -2442,11 +2449,12 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
-      if (mounted)
+      if (mounted) {
         setState(() {
           loading = false;
           shopLoading = false;
         });
+      }
     }
   }
 
@@ -3792,16 +3800,18 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
   }
 
   void _onTabChanged() {
-    if (tabs.index == 2 && !loadingSaved && !savedLoaded)
+    if (tabs.index == 2 && !loadingSaved && !savedLoaded) {
       unawaited(_loadSaved());
+    }
   }
 
   Future<void> _load() async {
-    if (mounted)
+    if (mounted) {
       setState(() {
         loading = true;
         error = null;
       });
+    }
     try {
       final result = asMap(await widget.client.get('/v1/social/profile/me'));
       if (!mounted) return;
@@ -3824,15 +3834,17 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
       final result = asMap(
         await widget.client.get('/v1/social/bookmarks?limit=50'),
       );
-      if (mounted)
+      if (mounted) {
         setState(() {
           savedPosts = asList(result['items']);
           savedLoaded = true;
         });
+      }
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
     } finally {
       if (mounted) setState(() => loadingSaved = false);
     }
@@ -3896,29 +3908,32 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
         ),
       );
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
     }
   }
 
   List<Map<String, dynamic>> _postsFor(int index) {
-    if (index == 1)
+    if (index == 1) {
       return posts
           .where((post) => asList(asMap(post)['media']).isNotEmpty)
           .toList();
+    }
     if (index == 2) return savedPosts;
-    if (index == 3)
+    if (index == 3) {
       return posts
           .where((post) => asMap(post)['visibility'] == 'private')
           .toList();
+    }
     return posts;
   }
 
   Widget _grid(int index) {
     final isLoading = index == 2 ? loadingSaved : loading;
     final items = _postsFor(index);
-    if (isLoading)
+    if (isLoading) {
       return GridView.builder(
         itemCount: 9,
         padding: const EdgeInsets.all(2),
@@ -3933,7 +3948,8 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
           borderRadius: 2,
         ),
       );
-    if (error != null && index != 2)
+    }
+    if (error != null && index != 2) {
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
@@ -3954,6 +3970,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
           ),
         ],
       );
+    }
     if (items.isEmpty) {
       final emptyText = switch (index) {
         1 => 'Your photos and videos will appear here.',
@@ -4477,11 +4494,12 @@ class _SocialConnectionListScreenState
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
-      if (mounted)
+      if (mounted) {
         setState(() {
           loading = false;
           loadingMore = false;
         });
+      }
     }
   }
 
@@ -4762,8 +4780,9 @@ class _SocialGridVideoThumbState extends State<_SocialGridVideoThumb> {
   @override
   Widget build(BuildContext context) {
     final video = controller;
-    if (video == null || !video.value.isInitialized)
+    if (video == null || !video.value.isInitialized) {
       return Container(color: const Color(0xFF20261F));
+    }
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -5153,7 +5172,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
       if (choice == 'repost') {
         if (post['viewerReposted'] == true) {
           await client.delete('/v1/social/posts/$postId/repost');
-          if (mounted)
+          if (mounted) {
             setState(() {
               post['viewerReposted'] = false;
               post['repostCount'] =
@@ -5162,6 +5181,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
                     999999,
                   );
             });
+          }
           onNotice('Repost removed.');
         } else {
           if (!mounted) return;
@@ -5213,12 +5233,13 @@ class _SocialPostCardState extends State<_SocialPostCard>
           await client.post('/v1/social/posts/$postId/repost', {
             'caption': caption,
           });
-          if (mounted)
+          if (mounted) {
             setState(() {
               post['viewerReposted'] = true;
               post['repostCount'] =
                   (post['repostCount'] as num? ?? 0).toInt() + 1;
             });
+          }
           onNotice('Reposted.');
         }
         await onChanged();
@@ -5229,22 +5250,24 @@ class _SocialPostCardState extends State<_SocialPostCard>
         await client.post('/v1/social/posts/$postId/share', const {
           'channel': 'copy_link',
         });
-        if (mounted)
+        if (mounted) {
           setState(
             () => post['shareCount'] =
                 (post['shareCount'] as num? ?? 0).toInt() + 1,
           );
+        }
         onNotice('Link copied.');
         return;
       }
       await client.post('/v1/social/posts/$postId/share', const {
         'channel': 'external',
       });
-      if (mounted)
+      if (mounted) {
         setState(
           () => post['shareCount'] =
               (post['shareCount'] as num? ?? 0).toInt() + 1,
         );
+      }
       final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(link)}');
       await launchUrl(uri, mode: LaunchMode.externalApplication);
       onNotice('Share recorded.');
@@ -5304,11 +5327,12 @@ class _SocialPostCardState extends State<_SocialPostCard>
       final result = asMap(
         await client.patch('/v1/social/posts/${post['id']}', {'body': text}),
       );
-      if (mounted)
+      if (mounted) {
         setState(() {
           post['body'] = result['body'] ?? text;
           post['editedAt'] = result['editedAt'];
         });
+      }
       onNotice('Post updated.');
     } catch (cause) {
       onNotice(cause.toString());
@@ -5323,8 +5347,9 @@ class _SocialPostCardState extends State<_SocialPostCard>
           'visibility': next,
         }),
       );
-      if (mounted)
+      if (mounted) {
         setState(() => post['visibility'] = result['visibility'] ?? next);
+      }
       onNotice(
         next == 'private' ? 'Post is now private.' : 'Post is now public.',
       );
@@ -5909,13 +5934,14 @@ class _SocialImageState extends State<_SocialImage> {
     return FutureBuilder<Uint8List>(
       future: bytes,
       builder: (context, snapshot) {
-        if (snapshot.hasError)
+        if (snapshot.hasError) {
           return Container(
             height: widget.height ?? 180,
             color: const Color(0xFFF2F2EF),
             child: const Center(child: Icon(Icons.broken_image_outlined)),
           );
-        if (!snapshot.hasData)
+        }
+        if (!snapshot.hasData) {
           return Container(
             height: widget.height ?? 220,
             color: const Color(0xFFF2F2EF),
@@ -5923,6 +5949,7 @@ class _SocialImageState extends State<_SocialImage> {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
           );
+        }
         return Image.memory(
           snapshot.data!,
           fit: BoxFit.cover,
@@ -6001,7 +6028,7 @@ class _SocialMediaViewerState extends State<_SocialMediaViewer>
             activeIndex: index,
             inForeground: inForeground,
           );
-          if (type.startsWith('video/'))
+          if (type.startsWith('video/')) {
             return Center(
               child: _SocialVideo(
                 client: widget.client,
@@ -6010,6 +6037,7 @@ class _SocialMediaViewerState extends State<_SocialMediaViewer>
                 preload: policy.preload,
               ),
             );
+          }
           return InteractiveViewer(
             child: Center(
               child: _SocialImage(
@@ -6184,9 +6212,9 @@ class SocialVideoPolicy {
   static double volumeFor({required bool muted}) => muted ? 0 : 1;
 }
 
-class SocialVideoPlaybackCoordinator {
-  static final SocialVideoPlaybackCoordinator instance =
-      SocialVideoPlaybackCoordinator();
+class _SocialVideoPlaybackCoordinator {
+  static final _SocialVideoPlaybackCoordinator instance =
+      _SocialVideoPlaybackCoordinator();
   _SocialVideoState? _active;
 
   void claim(_SocialVideoState player) {
@@ -6296,7 +6324,7 @@ class _SocialVideoState extends State<_SocialVideo>
   void didUpdateWidget(_SocialVideo oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.path != widget.path) {
-      SocialVideoPlaybackCoordinator.instance.release(this);
+      _SocialVideoPlaybackCoordinator.instance.release(this);
       controller?.dispose();
       controller = null;
       error = null;
@@ -6305,7 +6333,7 @@ class _SocialVideoState extends State<_SocialVideo>
       return;
     }
     if (!widget.preload && controller != null) {
-      SocialVideoPlaybackCoordinator.instance.release(this);
+      _SocialVideoPlaybackCoordinator.instance.release(this);
       unawaited(controller!.pause());
       controller!.dispose();
       controller = null;
@@ -6319,10 +6347,10 @@ class _SocialVideoState extends State<_SocialVideo>
     final player = controller;
     if (player == null || !player.value.isInitialized) return;
     if (widget.active && _appForeground) {
-      SocialVideoPlaybackCoordinator.instance.claim(this);
+      _SocialVideoPlaybackCoordinator.instance.claim(this);
       if (!player.value.isPlaying) unawaited(player.play());
     } else {
-      SocialVideoPlaybackCoordinator.instance.release(this);
+      _SocialVideoPlaybackCoordinator.instance.release(this);
       if (player.value.isPlaying) unawaited(player.pause());
     }
   }
@@ -6366,7 +6394,7 @@ class _SocialVideoState extends State<_SocialVideo>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    SocialVideoPlaybackCoordinator.instance.release(this);
+    _SocialVideoPlaybackCoordinator.instance.release(this);
     controller?.dispose();
     super.dispose();
   }
@@ -6511,8 +6539,9 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
           final comment = Map<String, dynamic>.from(c);
           if (comments.any(
             (e) => asMap(e)['id']?.toString() == comment['id']?.toString(),
-          ))
+          )) {
             return;
+          }
           setState(() => comments = [...comments, comment]);
         }
       } else if (type == 'comment.updated') {
@@ -6578,15 +6607,17 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
         });
       }
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
     } finally {
-      if (mounted)
+      if (mounted) {
         setState(() {
           loading = false;
           loadingMore = false;
         });
+      }
     }
   }
 
@@ -6636,9 +6667,10 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
       });
       await _load();
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -6755,15 +6787,17 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
         });
       }
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => item
             ..clear()
             ..addAll(prev),
         );
-      if (mounted)
+      }
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
     }
   }
 
@@ -6772,9 +6806,10 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
       await widget.client.delete('/v1/social/comments/${item['id']}');
       await _load();
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
     }
   }
 
@@ -6940,9 +6975,8 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                                                   });
                                                 }
                                               } catch (cause) {
-                                                if (mounted) {
-                                                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
-                                                }
+                                                if (!context.mounted) return;
+                                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
                                               }
                                             },
                                             child: Container(
