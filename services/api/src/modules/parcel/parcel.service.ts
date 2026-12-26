@@ -426,7 +426,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
           input.dropoffAddressLine.trim(), input.dropoffLatitude, input.dropoffLongitude,
           input.recipientName.trim(), input.recipientPhoneE164.trim(), input.packageDescription.trim(),
           size, deliveryTypeSlug, input.declaredValueMinor ?? null, price.estimatedPriceMinor, price.currency,
-          input.notes?.trim() || null, scheduled
+          input.notes?.trim() || null, scheduled, ((input as any).requestMode === "driver_request" ? "driver_request" : "send_package")
         ]
       );
       const row = result.rows[0];

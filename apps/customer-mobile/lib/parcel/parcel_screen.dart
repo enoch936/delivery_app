@@ -38,6 +38,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
   String _size = 'small';
   String _deliveryType = 'parcel';
   List<Map<String, dynamic>> _deliveryTypes = const [{'slug': 'parcel', 'displayName': 'Parcel'}];
+  String _requestMode = 'send_package';
   final List<String> _packagePhotoUploadIds = [];
   int _step = 0;
   int _quoteSequence = 0;
@@ -132,6 +133,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
         'dropoffLatitude': dropoff.latitude,
         'dropoffLongitude': dropoff.longitude,
         'deliveryTypeSlug': _deliveryType,
+        'requestMode': _requestMode,
       }));
       if (!mounted || sequence != _quoteSequence) return;
       setState(() => _quote = quote);
@@ -590,14 +592,32 @@ class _ParcelScreenState extends State<ParcelScreen> {
             const SizedBox(height: 12),
           ],
           Text(
-            'Send a package',
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
+            _requestMode == 'driver_request' ? 'Request a driver' : 'Send a package',
+            style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 8),
-          const Text(
-            'A local courier picks up your parcel and delivers it to the recipient. Pin both locations for an accurate quote.',
+          const Text('Choose what you need. Distance-based price and commission are shown before you confirm.'),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(child: FilledButton.icon(
+              onPressed: () => setState(() { _requestMode = 'send_package'; }),
+              icon: const Icon(Icons.inventory_2_outlined),
+              style: FilledButton.styleFrom(backgroundColor: _requestMode == 'send_package' ? null : Theme.of(context).colorScheme.surfaceContainerHighest, foregroundColor: _requestMode == 'send_package' ? null : Theme.of(context).colorScheme.onSurface),
+              label: const Text('Send a package'),
+            )),
+            const SizedBox(width: 10),
+            Expanded(child: FilledButton.icon(
+              onPressed: () => setState(() { _requestMode = 'driver_request'; }),
+              icon: const Icon(Icons.local_taxi_outlined),
+              style: FilledButton.styleFrom(backgroundColor: _requestMode == 'driver_request' ? null : Theme.of(context).colorScheme.surfaceContainerHighest, foregroundColor: _requestMode == 'driver_request' ? null : Theme.of(context).colorScheme.onSurface),
+              label: const Text('Request a driver'),
+            )),
+          ]),
+          const SizedBox(height: 10),
+          Text(
+            _requestMode == 'driver_request'
+                ? 'A nearby driver/courier with driver permission will receive your request. Price is calculated by distance.'
+                : 'A local courier picks up your parcel and delivers it to the recipient. Pin both locations for an accurate quote.',
           ),
           const SizedBox(height: 16),
           Card(

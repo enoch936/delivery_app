@@ -22,6 +22,7 @@ class CreateParcelDto {
   @IsString() @Matches(/^\+[1-9]\d{7,14}$/) recipientPhoneE164!: string;
   @IsString() @Length(3, 500) packageDescription!: string;
   @IsOptional() @IsString() @Length(2, 80) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) deliveryTypeSlug?: string;
+  @IsOptional() @IsIn(["send_package", "driver_request"]) requestMode?: "send_package" | "driver_request";
   @IsOptional() @IsArray() @ArrayMaxSize(3) @IsUUID(undefined, { each: true }) mediaUploadIds?: string[];
   @IsOptional() @IsIn(["xs", "small", "medium", "large", "xl"]) packageSize?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) declaredValueMinor?: number;
@@ -35,6 +36,7 @@ class ParcelQuoteDto {
   @Type(() => Number) @IsLatitude() dropoffLatitude!: number;
   @Type(() => Number) @IsLongitude() dropoffLongitude!: number;
   @IsOptional() @IsString() @Length(2, 80) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) deliveryTypeSlug?: string;
+  @IsOptional() @IsIn(["send_package", "driver_request"]) requestMode?: "send_package" | "driver_request";
 }
 
 class ListQueryDto {
