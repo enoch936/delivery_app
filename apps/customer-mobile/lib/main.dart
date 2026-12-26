@@ -537,28 +537,75 @@ class Session {
   };
 }
 
+String _friendlyValidationMessage(String raw) {
+  final value = raw.trim();
+  if (value.isEmpty) return 'Please check the highlighted fields.';
+  final lower = value.toLowerCase();
+  if (lower.contains('must be a uuid')) return 'Something went wrong. Please try again.';
+  if (lower.contains('should not be empty') || lower.contains('must not be empty')) {
+    return 'Please fill in all required fields.';
+  }
+  if (lower.contains('must be a string')) return 'Please enter valid text.';
+  if (lower.contains('must be longer than or equal to') ||
+      lower.contains('must be shorter than or equal to') ||
+      lower.contains('shorter') ||
+      lower.contains('longer') ||
+      lower.contains('maxlength') ||
+      lower.contains('minlength')) {
+    return 'Please check the length of the information you entered.';
+  }
+  if (lower.contains('must be an email')) return 'Please enter a valid email address.';
+  if (lower.contains('phone') && (lower.contains('valid') || lower.contains('match'))) {
+    return 'Please enter a valid phone number.';
+  }
+  if (lower.contains('whitelistvalidation') || lower.contains('should not exist')) {
+    return 'Some information could not be submitted. Please try again.';
+  }
+  if (lower.contains('must be')) return 'Please check the information you entered and try again.';
+  return value;
+}
+
 String apiErrorMessage(dynamic body, int status) {
   if (body is Map) {
     final error = body['error'];
     if (error is Map) {
       final details = error['details'];
       if (details is List && details.isNotEmpty) {
-        return details.map((item) => item.toString()).join(', ');
+        final messages = details
+            .map((item) => _friendlyValidationMessage(item.toString()))
+            .where((item) => item.trim().isNotEmpty)
+            .toSet()
+            .toList();
+        if (messages.isNotEmpty) return messages.join(' ');
       }
-      if (details is String && details.trim().isNotEmpty) return details;
+      if (details is String && details.trim().isNotEmpty) {
+        return _friendlyValidationMessage(details);
+      }
       final message = error['message'];
       if (message is List && message.isNotEmpty) {
-        return message.map((item) => item.toString()).join(', ');
+        final messages = message
+            .map((item) => _friendlyValidationMessage(item.toString()))
+            .where((item) => item.trim().isNotEmpty)
+            .toSet()
+            .toList();
+        if (messages.isNotEmpty) return messages.join(' ');
       }
-      if (message != null) return message.toString();
+      if (message != null) return _friendlyValidationMessage(message.toString());
     }
     final message = body['message'];
     if (message is List && message.isNotEmpty) {
-      return message.map((item) => item.toString()).join(', ');
+      final messages = message
+          .map((item) => _friendlyValidationMessage(item.toString()))
+          .where((item) => item.trim().isNotEmpty)
+          .toSet()
+          .toList();
+      if (messages.isNotEmpty) return messages.join(' ');
     }
-    if (message != null) return message.toString();
+    if (message != null) return _friendlyValidationMessage(message.toString());
   }
-  return 'Request failed ($status)';
+  return status >= 500
+      ? 'Something went wrong. Please try again.'
+      : 'Request failed. Please try again.';
 }
 
 class ApiException implements Exception {

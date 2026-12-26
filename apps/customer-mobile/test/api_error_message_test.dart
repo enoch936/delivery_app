@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:customer_mobile/main.dart';
 
 void main() {
-  test('shows the exact invalid field from the API validation envelope', () {
+  test('maps validation errors to human-readable messages', () {
     expect(
       apiErrorMessage(
         {
@@ -15,7 +15,7 @@ void main() {
         },
         400,
       ),
-      'merchantId must be a UUID',
+      'Something went wrong. Please try again.',
     );
     expect(
       apiErrorMessage(
@@ -32,13 +32,13 @@ void main() {
         },
         400,
       ),
-      'challengeId must be longer than or equal to 36 characters, phoneE164 must match /^\\+[1-9]\\d{7,14}\$/ regular expression',
+      'Please check the length of the information you entered. Please enter a valid phone number.',
     );
   });
 
   test('keeps legacy and fallback errors readable', () {
-    expect(apiErrorMessage({'message': ['body must be shorter']}, 400), 'body must be shorter');
+    expect(apiErrorMessage({'message': ['body must be shorter']}, 400), 'Please check the length of the information you entered.');
     expect(apiErrorMessage({'error': {'message': 'Conflict'}}, 409), 'Conflict');
-    expect(apiErrorMessage(null, 502), 'Request failed (502)');
+    expect(apiErrorMessage(null, 502), 'Something went wrong. Please try again.');
   });
 }
