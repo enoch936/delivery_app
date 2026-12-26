@@ -10,7 +10,7 @@ export type SocialRealtimeEvent =
   | { type: "comment.deleted"; postId: string; actorUserId: string; commentId: string }
   | { type: "comment.reaction"; postId: string; actorUserId: string; commentId: string; reactionCount: number }
   | { type: "follow.changed"; actorUserId: string; accountType: "user" | "merchant" | "business"; accountId: string; following: boolean; status: "pending" | "accepted" | "declined" | null; followerCount: number; followingCount: number }
-  | { type: "community.join.changed"; communityId: string; actorUserId: string; memberUserId: string; status: "pending" | "active" | "declined" };
+  | { type: "community.join.changed"; communityId: string; actorUserId: string; memberUserId: string; status: "pending" | "active" | "declined" | "left" };
 
 export class SocialEvents {
   readonly origin = Math.random().toString(36).slice(2);

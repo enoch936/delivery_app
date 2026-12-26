@@ -1415,22 +1415,32 @@ export class SocialService {
       const community = await query<{ visibility: string; join_requires_approval: boolean }>("SELECT visibility,join_requires_approval FROM social_communities WHERE id=$1 FOR SHARE", [communityId]);
       const row = community.rows[0];
       if (!row) throw new NotFoundException("Community not found.");
-      const status = row.visibility === "public" && !row.join_requires_approval ? "active" : "pending";
+      const desired = row.visibility === "public" && !row.join_requires_approval ? "active" : "pending";
       await query(
         `INSERT INTO social_community_members (community_id,user_id,status,responded_at) VALUES ($1,$2,$3,CASE WHEN $3='active' THEN now() ELSE NULL END)
          ON CONFLICT (community_id,user_id) DO UPDATE SET status=EXCLUDED.status,created_at=now(),responded_at=EXCLUDED.responded_at
-         WHERE social_community_members.status='declined'`, [communityId,userId,status]
+         WHERE social_community_members.status='declined'`, [communityId,userId,desired]
       );
       const current = await query<{ status: string }>("SELECT status FROM social_community_members WHERE community_id=$1 AND user_id=$2", [communityId,userId]);
-      return current.rows[0]?.status ?? status;
+      const status = current.rows[0]?.status ?? desired;
+      return { status, changed: status === desired };
     });
-    this.publishRealtime({ type: "community.join.changed", communityId, actorUserId: userId, memberUserId: userId, status: result === "active" ? "active" : "pending" });
-    return { status: result };
+    if (result.changed || result.status === "pending" || result.status === "active") {
+      const status = result.status === "active" ? "active" : result.status === "pending" ? "pending" : result.status === "declined" ? "declined" : "left";
+      this.publishRealtime({ type: "community.join.changed", communityId, actorUserId: userId, memberUserId: userId, status });
+    }
+    return { status: result.status };
   }
 
   async leaveCommunity(userId: string, communityId: string) {
-    await this.database.query("DELETE FROM social_community_members WHERE community_id=$1 AND user_id=$2 AND member_role<>'owner'", [communityId,userId]);
-    return { left: true };
+    const result = await this.database.query<{ user_id: string }>(
+      "DELETE FROM social_community_members WHERE community_id=$1 AND user_id=$2 AND member_role<>'owner' RETURNING user_id",
+      [communityId, userId]
+    );
+    if (result.rows[0]) {
+      this.publishRealtime({ type: "community.join.changed", communityId, actorUserId: userId, memberUserId: userId, status: "left" });
+    }
+    return { left: Boolean(result.rows[0]) };
   }
 
   async communityRequests(userId: string, communityId: string, limit: number, offset: number) {
