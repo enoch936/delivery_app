@@ -1,4 +1,4 @@
-import {
+﻿import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -1066,7 +1066,7 @@ export class OrdersService {
     });
   }
 
-  async merchantTransition(input: Readonly<{ orderId: string; actorUserId: string; action: "accept" | "prepare" | "ready" | "reject" | "collected"; reason?: string | undefined; pickupCode?: string | undefined; requestId: string | null; ipHash: string | null }>): Promise<OrderDetailRecord> {
+  async merchantTransition(input: Readonly<{ orderId: string; actorUserId: string; action: "accept" | "prepare" | "ready" | "reject" | "collected" | "picked_up"; reason?: string | undefined; pickupCode?: string | undefined; requestId: string | null; ipHash: string | null }>): Promise<OrderDetailRecord> {
     await this.database.withTransaction(async (client) => {
       const order = await this.lockMerchantOrder(client, input.orderId, input.actorUserId);
       if (input.action === "collected") {
@@ -1859,5 +1859,6 @@ function resolveCustomerName(input: Readonly<Record<string, unknown>>): string {
   }
   return "Customer";
 }
+
 
 

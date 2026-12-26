@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+﻿import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
@@ -949,7 +949,7 @@ export class MerchantService {
     return this.orders.detail(orderId, { userId, roles: ["merchant_staff"] });
   }
 
-  async transition(userId: string, orderId: string, action: "accept" | "prepare" | "ready" | "reject" | "collected", reason: string | undefined, requestIdValue: string | null, pickupCode?: string) {
+  async transition(userId: string, orderId: string, action: "accept" | "prepare" | "ready" | "reject" | "collected" | "picked_up", reason: string | undefined, requestIdValue: string | null, pickupCode?: string) {
     const membership = await this.requirePermission(userId, "orders:manage");
     const owned = await this.database.query("SELECT 1 FROM orders WHERE id = $1 AND merchant_id = $2", [orderId, membership.merchantId]);
     if ((owned.rowCount ?? 0) === 0) throw new NotFoundException("Order not found.");
@@ -2060,4 +2060,5 @@ function resolveCustomerName(input: Readonly<Record<string, unknown>>): string {
   }
   return "Customer";
 }
+
 

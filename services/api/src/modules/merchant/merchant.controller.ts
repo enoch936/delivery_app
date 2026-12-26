@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
+﻿import { BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import type { FastifyReply } from "fastify";
 import { Type } from "class-transformer";
@@ -557,8 +557,8 @@ export class MerchantController {
   @Roles("merchant_staff", "admin")
   transition(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string, @Param("action") action: string, @Body() body: RejectOrderDto) {
     const user = requireUser(request);
-    if (!["accept", "prepare", "ready", "reject", "collected"].includes(action)) throw new BadRequestException("Unsupported action.");
-    return this.service.transition(user.id, orderId, action as "accept" | "prepare" | "ready" | "reject" | "collected", body.reason, requestId(request), body.pickupCode);
+    if (!["accept", "prepare", "ready", "reject", "collected", "picked_up"].includes(action)) throw new BadRequestException("Unsupported action.");
+    return this.service.transition(user.id, orderId, action as "accept" | "prepare" | "ready" | "reject" | "collected" | "picked_up", body.reason, requestId(request), body.pickupCode);
   }
 
   @Get("menu")
@@ -886,3 +886,4 @@ export class MerchantProfileImagesController {
     return new StreamableFile(file.buffer);
   }
 }
+

@@ -157,7 +157,7 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
     return () => window.clearInterval(timer);
   }, []);
 
-  async function transition(order: MerchantOrder, action: "accept" | "prepare" | "ready" | "reject" | "collected") {
+  async function transition(order: MerchantOrder, action: "accept" | "prepare" | "ready" | "reject" | "collected" | "picked_up") {
     let reason: string | undefined;
     let pickupCode: string | undefined;
     if (action === "reject") {
@@ -268,6 +268,7 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
           {["PENDING_CONFIRMATION", "AWAITING_PAYMENT", "CONFIRMED"].includes(order.status) ? <button disabled={busyId === order.id} onClick={() => void transition(order, "accept")}>Accept</button> : null}
           {order.status === "ACCEPTED_BY_MERCHANT" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "prepare")}>Start preparing</button> : null}
           {order.status === "PREPARING" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "ready")}>Mark ready</button> : null}
+          {order.status === "READY_FOR_PICKUP" && order.fulfillmentType !== "pickup" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "picked_up")}>Handed to courier</button> : null}
           {order.status === "READY_FOR_PICKUP" && order.fulfillmentType === "pickup" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "collected")}>Confirm pickup</button> : null}
           {!["DELIVERED", "CANCELLED", "REFUNDED", "REFUND_PENDING", "FAILED", "PICKED_UP", "IN_TRANSIT"].includes(order.status) ? <button className="danger" disabled={busyId === order.id} onClick={() => void transition(order, "reject")}>Reject</button> : null}
         </div>
