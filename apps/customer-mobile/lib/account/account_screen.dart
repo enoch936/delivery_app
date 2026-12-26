@@ -609,6 +609,18 @@ class _AccountScreenState extends State<AccountScreen> {
                     : '$addressCount saved',
                 onTap: () => _open(AddressBookScreen(client: widget.client)),
               ),
+              AccountTile(
+                icon: Icons.favorite_border_rounded,
+                title: 'Saved businesses',
+                subtitle: 'Businesses you liked and saved',
+                onTap: () => _open(SavedBusinessesScreen(client: widget.client)),
+              ),
+              AccountTile(
+                icon: Icons.calendar_month_outlined,
+                title: 'My bookings',
+                subtitle: 'Hotel and guest house bookings',
+                onTap: () => _open(MyBookingsScreen(client: widget.client)),
+              ),
             ],
           ),
           const SizedBox(height: 18),
@@ -855,4 +867,66 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
       ),
     ),
   );
+}
+
+class MyBookingsScreen extends StatefulWidget {
+  const MyBookingsScreen({super.key, required this.client});
+  final ApiClient client;
+  @override
+  State<MyBookingsScreen> createState() => _MyBookingsScreenState();
+}
+
+class _MyBookingsScreenState extends State<MyBookingsScreen> {
+  bool loading = true;
+  String? error;
+  List<Map<String, dynamic>> items = const [];
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final result = asMap(await widget.client.get('/v1/bookings/mine'));
+      if (!mounted) return;
+      setState(() { items = asList(result['items']).map(asMap).toList(); loading = false; });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { error = e.toString(); loading = false; });
+    }
+  }
+
+  Future<void> _cancel(String id) async {
+    try {
+      await widget.client.patch('/v1/bookings/$id/cancel');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('My bookings')),
+      body: loading ? const Center(child: CircularProgressIndicator())
+        : error != null ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [Text(error!, textAlign: TextAlign.center), const SizedBox(height: 12), FilledButton(onPressed: _load, child: const Text('Retry'))])))
+        : items.isEmpty ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No bookings yet. Hotels, guest houses, and pensions use booking instead of delivery.', textAlign: TextAlign.center)))
+        : RefreshIndicator(onRefresh: _load, child: ListView.separated(padding: const EdgeInsets.all(16), itemCount: items.length, separatorBuilder: (_, _) => const SizedBox(height: 10), itemBuilder: (context, index) {
+            final b = items[index];
+            final merchant = asMap(b['merchant']);
+            final status = (b['status'] ?? '').toString();
+            final canCancel = status == 'requested';
+            return ListTile(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant)),
+              leading: const Icon(Icons.calendar_month_rounded),
+              title: Text((merchant['displayName'] ?? 'Booking').toString()),
+              subtitle: Text('Check-in: ${b['checkInDate'] ?? ''}${b['checkOutDate'] != null ? '  •  Check-out: ${b['checkOutDate']}' : ''}\n$status'),
+              isThreeLine: true,
+              trailing: canCancel ? TextButton(onPressed: () => _cancel((b['id'] ?? '').toString()), child: const Text('Cancel')) : null,
+            );
+          })),
+    );
+  }
 }
