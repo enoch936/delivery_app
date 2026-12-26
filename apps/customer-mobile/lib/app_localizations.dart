@@ -59,6 +59,8 @@ class AppLocalizations {
   String get welcomeDiscoveryBody => _t('Find meals, groceries, and everyday essentials with clear prices and delivery estimates.', 'ምግብ፣ ግሮሰሪ እና የዕለት ተዕለት እቃዎችን በግልጽ ዋጋ እና የማድረሻ ግምት ያግኙ።');
   String get welcomeTrustTitle => _t('Always in the loop.', 'ሁልጊዜ መረጃ ይኑርዎት።');
   String get welcomeTrustBody => _t('See order progress, courier updates, and support in one place.', 'የትዕዛዝ ሂደትን፣ የማድረሻ ዝመናዎችን እና እገዛን በአንድ ቦታ ይመልከቱ።');
+  String get welcomeParcelTitle => _t('Send parcels safely', 'ጥቅሎችን በደህና ይላኩ');
+  String get welcomeParcelBody => _t('Book parcel delivery with clear pickup, drop-off, and tracking.', 'ጥቅል ማድረስን ግልጽ በሆነ መውሰጃ፣ መላኪያ እና ክትትል ያስይዙ።');
   String get getStarted => _t('Get started', 'ጀምር');
   String get next => _t('Next', 'ቀጣይ');
   String get notificationPreferences => _t('Notification preferences', 'የማሳወቂያ ምርጫዎች');

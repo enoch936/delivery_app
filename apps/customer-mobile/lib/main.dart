@@ -1225,18 +1225,28 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         l10n.welcomeBody,
         Icons.delivery_dining_outlined,
         const Color(0xFFE8613D),
+        'assets/images/onboarding_slide1_shopping.jpg',
       ),
       (
         l10n.welcomeDiscoveryTitle,
         l10n.welcomeDiscoveryBody,
         Icons.storefront_outlined,
         const Color(0xFF2F6B4F),
+        'assets/images/onboarding_slide2_parcel.jpg',
       ),
       (
         l10n.welcomeTrustTitle,
         l10n.welcomeTrustBody,
         Icons.track_changes_outlined,
         const Color(0xFF1E2A24),
+        'assets/images/onboarding_slide3_social.jpg',
+      ),
+      (
+        l10n.welcomeParcelTitle,
+        l10n.welcomeParcelBody,
+        Icons.verified_user_outlined,
+        const Color(0xFF5A4632),
+        'assets/images/onboarding_slide4_security.jpg',
       ),
     ];
     return Scaffold(
@@ -1258,11 +1268,39 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                         Container(
                           height: 230,
                           width: double.infinity,
+                          clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
                             color: slide.$4,
                             borderRadius: BorderRadius.circular(28),
                           ),
-                          child: Icon(slide.$3, size: 96, color: Colors.white),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.asset(
+                                slide.$5,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => Container(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: [slide.$4, slide.$4.withValues(alpha: 0.72), const Color(0xFFF4F1E8)],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                decoration: const BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [Color(0x22000000), Color(0x66000000)],
+                                  ),
+                                ),
+                              ),
+                              Center(child: Icon(slide.$3, size: 72, color: Colors.white)),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 34),
                         Text(
