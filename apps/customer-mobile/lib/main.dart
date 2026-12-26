@@ -6595,6 +6595,13 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                     });
                   },
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  fulfillmentType == 'pickup'
+                      ? 'Pickup: collect from the business. No delivery fee is charged.'
+                      : 'Delivery: a courier brings your order to your address.',
+                  style: theme.textTheme.bodySmall?.copyWith(color: const Color(0xFF5F6A5D)),
+                ),
                 const SizedBox(height: 12),
                 if (_checkoutStep == 0) ...[
                   if (fulfillmentType == 'delivery') ...[
