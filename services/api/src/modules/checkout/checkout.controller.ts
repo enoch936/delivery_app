@@ -1,11 +1,11 @@
-import { Body, Controller, Post, Req, UseGuards } from "@nestjs/common";
+﻿import { Body, Controller, Post, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiCreatedResponse, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { CheckoutService } from "./checkout.service.js";
-import { RateLimitGuard } from "../../common/rate-limit.guard.js";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class CreateQuoteDto {
   @IsOptional() @IsUUID() merchantId?: string;
@@ -29,8 +29,10 @@ export class CheckoutController {
   constructor(private readonly service: CheckoutService) {}
 
   @Post("quote")
+  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "checkout-quote" })
   @ApiCreatedResponse({ description: "A server-calculated, expiring checkout quote for delivery or collection." })
   createQuote(@Req() request: AuthenticatedRequest, @Body() body: CreateQuoteDto) {
     return this.service.createQuote({ ...body, userId: requireUser(request).id });
   }
 }
+
