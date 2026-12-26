@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, GoneException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
+﻿import { ConflictException, ForbiddenException, GoneException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { rankDispatchCandidates, type DispatchCandidate } from "@delivery-app/domain";
 import type { PoolClient } from "pg";
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
@@ -14,6 +14,7 @@ import { PushService } from "../push/push.service.js";
 import { canCourierTakeDeliveryOrder, hasActiveParcelRequest } from "./courier-work.js";
 import { canDispatchOrderToCourier } from "./dispatch.policy.js";
 import type { CourierSelection, DispatchOfferRecord, SelectableCourier } from "./dispatch.types.js";
+import { MapsService } from "../maps/maps.service.js";
 
 const OFFER_SWEEP_INTERVAL_MS = 5_000;
 const OFFER_REOFFER_LOOKBACK_MINUTES = 10;
@@ -54,7 +55,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
     @Optional() private readonly redis?: RedisService,
-    @Optional() private readonly push?: PushService
+    @Optional() private readonly push?: PushService,
+    @Optional() private readonly maps?: MapsService
   ) {
     this.config = readRuntimeConfig();
   }
@@ -159,8 +161,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
        LIMIT 25`,
       [orderId, radius, this.config.maxPendingOffersPerCourier]
     );
-    const candidates = result.rows.map((row) => ({
+    const baseCandidates = result.rows.map((row) => ({
       courierId: row.user_id,
+      courierLatitude: Number(row.courier_latitude),
+      courierLongitude: Number(row.courier_longitude),
+      pickupLatitude: Number(row.pickup_latitude),
+      pickupLongitude: Number(row.pickup_longitude),
       distanceToPickupMeters: haversineMeters(
         { latitude: Number(row.courier_latitude), longitude: Number(row.courier_longitude) },
         { latitude: Number(row.pickup_latitude), longitude: Number(row.pickup_longitude) }
@@ -174,6 +180,29 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       isOnline: true,
       isVerified: true
     })).filter((candidate) => candidate.distanceToPickupMeters <= radius);
+
+    // Refine top candidates with map route distance when available (fallback to straight-line).
+    const top = baseCandidates.slice(0, 5);
+    if (this.maps) {
+      await Promise.all(top.map(async (candidate) => {
+        try {
+          const route = await this.maps!.route({
+            locations: [
+              { latitude: candidate.courierLatitude, longitude: candidate.courierLongitude },
+              { latitude: candidate.pickupLatitude, longitude: candidate.pickupLongitude }
+            ],
+            profile: "auto",
+            alternates: 0,
+            language: "en-US"
+          });
+          const meters = Math.round(route.distanceMeters);
+          if (meters > 0) candidate.distanceToPickupMeters = meters;
+        } catch {
+          // Keep haversine fallback.
+        }
+      }));
+    }
+    const candidates = baseCandidates;
     return rankDispatchCandidates(candidates).map((ranked) => {
       const candidate = candidates.find((item) => item.courierId === ranked.courierId);
       return candidate ?? { courierId: ranked.courierId, distanceToPickupMeters: 0, activeAssignments: 0, rating: 0, acceptanceRate: 0, pendingOffers: 0, vehicleCapacity: 1, requiredCapacity: 1, isOnline: true, isVerified: true };
@@ -751,3 +780,4 @@ function coarseAddressArea(address: string | null): string | null {
   const area = parts.length > 1 ? parts[parts.length - 1] : parts[0];
   return area ? area.slice(0, 80) : null;
 }
+
