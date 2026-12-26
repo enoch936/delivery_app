@@ -1144,20 +1144,25 @@ export class SocialService {
     const lim = Math.min(Math.max(limit, 1), 100); const off = Math.max(offset, 0);
     const result = await this.database.query<Record<string, unknown>>(
       `SELECT c.id,c.author_user_id,c.parent_comment_id,c.body,c.created_at,c.edited_at,u.display_name,sp.handle,COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url,
-         (SELECT count(*)::text FROM social_comment_reactions r WHERE r.comment_id=c.id) AS reaction_count,
-         EXISTS (SELECT 1 FROM social_comment_reactions r WHERE r.comment_id=c.id AND r.user_id=$2) AS viewer_reacted
+          (SELECT json_agg(json_build_object('id',mu.id,'contentType',mu.content_type,'url',COALESCE(mu.media_url,'/v1/social/media/'||mu.id),'sizeBytes',mu.size_bytes,'fileName',mu.file_name) ORDER BY cm.sort_order)
+             FROM social_comment_media cm JOIN social_media_uploads mu ON mu.id=cm.upload_id WHERE cm.comment_id=c.id) AS media,
+          (SELECT count(*)::text FROM social_comment_reactions r WHERE r.comment_id=c.id) AS reaction_count,
+          EXISTS (SELECT 1 FROM social_comment_reactions r WHERE r.comment_id=c.id AND r.user_id=$2) AS viewer_reacted
        FROM social_post_comments c
        JOIN users u ON u.id=c.author_user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
        WHERE c.post_id=$1 AND c.deleted_at IS NULL AND c.is_hidden=false
          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$2 AND b.blocked_user_id=c.author_user_id) OR (b.blocker_user_id=c.author_user_id AND b.blocked_user_id=$2))
        ORDER BY COALESCE(c.parent_comment_id,c.id), c.created_at ASC,c.id ASC LIMIT $3 OFFSET $4`, [postId,userId,lim,off]
     );
-    return { items: result.rows.map((row) => ({ id: row.id, postId, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, authorAvatarUrl: row.avatar_url, body: row.body, parentCommentId: row.parent_comment_id, createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null, reactionCount: Number(row.reaction_count), viewerReacted: Boolean(row.viewer_reacted) })) };
+    return { items: result.rows.map((row) => ({ id: row.id, postId, authorUserId: row.author_user_id, authorName: row.display_name, authorHandle: row.handle, authorAvatarUrl: row.avatar_url, body: row.body, parentCommentId: row.parent_comment_id, createdAt: (row.created_at as Date).toISOString(), editedAt: row.edited_at ? (row.edited_at as Date).toISOString() : null, reactionCount: Number(row.reaction_count), viewerReacted: Boolean(row.viewer_reacted), media: row.media ?? [] })) };
   }
 
-  async comment(userId: string, postId: string, body: string, parentCommentId: string | null, requestId: string | null) {
+  async comment(userId: string, postId: string, body: string, parentCommentId: string | null, requestId: string | null, mediaUploadIds: string[] = []) {
     const text = body.trim();
-    if (text.length < 1 || text.length > 2000) throw new BadRequestException("Comment must be 1?2,000 characters.");
+    const mediaIds = Array.from(new Set((mediaUploadIds ?? []).filter(Boolean)));
+    if (text.length > 2000) throw new BadRequestException("Comment must be 1?2,000 characters.");
+    if (text.length < 1 && mediaIds.length === 0) throw new BadRequestException("Comment must include text or a voice/media attachment.");
+    if (mediaIds.length > 1) throw new BadRequestException("A comment can include one attachment.");
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
       const post = await this.requirePostVisible(userId, postId, query);
@@ -1168,20 +1173,39 @@ export class SocialService {
         if (!parentRow || parentRow.post_id !== postId) throw new NotFoundException("Parent comment not found.");
         if (parentRow.parent_comment_id) parentId = parentRow.parent_comment_id;
       }
+      let media: Array<{ id: string; contentType: string; url: string; sizeBytes: number; fileName: string }> = [];
+      if (mediaIds.length) {
+        const uploads = await query<{ id: string; content_type: string; size_bytes: number; file_name: string; media_url: string | null }>(
+          "SELECT id,content_type,size_bytes,file_name,media_url FROM social_media_uploads WHERE id=ANY($1::uuid[]) AND owner_user_id=$2 AND status='ready' AND expires_at>now() FOR UPDATE",
+          [mediaIds, userId]
+        );
+        if (uploads.rows.length !== mediaIds.length) throw new ForbiddenException("One or more media uploads are invalid or expired.");
+        media = uploads.rows.map((row) => ({
+          id: row.id,
+          contentType: row.content_type,
+          url: row.media_url ?? `/v1/social/media/${row.id}`,
+          sizeBytes: Number(row.size_bytes),
+          fileName: row.file_name
+        }));
+      }
       const inserted = await query<{ id: string; created_at: Date }>("INSERT INTO social_post_comments (post_id,author_user_id,parent_comment_id,body) VALUES ($1,$2,$3,$4) RETURNING id,created_at", [postId, userId, parentId, text]);
       const row = inserted.rows[0];
       if (!row) throw new Error("Comment could not be created.");
+      for (const [sortOrder, mediaRow] of media.entries()) {
+        await query("INSERT INTO social_comment_media (comment_id,upload_id,sort_order) VALUES ($1,$2,$3)", [row.id, mediaRow.id, sortOrder]);
+        await query("UPDATE social_media_uploads SET status='attached' WHERE id=$1 AND owner_user_id=$2 AND status='ready'", [mediaRow.id, userId]);
+      }
       if (post.author_user_id !== userId) await this.notifyUser(post.author_user_id, "social.comment", "New comment", "Someone commented on your post.", { postId, commentId: row.id }, client);
-      await this.audit.record({ actorUserId: userId, action: "social.comment_created", entityType: "social_post_comment", entityId: row.id, requestId, metadata: { postId, parentCommentId: parentId } }, client);
+      await this.audit.record({ actorUserId: userId, action: "social.comment_created", entityType: "social_post_comment", entityId: row.id, requestId, metadata: { postId, parentCommentId: parentId, mediaCount: media.length } }, client);
       const author = await query<{ display_name: string | null; handle: string | null; avatar_url: string | null }>("SELECT u.display_name, sp.handle, COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url FROM users u LEFT JOIN social_profiles sp ON sp.user_id=u.id WHERE u.id=$1", [userId]);
       const a = author.rows[0];
       const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_comments WHERE post_id=$1 AND deleted_at IS NULL AND is_hidden=false", [postId]);
-      return { id: row.id, createdAt: row.created_at.toISOString(), parentCommentId: parentId, commentCount: Number(count.rows[0]?.c ?? 0), authorName: a?.display_name ?? null, authorHandle: a?.handle ?? null, authorAvatarUrl: a?.avatar_url ?? null, body: text };
+      return { id: row.id, createdAt: row.created_at.toISOString(), parentCommentId: parentId, commentCount: Number(count.rows[0]?.c ?? 0), authorName: a?.display_name ?? null, authorHandle: a?.handle ?? null, authorAvatarUrl: a?.avatar_url ?? null, body: text, media };
     });
     await this.invalidateFeedCache();
-    this.publishRealtime({ type: "comment.created", postId, actorUserId: userId, comment: { id: result.id, postId, authorUserId: userId, authorName: result.authorName, authorHandle: result.authorHandle, authorAvatarUrl: result.authorAvatarUrl, body: result.body, parentCommentId: result.parentCommentId, createdAt: result.createdAt, editedAt: null, reactionCount: 0, viewerReacted: false } });
+    this.publishRealtime({ type: "comment.created", postId, actorUserId: userId, comment: { id: result.id, postId, authorUserId: userId, authorName: result.authorName, authorHandle: result.authorHandle, authorAvatarUrl: result.authorAvatarUrl, body: result.body, parentCommentId: result.parentCommentId, createdAt: result.createdAt, editedAt: null, reactionCount: 0, viewerReacted: false, media: result.media } });
     this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, commentCount: result.commentCount });
-    return { id: result.id, createdAt: result.createdAt, parentCommentId: result.parentCommentId };
+    return { id: result.id, createdAt: result.createdAt, parentCommentId: result.parentCommentId, media: result.media };
   }
 
   async editComment(userId: string, commentId: string, body: string, requestId: string | null) {
@@ -1219,13 +1243,18 @@ export class SocialService {
   }
 
   async deleteComment(userId: string, commentId: string) {
-    const result = await this.database.query("UPDATE social_post_comments SET deleted_at=now(),body='[deleted]',updated_at=now() WHERE id=$1 AND author_user_id=$2 AND deleted_at IS NULL RETURNING id,post_id", [commentId, userId]);
-    const row = result.rows[0] as { id: string; post_id: string } | undefined;
-    if (!row) throw new NotFoundException("Comment not found.");
-    const count = await this.database.query<{ c: string }>("SELECT count(*)::text c FROM social_post_comments WHERE post_id=$1 AND deleted_at IS NULL AND is_hidden=false", [row.post_id]);
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const deleted = await query<{ id: string; post_id: string }>("UPDATE social_post_comments SET deleted_at=now(),body='[deleted]',updated_at=now() WHERE id=$1 AND author_user_id=$2 AND deleted_at IS NULL RETURNING id,post_id", [commentId, userId]);
+      const row = deleted.rows[0];
+      if (!row) throw new NotFoundException("Comment not found.");
+      await query("DELETE FROM social_comment_media WHERE comment_id=$1", [commentId]);
+      const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_comments WHERE post_id=$1 AND deleted_at IS NULL AND is_hidden=false", [row.post_id]);
+      return { postId: row.post_id, commentCount: Number(count.rows[0]?.c ?? 0) };
+    });
     await this.invalidateFeedCache();
-    this.publishRealtime({ type: "comment.deleted", postId: row.post_id, actorUserId: userId, commentId });
-    this.publishRealtime({ type: "post.stats", postId: row.post_id, actorUserId: userId, commentCount: Number(count.rows[0]?.c ?? 0) });
+    this.publishRealtime({ type: "comment.deleted", postId: result.postId, actorUserId: userId, commentId });
+    this.publishRealtime({ type: "post.stats", postId: result.postId, actorUserId: userId, commentCount: result.commentCount });
     return { deleted: true };
   }
 

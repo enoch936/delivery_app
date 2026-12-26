@@ -55,8 +55,9 @@ class DiscoverQuery extends PageQuery {
   @IsOptional() @IsString() @Length(0, 120) declare q?: string;
 }
 class CommentDto {
-  @IsString() @Length(1, 2000) body!: string;
+  @IsOptional() @IsString() @Length(0, 2000) body?: string | null;
   @IsOptional() @IsUUID() parentCommentId?: string | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(1) @IsUUID(undefined, { each: true }) mediaUploadIds?: string[];
 }
 class CommentEditDto { @IsString() @Length(1, 2000) body!: string; }
 class CommentReactionDto { @IsOptional() @IsIn(["like","love","care","celebrate"]) reaction?: "like" | "love" | "care" | "celebrate"; }
@@ -351,7 +352,7 @@ export class SocialController {
   @Post("posts/:postId/comments")
   @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "social-comment" })
   comment(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string, @Body() body: CommentDto) {
-    return this.social.comment(requireUser(request).id,id,body.body,body.parentCommentId ?? null,requestId(request));
+    return this.social.comment(requireUser(request).id,id,body.body ?? "",body.parentCommentId ?? null,requestId(request),body.mediaUploadIds ?? []);
   }
 
   @Patch("comments/:commentId")

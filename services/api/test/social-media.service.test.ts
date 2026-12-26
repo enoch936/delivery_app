@@ -71,7 +71,7 @@ test("social media upload verifies chunks and full checksum, then serves only vi
       return { rows: [{ id }], rowCount: 1 };
     }
     if (sql.startsWith("DELETE FROM social_media_upload_chunks")) { chunks.clear(); return { rows: [], rowCount: 1 }; }
-    if (sql.includes("FROM social_post_media pm")) {
+    if (sql.includes("FROM social_media_uploads u") && sql.includes("LEFT JOIN social_post_media pm")) {
       state = "attached";
       const served = storedBytes ?? bytes;
       return { rows: [{ post_id: "post-1", storage_key: storageKey, content_type: storedContentType ?? "image/png", file_name: "cover.webp", size_bytes: served.length }], rowCount: 1 };
@@ -179,7 +179,7 @@ test("Cloudinary provider stores the returned media URL, type and public id", as
       return { rows: [{ id }], rowCount: 1 };
     }
     if (sql.startsWith("DELETE FROM social_media_upload_chunks")) return { rows: [], rowCount: 1 };
-    if (sql.includes("FROM social_post_media pm")) {
+    if (sql.includes("FROM social_media_uploads u") && sql.includes("LEFT JOIN social_post_media pm")) {
       return { rows: [{ post_id: "post-1", storage_key: cloudPublicId, content_type: "image/webp", file_name: "photo.webp", size_bytes: 40, media_url: cloudUrl, media_type: "image" }], rowCount: 1 };
     }
     return { rows: [], rowCount: 1 };

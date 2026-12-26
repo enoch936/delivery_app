@@ -368,12 +368,16 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
 
   async download(userId: string, uploadId: string, range?: string) {
     const result = await this.database.query<{ post_id: string; storage_key: string; content_type: string; file_name: string; size_bytes: number; media_url: string | null; media_type: string | null }>(
-      `SELECT pm.post_id,u.storage_key,u.content_type,u.file_name,u.size_bytes,u.media_url,u.media_type FROM social_post_media pm
-       JOIN social_media_uploads u ON u.id=pm.upload_id WHERE u.id=$1 AND u.status='attached'`, [uploadId]
+      `SELECT COALESCE(pm.post_id, c.post_id) AS post_id,u.storage_key,u.content_type,u.file_name,u.size_bytes,u.media_url,u.media_type
+       FROM social_media_uploads u
+       LEFT JOIN social_post_media pm ON pm.upload_id = u.id
+       LEFT JOIN social_comment_media cm ON cm.upload_id = u.id
+       LEFT JOIN social_post_comments c ON c.id = cm.comment_id
+       WHERE u.id=$1 AND u.status='attached' AND (pm.post_id IS NOT NULL OR c.post_id IS NOT NULL)`, [uploadId]
     );
     const media = result.rows[0];
     if (!media) throw new NotFoundException("Media not found.");
-    await this.social.assertPostVisible(userId,media.post_id);
+    await this.social.assertPostVisible(userId, media.post_id);
     const body = await this.readMedia(media.storage_key, "Media file not found.", media.media_url, media.media_type);
     const sizeBytes = Number(media.size_bytes);
     if (!range) return { body, fileName: media.file_name, contentType: media.content_type, sizeBytes, partial: false, contentRange: null, rangeNotSatisfiable: false };
