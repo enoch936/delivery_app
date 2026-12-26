@@ -6440,6 +6440,12 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   String? replyToName;
   String? editingId;
   bool showEmoji = false;
+  bool recording = false;
+  bool uploadingMedia = false;
+  ({String uploadId, String contentType, String name})? pendingMedia;
+  final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  String? _playingCommentMedia;
   static const List<String> _emojiPalette = [
     '😀', '😂', '🥰', '😍', '🤩', '😎', '🤔', '😢',
     '🙏', '👏', '👍', '❤️', '🔥', '✨', '🎉', '💯',
@@ -6507,6 +6513,8 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   @override
   void dispose() {
     _sub?.cancel();
+    _recorder.dispose();
+    _audioPlayer.dispose();
     controller.dispose();
     focus.dispose();
     super.dispose();
@@ -6567,7 +6575,7 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
 
   Future<void> _send() async {
     final text = controller.text.trim();
-    if (text.isEmpty || text.length > 2000 || sending) return;
+    if ((text.isEmpty && pendingMedia == null) || text.length > 2000 || sending) return;
     setState(() => sending = true);
     try {
       if (editingId != null) {
@@ -6578,6 +6586,7 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
         await widget.client.post('/v1/social/posts/${widget.postId}/comments', {
           'body': text,
           if (replyToId != null) 'parentCommentId': replyToId,
+          if (pendingMedia != null) 'mediaUploadIds': [pendingMedia!.uploadId],
         });
       }
       controller.clear();
@@ -6585,6 +6594,8 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
         replyToId = null;
         replyToName = null;
         editingId = null;
+        pendingMedia = null;
+        showEmoji = false;
       });
       await _load();
     } catch (cause) {
@@ -6593,6 +6604,85 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
             .showSnackBar(SnackBar(content: Text(cause.toString())));
     } finally {
       if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> _pickCommentImage() async {
+    final file = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
+    if (file == null) return;
+    await _uploadCommentMedia(file);
+  }
+
+  Future<void> _toggleVoice() async {
+    if (recording) {
+      final path = await _recorder.stop();
+      if (mounted) setState(() => recording = false);
+      if (path == null) return;
+      await _uploadCommentMedia(XFile(path, name: 'voice-note.m4a', mimeType: 'audio/mp4'));
+      return;
+    }
+    final allowed = await _recorder.hasPermission();
+    if (!allowed) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Microphone permission is needed for voice comments.')));
+      }
+      return;
+    }
+    final path = '${Directory.systemTemp.path}/comment-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 96000, sampleRate: 44100), path: path);
+    if (mounted) setState(() => recording = true);
+  }
+
+  Future<void> _uploadCommentMedia(XFile file) async {
+    if (mounted) setState(() => uploadingMedia = true);
+    String? uploadId;
+    try {
+      final bytes = await file.readAsBytes();
+      final lower = file.name.toLowerCase();
+      final contentType = file.mimeType ?? (lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : lower.endsWith('.mp4') || lower.endsWith('.m4a')
+                  ? 'audio/mp4'
+                  : lower.endsWith('.webm')
+                      ? 'audio/webm'
+                      : lower.endsWith('.ogg')
+                          ? 'audio/ogg'
+                          : lower.endsWith('.wav')
+                              ? 'audio/wav'
+                              : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+                                  ? 'image/jpeg'
+                                  : 'audio/mpeg');
+      final checksum = sha256.convert(bytes).toString();
+      final upload = asMap(await widget.client.post('/v1/social/media/uploads', {
+        'fileName': file.name,
+        'contentType': contentType,
+        'sizeBytes': bytes.length,
+        'checksumSha256': checksum,
+      }));
+      uploadId = upload['uploadId']?.toString();
+      if (uploadId == null || uploadId.isEmpty) throw Exception('Upload could not start.');
+      final chunkSize = (upload['chunkSizeBytes'] as num?)?.toInt() ?? (512 * 1024);
+      for (var index = 0, offset = 0; offset < bytes.length; index++, offset += chunkSize) {
+        final end = (offset + chunkSize).clamp(0, bytes.length);
+        final chunk = bytes.sublist(offset, end);
+        await widget.client.put('/v1/social/media/uploads/$uploadId/chunks/$index', {
+          'dataBase64': base64Encode(chunk),
+          'checksumSha256': sha256.convert(chunk).toString(),
+        });
+      }
+      await widget.client.post('/v1/social/media/uploads/$uploadId/complete', const {});
+      if (mounted) setState(() => pendingMedia = (uploadId: uploadId!, contentType: contentType, name: file.name));
+    } catch (cause) {
+      if (uploadId != null) {
+        try { await widget.client.delete('/v1/social/media/uploads/$uploadId'); } catch (_) {}
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => uploadingMedia = false);
     }
   }
 
@@ -6777,6 +6867,65 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                                     ),
                                     const SizedBox(height: 2),
                                     Text(item['body']?.toString() ?? ''),
+                                    if (item['media'] is List && (item['media'] as List).isNotEmpty)
+                                      ...asList(item['media']).map((raw) {
+                                        final media = asMap(raw);
+                                        final type = media['contentType']?.toString() ?? '';
+                                        final url = _socialAbsoluteUrl(media['url']?.toString()) ?? media['url']?.toString() ?? '';
+                                        if (type.startsWith('image/')) {
+                                          return Padding(
+                                            padding: const EdgeInsets.only(top: 6),
+                                            child: ClipRRect(
+                                              borderRadius: BorderRadius.circular(10),
+                                              child: AppNetworkImage(
+                                                url: url,
+                                                fit: BoxFit.cover,
+                                                fallback: const SizedBox(height: 120, child: ColoredBox(color: Color(0xFFEDEAE1))),
+                                              ),
+                                            ),
+                                          );
+                                        }
+                                        final id = media['id']?.toString() ?? url;
+                                        final playing = _playingCommentMedia == id;
+                                        return Padding(
+                                          padding: const EdgeInsets.only(top: 6),
+                                          child: InkWell(
+                                            onTap: () async {
+                                              try {
+                                                if (playing) {
+                                                  await _audioPlayer.pause();
+                                                  if (mounted) setState(() => _playingCommentMedia = null);
+                                                } else {
+                                                  await _audioPlayer.play(UrlSource(url));
+                                                  if (mounted) setState(() => _playingCommentMedia = id);
+                                                  _audioPlayer.onPlayerComplete.first.then((_) {
+                                                    if (mounted && _playingCommentMedia == id) setState(() => _playingCommentMedia = null);
+                                                  });
+                                                }
+                                              } catch (cause) {
+                                                if (mounted) {
+                                                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
+                                                }
+                                              }
+                                            },
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFFF4F1E8),
+                                                borderRadius: BorderRadius.circular(10),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(playing ? Icons.pause_circle_filled_rounded : Icons.play_circle_fill_rounded, color: const Color(0xFFE8613D)),
+                                                  const SizedBox(width: 8),
+                                                  Text(type.startsWith('audio/') ? 'Voice note' : 'Media'),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      }),
                                     const SizedBox(height: 4),
                                     Row(
                                       children: [
@@ -6919,9 +7068,53 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                   ),
                 ),
               ),
+            if (pendingMedia != null || uploadingMedia)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      pendingMedia?.contentType.startsWith('image/') == true
+                          ? Icons.image_rounded
+                          : Icons.mic_rounded,
+                      size: 18,
+                      color: const Color(0xFFE8613D),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        uploadingMedia
+                            ? 'Uploading attachment...'
+                            : (pendingMedia?.name ?? 'Attachment ready'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (!uploadingMedia)
+                      IconButton(
+                        tooltip: 'Remove attachment',
+                        onPressed: () => setState(() => pendingMedia = null),
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      ),
+                  ],
+                ),
+              ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                IconButton(
+                  tooltip: 'Attach image',
+                  onPressed: uploadingMedia || recording ? null : _pickCommentImage,
+                  icon: const Icon(Icons.attach_file_rounded),
+                ),
+                IconButton(
+                  tooltip: recording ? 'Stop recording' : 'Record voice',
+                  onPressed: uploadingMedia ? null : _toggleVoice,
+                  icon: Icon(
+                    recording ? Icons.stop_circle_rounded : Icons.mic_none_rounded,
+                    color: recording ? const Color(0xFFC62828) : null,
+                  ),
+                ),
                 IconButton(
                   tooltip: 'Emoji',
                   onPressed: () => setState(() => showEmoji = !showEmoji),
@@ -6954,7 +7147,7 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: controller,
                   builder: (context, value, _) => FilledButton.icon(
-                    onPressed: sending || value.text.trim().isEmpty
+                    onPressed: (sending || uploadingMedia || (value.text.trim().isEmpty && pendingMedia == null))
                         ? null
                         : _send,
                     style: FilledButton.styleFrom(
