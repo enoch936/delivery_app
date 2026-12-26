@@ -558,6 +558,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
          AND pr.pickup_latitude IS NOT NULL AND pr.pickup_longitude IS NOT NULL
          AND ca.is_online = true AND ca.accepting_offers = true AND ca.active_order_id IS NULL
          AND ca.last_location IS NOT NULL
+         AND (pr.request_mode <> 'driver_request' OR cp.driver_enabled = true)
          AND (cp.service_category_slug IS NULL OR cp.service_category_slug = 'courier' OR cp.service_category_slug = pr.delivery_type_slug)
          AND cp.capacity_units >= CASE pr.package_size WHEN 'xs' THEN 1 WHEN 'small' THEN 1 WHEN 'medium' THEN 2 WHEN 'large' THEN 3 ELSE 4 END
          AND ST_DWithin(
