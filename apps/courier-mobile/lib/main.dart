@@ -2105,10 +2105,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
             _syncStatusBanner(l10n, offlineNow, pendingCount),
           Expanded(
             child: Builder(builder: (context) {
+              final driverEnabled = profile?['driverEnabled'] == true || profile?['driver_enabled'] == true;
               final tabs = <Widget>[
                 _todayView(online, availability),
                 _earningsView(),
-                _driverView(online, availability),
+                if (driverEnabled) _driverView(online, availability),
                 _profileView(roles),
               ];
               final safeIndex = index >= tabs.length ? tabs.length - 1 : index;
@@ -2120,10 +2121,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       bottomNavigationBar: FloatingBarDock(
         contextual: _safetyQuickActions(),
         primary: Builder(builder: (context) {
+          final driverEnabled = profile?['driverEnabled'] == true || profile?['driver_enabled'] == true;
           final items = <FloatingBarItem>[
             FloatingBarItem(icon: Icons.two_wheeler_outlined, selectedIcon: Icons.two_wheeler, label: l10n.today, badge: activeDelivery == null ? null : '1'),
             FloatingBarItem(icon: Icons.payments_outlined, selectedIcon: Icons.payments, label: l10n.earnings),
-            FloatingBarItem(icon: Icons.local_taxi_outlined, selectedIcon: Icons.local_taxi, label: 'Driver', badge: offers.isEmpty ? null : ''),
+            if (driverEnabled) FloatingBarItem(icon: Icons.local_taxi_outlined, selectedIcon: Icons.local_taxi, label: 'Driver', badge: offers.isEmpty ? null : ''),
             FloatingBarItem(icon: Icons.person_outline, selectedIcon: Icons.person, label: l10n.profile),
           ];
           final safeIndex = index >= items.length ? items.length - 1 : index;
@@ -2270,6 +2272,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
             if (_location.backgroundEnabled) const Text('GPS on', style: TextStyle(fontSize: 11, color: Color(0xFF6B7468))),
           ]),
         ),
+        if (!(profile?['driverEnabled'] == true || profile?['driver_enabled'] == true))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Card(child: ListTile(
+              leading: const Icon(Icons.local_taxi_outlined),
+              title: const Text('Driver mode (optional)'),
+              subtitle: const Text('Enable to receive driver requests.'),
+              trailing: TextButton(onPressed: busy ? null : () async {
+                try { final updated = asMap(await widget.client.put('/v1/courier/me', {'driverEnabled': true})); if (!mounted) return; setState(() => profile = {...?profile, ...updated}); }
+                catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
+              }, child: const Text('Enable')),
+            )),
+          ),
         if (!showOffers) _onlineHero(online, approved, l10n),
         if (!showOffers && showChecklist) _locationChecklistCard(l10n),
         Expanded(
