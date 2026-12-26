@@ -2260,8 +2260,18 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
           child: _todayFilterBar(),
         ),
-        _onlineHero(online, approved, l10n),
-        if (showChecklist) _locationChecklistCard(l10n),
+        // Slim status + heartbeat for clean offers view
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+          child: Row(children: [
+            Icon(online ? Icons.circle : Icons.circle_outlined, size: 10, color: online ? Colors.green : Colors.grey),
+            const SizedBox(width: 6),
+            Expanded(child: Text(online ? 'Online • location heartbeat active' : 'Offline', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+            if (_location.backgroundEnabled) const Text('GPS on', style: TextStyle(fontSize: 11, color: Color(0xFF6B7468))),
+          ]),
+        ),
+        if (!showOffers) _onlineHero(online, approved, l10n),
+        if (!showOffers && showChecklist) _locationChecklistCard(l10n),
         Expanded(
           child: RefreshIndicator(
             onRefresh: _load,
