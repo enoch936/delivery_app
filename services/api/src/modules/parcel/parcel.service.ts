@@ -475,6 +475,12 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     dropoffLongitude: number;
     deliveryTypeSlug?: string;
   }>) {
+    this.validateCoordinates({
+      pickupLatitude: input.pickupLatitude,
+      pickupLongitude: input.pickupLongitude,
+      dropoffLatitude: input.dropoffLatitude,
+      dropoffLongitude: input.dropoffLongitude
+    });
     const deliveryTypeSlug = input.deliveryTypeSlug ?? "parcel";
     const deliveryType = await this.database.query<{ slug: string }>(
       "SELECT slug FROM courier_delivery_types WHERE slug = $1 AND is_active = true",
@@ -1151,7 +1157,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private validateCreateInput(input: ParcelCreateInput): void {
+  private validateCoordinates(input: Pick<ParcelCreateInput, "pickupLatitude" | "pickupLongitude" | "dropoffLatitude" | "dropoffLongitude">): void {
     const coordinates = [
       input.pickupLatitude, input.pickupLongitude, input.dropoffLatitude, input.dropoffLongitude
     ];
@@ -1164,6 +1170,20 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         input.dropoffLongitude < -180 || input.dropoffLongitude > 180) {
       throw new BadRequestException("Pickup and drop-off coordinates are outside valid map bounds.");
     }
+    const distanceMeters = haversineMeters(
+      { latitude: input.pickupLatitude, longitude: input.pickupLongitude },
+      { latitude: input.dropoffLatitude, longitude: input.dropoffLongitude }
+    );
+    if (distanceMeters < 20) {
+      throw new BadRequestException("Pickup and drop-off must be different locations.");
+    }
+    if (distanceMeters > 250_000) {
+      throw new BadRequestException("Drop-off is too far from pickup for parcel delivery.");
+    }
+  }
+
+  private validateCreateInput(input: ParcelCreateInput): void {
+    this.validateCoordinates(input);
     if (input.pickupAddressLine.trim().length < 3 || input.dropoffAddressLine.trim().length < 3) {
       throw new BadRequestException("Add a readable address for both pinned locations.");
     }

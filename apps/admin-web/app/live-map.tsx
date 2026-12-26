@@ -68,6 +68,9 @@ export function LiveMap({ session }: { session: Session }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [connection, setConnection] = useState<"connecting" | "live" | "offline">("connecting");
   const [error, setError] = useState("");
+  const [actionBusy, setActionBusy] = useState<"soft" | "hard" | null>(null);
+  const [actionMessage, setActionMessage] = useState("");
+  const [reason, setReason] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -218,6 +221,39 @@ export function LiveMap({ session }: { session: Session }) {
 
   const visibleParticipants = participants.filter((participant) => visibleLayers[participant.kind]);
   const selected = visibleParticipants.find((participant) => participant.id === selectedId) ?? visibleParticipants[0] ?? null;
+  const roles = session.user.roles;
+  const canAssign = roles.some((role) => role === "admin" || role === "operations");
+  const canHardAssign = canAssign;
+
+  const runAssignment = async (mode: "soft" | "hard") => {
+    if (!selected || selected.kind !== "courier" || !selected.orderId) return;
+    if (mode === "hard" && reason.trim().length < 3) {
+      setActionMessage("A reason is required for hard reassignment.");
+      return;
+    }
+    setActionBusy(mode);
+    setActionMessage("");
+    try {
+      if (mode === "soft") {
+        await api(`/v1/orders/${encodeURIComponent(selected.orderId)}/courier-requests`, {
+          method: "POST",
+          body: JSON.stringify({ courierId: selected.id })
+        });
+        setActionMessage("Soft assignment request sent. The courier must accept the offer.");
+      } else {
+        await api(`/v1/admin/dispatch/orders/${encodeURIComponent(selected.orderId)}/reassign`, {
+          method: "POST",
+          body: JSON.stringify({ courierId: selected.id, reason: reason.trim() })
+        });
+        setActionMessage("Hard reassignment applied and audited.");
+        setReason("");
+      }
+    } catch (cause) {
+      setActionMessage(cause instanceof Error ? cause.message : "Assignment action failed.");
+    } finally {
+      setActionBusy(null);
+    }
+  };
 
   return (
     <div className="live-map-shell">
@@ -299,7 +335,22 @@ export function LiveMap({ session }: { session: Session }) {
             <span className="fine-print">Speed: {selected.speedMps == null ? "—" : `${selected.speedMps.toFixed(1)} m/s`}</span>
             <span className="fine-print">Accuracy: {selected.accuracyMeters == null ? "—" : `${Math.round(selected.accuracyMeters)} m`}</span>
             <span className="fine-print">{selected.stale ? "Signal is stale." : "Signal is fresh."}</span>
-            <span className="fine-print">Assignment action permissions are enforced by the API; this console shows live location context.</span>
+            {selected.kind === "courier" && selected.orderId ? <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+              <p className="eyebrow">ASSIGNMENT ACTIONS</p>
+              <p className="fine-print">Soft = request/offer (courier accepts). Hard = force reassign (admin/operations, audited reason).</p>
+              <button type="button" disabled={!canAssign || actionBusy !== null} onClick={() => void runAssignment("soft")}>
+                {actionBusy === "soft" ? "Requesting…" : "Soft assign (request offer)"}
+              </button>
+              <label className="fine-print" style={{ display: "grid", gap: 4 }}>
+                Hard reassignment reason
+                <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Reason required for hard reassignment" />
+              </label>
+              <button type="button" className="danger" disabled={!canHardAssign || actionBusy !== null} onClick={() => void runAssignment("hard")}>
+                {actionBusy === "hard" ? "Reassigning…" : "Hard reassign (force)"}
+              </button>
+              {!canAssign && <span className="fine-print">You do not have assignment permission.</span>}
+              {actionMessage && <span className="fine-print">{actionMessage}</span>}
+            </div> : <span className="fine-print">Assignment actions are available for courier participants with an active order.</span>}
           </div> : <p className="fine-print">Select a participant to see details.</p>}
         </aside>
       </div>

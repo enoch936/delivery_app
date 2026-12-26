@@ -47,6 +47,7 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
   const [visibility, setVisibility] = useState("public");
   const [postVisibility, setPostVisibility] = useState("public");
   const [followersList, setFollowersList] = useState<FollowRequest[]>([]);
+  const [followingList, setFollowingList] = useState<Array<{ id?: string; displayName?: string; handle?: string; type?: string; name?: string }>>([]);
   const [productId, setProductId] = useState("");
   const [promotionId, setPromotionId] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -62,10 +63,17 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
     setBusy(true);
     setError(null);
     try {
-      const followersResult = await api<{ items?: FollowRequest[] }>(`${root}/followers?limit=100`);
+      const me = await api<{ userId?: string }>(`/v1/social/profile/me`);
+      const [followersResult, followingResult] = await Promise.all([
+        api<{ items?: FollowRequest[] }>(`${root}/followers?limit=100`),
+        me.userId
+          ? api<{ items?: Array<{ id?: string; displayName?: string; handle?: string; type?: string; name?: string }> }>(`/v1/social/profiles/${encodeURIComponent(me.userId)}/following?limit=100`)
+          : Promise.resolve({ items: [] as Array<{ id?: string; displayName?: string; handle?: string; type?: string; name?: string }> })
+      ]);
       setFollowersList(Array.isArray(followersResult.items) ? followersResult.items : []);
+      setFollowingList(Array.isArray(followingResult.items) ? (followingResult.items as any) : []);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not load followers.");
+      setError(cause instanceof Error ? cause.message : "Could not load audience.");
     } finally {
       setBusy(false);
     }
@@ -377,7 +385,7 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
         </div>
         <div className="stack">
           <div className="panel-head"><div><p className="eyebrow">FOLLOWING</p><h3>Following</h3></div></div>
-          <div className="panel"><strong>{followingCount}</strong><p className="muted">Accounts this business is following. Count is live from the social profile; a merchant following list endpoint can be added when needed.</p></div>
+          {!followingList.length ? <div className="panel"><strong>{followingCount}</strong><p className="muted">No following accounts loaded yet.</p></div> : followingList.map((item, index) => <div className="flag-row" key={`${item.id ?? "following"}-${index}`}><div><strong>{item.displayName ?? item.name ?? "Account"}</strong><p>{item.handle ? `@${item.handle}` : (item.type ?? "account")}</p></div><span className="status-pill active">Following</span></div>)}
         </div>
       </div> : null}
     </section>
