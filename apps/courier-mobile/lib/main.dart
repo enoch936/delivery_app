@@ -2109,6 +2109,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               children: [
                 _todayView(online, availability),
                 _earningsView(),
+                _driverView(online, availability),
                 _profileView(roles),
               ],
             ),
@@ -2132,6 +2133,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               icon: Icons.payments_outlined,
               selectedIcon: Icons.payments,
               label: l10n.earnings,
+            ),
+            FloatingBarItem(
+              icon: Icons.local_taxi_outlined,
+              selectedIcon: Icons.local_taxi,
+              label: 'Driver',
+              badge: offers.isEmpty ? null : '',
             ),
             FloatingBarItem(
               icon: Icons.person_outline,
@@ -4136,6 +4143,34 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       HapticFeedback.selectionClick();
       widget.onThemeModeChanged(selected);
     }
+  }
+
+  Widget _driverView(bool online, Map<String, dynamic> availability) {
+    final acceptingOffers = availability['acceptingOffers'] == true;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text('Driver requests', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+        const SizedBox(height: 8),
+        Text(online ? (acceptingOffers ? 'You are online. New driver/package requests will appear here.' : 'You are online but not accepting offers.') : 'Go online to receive driver requests.'),
+        const SizedBox(height: 12),
+        Card(child: SwitchListTile(
+          title: const Text('Accept driver/package requests'),
+          subtitle: const Text('Optional driver mode for couriers'),
+          value: acceptingOffers,
+          onChanged: _working ? null : (value) => _setAvailability(acceptingOffers: value),
+        )),
+        const SizedBox(height: 12),
+        if (offers.isEmpty)
+          const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No active offers right now.')))
+        else
+          ...offers.map((offer) => Card(child: ListTile(
+            leading: const Icon(Icons.local_taxi_outlined),
+            title: Text((offer['type'] ?? 'Request').toString()),
+            subtitle: Text((offer['pickupAddress'] ?? offer['merchantName'] ?? 'New request').toString()),
+          ))),
+      ],
+    );
   }
 
   Widget _profileView(String roles) {
