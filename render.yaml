@@ -1,0 +1,30 @@
+﻿services:
+  - type: web
+    name: delivery-app-api
+    runtime: node
+    plan: starter
+    region: frankfurt
+    branch: main
+    autoDeployTrigger: commit
+    healthCheckPath: /api/health/ready
+    buildCommand: npm ci --include=dev && npm run build --workspace @delivery-app/domain --workspace @delivery-app/validation --workspace @delivery-app/api-contracts && npm run build --workspace @delivery-app/api
+    startCommand: npm run start --workspace @delivery-app/api
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: DATABASE_URL
+        sync: false
+      - key: AUTH_TOKEN_SECRET
+        generateValue: true
+      - key: PUBLIC_API_BASE_URL
+        sync: false
+      - key: API_CORS_ORIGINS
+        sync: false
+      - key: PAYMENTS_PROVIDER
+        value: disabled
+      - key: OTP_PROVIDER
+        value: disabled
+      - key: PUSH_PROVIDER
+        value: disabled
