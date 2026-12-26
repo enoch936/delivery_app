@@ -68,7 +68,7 @@ export function ConfigPanel({
         {flags.length === 0 && <p className="muted">No flags configured.</p>}
       </div>
       <form className="panel stack" onSubmit={(event) => void savePricing(event)}>
-        <div><p className="eyebrow">PRICING</p><h2>Publish a pricing rule</h2><p className="muted">Publishing deactivates the current default rule for your launch city. Delivery and driver/package requests use distance-based per-km rates and commission from this rule.</p></div>
+        <div><p className="eyebrow">PRICING</p><h2>Publish a pricing rule</h2><p className="muted">Publishing deactivates the current default rule for your launch city. Delivery and driver/package requests use distance-based per-km rates and commission from this rule.</p><p className="muted"><strong>Driver/package requests:</strong> charged by distance (per km) + base/min/max fee, with platform commission (bps) applied.</p></div>
         <div className="form-grid">
           <label>Base fee (minor)<input type="number" min={0} value={pricing.baseDeliveryFeeMinor} onChange={(event) => setPricing({ ...pricing, baseDeliveryFeeMinor: Number(event.target.value) })} /></label>
           <label>Per km (minor)<input type="number" min={0} value={pricing.perKmFeeMinor} onChange={(event) => setPricing({ ...pricing, perKmFeeMinor: Number(event.target.value) })} /></label>
