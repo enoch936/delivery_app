@@ -688,9 +688,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       return { ...row, assignmentCancelled: (cancelled.rowCount ?? 0) > 0 };
     });
     await this.publishOfferEvent("rejected", { offerId, orderId: rejected.order_id, assignmentId: rejected.assignment_id, courierId, reason: reason ?? null });
-    if (rejected.assignmentCancelled) {
-      await this.offerOrder({ orderId: rejected.order_id, actorUserId: null, requestId, allowExisting: false, excludeRecentOffers: true }).catch(() => undefined);
-    }
   }
 
   async reassign(input: Readonly<{ orderId: string; courierId: string; actorUserId: string; reason: string; requestId: string | null }>): Promise<void> {
