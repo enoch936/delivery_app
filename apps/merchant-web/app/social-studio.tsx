@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiBaseUrl, apiBlob } from "../lib/api";
 import { subscribeRealtime } from "../lib/realtime";
 
@@ -492,6 +492,57 @@ function MerchantSocialPostCard({ post, notify, onChanged, ownerActions }: {
   const [busy, setBusy] = useState(false);
   const [showComment, setShowComment] = useState(false);
   const [commentDraft, setCommentDraft] = useState("");
+  const [commentMedia, setCommentMedia] = useState<{ uploadId: string; name: string; contentType: string } | null>(null);
+  const [commentUploading, setCommentUploading] = useState(false);
+  const [commentRecording, setCommentRecording] = useState(false);
+  const [commentEmoji, setCommentEmoji] = useState(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+
+  async function uploadCommentFile(file: File) {
+    const allowed = new Set(["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm"]);
+    const max = file.type.startsWith("video/") ? 25 * 1024 * 1024 : file.type.startsWith("audio/") ? 10 * 1024 * 1024 : 8 * 1024 * 1024;
+    if (!allowed.has(file.type) || file.size < 1 || file.size > max) throw new Error("Use a supported image, video, or audio file within the size limit.");
+    setCommentUploading(true);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const started = await api<{ uploadId: string }>("/v1/social/media/uploads", { method: "POST", body: JSON.stringify({ fileName: file.name, contentType: file.type, sizeBytes: bytes.length, checksumSha256: await sha256(bytes) }) });
+    try {
+      const chunkSize = 512 * 1024;
+      for (let i = 0, offset = 0; offset < bytes.length; i += 1, offset += chunkSize) {
+        const chunk = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
+        await api(`/v1/social/media/uploads/${started.uploadId}/chunks/${i}`, { method: "PUT", body: JSON.stringify({ dataBase64: encodeBase64(chunk), checksumSha256: await sha256(chunk) }) });
+      }
+      await api(`/v1/social/media/uploads/${started.uploadId}/complete`, { method: "POST" });
+      setCommentMedia({ uploadId: started.uploadId, name: file.name, contentType: file.type });
+    } catch (cause) {
+      await api(`/v1/social/media/uploads/${started.uploadId}`, { method: "DELETE" }).catch(() => undefined);
+      throw cause;
+    } finally {
+      setCommentUploading(false);
+    }
+  }
+
+  async function toggleVoice() {
+    if (commentRecording) {
+      recorderRef.current?.stop();
+      return;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const recorder = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4" });
+    chunksRef.current = [];
+    recorder.ondataavailable = (event) => { if (event.data.size > 0) chunksRef.current.push(event.data); };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((track) => track.stop());
+      setCommentRecording(false);
+      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
+      const ext = blob.type.includes("mp4") ? "m4a" : "webm";
+      await uploadCommentFile(new File([blob], `voice-note.${ext}`, { type: blob.type })).catch((cause) => notify(cause instanceof Error ? cause.message : "Could not upload voice note."));
+    };
+    recorderRef.current = recorder;
+    recorder.start();
+    setCommentRecording(true);
+  }
+
   async function action(kind: "like" | "bookmark" | "repost" | "share" | "comment") {
     if (busy) return;
     setBusy(true);
@@ -501,9 +552,11 @@ function MerchantSocialPostCard({ post, notify, onChanged, ownerActions }: {
       if (kind === "repost") await api(`/v1/social/posts/${post.id}/repost`, { method: post.viewerReposted ? "DELETE" : "POST", ...(post.viewerReposted ? {} : { body: JSON.stringify({ caption: "" }) }) });
       if (kind === "comment") {
         const body = commentDraft.trim();
-        if (!body) return;
-        await api(`/v1/social/posts/${post.id}/comments`, { method: "POST", body: JSON.stringify({ body }) });
+        if (!body && !commentMedia) return;
+        await api(`/v1/social/posts/${post.id}/comments`, { method: "POST", body: JSON.stringify({ body: body || undefined, mediaUploadIds: commentMedia ? [commentMedia.uploadId] : undefined }) });
         setCommentDraft("");
+        setCommentMedia(null);
+        setCommentEmoji(false);
         setShowComment(false);
       }
       if (kind === "share") {
@@ -525,6 +578,7 @@ function MerchantSocialPostCard({ post, notify, onChanged, ownerActions }: {
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not update the post."); }
     finally { setBusy(false); }
   }
+  const emojis = ["😀","😂","🥰","😍","🤩","😎","🙏","👏","👍","❤️","🔥","✨","🎉","💯","🚚","📦","🍲","☕"];
   return <article className={ownerActions ? "merchant-social-card merchant-own-post" : "merchant-social-card"}>
     <div className="merchant-social-post-head">
       <div className="merchant-social-author"><span className="social-author-avatar">{(post.authorName || "M").trim().slice(0, 1).toUpperCase()}</span><span><strong>{post.authorName || "Community member"}</strong><small>{post.authorHandle ? `@${post.authorHandle} · ` : ""}{new Date(post.createdAt).toLocaleString()}</small></span></div>
@@ -547,13 +601,33 @@ function MerchantSocialPostCard({ post, notify, onChanged, ownerActions }: {
       <button disabled={busy} className="ghost" onClick={() => void action("share")}>Share</button>
       <button disabled={busy} className={post.viewerBookmarked ? "selected" : "ghost"} onClick={() => void action("bookmark")}>{post.viewerBookmarked ? "Saved" : "Save"}</button>
     </div>
-    {showComment ? <div className="comment-composer" style={{ marginTop: 10, padding: 12, borderRadius: 14, background: "#f7f7f2", border: "1px solid #e3e3de" }}>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-        {["😀", "❤️", "🔥", "👏", "🎉"].map((emoji) => <button key={emoji} type="button" className="ghost" onClick={() => setCommentDraft((value) => `${value}${emoji}`)}>{emoji}</button>)}
+    {showComment ? <div className="comment-composer" style={{ marginTop: 10, padding: 14, borderRadius: 16, background: "#fcfcfa", border: "1px solid #d9ddd4", boxShadow: "0 1px 2px rgba(20,24,20,.04)" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+        <button type="button" className="ghost" onClick={() => setCommentEmoji((v) => !v)}>{commentEmoji ? "Keyboard" : "Emoji"}</button>
+        <label className="ghost" style={{ cursor: commentUploading ? "not-allowed" : "pointer", opacity: commentUploading ? 0.6 : 1 }}>
+          Photo
+          <input type="file" accept="image/jpeg,image/png,image/webp" style={{ display: "none" }} disabled={commentUploading || busy} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void uploadCommentFile(file).catch((cause) => notify(cause instanceof Error ? cause.message : "Could not upload image.")); }} />
+        </label>
+        <label className="ghost" style={{ cursor: commentUploading ? "not-allowed" : "pointer", opacity: commentUploading ? 0.6 : 1 }}>
+          Video
+          <input type="file" accept="video/mp4,video/webm" style={{ display: "none" }} disabled={commentUploading || busy} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void uploadCommentFile(file).catch((cause) => notify(cause instanceof Error ? cause.message : "Could not upload video.")); }} />
+        </label>
+        <button type="button" className="ghost" disabled={commentUploading || busy} onClick={() => void toggleVoice().catch((cause) => notify(cause instanceof Error ? cause.message : "Microphone is not available."))}>{commentRecording ? "Stop voice" : "Voice"}</button>
       </div>
-      <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
-        <textarea value={commentDraft} onChange={(event) => setCommentDraft(event.target.value)} maxLength={2000} placeholder="Write a comment…" rows={2} style={{ flex: 1, resize: "vertical" }} />
-        <button disabled={busy || !commentDraft.trim()} onClick={() => void action("comment")}>Post</button>
+      {commentEmoji ? <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+        {emojis.map((emoji) => <button key={emoji} type="button" className="ghost" style={{ minWidth: 40 }} onClick={() => setCommentDraft((value) => `${value}${emoji}`)}>{emoji}</button>)}
+      </div> : null}
+      {commentUploading || commentMedia ? <div style={{ marginBottom: 10, fontSize: 13, color: "#5f6760", display: "flex", gap: 8, alignItems: "center" }}>
+        <span>{commentUploading ? "Uploading attachment..." : `Attachment ready: ${commentMedia?.name}`}</span>
+        {!commentUploading && commentMedia ? <button type="button" className="ghost" onClick={() => setCommentMedia(null)}>Remove</button> : null}
+      </div> : null}
+      <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
+        <textarea value={commentDraft} onChange={(event) => setCommentDraft(event.target.value)} maxLength={2000} placeholder="Write a comment…" rows={2} style={{ flex: 1, resize: "vertical", borderRadius: 14, border: "1px solid #d7dbd2", padding: "10px 12px", background: "#ffffff" }} />
+        <button
+          disabled={busy || commentUploading || commentRecording || (!commentDraft.trim() && !commentMedia)}
+          onClick={() => void action("comment")}
+          style={{ borderRadius: 14, padding: "10px 16px", minWidth: 88, transition: "transform 120ms ease, opacity 120ms ease", transform: busy ? "scale(0.98)" : "scale(1)", opacity: (busy || commentUploading || commentRecording || (!commentDraft.trim() && !commentMedia)) ? 0.6 : 1 }}
+        >{busy ? "Sending..." : "Send"}</button>
       </div>
     </div> : null}
   </article>;
