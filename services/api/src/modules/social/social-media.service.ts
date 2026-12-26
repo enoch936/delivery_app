@@ -7,17 +7,30 @@ import { inspectRasterImage, MAX_AVATAR_EDGE, MAX_AVATAR_PIXELS } from "../users
 import { encodeWebp } from "../../common/image-optimizer.js";
 import { SocialService } from "./social.service.js";
 import { MediaObjectNotFoundError, SocialMediaStorage } from "./social-media-storage.js";
+import {
+  CloudinaryMediaClient,
+  cloudinaryDeliveryUrl,
+  readCloudinaryConfig,
+  resourceTypeForContentType,
+  type CloudinaryResourceType
+} from "./cloudinary-media.js";
 
 const CHUNK_BYTES = 512 * 1024;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const MAX_ACTIVE_UPLOADS = 5;
 const TYPES = new Map<string, { extension: string; maxBytes: number }>([
   ["image/jpeg", { extension: "jpg", maxBytes: MAX_IMAGE_BYTES }],
   ["image/png", { extension: "png", maxBytes: MAX_IMAGE_BYTES }],
   ["image/webp", { extension: "webp", maxBytes: MAX_IMAGE_BYTES }],
   ["video/mp4", { extension: "mp4", maxBytes: MAX_VIDEO_BYTES }],
-  ["video/webm", { extension: "webm", maxBytes: MAX_VIDEO_BYTES }]
+  ["video/webm", { extension: "webm", maxBytes: MAX_VIDEO_BYTES }],
+  ["audio/mpeg", { extension: "mp3", maxBytes: MAX_AUDIO_BYTES }],
+  ["audio/mp4", { extension: "m4a", maxBytes: MAX_AUDIO_BYTES }],
+  ["audio/ogg", { extension: "ogg", maxBytes: MAX_AUDIO_BYTES }],
+  ["audio/wav", { extension: "wav", maxBytes: MAX_AUDIO_BYTES }],
+  ["audio/webm", { extension: "webm", maxBytes: MAX_AUDIO_BYTES }]
 ]);
 
 type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
@@ -27,12 +40,20 @@ const asQuery = (executor: Pick<PoolClient, "query">): Query => executor.query.b
 export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
   private cleanupTimer: NodeJS.Timeout | undefined;
 
+  private readonly cloudinary: CloudinaryMediaClient | null;
+
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly social: SocialService,
-    private readonly storage: SocialMediaStorage = new SocialMediaStorage()
-  ) {}
+    private readonly storage: SocialMediaStorage = new SocialMediaStorage(),
+    cloudinary?: CloudinaryMediaClient | null
+  ) {
+    const config = readCloudinaryConfig();
+    this.cloudinary = cloudinary === undefined
+      ? (config ? new CloudinaryMediaClient(config) : null)
+      : cloudinary;
+  }
 
   onModuleInit() {
     this.cleanupTimer = setInterval(() => { void this.cleanupExpiredUploads(); }, 60 * 60 * 1000);
@@ -65,19 +86,19 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
   }
 
   async listParcelMedia(userId: string, parcelRequestId: string) {
-    const result = await this.database.query<{ upload_id: string; content_type: string; size_bytes: number; sort_order: number }>(
-      `SELECT prm.upload_id, smu.content_type, smu.size_bytes, prm.sort_order
+    const result = await this.database.query<{ upload_id: string; content_type: string; size_bytes: number; sort_order: number; media_url: string | null }>(
+      `SELECT prm.upload_id, smu.content_type, smu.size_bytes, prm.sort_order, smu.media_url
        FROM parcel_request_media prm JOIN social_media_uploads smu ON smu.id = prm.upload_id AND smu.status = 'attached'
        JOIN parcel_requests pr ON pr.id = prm.parcel_request_id
        WHERE prm.parcel_request_id = $1 AND (pr.requester_user_id = $2 OR pr.assigned_courier_user_id = $2)
        ORDER BY prm.sort_order`, [parcelRequestId, userId]
     );
-    return result.rows.map((row) => ({ uploadId: row.upload_id, contentType: row.content_type, sizeBytes: Number(row.size_bytes), sortOrder: row.sort_order, url: `/v1/parcel-requests/${parcelRequestId}/media/${row.upload_id}` }));
+    return result.rows.map((row) => ({ uploadId: row.upload_id, contentType: row.content_type, sizeBytes: Number(row.size_bytes), sortOrder: row.sort_order, url: row.media_url ?? `/v1/parcel-requests/${parcelRequestId}/media/${row.upload_id}` }));
   }
 
   async downloadParcelMedia(userId: string, parcelRequestId: string, uploadId: string) {
-    const result = await this.database.query<{ storage_key: string; content_type: string; file_name: string; size_bytes: number }>(
-      `SELECT smu.storage_key, smu.content_type, smu.file_name, smu.size_bytes
+    const result = await this.database.query<{ storage_key: string; content_type: string; file_name: string; size_bytes: number; media_url: string | null; media_type: string | null }>(
+      `SELECT smu.storage_key, smu.content_type, smu.file_name, smu.size_bytes, smu.media_url, smu.media_type
        FROM parcel_request_media prm JOIN social_media_uploads smu ON smu.id = prm.upload_id AND smu.status = 'attached'
        JOIN parcel_requests pr ON pr.id = prm.parcel_request_id
        WHERE prm.parcel_request_id = $1 AND prm.upload_id = $2
@@ -85,13 +106,13 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     );
     const media = result.rows[0];
     if (!media) throw new NotFoundException("Parcel photo not found.");
-    return { body: await this.readMedia(media.storage_key, "Parcel photo not found."), contentType: media.content_type, fileName: media.file_name, sizeBytes: Number(media.size_bytes) };
+    return { body: await this.readMedia(media.storage_key, "Parcel photo not found.", media.media_url, media.media_type), contentType: media.content_type, fileName: media.file_name, sizeBytes: Number(media.size_bytes) };
   }
 
   async startUpload(userId: string, input: Readonly<{ fileName: string; contentType: string; sizeBytes: number; checksumSha256: string }>, requestId: string | null) {
     const contentType = input.contentType.trim().toLowerCase();
     const type = TYPES.get(contentType);
-    if (!type) throw new BadRequestException("Use a JPEG, PNG, WebP image, or MP4/WebM video.");
+    if (!type) throw new BadRequestException("Use a JPEG, PNG, WebP image, MP4/WebM video, or supported audio clip.");
     if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 1 || input.sizeBytes > type.maxBytes) {
       throw new BadRequestException(`File must be between 1 byte and ${Math.floor(type.maxBytes / 1024 / 1024)} MB.`);
     }
@@ -177,22 +198,30 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
 
   async completeUpload(userId: string, uploadId: string, requestId: string | null) {
     let finalizedKey: string | null = null;
+    let finalizedContentType: string | null = null;
     let chunkKeys: string[] = [];
     let result: Awaited<ReturnType<SocialMediaService["completeUploadTransaction"]>>;
     try {
-      result = await this.completeUploadTransaction(userId,uploadId,requestId,(storageKey,keys) => {
+      result = await this.completeUploadTransaction(userId,uploadId,requestId,(storageKey,keys,contentType) => {
         finalizedKey = storageKey;
         chunkKeys = keys;
+        finalizedContentType = contentType;
       });
     } catch (cause) {
-      if (finalizedKey) await this.storage.delete(finalizedKey).catch(() => undefined);
+      if (finalizedKey) {
+        if (this.cloudinary && finalizedContentType) {
+          await this.cloudinary.destroy(finalizedKey, resourceTypeForContentType(finalizedContentType)).catch(() => undefined);
+        } else {
+          await this.storage.delete(finalizedKey).catch(() => undefined);
+        }
+      }
       throw cause;
     }
     if (chunkKeys.length > 0) await this.cleanupFinalizedChunks(uploadId, chunkKeys).catch(() => undefined);
     return result;
   }
 
-  private async completeUploadTransaction(userId: string, uploadId: string, requestId: string | null, onPaths: (storageKey: string, chunkKeys: string[]) => void) {
+  private async completeUploadTransaction(userId: string, uploadId: string, requestId: string | null, onPaths: (storageKey: string, chunkKeys: string[], contentType: string) => void) {
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
       const uploadResult = await query<{ id: string; content_type: string; size_bytes: number; checksum_sha256: string; total_chunks: number; status: string; expires_at: Date; file_name: string }>(
@@ -246,13 +275,33 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
       }
       const extension = TYPES.get(contentType)?.extension;
       if (!extension) throw new BadRequestException("Unsupported media type.");
-      const storageKey = `${uploadId}/media.${extension}`;
       const chunkKeys = chunks.rows.map((chunk) => chunk.storage_key);
-      onPaths(storageKey,chunkKeys);
-      await this.storage.put(storageKey, file, contentType);
+      let storageKey = `${uploadId}/media.${extension}`;
+      let mediaUrl: string | null = null;
+      let mediaType: CloudinaryResourceType | null = null;
+      let publicId: string | null = null;
+      let version: string | null = null;
+      if (this.cloudinary) {
+        const uploaded = await this.cloudinary.upload({
+          data: file,
+          contentType,
+          resourceType: resourceTypeForContentType(contentType),
+          publicId: `${this.cloudinary.settings.folder}/${uploadId}/media`
+        });
+        storageKey = uploaded.publicId;
+        mediaUrl = uploaded.url;
+        mediaType = uploaded.resourceType;
+        publicId = uploaded.publicId;
+        version = uploaded.version;
+      } else {
+        await this.storage.put(storageKey, file, contentType);
+      }
+      onPaths(storageKey,chunkKeys,contentType);
       const updated = await query(
-        "UPDATE social_media_uploads SET storage_key=$2,status='ready',content_type=$3,size_bytes=$4,file_name=$5 WHERE id=$1 AND status='uploading' RETURNING id",
-        [uploadId,storageKey,contentType,file.length,fileName]
+        `UPDATE social_media_uploads SET storage_key=$2,status='ready',content_type=$3,size_bytes=$4,file_name=$5,
+             media_url=$6,media_type=$7,cloudinary_public_id=$8,cloudinary_version=$9
+         WHERE id=$1 AND status='uploading' RETURNING id`,
+        [uploadId,storageKey,contentType,file.length,fileName,mediaUrl,mediaType,publicId,version]
       );
       if (!updated.rows[0]) throw new ConflictException("Upload state changed before finalization.");
       await this.audit.record({ actorUserId: userId, action: "social.media_upload_completed", entityType: "social_media_upload", entityId: uploadId, requestId, metadata: { sourceContentType: upload.content_type, contentType, sourceBytes: Number(upload.size_bytes), sizeBytes: file.length } }, client);
@@ -265,12 +314,17 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.database.withTransaction(async (client) => {
         const query = asQuery(client);
-        const expired = await query<{ id: string }>(
-          `SELECT id FROM social_media_uploads WHERE status IN ('uploading','ready') AND expires_at<=now()
+        const expired = await query<{ id: string; cloudinary_public_id: string | null; media_type: string | null }>(
+          `SELECT id,cloudinary_public_id,media_type FROM social_media_uploads WHERE status IN ('uploading','ready') AND expires_at<=now()
            ORDER BY expires_at LIMIT 50 FOR UPDATE SKIP LOCKED`
         );
         const expiredIds = expired.rows.map((row) => row.id);
-        for (const id of expiredIds) await this.storage.deletePrefix(id);
+        for (const row of expired.rows) {
+          if (this.cloudinary && row.cloudinary_public_id && row.media_type) {
+            await this.cloudinary.destroy(row.cloudinary_public_id, row.media_type as CloudinaryResourceType).catch(() => undefined);
+          }
+          await this.storage.deletePrefix(row.id);
+        }
         if (expiredIds.length > 0) {
           await query("UPDATE social_media_uploads SET status='expired',storage_key=NULL WHERE id=ANY($1::uuid[])", [expiredIds]);
           await query("DELETE FROM social_media_upload_chunks WHERE upload_id=ANY($1::uuid[])", [expiredIds]);
@@ -313,14 +367,14 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
   }
 
   async download(userId: string, uploadId: string, range?: string) {
-    const result = await this.database.query<{ post_id: string; storage_key: string; content_type: string; file_name: string; size_bytes: number }>(
-      `SELECT pm.post_id,u.storage_key,u.content_type,u.file_name,u.size_bytes FROM social_post_media pm
+    const result = await this.database.query<{ post_id: string; storage_key: string; content_type: string; file_name: string; size_bytes: number; media_url: string | null; media_type: string | null }>(
+      `SELECT pm.post_id,u.storage_key,u.content_type,u.file_name,u.size_bytes,u.media_url,u.media_type FROM social_post_media pm
        JOIN social_media_uploads u ON u.id=pm.upload_id WHERE u.id=$1 AND u.status='attached'`, [uploadId]
     );
     const media = result.rows[0];
     if (!media) throw new NotFoundException("Media not found.");
     await this.social.assertPostVisible(userId,media.post_id);
-    const body = await this.readMedia(media.storage_key, "Media file not found.");
+    const body = await this.readMedia(media.storage_key, "Media file not found.", media.media_url, media.media_type);
     const sizeBytes = Number(media.size_bytes);
     if (!range) return { body, fileName: media.file_name, contentType: media.content_type, sizeBytes, partial: false, contentRange: null, rangeNotSatisfiable: false };
     const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
@@ -337,8 +391,8 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
   }
 
   async downloadPublicMerchantMedia(uploadId: string, range?: string) {
-    const result = await this.database.query<{ storage_key: string; content_type: string; file_name: string; size_bytes: number }>(
-      `SELECT u.storage_key,u.content_type,u.file_name,u.size_bytes
+    const result = await this.database.query<{ storage_key: string; content_type: string; file_name: string; size_bytes: number; media_url: string | null; media_type: string | null }>(
+      `SELECT u.storage_key,u.content_type,u.file_name,u.size_bytes,u.media_url,u.media_type
        FROM social_media_uploads u
        WHERE u.id=$1 AND u.status='attached' AND EXISTS (
          SELECT 1 FROM social_post_media pm JOIN social_posts p ON p.id=pm.post_id
@@ -349,7 +403,7 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     );
     const media = result.rows[0];
     if (!media) throw new NotFoundException("Public media not found.");
-    const body = await this.readMedia(media.storage_key, "Public media not found.");
+    const body = await this.readMedia(media.storage_key, "Public media not found.", media.media_url, media.media_type);
     const sizeBytes = Number(media.size_bytes);
     if (!range) return { body, fileName: media.file_name, contentType: media.content_type, sizeBytes, partial: false, contentRange: null, rangeNotSatisfiable: false };
     const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
@@ -365,8 +419,11 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
   }
 
   private detectContentType(buffer: Buffer, contentType: string) {
-    if (contentType === "video/mp4") return buffer.length >= 12 && buffer.toString("ascii",4,8) === "ftyp";
-    if (contentType === "video/webm") return buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+    if (contentType === "video/mp4" || contentType === "audio/mp4") return buffer.length >= 12 && buffer.toString("ascii",4,8) === "ftyp";
+    if (contentType === "video/webm" || contentType === "audio/webm") return buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+    if (contentType === "audio/mpeg") return buffer.length >= 3 && (buffer.toString("ascii",0,3) === "ID3" || (buffer[0] === 0xff && ((buffer[1] ?? 0) & 0xe0) === 0xe0));
+    if (contentType === "audio/ogg") return buffer.length >= 4 && buffer.toString("ascii",0,4) === "OggS";
+    if (contentType === "audio/wav") return buffer.length >= 12 && buffer.toString("ascii",0,4) === "RIFF" && buffer.toString("ascii",8,12) === "WAVE";
     return false;
   }
 
@@ -375,7 +432,22 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     return cleaned.toLowerCase().endsWith(`.${extension}`) ? cleaned : `${cleaned || "upload"}.${extension}`;
   }
 
-  private async readMedia(storageKey: string, notFoundMessage: string): Promise<Buffer> {
+  private async readMedia(
+    storageKey: string,
+    notFoundMessage: string,
+    mediaUrl?: string | null,
+    mediaType?: string | null
+  ): Promise<Buffer> {
+    if (this.cloudinary && mediaUrl) {
+      try {
+        const url = mediaType
+          ? cloudinaryDeliveryUrl(this.cloudinary.settings, storageKey, mediaType as CloudinaryResourceType)
+          : mediaUrl;
+        return await this.cloudinary.fetchBytes(url);
+      } catch {
+        throw new NotFoundException(notFoundMessage);
+      }
+    }
     try {
       return await this.storage.get(storageKey);
     } catch (error) {

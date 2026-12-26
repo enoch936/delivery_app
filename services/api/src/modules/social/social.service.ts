@@ -817,7 +817,7 @@ export class SocialService {
          EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS viewer_liked,
          EXISTS (SELECT 1 FROM social_post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1) AS viewer_bookmarked,
          EXISTS (SELECT 1 FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.author_user_id=$1 AND rp.author_merchant_id IS NULL AND rp.author_business_account_id IS NULL AND rp.is_hidden=false) AS viewer_reposted,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url','/v1/social/media/'||mu.id,'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url',COALESCE(mu.media_url,'/v1/social/media/'||mu.id),'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
                    FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
          op.id AS original_id, op.body AS original_body, op.created_at AS original_created_at,
          op.author_user_id AS original_author_user_id, COALESCE(op.author_merchant_id,op.author_business_account_id,op.author_user_id) AS original_author_entity_id,
@@ -825,7 +825,7 @@ export class SocialService {
          CASE WHEN op.author_merchant_id IS NOT NULL THEN om.logo_url WHEN op.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(osp.avatar_url,ou.avatar_url) END AS original_author_avatar_url,
          COALESCE(omp.handle,obp.handle,osp.handle) AS original_handle,
          CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS original_author_type,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url','/v1/social/media/'||omu.id,'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url',COALESCE(omu.media_url,'/v1/social/media/'||omu.id),'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
                    FROM social_post_media opm JOIN social_media_uploads omu ON omu.id=opm.upload_id WHERE opm.post_id=op.id),'[]'::jsonb) AS original_media
        FROM social_posts p JOIN users u ON u.id=p.author_user_id
        LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
@@ -1063,7 +1063,7 @@ export class SocialService {
          EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS viewer_liked,
          EXISTS (SELECT 1 FROM social_post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1) AS viewer_bookmarked,
          EXISTS (SELECT 1 FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.author_user_id=$1 AND rp.author_merchant_id IS NULL AND rp.author_business_account_id IS NULL AND rp.is_hidden=false) AS viewer_reposted,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url','/v1/social/media/'||mu.id,'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url',COALESCE(mu.media_url,'/v1/social/media/'||mu.id),'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
                    FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
          op.id AS original_id, op.body AS original_body, op.created_at AS original_created_at,
          op.author_user_id AS original_author_user_id, COALESCE(op.author_merchant_id,op.author_business_account_id,op.author_user_id) AS original_author_entity_id,
@@ -1071,7 +1071,7 @@ export class SocialService {
          CASE WHEN op.author_merchant_id IS NOT NULL THEN om.logo_url WHEN op.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(osp.avatar_url,ou.avatar_url) END AS original_author_avatar_url,
          COALESCE(omp.handle,obp.handle,osp.handle) AS original_handle,
          CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS original_author_type,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url','/v1/social/media/'||omu.id,'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url',COALESCE(omu.media_url,'/v1/social/media/'||omu.id),'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
                    FROM social_post_media opm JOIN social_media_uploads omu ON omu.id=opm.upload_id WHERE opm.post_id=op.id),'[]'::jsonb) AS original_media
        FROM social_posts p JOIN users u ON u.id=p.author_user_id
        LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id

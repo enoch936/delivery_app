@@ -1,0 +1,200 @@
+import { createHash, randomUUID } from "node:crypto";
+
+export type CloudinaryResourceType = "image" | "video" | "raw";
+
+export interface CloudinaryConfig {
+  readonly cloudName: string;
+  readonly apiKey: string;
+  readonly apiSecret: string;
+  readonly uploadPreset?: string | undefined;
+  readonly folder: string;
+}
+
+export interface CloudinaryUploadResult {
+  readonly url: string;
+  readonly publicId: string;
+  readonly resourceType: CloudinaryResourceType;
+  readonly format: string | null;
+  readonly bytes: number | null;
+  readonly version: string | null;
+}
+
+export interface CloudinaryUploadInput {
+  readonly data: Buffer;
+  readonly contentType: string;
+  readonly resourceType: CloudinaryResourceType;
+  readonly folder?: string;
+  readonly publicId?: string;
+}
+
+export interface CloudinaryDeliveryOptions {
+  readonly width?: number;
+  readonly quality?: "auto" | number;
+  readonly format?: "auto" | "jpg" | "webp";
+  readonly startSecond?: number;
+}
+
+export function readCloudinaryConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): CloudinaryConfig | null {
+  const cloudName = env.CLOUDINARY_CLOUD_NAME?.trim();
+  const apiKey = env.CLOUDINARY_API_KEY?.trim();
+  const apiSecret = env.CLOUDINARY_API_SECRET?.trim();
+  if (!cloudName && !apiKey && !apiSecret) return null;
+  if (!cloudName || !apiKey || !apiSecret) {
+    throw new Error("CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET must be set together.");
+  }
+  if (!/^[a-z0-9_-]+$/i.test(cloudName)) throw new Error("CLOUDINARY_CLOUD_NAME is invalid.");
+  if (!/^[a-z0-9]+$/i.test(apiKey)) throw new Error("CLOUDINARY_API_KEY is invalid.");
+  return {
+    cloudName,
+    apiKey,
+    apiSecret,
+    uploadPreset: env.CLOUDINARY_UPLOAD_PRESET?.trim() || undefined,
+    folder: env.CLOUDINARY_FOLDER?.trim() || "delivery-media"
+  };
+}
+
+export function resourceTypeForContentType(contentType: string): CloudinaryResourceType {
+  if (contentType.startsWith("image/")) return "image";
+  if (contentType.startsWith("video/") || contentType.startsWith("audio/")) return "video";
+  return "raw";
+}
+
+export function signCloudinaryParams(
+  params: Readonly<Record<string, string | number>>,
+  apiSecret: string
+): string {
+  const canonical = Object.keys(params)
+    .filter((key) => params[key] !== undefined && params[key] !== "")
+    .sort()
+    .map((key) => `${key}=${params[key]}`)
+    .join("&");
+  return createHash("sha1").update(`${canonical}${apiSecret}`).digest("hex");
+}
+
+export function cloudinaryDeliveryUrl(
+  config: CloudinaryConfig,
+  publicId: string,
+  resourceType: CloudinaryResourceType,
+  options: CloudinaryDeliveryOptions = {}
+): string {
+  const transforms = ["f_auto", "q_auto"];
+  if (options.width !== undefined) {
+    if (!Number.isInteger(options.width) || options.width < 1 || options.width > 4096) {
+      throw new Error("Cloudinary width must be between 1 and 4096.");
+    }
+    transforms.push(`w_${options.width}`, "c_limit");
+  }
+  if (options.quality !== undefined && options.quality !== "auto") {
+    transforms[1] = `q_${options.quality}`;
+  }
+  if (options.format !== undefined && options.format !== "auto") {
+    transforms[0] = `f_${options.format}`;
+  }
+  if (options.startSecond !== undefined) transforms.push(`so_${options.startSecond}`);
+  const encodedId = publicId.split("/").map(encodeURIComponent).join("/");
+  return `https://res.cloudinary.com/${encodeURIComponent(config.cloudName)}/${resourceType}/upload/${transforms.join(",")}/${encodedId}`;
+}
+
+export function cloudinaryVideoThumbnailUrl(
+  config: CloudinaryConfig,
+  publicId: string,
+  width = 640
+): string {
+  return cloudinaryDeliveryUrl(config, publicId, "video", {
+    width,
+    format: "jpg",
+    startSecond: 0
+  });
+}
+
+export function cloudinaryResponsiveSrcSet(
+  config: CloudinaryConfig,
+  publicId: string,
+  resourceType: CloudinaryResourceType,
+  widths: readonly number[] = [320, 640, 1080]
+): string {
+  return widths
+    .map((width) => `${cloudinaryDeliveryUrl(config, publicId, resourceType, { width })} ${width}w`)
+    .join(", ");
+}
+
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export class CloudinaryMediaClient {
+  constructor(
+    private readonly config: CloudinaryConfig,
+    private readonly fetchImpl: FetchLike = (input, init) => fetch(input, init)
+  ) {}
+
+  get settings(): CloudinaryConfig {
+    return this.config;
+  }
+
+  async upload(input: CloudinaryUploadInput): Promise<CloudinaryUploadResult> {
+    if (!input.data.length) throw new Error("Cloudinary upload cannot be empty.");
+    const resourceType = resourceTypeForContentType(input.contentType);
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const publicId = input.publicId ?? `${input.folder ?? this.config.folder}/${randomUUID()}`;
+    const signed: Record<string, string> = {
+      public_id: publicId,
+      timestamp
+    };
+    if (input.folder ?? this.config.folder) signed.folder = input.folder ?? this.config.folder;
+    if (this.config.uploadPreset) signed.upload_preset = this.config.uploadPreset;
+    const signature = signCloudinaryParams(signed, this.config.apiSecret);
+
+    const form = new FormData();
+    form.set("file", new Blob([new Uint8Array(input.data)], { type: input.contentType }), "upload");
+    form.set("api_key", this.config.apiKey);
+    form.set("timestamp", timestamp);
+    form.set("signature", signature);
+    for (const [key, value] of Object.entries(signed)) form.set(key, value);
+
+    const response = await this.fetchImpl(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(this.config.cloudName)}/${resourceType}/upload`,
+      { method: "POST", body: form }
+    );
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      throw new Error(`Cloudinary upload failed (${response.status}): ${body.slice(0, 200)}`);
+    }
+    const payload = await response.json() as Record<string, unknown>;
+    const secureUrl = typeof payload.secure_url === "string" ? payload.secure_url : null;
+    const returnedPublicId = typeof payload.public_id === "string" ? payload.public_id : null;
+    if (!secureUrl || !returnedPublicId) throw new Error("Cloudinary upload response did not include a secure URL and public id.");
+    return {
+      url: cloudinaryDeliveryUrl(this.config, returnedPublicId, resourceType),
+      publicId: returnedPublicId,
+      resourceType,
+      format: typeof payload.format === "string" ? payload.format : null,
+      bytes: typeof payload.bytes === "number" ? payload.bytes : null,
+      version: payload.version === undefined ? null : String(payload.version)
+    };
+  }
+
+  async destroy(publicId: string, resourceType: CloudinaryResourceType): Promise<void> {
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const signature = signCloudinaryParams({ public_id: publicId, timestamp }, this.config.apiSecret);
+    const form = new FormData();
+    form.set("api_key", this.config.apiKey);
+    form.set("public_id", publicId);
+    form.set("timestamp", timestamp);
+    form.set("signature", signature);
+    const response = await this.fetchImpl(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(this.config.cloudName)}/${resourceType}/destroy`,
+      { method: "POST", body: form }
+    );
+    if (!response.ok && response.status !== 404) {
+      const body = await response.text().catch(() => "");
+      throw new Error(`Cloudinary destroy failed (${response.status}): ${body.slice(0, 200)}`);
+    }
+  }
+
+  async fetchBytes(url: string): Promise<Buffer> {
+    const response = await this.fetchImpl(url);
+    if (!response.ok) throw new Error(`Cloudinary delivery failed (${response.status}).`);
+    return Buffer.from(await response.arrayBuffer());
+  }
+}

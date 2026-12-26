@@ -81,7 +81,7 @@ To use Telebirr instead, set `PAYMENTS_PROVIDER=telebirr` and configure `TELEBIR
 
 Durable media uploads currently use the private S3-compatible Neon Object Storage bucket configured by `SOCIAL_MEDIA_STORAGE_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, and `AWS_REGION`. Set all four `AWS_*` variables together on the API service; local development and tests use `SOCIAL_MEDIA_STORAGE_DIR` when they are absent.
 
-Cloudinary credentials are reserved for a future optional media-provider adapter. `.env.example` lists `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, and `CLOUDINARY_FOLDER`; no runtime code reads them yet. Keep secrets in the deployment environment only, never in the repository.
+To deliver optimized images, videos and audio through Cloudinary instead, set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, optional `CLOUDINARY_UPLOAD_PRESET`, and `CLOUDINARY_FOLDER` on the API service. The server signs uploads and deletions so the API secret never leaves the backend; delivery URLs apply `f_auto,q_auto`, responsive widths and video poster thumbnails. The returned URL, resource type and public id are saved in `social_media_uploads`. Keep secrets in the deployment environment only, never in the repository.
 
 ## Portals on Vercel
 
