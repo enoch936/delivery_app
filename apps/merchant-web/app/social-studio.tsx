@@ -187,9 +187,9 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
   }
 
   async function uploadFile(file: File, index: number): Promise<string> {
-    const allowed = new Set(["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"]);
-    const maximum = file.type.startsWith("video/") ? 25 * 1024 * 1024 : 8 * 1024 * 1024;
-    if (!allowed.has(file.type) || file.size < 1 || file.size > maximum) throw new Error(`${file.name}: use JPEG, PNG, WebP, MP4, or WebM within the upload size limit.`);
+    const allowed = new Set(["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm"]);
+    const maximum = file.type.startsWith("video/") ? 25 * 1024 * 1024 : file.type.startsWith("audio/") ? 10 * 1024 * 1024 : 8 * 1024 * 1024;
+    if (!allowed.has(file.type) || file.size < 1 || file.size > maximum) throw new Error(`${file.name}: use a supported image, video, or audio file within the upload size limit.`);
     const bytes = new Uint8Array(await file.arrayBuffer());
     const started = await api<{ uploadId: string }>("/v1/social/media/uploads", { method: "POST", body: JSON.stringify({ fileName: file.name, contentType: file.type, sizeBytes: bytes.length, checksumSha256: await sha256(bytes) }) });
     try {
@@ -330,7 +330,7 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
             </div></details></div>
           </div>
           <label>Post visibility<select value={postVisibility} onChange={(event) => setPostVisibility(event.target.value)}><option value="public">Public</option><option value="followers">Followers</option><option value="private">Managers only</option></select></label>
-          <label>Photos or video<input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" multiple onChange={(event) => { setFiles((current) => [...current, ...Array.from(event.target.files ?? [])]); event.currentTarget.value = ""; }} /></label>
+          <label>Photos, video, or sound<input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm" multiple onChange={(event) => { setFiles((current) => [...current, ...Array.from(event.target.files ?? [])]); event.currentTarget.value = ""; }} /></label>
           {files.length ? <div className="selected-media-grid">{files.map((file, index) => <LocalFilePreview key={`${file.name}-${file.lastModified}-${index}`} file={file} onRemove={() => setFiles((current) => current.filter((_, currentIndex) => currentIndex !== index))} />)}</div> : null}
           {productId ? <LinkedSocialCard title={activeProducts.find((item) => item.id === productId)?.displayName ?? "Linked product"} subtitle="Linked product preview" imageUrl={activeProducts.find((item) => item.id === productId)?.imageUrl} /> : null}
           {promotionId ? <LinkedSocialCard title={activePromotions.find((item) => item.id === promotionId)?.displayName ?? "Linked campaign"} subtitle={`Code ${activePromotions.find((item) => item.id === promotionId)?.code ?? ""}`} imageUrl={coverImageUrl} /> : null}
@@ -404,6 +404,7 @@ function SecureSocialMedia({ media }: { media: { id: string; contentType: string
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
   const isVideo = media.contentType.startsWith("video/");
+  const isAudio = media.contentType.startsWith("audio/");
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
@@ -447,7 +448,7 @@ function SecureSocialMedia({ media }: { media: { id: string; contentType: string
   return <>
     {isVideo ? <div className="social-media-frame" style={{ borderRadius: 12, overflow: "hidden", background: "#111" }}>
       <video src={src} controls playsInline preload="metadata" style={{ width: "100%", display: "block", maxHeight: 420 }} />
-    </div> : <button type="button" className="social-media-frame social-media-preview-button" onClick={() => setOpen(true)} aria-label="Open image preview">
+    </div> : isAudio ? <div className="social-media-frame" style={{ padding: 12, borderRadius: 12, background: "#f3f1e9" }}><audio src={src} controls preload="metadata" style={{ width: "100%" }} /></div> : <button type="button" className="social-media-frame social-media-preview-button" onClick={() => setOpen(true)} aria-label="Open image preview">
       <img src={src} alt="Post media preview" loading="lazy" />
     </button>}
     {open && !isVideo ? <div className="social-media-lightbox-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
@@ -467,7 +468,7 @@ function LocalFilePreview({ file, onRemove }: { file: File; onRemove: () => void
     return () => URL.revokeObjectURL(objectUrl);
   }, [file]);
   return <div className="selected-media-item">
-    {src ? file.type.startsWith("video/") ? <video src={src} muted playsInline preload="metadata" /> : <img src={src} alt={file.name} /> : null}
+    {src ? file.type.startsWith("video/") ? <video src={src} muted playsInline preload="metadata" /> : file.type.startsWith("audio/") ? <div style={{display:"grid",placeItems:"center",minHeight:96,background:"#f3f1e9",borderRadius:12,color:"#5f6760",padding:12}}>🎵 Audio</div> : <img src={src} alt={file.name} /> : null}
     {file.type.startsWith("video/") ? <span className="media-play-mark">▶</span> : null}
     <span className="selected-media-name">{file.name}</span>
     <button type="button" className="remove-media" aria-label={`Remove ${file.name}`} onClick={onRemove}>×</button>
