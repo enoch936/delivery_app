@@ -1010,12 +1010,14 @@ class _SavedBusinessesScreenState extends State<SavedBusinessesScreen> {
       final name = (p['name'] ?? p['displayName'] ?? 'Product').toString();
       final id = (p['id'] ?? '').toString();
       final merchantName = (p['merchantName'] ?? '').toString();
+      final merchantId = (p['merchantId'] ?? asMap(p['merchant'])['id'] ?? '').toString();
       return ListTile(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant)),
-        leading: const Icon(Icons.shopping_bag_outlined),
+        leading: const Icon(Icons.favorite_rounded, color: Colors.redAccent),
         title: Text(name),
         subtitle: Text(merchantName.isEmpty ? 'Saved product' : merchantName),
-        trailing: IconButton(icon: const Icon(Icons.favorite_rounded, color: Colors.redAccent), onPressed: id.isEmpty ? null : () => _removeProduct(id)),
+        trailing: IconButton(icon: const Icon(Icons.delete_outline_rounded), onPressed: id.isEmpty ? null : () => _removeProduct(id)),
+        onTap: merchantId.isEmpty ? null : () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => MerchantScreen(client: widget.client, merchantId: merchantId))),
       );
     }));
   }

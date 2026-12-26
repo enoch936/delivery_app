@@ -379,6 +379,40 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
         <button disabled={savingDocument}>{savingDocument ? "Uploading…" : "Upload for review"}</button>
       </form>
     </section>
+    <BookingsPanel merchantId={me.merchant.id} notify={notify} />
   </div>;
+}
+
+function BookingsPanel({ merchantId, notify }: { merchantId: string; notify: (message: string) => void }) {
+  const [items, setItems] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const load = async () => {
+    setLoading(true);
+    try {
+      const result = await api<{ items: any[] }>(/v1/bookings/merchant/?limit=50);
+      setItems(result.items ?? []);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not load bookings.");
+    } finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, [merchantId]);
+  const confirm = async (id: string) => {
+    try { await api(/v1/bookings//confirm, { method: "PATCH" }); notify("Booking confirmed."); await load(); }
+    catch (error) { notify(error instanceof Error ? error.message : "Could not confirm booking."); }
+  };
+  return <section className="panel">
+    <h2>Bookings</h2>
+    <p className="muted">Hotels, guest houses, and pensions receive booking requests here (not delivery orders).</p>
+    {loading ? <p className="muted">Loading bookings…</p> : items.length === 0 ? <p className="muted">No bookings yet.</p> : <div className="stack">
+      {items.map((b) => <div key={b.id} className="row gap" style={{justifyContent:"space-between", alignItems:"center"}}>
+        <div>
+          <strong>{b.customerName ?? "Customer"}</strong>
+          <p className="muted" style={{margin:0}}>Check-in: {b.checkInDate}{b.checkOutDate ?  • Check-out:  : ""} • Guests: {b.guestCount} • {b.status}</p>
+          {b.specialRequests ? <p className="muted" style={{margin:0}}>{b.specialRequests}</p> : null}
+        </div>
+        {b.status === "requested" ? <button onClick={() => void confirm(b.id)}>Confirm</button> : <span className={status-pill }>{b.status}</span>}
+      </div>)}
+    </div>}
+  </section>;
 }
 

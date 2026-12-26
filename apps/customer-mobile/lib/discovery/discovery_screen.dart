@@ -24,7 +24,7 @@ class DiscoveryScreen extends StatefulWidget {
 }
 
 /// Shares the discovery payload between Home and Discover so the app makes
-/// one request for recommendations, featured stores, and nearby stores.
+/// one request for recommendations, featured businesses, and nearby businesses.
 class DiscoverySharedData extends ChangeNotifier {
   static const locations = <String, List<double>>{
     'Bole, Addis Ababa': [9.0110, 38.7865],
@@ -1140,7 +1140,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Nearby coverage is limited, so we are showing every store in the city.',
+              'Nearby coverage is limited, so we are showing every business in the city.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSecondaryContainer,
                 height: 1.3,
@@ -1810,7 +1810,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 : Icons.storefront_outlined,
             title: favoritesOnly ? 'No favorites yet' : 'No businesses found',
             message: favoritesOnly
-                ? 'Tap the heart on a store to save it here.'
+                ? 'Tap the heart on a business to save it here.'
                 : 'Try another category, clear filters or switch your delivery location.',
           ),
           const SizedBox(height: 12),
@@ -2014,7 +2014,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               EmptyState(
                 icon: Icons.search_off_rounded,
                 title: 'No matches yet',
-                message: 'Try a dish, store, product or service name, or switch the filter above.',
+                message: 'Try a dish, business, product or service name, or switch the filter above.',
                 action: OutlinedButton.icon(
                   onPressed: () => _runSearch(searchController.text.trim()),
                   icon: const Icon(Icons.refresh_rounded),
