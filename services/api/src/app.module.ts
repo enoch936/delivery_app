@@ -42,6 +42,7 @@ import { ParcelModule } from "./modules/parcel/parcel.module.js";
 import { MenuModule } from "./modules/menu/menu.module.js";
 import { SocialModule } from "./modules/social/social.module.js";
 import { CommunitiesModule } from "./modules/communities/communities.module.js";
+import { BookingsModule } from "./modules/bookings/bookings.module.js";
 import { IntegrationsModule } from "./modules/integrations/integrations.module.js";
 import { AiSuggestionsModule } from "./modules/ai-suggestions/ai-suggestions.module.js";
 
@@ -92,6 +93,7 @@ import { AiSuggestionsModule } from "./modules/ai-suggestions/ai-suggestions.mod
     MenuModule,
     SocialModule,
     CommunitiesModule,
+    BookingsModule,
     IntegrationsModule,
     AiSuggestionsModule
   ]
