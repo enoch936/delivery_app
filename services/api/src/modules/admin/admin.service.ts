@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+﻿import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -598,6 +598,18 @@ export class AdminService {
     input: Readonly<{ displayName?: string; parentId?: string | null; description?: string | null; icon?: string | null; imageUrl?: string | null; businessKinds?: string[]; sortOrder?: number; isActive?: boolean }>,
     requestId: string | null
   ) {
+    if (input.parentId === categoryId) throw new BadRequestException("A category cannot be its own parent.");
+    if (input.parentId) {
+      const cycle = await this.database.query<{ hit: boolean }>(
+        `WITH RECURSIVE ancestors(id, parent_id) AS (
+           SELECT id, parent_id FROM catalog_categories WHERE id = $1
+           UNION ALL
+           SELECT c.id, c.parent_id FROM catalog_categories c JOIN ancestors a ON c.id = a.parent_id
+         ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = $2) AS hit`,
+        [input.parentId, categoryId]
+      );
+      if (cycle.rows[0]?.hit) throw new BadRequestException("Category parent would create a cycle.");
+    }
     const result = await this.database.query<{ id: string }>(
       `UPDATE catalog_categories SET display_name = COALESCE($2, display_name),
               parent_id = CASE WHEN $3::boolean THEN $4::uuid ELSE parent_id END,
@@ -618,3 +630,4 @@ export class AdminService {
     return { id: categoryId, updated: true };
   }
 }
+

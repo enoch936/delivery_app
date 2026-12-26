@@ -22,6 +22,7 @@ import { CouriersPanel, MerchantsPanel, UsersPanel } from "./people-section";
 import { SocialModeration } from "./social-moderation";
 import { SupportPanel } from "./support-section";
 import { AuditPanel, ConfigPanel } from "./system-section";
+import { CatalogCategoriesPanel } from "./catalog-categories-panel";
 
 export default function AdminHome() {
   const [session, setSession] = useState<Session | null>(null);
@@ -176,6 +177,7 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       {tab === "campaigns" && <PlaceholderPanel title="Campaigns" body="Campaign controls are not wired in the admin web yet. Existing promotion APIs can be connected here next." />}
       {tab === "zones" && <ConfigPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "config" && <ConfigPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
+      {tab === "categories" && <CatalogCategoriesPanel notify={notify} onError={onError} />}
       {tab === "payout-batches" && <PayoutBatchesPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "cod" && <CodPanel refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "subscriptions" && <SubscriptionsPanel refreshKey={refreshKey} onError={onError} />}
@@ -209,4 +211,5 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
     {toast && <div className="toast">{toast}</div>}
   </div>;
 }
+
 

@@ -1,4 +1,4 @@
-import type { FloatingIcon, FloatingItem } from "./floating-bar";
+﻿import type { FloatingIcon, FloatingItem } from "./floating-bar";
 
 export type Dashboard = {
   ordersToday: number; gmvTodayMinor: number; activeOrders: number; onlineCouriers: number;
@@ -182,7 +182,7 @@ export const TABS = [
   ["settlements", "Settlements"],
   ["payout-batches", "Payout Batches"], ["cod", "COD"], ["subscriptions", "Subscriptions"], ["social", "Social reports"],
   ["ledger", "Ledger"], ["reconciliation", "Reconciliation"], ["support", "Support"], ["announcements", "Announcements"],
-  ["offers", "Offers & banners"], ["campaigns", "Campaigns"], ["zones", "Zones & pricing"], ["config", "Configuration"], ["audit", "Audit trail"]
+  ["offers", "Offers & banners"], ["campaigns", "Campaigns"], ["zones", "Zones & pricing"], ["config", "Configuration"], ["categories", "Categories"], ["audit", "Audit trail"]
 ] as const;
 export type Tab = (typeof TABS)[number][0];
 
@@ -239,7 +239,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       { value: "zones", label: "Zones & pricing", icon: "live" }
     ]
   },
-  { id: "system", label: "System", icon: "config", items: [{ value: "config", label: "Configuration", icon: "config" }, { value: "audit", label: "Audit trail", icon: "audit" }] }
+  { id: "system", label: "System", icon: "config", items: [{ value: "config", label: "Configuration", icon: "config" }, { value: "categories", label: "Categories", icon: "config" }, { value: "audit", label: "Audit trail", icon: "audit" }] }
 ];
 
 export const ADMIN_NAV: FloatingItem[] = NAV_GROUPS.flatMap((group) => group.items.map((item) => ({ ...item })));
@@ -334,3 +334,21 @@ export function groupBadge(id: NavGroupId, counts: AttentionCounts | null): numb
   if (id === "community") return counts.openTickets + counts.flaggedPosts;
   return 0;
 }
+export type CatalogCategoryRow = {
+  id: string;
+  parentId: string | null;
+  slug: string;
+  displayName: string;
+  description: string | null;
+  icon: string | null;
+  imageUrl: string | null;
+  businessKinds: string[];
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+
+
+
