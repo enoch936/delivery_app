@@ -4236,7 +4236,11 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     final theme = Theme.of(context);
     final reversed = _messages.reversed.toList();
     return Scaffold(
+      backgroundColor: const Color(0xFFF7F8FA),
       appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        elevation: 0,
         titleSpacing: 0,
         title: Row(
           children: [
