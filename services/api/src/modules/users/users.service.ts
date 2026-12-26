@@ -1,4 +1,4 @@
-﻿import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+﻿import { ConflictException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from "@nestjs/common";
 import { createHmac, randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { extname, join } from "node:path";
@@ -6,6 +6,7 @@ import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 import { decodeAvatarImage, optimizeAvatarImage } from "./avatar-image.js";
+import { CloudinaryMediaClient, readCloudinaryConfig } from "../social/cloudinary-media.js";
 
 const DELETION_GRACE_DAYS = 30;
 
@@ -55,10 +56,16 @@ export type UpdateProfileInput = Readonly<{
 
 @Injectable()
 export class UsersService {
+  private readonly cloudinary: CloudinaryMediaClient | null;
+
   constructor(
     private readonly database: DatabaseService,
-    private readonly audit: AuditService
-  ) {}
+    private readonly audit: AuditService,
+    @Optional() @Inject("CLOUDINARY_MEDIA_CLIENT") cloudinary?: CloudinaryMediaClient | null
+  ) {
+    const config = readCloudinaryConfig();
+    this.cloudinary = cloudinary === undefined ? (config ? new CloudinaryMediaClient(config) : null) : cloudinary;
+  }
 
   async profile(userId: string) {
     const result = await this.database.query<{
@@ -191,21 +198,35 @@ export class UsersService {
     // Re-encode server-side: the client's bytes are never stored verbatim.
     const image = await optimizeAvatarImage(validated.data);
     const payload = image.data;
-    const previous = await this.database.query<{ avatar_storage_key: string | null }>(
-      "SELECT avatar_storage_key FROM users WHERE id = $1",
+    const previous = await this.database.query<{ avatar_storage_key: string | null; avatar_url: string | null }>(
+      "SELECT avatar_storage_key, avatar_url FROM users WHERE id = $1",
       [userId]
     );
     if ((previous.rowCount ?? 0) === 0) throw new NotFoundException("User not found.");
 
-    // The bytes live with the user row so every instance serves the same photo
-    // and a redeploy does not drop it. Any legacy filesystem file is removed.
-    const avatarUrl = `/v1/users/${userId}/avatar?v=${Date.now()}`;
+    let avatarUrl = `/v1/users/${userId}/avatar?v=${Date.now()}`;
+    let avatarStorageKey: string | null = null;
+    let avatarData: Buffer | null = payload;
+    let avatarContentType: string | null = image.contentType;
+    if (this.cloudinary) {
+      const uploaded = await this.cloudinary.upload({
+        data: payload,
+        contentType: image.contentType,
+        resourceType: "image",
+        publicId: `${this.cloudinary.settings.folder}/avatars/${userId}/${Date.now()}`
+      });
+      avatarUrl = uploaded.url;
+      avatarStorageKey = `cloudinary:image:${uploaded.publicId}`;
+      avatarData = null;
+      avatarContentType = null;
+    }
+
     await this.database.query(
       `UPDATE users
-       SET avatar_url = $2, avatar_data = $3, avatar_content_type = $4, avatar_storage_key = NULL,
+       SET avatar_url = $2, avatar_data = $3, avatar_content_type = $4, avatar_storage_key = $5,
            avatar_updated_at = now(), updated_at = now()
        WHERE id = $1`,
-      [userId, avatarUrl, payload, image.contentType]
+      [userId, avatarUrl, avatarData, avatarContentType, avatarStorageKey]
     );
     await this.database.query(
       "UPDATE social_profiles SET avatar_url = NULL WHERE user_id = $1",
@@ -216,7 +237,13 @@ export class UsersService {
       [userId]
     );
     const oldKey = previous.rows[0]?.avatar_storage_key ?? null;
-    if (oldKey) await unlink(join(this.avatarStorageRoot(), oldKey)).catch(() => undefined);
+    if (oldKey && !oldKey.startsWith("cloudinary:")) {
+      await unlink(join(this.avatarStorageRoot(), oldKey)).catch(() => undefined);
+    }
+    if (oldKey?.startsWith("cloudinary:") && this.cloudinary) {
+      const publicId = oldKey.replace(/^cloudinary:image:/, "");
+      if (publicId) await this.cloudinary.destroy(publicId, "image").catch(() => undefined);
+    }
     await this.audit.record({
       actorUserId: userId,
       action: "account.avatar_updated",
@@ -225,7 +252,8 @@ export class UsersService {
       requestId,
       metadata: {
         contentType: image.contentType, sizeBytes: payload.length, width: image.width, height: image.height,
-        sourceContentType: validated.contentType, sourceSizeBytes: validated.data.length
+        sourceContentType: validated.contentType, sourceSizeBytes: validated.data.length,
+        storage: this.cloudinary ? "cloudinary" : "database"
       }
     });
     return this.profile(userId);
@@ -253,7 +281,13 @@ export class UsersService {
       [userId]
     );
     const oldKey = previous.rows[0]?.avatar_storage_key ?? null;
-    if (oldKey) await unlink(join(this.avatarStorageRoot(), oldKey)).catch(() => undefined);
+    if (oldKey && !oldKey.startsWith("cloudinary:")) {
+      await unlink(join(this.avatarStorageRoot(), oldKey)).catch(() => undefined);
+    }
+    if (oldKey?.startsWith("cloudinary:") && this.cloudinary) {
+      const publicId = oldKey.replace(/^cloudinary:image:/, "");
+      if (publicId) await this.cloudinary.destroy(publicId, "image").catch(() => undefined);
+    }
     await this.audit.record({
       actorUserId: userId,
       action: "account.avatar_removed",
@@ -266,15 +300,20 @@ export class UsersService {
 
   async avatarFile(userId: string): Promise<{ buffer: Buffer; contentType: string }> {
     const result = await this.database.query<{
-      avatar_storage_key: string | null; avatar_data: Buffer | null; avatar_content_type: string | null;
+      avatar_storage_key: string | null; avatar_data: Buffer | null; avatar_content_type: string | null; avatar_url: string | null;
     }>(
-      "SELECT avatar_storage_key, avatar_data, avatar_content_type FROM users WHERE id = $1",
+      "SELECT avatar_storage_key, avatar_data, avatar_content_type, avatar_url FROM users WHERE id = $1",
       [userId]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("User not found.");
     if (row.avatar_data && row.avatar_content_type) {
       return { buffer: row.avatar_data, contentType: row.avatar_content_type };
+    }
+    if (row.avatar_storage_key?.startsWith("cloudinary:")) {
+      if (!this.cloudinary || !row.avatar_url) throw new NotFoundException("Profile photo not found.");
+      const buffer = await this.cloudinary.fetchBytes(row.avatar_url);
+      return { buffer, contentType: buffer.length > 0 ? "image/webp" : "application/octet-stream" };
     }
     // Fallback for photos written before storage moved into the database.
     if (!row.avatar_storage_key) throw new NotFoundException("Profile photo not found.");
