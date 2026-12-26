@@ -120,7 +120,7 @@ test("avatar optimization rejects bytes that are not a real image", async () => 
   await assert.rejects(() => optimizeAvatarImage(Buffer.from("definitely not an image")), /could not be processed/);
 });
 
-test("account avatar upload and removal clear a custom social avatar override", async () => {
+test("account avatar upload and removal clear social and courier avatar overrides", async () => {
   const queries: string[] = [];
   const database = {
     query: async (sql: string) => {
@@ -146,8 +146,10 @@ test("account avatar upload and removal clear a custom social avatar override", 
     dataBase64: source.toString("base64")
   });
   assert.ok(queries.some((sql) => sql.includes("UPDATE social_profiles SET avatar_url = NULL")));
+  assert.ok(queries.some((sql) => sql.includes("UPDATE courier_profiles SET avatar_url = NULL")));
 
   queries.length = 0;
   await service.removeAvatar("8f0e2e4c-1f0b-4a6a-9d1e-6c2f5f9a0b11");
   assert.ok(queries.some((sql) => sql.includes("UPDATE social_profiles SET avatar_url = NULL")));
+  assert.ok(queries.some((sql) => sql.includes("UPDATE courier_profiles SET avatar_url = NULL")));
 });

@@ -211,6 +211,10 @@ export class UsersService {
       "UPDATE social_profiles SET avatar_url = NULL WHERE user_id = $1",
       [userId]
     );
+    await this.database.query(
+      "UPDATE courier_profiles SET avatar_url = NULL WHERE user_id = $1",
+      [userId]
+    );
     const oldKey = previous.rows[0]?.avatar_storage_key ?? null;
     if (oldKey) await unlink(join(this.avatarStorageRoot(), oldKey)).catch(() => undefined);
     await this.audit.record({
@@ -242,6 +246,10 @@ export class UsersService {
     );
     await this.database.query(
       "UPDATE social_profiles SET avatar_url = NULL WHERE user_id = $1",
+      [userId]
+    );
+    await this.database.query(
+      "UPDATE courier_profiles SET avatar_url = NULL WHERE user_id = $1",
       [userId]
     );
     const oldKey = previous.rows[0]?.avatar_storage_key ?? null;

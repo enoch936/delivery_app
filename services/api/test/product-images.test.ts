@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BadRequestException, StreamableFile } from "@nestjs/common";
 import sharp from "sharp";
-import { ProductImagesController } from "../src/modules/merchant/merchant.controller.js";
-import type { MerchantService } from "../src/modules/merchant/merchant.service.js";
+import { MerchantProfileImagesController, ProductImagesController } from "../src/modules/merchant/merchant.controller.js";
+import { MerchantService } from "../src/modules/merchant/merchant.service.js";
+import type { DatabaseService } from "../src/database/database.service.js";
+import type { AuditService } from "../src/common/audit.service.js";
 import { OPTIMIZED_PRODUCT_IMAGE_EDGE, optimizeProductImage } from "../src/modules/merchant/product-images.js";
 
 test("product photo optimization caps the long edge and re-encodes to WebP", async () => {
@@ -52,5 +54,75 @@ test("product image route serves stored bytes with long-lived caching", async ()
   assert.deepEqual(headers, [
     ["Content-Type", "image/webp"],
     ["Cache-Control", "public, max-age=86400, immutable"]
+  ]);
+});
+
+test("merchant logo upload propagates to the public profile image endpoint", async () => {
+  const merchantId = "8f0e2e4c-1f0b-4a6a-9d1e-6c2f5f9a0b11";
+  const queries: string[] = [];
+  let storedImage: Buffer | null = null;
+  let storedContentType: string | null = null;
+  const transactionClient = {
+    query: async (sql: string, args: unknown[]) => {
+      queries.push(sql);
+      if (sql.includes("INSERT INTO merchant_profile_images")) {
+        storedImage = args[2] as Buffer;
+        storedContentType = args[3] as string;
+      }
+      return { rowCount: 1, rows: [] };
+    }
+  };
+  const database = {
+    query: async (sql: string, args: unknown[]) => {
+      queries.push(sql);
+      if (sql.includes("SELECT image_data, content_type FROM merchant_profile_images")) {
+        return {
+          rowCount: storedImage ? 1 : 0,
+          rows: storedImage ? [{ image_data: storedImage, content_type: storedContentType }] : []
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    },
+    withTransaction: async (fn: (client: typeof transactionClient) => Promise<unknown>) =>
+      fn(transactionClient)
+  } as unknown as DatabaseService;
+  const service = new MerchantService(
+    database,
+    {} as never,
+    { record: async () => {} } as unknown as AuditService,
+    {} as never,
+    {} as never,
+    {} as never
+  );
+  Object.defineProperty(service, "requireManager", {
+    value: async () => ({ merchantId, role: "owner" })
+  });
+
+  const source = await sharp({
+    create: { width: 400, height: 400, channels: 3, background: { r: 232, g: 97, b: 61 } }
+  })
+    .png()
+    .toBuffer();
+  const uploaded = await service.uploadProfileImage(
+    "courier-or-merchant-user",
+    "logo",
+    { contentType: "image/png", dataBase64: source.toString("base64") },
+    null
+  );
+
+  assert.match(uploaded.imageUrl, new RegExp(`^/v1/merchant/profile-images/${merchantId}/logo\\?v=\\d+$`));
+  assert.equal(uploaded.contentType, "image/webp");
+  assert.ok(queries.some((sql) => sql.includes("INSERT INTO merchant_profile_images")));
+  assert.ok(queries.some((sql) => sql.includes("UPDATE merchants SET logo_url = $2")));
+
+  const headers: Array<[string, string]> = [];
+  const controller = new MerchantProfileImagesController(service);
+  const file = await controller.image(merchantId, "logo", {
+    header: (name: string, value: string) => headers.push([name, value])
+  } as never);
+  assert.ok(file instanceof StreamableFile);
+  assert.deepEqual(headers, [
+    ["Content-Type", "image/webp"],
+    ["Cache-Control", "public, max-age=86400"]
   ]);
 });

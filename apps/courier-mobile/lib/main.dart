@@ -4041,6 +4041,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           'dataBase64': base64Encode(bytes),
         }),
       );
+      await widget.client.storage.clearApiCache();
       if (!mounted) return;
       setState(() {
         profile = {...?profile, 'avatarUrl': updated['avatarUrl']};

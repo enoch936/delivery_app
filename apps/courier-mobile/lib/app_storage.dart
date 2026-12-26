@@ -55,6 +55,7 @@ class AppStorage {
   static const _queueKey = 'delivery.offline_queue.v1';
   static const _rejectedKey = 'delivery.offline_rejected.v1';
   static const _cachePrefix = 'delivery.cache.';
+  static const _cacheIndexKey = 'delivery.cache.index.v1';
   static const _localeKey = 'delivery.locale.v1';
   static const _themeModeKey = 'delivery.themeMode.v1';
   static const _highContrastKey = 'delivery.highContrast.v1';
@@ -88,6 +89,10 @@ class AppStorage {
         value: jsonEncode(value),
       );
       await _preferences.remove('$_cachePrefix$path');
+      final paths = _preferences.getStringList(_cacheIndexKey) ?? const <String>[];
+      if (!paths.contains(path)) {
+        await _preferences.setStringList(_cacheIndexKey, [...paths, path]);
+      }
     } catch (_) {
       // Cache writes are best effort and must never fail a live request.
     }
@@ -291,6 +296,27 @@ class AppStorage {
     await _secureStorage.delete(key: _queueKey);
     await _secureStorage.delete(key: _rejectedKey);
     await _preferences.remove(_queueKey);
+  }
+
+  Future<void> clearApiCache() async {
+    final paths = {
+      ...?_preferences.getStringList(_cacheIndexKey),
+      '/v1/courier/me',
+      '/v1/users/me',
+    };
+    try {
+      await Future.wait(
+        paths.map((path) => _secureStorage.delete(key: '$_cachePrefix$path')),
+      );
+    } catch (_) {
+      // Cache invalidation is best effort and must never block an upload.
+    }
+    for (final key in _preferences.getKeys()) {
+      if (key.startsWith(_cachePrefix)) {
+        await _preferences.remove(key);
+      }
+    }
+    await _preferences.remove(_cacheIndexKey);
   }
 
   Future<void> clearSensitiveData() async {
