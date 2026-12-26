@@ -126,17 +126,26 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
   if ((nodeEnv === "staging" || nodeEnv === "production") && (!authTokenSecret || authTokenSecret.length < 32)) {
     throw new Error("AUTH_TOKEN_SECRET must be at least 32 characters outside local development.");
   }
+  if ((nodeEnv === "staging" || nodeEnv === "production") && !environment.DATABASE_URL?.trim()) {
+    throw new Error("DATABASE_URL is required outside local development.");
+  }
   const deliveryFeeMinor = parseMinorUnits(environment.DELIVERY_FEE_MINOR, "5000");
   const serviceFeeMinor = parseMinorUnits(environment.SERVICE_FEE_MINOR, "300");
   const quoteValiditySeconds = positiveInteger(environment.QUOTE_VALIDITY_SECONDS, 900);
   const accessTokenLifetimeSeconds = positiveInteger(environment.ACCESS_TOKEN_LIFETIME_SECONDS, 900);
   const refreshTokenLifetimeSeconds = positiveInteger(environment.REFRESH_TOKEN_LIFETIME_SECONDS, 2_592_000);
-  const publicApiBaseUrl = environment.PUBLIC_API_BASE_URL ?? "http://localhost:3000";
+  const publicApiBaseUrl = httpUrl(environment.PUBLIC_API_BASE_URL, "http://localhost:3000", "PUBLIC_API_BASE_URL").replace(/\/$/, "");
+  if ((nodeEnv === "staging" || nodeEnv === "production") && !publicApiBaseUrl.startsWith("https://")) {
+    throw new Error("PUBLIC_API_BASE_URL must use HTTPS outside local development.");
+  }
   const publicStorefrontBaseUrl = httpUrl(
     environment.PUBLIC_STOREFRONT_BASE_URL,
     "https://delivery-merchant-azure.vercel.app",
     "PUBLIC_STOREFRONT_BASE_URL"
   ).replace(/\/$/, "");
+  if ((nodeEnv === "staging" || nodeEnv === "production") && !publicStorefrontBaseUrl.startsWith("https://")) {
+    throw new Error("PUBLIC_STOREFRONT_BASE_URL must use HTTPS outside local development.");
+  }
   const paymentsProvider = environment.PAYMENTS_PROVIDER ?? "disabled";
   if (paymentsProvider !== "disabled" && paymentsProvider !== "sandbox" && paymentsProvider !== "chapa" && paymentsProvider !== "stripe" && paymentsProvider !== "telebirr") {
     throw new Error("PAYMENTS_PROVIDER must be disabled, sandbox, chapa, stripe, or telebirr.");
@@ -254,10 +263,29 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     throw new Error("GEOCODE_CACHE_TTL_SECONDS must be at least 2592000 with nominatim_public.");
   }
   const titilerUrl = httpUrl(environment.TITILER_URL, "http://localhost:8000", "TITILER_URL");
+  const corsOrigins = (environment.API_CORS_ORIGINS ?? "http://localhost:3001,http://localhost:3002,http://localhost:8085,http://127.0.0.1:8085")
+    .split(",").map((origin) => origin.trim()).filter(Boolean);
+  if ((nodeEnv === "staging" || nodeEnv === "production")) {
+    if (corsOrigins.length === 0) throw new Error("API_CORS_ORIGINS must be set outside local development.");
+    for (const origin of corsOrigins) {
+      const url = new URL(origin);
+      if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("API_CORS_ORIGINS must contain valid http(s) origins.");
+      if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+        throw new Error("API_CORS_ORIGINS must not include localhost outside local development.");
+      }
+    }
+  }
+  const paymentReturnUrl = optionalHttpUrl(environment.PAYMENT_RETURN_URL, "PAYMENT_RETURN_URL");
+  const paymentCancelUrl = optionalHttpUrl(environment.PAYMENT_CANCEL_URL, "PAYMENT_CANCEL_URL");
+  if ((nodeEnv === "staging" || nodeEnv === "production")) {
+    if (paymentReturnUrl && !paymentReturnUrl.startsWith("https://")) throw new Error("PAYMENT_RETURN_URL must use HTTPS outside local development.");
+    if (paymentCancelUrl && !paymentCancelUrl.startsWith("https://")) throw new Error("PAYMENT_CANCEL_URL must use HTTPS outside local development.");
+  }
+
   return Object.freeze({
     nodeEnv: nodeEnv as RuntimeConfig["nodeEnv"],
     port: positivePort(environment.API_PORT ?? environment.PORT),
-    corsOrigins: (environment.API_CORS_ORIGINS ?? "http://localhost:3001,http://localhost:3002,http://localhost:8085,http://127.0.0.1:8085").split(",").map((origin) => origin.trim()).filter(Boolean),
+    corsOrigins,
     launchCountryCode,
     launchCitySlug,
     defaultCurrency,
@@ -291,8 +319,8 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     telebirrPublicKey,
     telebirrNotifyUrl,
     telebirrRedirectUrl,
-    paymentReturnUrl: environment.PAYMENT_RETURN_URL,
-    paymentCancelUrl: environment.PAYMENT_CANCEL_URL,
+    paymentReturnUrl,
+    paymentCancelUrl,
     courierOfferTimeoutSeconds: positiveInteger(environment.COURIER_OFFER_TIMEOUT_SECONDS, 45),
     dispatchRadiusMeters: positiveInteger(environment.DISPATCH_RADIUS_METERS, 8000),
     maxPendingOffersPerCourier: positiveInteger(environment.MAX_PENDING_OFFERS_PER_COURIER, 3),
