@@ -924,10 +924,12 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (cause) {
       setState(() => error = cause.toString());
     } finally {
-      if (mounted) setState(() {
-        busy = false;
-        connecting = false;
-      });
+      if (mounted) {
+        setState(() {
+          busy = false;
+          connecting = false;
+        });
+      }
     }
   }
 

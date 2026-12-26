@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { AuditService } from "../../common/audit.service.js";
@@ -47,7 +47,7 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     private readonly audit: AuditService,
     private readonly social: SocialService,
     private readonly storage: SocialMediaStorage = new SocialMediaStorage(),
-    cloudinary?: CloudinaryMediaClient | null
+    @Optional() @Inject("CLOUDINARY_MEDIA_CLIENT") cloudinary?: CloudinaryMediaClient | null
   ) {
     const config = readCloudinaryConfig();
     this.cloudinary = cloudinary === undefined
