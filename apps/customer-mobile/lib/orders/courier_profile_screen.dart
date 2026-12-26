@@ -429,40 +429,20 @@ class _ReviewsSection extends StatelessWidget {
     final items = asList(reviews['items']);
     final average = (reviews['average'] as num?)?.toDouble() ?? 0;
     final count = (reviews['count'] as num?)?.toInt() ?? 0;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Text(
-              'Customer reviews',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const Spacer(),
-            if (count > 0)
-              Text(
-                '${average.toStringAsFixed(1)} · $count',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        if (items.isEmpty)
-          Text(
-            'No customer reviews yet. Couriers are rated after each completed delivery.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-              height: 1.4,
-            ),
-          )
-        else
-          ...items.take(10).map((item) => _ReviewTile(review: item)),
-      ],
+    return Card(
+      margin: EdgeInsets.zero,
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        title: Text('Reviews & ratings', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+        subtitle: Text(count > 0 ? '${average.toStringAsFixed(1)} · $count review${count == 1 ? '' : 's'}' : 'No reviews yet', style: theme.textTheme.bodySmall),
+        children: [
+          if (items.isEmpty)
+            Text('No customer reviews yet. Ratings appear after completed deliveries.', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant))
+          else
+            ...items.take(3).map((item) => _ReviewTile(review: asMap(item))),
+        ],
+      ),
     );
   }
 }
