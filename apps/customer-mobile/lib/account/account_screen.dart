@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart';
+﻿import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../app_localizations.dart';
@@ -928,5 +928,95 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
             );
           })),
     );
+  }
+}
+
+class SavedBusinessesScreen extends StatefulWidget {
+  const SavedBusinessesScreen({super.key, required this.client});
+  final ApiClient client;
+  @override
+  State<SavedBusinessesScreen> createState() => _SavedBusinessesScreenState();
+}
+
+class _SavedBusinessesScreenState extends State<SavedBusinessesScreen> {
+  bool loading = true;
+  String? error;
+  List<Map<String, dynamic>> businesses = const [];
+  List<Map<String, dynamic>> products = const [];
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final b = asList(await widget.client.get('/v1/favorites')).map(asMap).toList();
+      final p = asList(asMap(await widget.client.get('/v1/favorites/products'))['items']).map(asMap).toList();
+      if (!mounted) return;
+      setState(() { businesses = b; products = p; loading = false; });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { error = e.toString(); loading = false; });
+    }
+  }
+
+  Future<void> _removeBusiness(String merchantId) async {
+    await widget.client.delete('/v1/favorites/$merchantId');
+    await _load();
+  }
+  Future<void> _removeProduct(String productId) async {
+    await widget.client.delete('/v1/favorites/products/$productId');
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Saved'), bottom: const TabBar(tabs: [Tab(text: 'Businesses'), Tab(text: 'Products')])),
+        body: loading
+            ? const Center(child: CircularProgressIndicator())
+            : error != null
+                ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [Text(error!, textAlign: TextAlign.center), const SizedBox(height: 12), FilledButton(onPressed: _load, child: const Text('Retry'))])))
+                : TabBarView(children: [_businessesTab(context), _productsTab(context)]),
+      ),
+    );
+  }
+
+  Widget _businessesTab(BuildContext context) {
+    if (businesses.isEmpty) return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No saved businesses yet. Tap the heart on a business to save it here.', textAlign: TextAlign.center)));
+    return RefreshIndicator(onRefresh: _load, child: ListView.separated(padding: const EdgeInsets.all(16), itemCount: businesses.length, separatorBuilder: (_, _) => const SizedBox(height: 10), itemBuilder: (context, index) {
+      final merchant = businesses[index];
+      final name = (merchant['displayName'] ?? merchant['name'] ?? 'Business').toString();
+      final id = (merchant['id'] ?? '').toString();
+      final kind = (merchant['businessKind'] ?? '').toString();
+      final isBooking = kind == 'hotel' || kind == 'guest_house' || kind == 'pension';
+      return ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant)),
+        leading: const Icon(Icons.storefront_outlined),
+        title: Text(name),
+        subtitle: Text(isBooking ? 'Booking' : 'Delivery / pickup'),
+        trailing: IconButton(icon: const Icon(Icons.favorite_rounded, color: Colors.redAccent), onPressed: id.isEmpty ? null : () => _removeBusiness(id)),
+        onTap: id.isEmpty ? null : () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => MerchantScreen(client: widget.client, merchantId: id))),
+      );
+    }));
+  }
+
+  Widget _productsTab(BuildContext context) {
+    if (products.isEmpty) return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No saved products yet. Tap the heart on a product to save it here.', textAlign: TextAlign.center)));
+    return RefreshIndicator(onRefresh: _load, child: ListView.separated(padding: const EdgeInsets.all(16), itemCount: products.length, separatorBuilder: (_, _) => const SizedBox(height: 10), itemBuilder: (context, index) {
+      final p = products[index];
+      final name = (p['name'] ?? p['displayName'] ?? 'Product').toString();
+      final id = (p['id'] ?? '').toString();
+      final merchantName = (p['merchantName'] ?? '').toString();
+      return ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant)),
+        leading: const Icon(Icons.shopping_bag_outlined),
+        title: Text(name),
+        subtitle: Text(merchantName.isEmpty ? 'Saved product' : merchantName),
+        trailing: IconButton(icon: const Icon(Icons.favorite_rounded, color: Colors.redAccent), onPressed: id.isEmpty ? null : () => _removeProduct(id)),
+      );
+    }));
   }
 }
