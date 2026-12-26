@@ -165,6 +165,14 @@ export class CheckoutService {
         tableLabel: context.tableLabel
       } : null;
     }
+    const merchantKindResult = await this.database.query<{ business_kind: string | null }>(
+      "SELECT business_kind FROM merchants WHERE id = $1",
+      [cart.merchant_id]
+    );
+    const merchantKind = merchantKindResult.rows[0]?.business_kind ?? null;
+    if (merchantKind && ["hotel", "guest_house", "pension"].includes(merchantKind)) {
+      throw new BadRequestException("This business uses bookings, not delivery or pickup checkout.");
+    }
     const checkoutContext = resolveCheckoutContext({
       ...(input.channel ? { requestedChannel: input.channel } : {}),
       hasMenuQrCode: input.menuQrCode !== undefined,

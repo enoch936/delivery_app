@@ -1300,7 +1300,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       onSubmitted: _commitSearch,
       onTapOutside: (_) => FocusScope.of(context).unfocus(),
       decoration: InputDecoration(
-        hintText: 'Search stores, food, groceries...',
+        hintText: 'Search businesses, food, products...',
         prefixIcon: const Icon(Icons.search_rounded),
         suffixIcon: Row(
           mainAxisSize: MainAxisSize.min,
@@ -1701,7 +1701,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         const SizedBox(height: 3),
         Row(children: [
           Expanded(child: Text(
-          '${_browseMerchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} stores · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
+          '${_browseMerchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} businesses · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.bodySmall
@@ -1732,7 +1732,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           OutlinedButton.icon(
             onPressed: () => _loadMerchants(append: true),
             icon: const Icon(Icons.expand_more_rounded),
-            label: const Text('Load more stores'),
+            label: const Text('Load more businesses'),
           ),
         ],
       ],
@@ -1807,7 +1807,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             icon: favoritesOnly
                 ? Icons.favorite_border
                 : Icons.storefront_outlined,
-            title: favoritesOnly ? 'No favorites yet' : 'No stores found',
+            title: favoritesOnly ? 'No favorites yet' : 'No businesses found',
             message: favoritesOnly
                 ? 'Tap the heart on a store to save it here.'
                 : 'Try another category, clear filters or switch your delivery location.',
