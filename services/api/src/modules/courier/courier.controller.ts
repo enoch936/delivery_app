@@ -22,6 +22,7 @@ class RegisterDto {
   @IsOptional() @IsUUID() serviceZoneId?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) capacityUnits?: number;
   @IsOptional() @IsObject() availabilityPreferences?: Record<string, unknown>;
+  @IsOptional() @IsBoolean() driverEnabled?: boolean;
 }
 
 class UpdateCourierDto {
@@ -36,6 +37,7 @@ class UpdateCourierDto {
   @IsOptional() @IsUUID() serviceZoneId?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) capacityUnits?: number;
   @IsOptional() @IsObject() availabilityPreferences?: Record<string, unknown>;
+  @IsOptional() @IsBoolean() driverEnabled?: boolean;
 }
 
 class DocumentDto {

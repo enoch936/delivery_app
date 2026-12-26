@@ -338,7 +338,7 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async register(userId: string, input: Readonly<{ fullName: string; email?: string | undefined; cityId?: string | undefined; serviceCategorySlug?: string | undefined; vehicleType: string; vehicleModel?: string | undefined; vehiclePlate?: string | undefined; licenseNumber?: string | undefined; serviceZoneId?: string | undefined; capacityUnits?: number | undefined; availabilityPreferences?: Record<string, unknown> | undefined }>) {
+  async register(userId: string, input: Readonly<{ fullName: string; email?: string | undefined; cityId?: string | undefined; serviceCategorySlug?: string | undefined; vehicleType: string; vehicleModel?: string | undefined; vehiclePlate?: string | undefined; licenseNumber?: string | undefined; serviceZoneId?: string | undefined; capacityUnits?: number | undefined; availabilityPreferences?: Record<string, unknown> | undefined; driverEnabled?: boolean | undefined }>) {
     return this.database.withTransaction(async (client) => {
       const existing = await client.query("SELECT 1 FROM courier_profiles WHERE user_id = $1", [userId]);
       if ((existing.rowCount ?? 0) > 0) throw new ConflictException("A courier profile already exists.");
@@ -354,7 +354,7 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     return this.profile(userId);
   }
 
-  async updateProfile(userId: string, input: Readonly<{ fullName?: string | undefined; email?: string | undefined; cityId?: string | undefined; serviceCategorySlug?: string | undefined; vehicleType?: string | undefined; vehicleModel?: string | undefined; vehiclePlate?: string | undefined; licenseNumber?: string | undefined; serviceZoneId?: string | undefined; capacityUnits?: number | undefined; availabilityPreferences?: Record<string, unknown> | undefined }>) {
+  async updateProfile(userId: string, input: Readonly<{ fullName?: string | undefined; email?: string | undefined; cityId?: string | undefined; serviceCategorySlug?: string | undefined; vehicleType?: string | undefined; vehicleModel?: string | undefined; vehiclePlate?: string | undefined; licenseNumber?: string | undefined; serviceZoneId?: string | undefined; capacityUnits?: number | undefined; availabilityPreferences?: Record<string, unknown> | undefined; driverEnabled?: boolean | undefined }>) {
     const result = await this.database.query(
       `UPDATE courier_profiles SET
          full_name = COALESCE($2, full_name),
