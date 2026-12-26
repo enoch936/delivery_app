@@ -63,6 +63,7 @@ class AppLocalizations {
   String get welcomeParcelBody => _t('Book parcel delivery with clear pickup, drop-off, and tracking.', 'ጥቅል ማድረስን ግልጽ በሆነ መውሰጃ፣ መላኪያ እና ክትትል ያስይዙ።');
   String get getStarted => _t('Get started', 'ጀምር');
   String get next => _t('Next', 'ቀጣይ');
+  String get skip => _t('Skip', 'ዝለል');
   String get notificationPreferences => _t('Notification preferences', 'የማሳወቂያ ምርጫዎች');
   String get orderUpdates => _t('Order updates', 'የትዕዛዝ ዝመናዎች');
   String get promotions => _t('Promotions', 'ማስታወቂያዎች');

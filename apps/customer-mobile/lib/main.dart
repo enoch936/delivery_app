@@ -42,6 +42,7 @@ part 'orders/courier_profile_screen.dart';
 part 'orders/order_experience.dart';
 part 'social/social_screen.dart';
 part 'social/community_management_sheet.dart';
+part 'social/onboarding_screen.dart';
 part 'realtime/app_realtime.dart';
 
 const apiBaseUrl = String.fromEnvironment(
@@ -1156,6 +1157,8 @@ class AuthGate extends StatefulWidget {
 }
 
 class _AuthGateState extends State<AuthGate> {
+  GlobalKey<NavigatorState> _launchNavigator = GlobalKey<NavigatorState>();
+
   void _signedIn() {
     setState(() {});
     unawaited(widget.push.registerForSession());
@@ -1165,210 +1168,58 @@ class _AuthGateState extends State<AuthGate> {
   Future<void> _signedOut() async {
     await widget.push.unregister();
     await widget.client.signOut();
-    if (mounted) setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (widget.client.session == null) {
-      if (!widget.storage.welcomeCompleted) {
-        return WelcomeScreen(
-          storage: widget.storage,
-          onComplete: () => setState(() {}),
-        );
-      }
-      return LoginScreen(client: widget.client, onSignedIn: _signedIn);
+    if (mounted) {
+      setState(() => _launchNavigator = GlobalKey<NavigatorState>());
     }
-    return CustomerHome(
-      client: widget.client,
-      onSignedOut: _signedOut,
-      onLocaleChanged: widget.onLocaleChanged,
-      themeMode: widget.themeMode,
-      onThemeModeChanged: widget.onThemeModeChanged,
-    );
-  }
-}
-
-class WelcomeScreen extends StatefulWidget {
-  const WelcomeScreen({
-    super.key,
-    required this.storage,
-    required this.onComplete,
-  });
-
-  final AppStorage storage;
-  final VoidCallback onComplete;
-
-  @override
-  State<WelcomeScreen> createState() => _WelcomeScreenState();
-}
-
-class _WelcomeScreenState extends State<WelcomeScreen> {
-  final controller = PageController();
-  int page = 0;
-
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
   }
 
-  Future<void> _complete() async {
-    await widget.storage.setWelcomeCompleted();
-    if (mounted) widget.onComplete();
+  void _openLaunchRoute(String route) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _launchNavigator.currentState?.pushReplacementNamed(route);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final slides = [
-      (
-        l10n.welcomeTitle,
-        l10n.welcomeBody,
-        Icons.delivery_dining_outlined,
-        const Color(0xFFE8613D),
-        'assets/images/onboarding_slide1_shopping.jpg',
-      ),
-      (
-        l10n.welcomeDiscoveryTitle,
-        l10n.welcomeDiscoveryBody,
-        Icons.storefront_outlined,
-        const Color(0xFF2F6B4F),
-        'assets/images/onboarding_slide2_parcel.jpg',
-      ),
-      (
-        l10n.welcomeTrustTitle,
-        l10n.welcomeTrustBody,
-        Icons.track_changes_outlined,
-        const Color(0xFF1E2A24),
-        'assets/images/onboarding_slide3_social.jpg',
-      ),
-      (
-        l10n.welcomeParcelTitle,
-        l10n.welcomeParcelBody,
-        Icons.verified_user_outlined,
-        const Color(0xFF5A4632),
-        'assets/images/onboarding_slide4_security.jpg',
-      ),
-    ];
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: PageView.builder(
-                controller: controller,
-                itemCount: slides.length,
-                onPageChanged: (value) => setState(() => page = value),
-                itemBuilder: (context, index) {
-                  final slide = slides[index];
-                  return Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 70, 28, 24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          height: 230,
-                          width: double.infinity,
-                          clipBehavior: Clip.antiAlias,
-                          decoration: BoxDecoration(
-                            color: slide.$4,
-                            borderRadius: BorderRadius.circular(28),
-                          ),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Image.asset(
-                                slide.$5,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) => Container(
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                      colors: [slide.$4, slide.$4.withValues(alpha: 0.72), const Color(0xFFF4F1E8)],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                decoration: const BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    colors: [Color(0x22000000), Color(0x66000000)],
-                                  ),
-                                ),
-                              ),
-                              Center(child: Icon(slide.$3, size: 72, color: Colors.white)),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 34),
-                        Text(
-                          slide.$1,
-                          style: Theme.of(context).textTheme.displaySmall
-                              ?.copyWith(
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -1.5,
-                              ),
-                        ),
-                        const SizedBox(height: 14),
-                        Text(
-                          slide.$2,
-                          style: Theme.of(context).textTheme.bodyLarge
-                              ?.copyWith(
-                                color: const Color(0xFF6B7468),
-                                height: 1.5,
-                              ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+    if (widget.client.session != null) {
+      return CustomerHome(
+        client: widget.client,
+        onSignedOut: _signedOut,
+        onLocaleChanged: widget.onLocaleChanged,
+        themeMode: widget.themeMode,
+        onThemeModeChanged: widget.onThemeModeChanged,
+      );
+    }
+    return Navigator(
+      key: _launchNavigator,
+      initialRoute: '/launch',
+      onGenerateRoute: (settings) {
+        switch (settings.name) {
+          case '/launch':
+            return MaterialPageRoute<void>(
+              builder: (_) => LaunchSplashScreen(
+                storage: widget.storage,
+                onReady: (firstLaunch) =>
+                    _openLaunchRoute(firstLaunch ? '/onboarding' : '/login'),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(28, 8, 28, 28),
-              child: Row(
-                children: [
-                  Row(
-                    children: List.generate(
-                      slides.length,
-                      (index) => Container(
-                        width: 8,
-                        height: 8,
-                        margin: const EdgeInsets.only(right: 6),
-                        decoration: BoxDecoration(
-                          color: index == page
-                              ? const Color(0xFFE8613D)
-                              : const Color(0xFFD9D5C7),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  FilledButton(
-                    onPressed: page == slides.length - 1
-                        ? _complete
-                        : () => controller.nextPage(
-                            duration: const Duration(milliseconds: 260),
-                            curve: Curves.easeOut,
-                          ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Text(
-                        page == slides.length - 1 ? l10n.getStarted : l10n.next,
-                      ),
-                    ),
-                  ),
-                ],
+            );
+          case '/onboarding':
+            return MaterialPageRoute<void>(
+              builder: (_) => WelcomeScreen(
+                storage: widget.storage,
+                onComplete: () => _openLaunchRoute('/login'),
               ),
-            ),
-          ],
-        ),
-      ),
+            );
+          default:
+            return MaterialPageRoute<void>(
+              builder: (_) => LoginScreen(
+                client: widget.client,
+                onSignedIn: _signedIn,
+              ),
+            );
+        }
+      },
     );
   }
 }
@@ -1477,30 +1328,7 @@ class _LoginScreenState extends State<LoginScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 60, 24, 32),
           children: [
-            Container(
-              width: 54,
-              height: 54,
-              decoration: const BoxDecoration(
-                color: Color(0xFFE8613D),
-                borderRadius: BorderRadius.only(
-                  topLeft: Radius.circular(27),
-                  topRight: Radius.circular(27),
-                  bottomLeft: Radius.circular(27),
-                  bottomRight: Radius.circular(6),
-                ),
-              ),
-              child: const Center(
-                child: Text(
-                  'd',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 34,
-                    fontFamily: 'serif',
-                    height: 1,
-                  ),
-                ),
-              ),
-            ),
+            _brandMark(size: 54, hero: true),
             const SizedBox(height: 28),
             Text(
               l10n.signInTitle,
@@ -1588,7 +1416,7 @@ class _LoginScreenState extends State<LoginScreen> {
             ],
             const SizedBox(height: 40),
             Text(
-              '${l10n.terms} API: $apiBaseUrl',
+              l10n.terms,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: const Color(0xFF6B7468),
               ),
