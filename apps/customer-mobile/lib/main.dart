@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show max, min;
 
@@ -6085,6 +6085,50 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     appliedPromoCode = widget.initialPromotionCode;
     _loadAddresses();
     _loadMerchant();
+    if (widget.menuQrCode == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (mounted) _chooseFulfillmentMode();
+      });
+    }
+  }
+
+  Future<void> _chooseFulfillmentMode() async {
+    if (!mounted) return;
+    final supportsPickup = _fulfillment['supportsPickup'] == true;
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('How do you want to get this order?', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 12),
+            ListTile(
+              leading: const Icon(Icons.delivery_dining_outlined),
+              title: const Text('Delivery'),
+              subtitle: const Text('Courier brings it to your address.'),
+              onTap: () => Navigator.pop(context, 'delivery'),
+            ),
+            if (supportsPickup)
+              ListTile(
+                leading: const Icon(Icons.storefront_outlined),
+                title: const Text('Pickup'),
+                subtitle: const Text('You collect it from the business. No delivery fee.'),
+                onTap: () => Navigator.pop(context, 'pickup'),
+              ),
+          ]),
+        ),
+      ),
+    );
+    if (!mounted || selected == null) return;
+    setState(() {
+      fulfillmentType = selected;
+      if (fulfillmentType == 'pickup') { tipMinor = 0; tipController.clear(); }
+      quote = null;
+      _checkoutStep = 0;
+    });
   }
 
   @override
@@ -8792,3 +8836,4 @@ class ConnectionStatusBadge extends StatelessWidget {
     );
   }
 }
+
