@@ -10,7 +10,7 @@ import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.j
 import { PaymentsService } from "./payments.service.js";
 import { renderPaymentReturnPage } from "./payments.return-page.js";
 import type { PaymentMethod } from "./payments.types.js";
-import { RateLimitGuard } from "../../common/rate-limit.guard.js";
+import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 
 class InitiatePaymentDto {
   @IsIn(["cash", "chapa", "sandbox", "stripe", "telebirr"]) method!: PaymentMethod;
@@ -55,6 +55,7 @@ export class PaymentsController {
   constructor(private readonly service: PaymentsService) {}
 
   @Post("payments/orders/:orderId/initiate")
+  @RateLimit({ points: 20, durationSeconds: 60, keyPrefix: "payment-initiate" })
   @ApiHeader({ name: "Idempotency-Key", required: false })
   initiate(
     @Req() request: AuthenticatedRequest,
