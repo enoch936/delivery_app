@@ -182,9 +182,10 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       widget.client.realtime.markNotificationRead(category);
       return true;
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
       return false;
     }
   }
@@ -199,9 +200,10 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       widget.client.realtime.markNotificationRead('offers');
       return true;
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
       return false;
     }
   }
@@ -220,9 +222,10 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       );
       widget.client.realtime.markAllNotificationsRead();
     } catch (cause) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(cause.toString())));
+      }
     } finally {
       if (mounted) setState(() => _markingAll = false);
     }
@@ -258,9 +261,10 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       final code = data['code']?.toString();
       if (code != null && code.isNotEmpty) {
         await Clipboard.setData(ClipboardData(text: code));
-        if (mounted)
+        if (mounted) {
           ScaffoldMessenger.of(context)
               .showSnackBar(const SnackBar(content: Text('Offer code copied')));
+        }
       }
       return;
     }
@@ -823,11 +827,12 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
 
   Widget _buildList() {
     if (_loading && _items.isEmpty) return const AccountLoading();
-    if (_error != null && _items.isEmpty)
+    if (_error != null && _items.isEmpty) {
       return ListView(
         padding: const EdgeInsets.all(20),
         children: [ErrorBanner(message: _error!, onRetry: () => _load())],
       );
+    }
     final visible = _visibleItems;
     return RefreshIndicator(
       onRefresh: () => _load(),
@@ -1047,11 +1052,12 @@ class _NotificationPreferencesScreenState
       body: Builder(
         builder: (context) {
           if (loading) return const AccountLoading();
-          if (error != null)
+          if (error != null) {
             return ListView(
               padding: const EdgeInsets.all(20),
               children: [ErrorBanner(message: error!, onRetry: _load)],
             );
+          }
           return ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
@@ -1110,8 +1116,9 @@ class _NotificationPreferencesScreenState
                       onChanged: saving
                           ? null
                           : (value) {
-                              if (value != null)
+                              if (value != null) {
                                 unawaited(_setOfferDailyCap(value));
+                              }
                             },
                       items: List.generate(
                         6,

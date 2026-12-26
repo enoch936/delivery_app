@@ -90,6 +90,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       );
       if (!mounted) return;
       await widget.client.storage.clearApiCache();
+      if (!mounted) return;
       setState(() => profile = updated);
       widget.onUpdated(updated);
       showAccountMessage(context, 'Profile photo updated.');
@@ -106,6 +107,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       final updated = asMap(await widget.client.delete('/v1/users/me/avatar'));
       if (!mounted) return;
       await widget.client.storage.clearApiCache();
+      if (!mounted) return;
       setState(() => profile = updated);
       widget.onUpdated(updated);
       showAccountMessage(context, 'Profile photo removed.');

@@ -70,8 +70,9 @@ class AppRealtimeService {
         _connecting ||
         _socket != null ||
         token == null ||
-        token.isEmpty)
+        token.isEmpty) {
       return;
+    }
     _connecting = true;
     final base = Uri.parse(apiBaseUrl);
     final uri = base.replace(
@@ -102,8 +103,9 @@ class AppRealtimeService {
     );
     for (final key in _trackingSubscribers.keys) {
       final split = key.split(':');
-      if (split.length == 2)
+      if (split.length == 2) {
         _sendTracking('tracking.subscribe', split[0], split[1]);
+      }
     }
     await _refreshSnapshot();
     if (!_disposed) {
@@ -140,11 +142,12 @@ class AppRealtimeService {
         final key = '${data['kind']}:${data['id']}';
         final snapshot = asMap(data['snapshot']);
         _trackingSubscribers[key]?.call(snapshot);
-        if (data['kind'] == 'order')
+        if (data['kind'] == 'order') {
           _setOrderStatus(
             data['id']?.toString(),
             snapshot['status']?.toString(),
           );
+        }
         _events.add(RealtimeEvent(RealtimeEventType.courierUpdate, data));
         return;
       }

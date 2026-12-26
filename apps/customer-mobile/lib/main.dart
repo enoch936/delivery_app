@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'dart:math' show min;
 
 import 'package:app_links/app_links.dart';
@@ -124,11 +123,13 @@ class _DeliveryAppState extends State<DeliveryApp> {
 
   Future<void> _openMenuLink(Uri uri) async {
     const storefrontHost = 'delivery-merchant-azure.vercel.app';
-    if (uri.scheme != 'https' || uri.host.toLowerCase() != storefrontHost)
+    if (uri.scheme != 'https' || uri.host.toLowerCase() != storefrontHost) {
       return;
+    }
     final segments = uri.pathSegments;
-    if (segments.length != 3 || segments[0] != 'menu' || segments[1] != 'qr')
+    if (segments.length != 3 || segments[0] != 'menu' || segments[1] != 'qr') {
       return;
+    }
     final code = parseMenuQrCode(uri.toString());
     if (code == null || _openingMenuQrCode == code) return;
     _openingMenuQrCode = code;
@@ -1438,10 +1439,12 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (cause) {
       setState(() => error = cause.toString());
       } finally {
-        if (mounted) setState(() {
+        if (mounted) {
+          setState(() {
           busy = false;
           connecting = false;
         });
+        }
       }
     }
 
