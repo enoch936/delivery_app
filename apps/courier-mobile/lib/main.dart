@@ -3645,6 +3645,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                             Expanded(child: Text(item['orderNumber']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w800))),
                             Text(money(total, currency), style: const TextStyle(fontWeight: FontWeight.w800)),
                             IconButton(
+                              tooltip: 'View details',
+                              onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => DeliveryDetailScreen(item: Map<String, dynamic>.from(item)))),
+                              icon: const Icon(Icons.chevron_right_rounded),
+                            ),
+                            IconButton(
                               tooltip: 'Dispute this earning',
                               onPressed: busy ? null : () => _earningsDisputeModal(orderRef: item['orderNumber']?.toString()),
                               icon: const Icon(Icons.flag_outlined, size: 20),
@@ -6050,6 +6055,47 @@ class _CourierConnectionStatusBadge extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class DeliveryDetailScreen extends StatelessWidget {
+  const DeliveryDetailScreen({super.key, required this.item});
+  final Map<String, dynamic> item;
+
+  @override
+  Widget build(BuildContext context) {
+    final breakdown = asMap(item['breakdown']);
+    final currency = item['currency']?.toString() ?? 'ETB';
+    final total = ((item['earningMinor'] as num?) ?? 0) + ((item['tipMinor'] as num?) ?? 0);
+    String money(dynamic minor) => '${(minor is num ? minor : 0) / 100} $currency';
+    Widget row(String label, String value) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [SizedBox(width: 130, child: Text(label, style: const TextStyle(color: Color(0xFF6B7468)))), Expanded(child: Text(value, style: const TextStyle(fontWeight: FontWeight.w600)))]),
+    );
+    return Scaffold(
+      appBar: AppBar(title: const Text('Delivery details')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(item['orderNumber']?.toString() ?? 'Delivery', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 12),
+            row('Customer', (item['customerName'] ?? item['recipientName'] ?? 'Customer').toString()),
+            row('What was delivered', (item['summary'] ?? item['itemSummary'] ?? item['packageDescription'] ?? 'Order delivery').toString()),
+            row('Picked up', (item['pickedUpAt'] ?? item['createdAt'] ?? '').toString()),
+            row('Delivered at', (item['deliveredAt'] ?? '').toString()),
+            row('Pickup', (item['pickupAddress'] ?? item['merchantName'] ?? '').toString()),
+            row('Dropoff / route', (item['dropoffAddress'] ?? item['deliveryAddress'] ?? '').toString()),
+            row('Distance', item['distanceKm'] != null ? '${item['distanceKm']} km' : (item['distanceMeters'] != null ? '${((item['distanceMeters'] as num) / 1000).toStringAsFixed(2)} km' : '')),
+            row('Payment', (item['paymentMethod']?.toString() == 'cash' ? 'Cash collected' : 'Paid in app')),
+            row('Total earning', money(total)),
+            row('Base', money(breakdown['baseDistanceMinor'] ?? item['earningMinor'] ?? 0)),
+            row('Tip', money(breakdown['tipMinor'] ?? item['tipMinor'] ?? 0)),
+            row('Bonus', money(breakdown['bonusMinor'] ?? 0)),
+          ]))),
+        ],
+      ),
     );
   }
 }
