@@ -382,7 +382,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
         }
       },
       background: Container(
-        margin: const EdgeInsets.only(bottom: 9),
+        margin: const EdgeInsets.only(bottom: 8),
         alignment: isOffer ? Alignment.centerRight : Alignment.centerLeft,
         padding: EdgeInsets.only(
           left: isOffer ? 0 : 20,
@@ -441,10 +441,9 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
         clipBehavior: Clip.antiAlias,
         child: ListTile(
           onTap: () => unawaited(_open(item)),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 8,
-          ),
+          dense: true,
+          visualDensity: const VisualDensity(vertical: -1),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           leading: CircleAvatar(
             backgroundColor: color.surface,
             child: Icon(
@@ -559,7 +558,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
           Stack(
             children: [
               SizedBox(
-                height: 168,
+                height: 110,
                 width: double.infinity,
                 child: imageUrl == null || imageUrl.isEmpty
                     ? ColoredBox(
@@ -600,7 +599,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
             ],
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -622,11 +621,12 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 9),
+                const SizedBox(height: 6),
                 Text(
                   item['title']?.toString() ?? 'Special offer',
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w800),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
                 ),
                 if (merchantName != null && merchantName.isNotEmpty) ...[
                   const SizedBox(height: 3),
