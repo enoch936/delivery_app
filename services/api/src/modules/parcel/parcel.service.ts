@@ -1,4 +1,4 @@
-import {
+﻿import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -72,6 +72,7 @@ type ParcelRow = {
   package_size: string;
   delivery_type_slug?: string;
   delivery_type_name?: string;
+  request_mode?: string;
   declared_value_minor: string | number | null;
   estimated_price_minor: string | number | null;
   currency: string;
@@ -776,6 +777,9 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     );
     const courier = courierResult.rows[0];
     if (!courier || courier.status !== "approved") throw new ForbiddenException("An approved courier account is required.");
+    if (parcel.request_mode === "driver_request" && !(courier as any).driver_enabled) {
+      throw new ForbiddenException("Enable driver mode to accept driver requests.");
+    }
     if (!courierCanServe(courier.service_category_slug, parcel.delivery_type_slug ?? "parcel")) {
       throw new ForbiddenException("Your courier account is not approved for this delivery type.");
     }
@@ -1240,3 +1244,4 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
 export function courierCanServe(serviceCategorySlug: string | null, deliveryTypeSlug: string): boolean {
   return serviceCategorySlug === null || serviceCategorySlug === "courier" || serviceCategorySlug === deliveryTypeSlug;
 }
+
