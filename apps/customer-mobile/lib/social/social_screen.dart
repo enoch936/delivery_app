@@ -5753,15 +5753,9 @@ class _SocialMediaCollage extends StatelessWidget {
                   SizedBox(
                     height: height,
                     child: isVideo
-                        ? Container(
-                            color: const Color(0xFF1F261E),
-                            child: const Center(
-                              child: Icon(
-                                Icons.play_circle_fill_rounded,
-                                color: Colors.white,
-                                size: 42,
-                              ),
-                            ),
+                        ? _VisibleSocialVideo(
+                            client: client,
+                            path: item['url']?.toString() ?? '',
                           )
                         : _SocialImage(
                             client: client,
@@ -6154,37 +6148,119 @@ class SocialVideoPolicy {
   static double volumeFor({required bool muted}) => muted ? 0 : 1;
 }
 
+class SocialVideoPlaybackCoordinator {
+  static final SocialVideoPlaybackCoordinator instance =
+      SocialVideoPlaybackCoordinator();
+  _SocialVideoState? _active;
+
+  void claim(_SocialVideoState player) {
+    if (_active == player) return;
+    _active?.pauseForCoordinator();
+    _active = player;
+  }
+
+  void release(_SocialVideoState player) {
+    if (_active == player) _active = null;
+  }
+}
+
+class _VisibleSocialVideo extends StatefulWidget {
+  const _VisibleSocialVideo({required this.client, required this.path});
+  final ApiClient client;
+  final String path;
+
+  @override
+  State<_VisibleSocialVideo> createState() => _VisibleSocialVideoState();
+}
+
+class _VisibleSocialVideoState extends State<_VisibleSocialVideo>
+    with WidgetsBindingObserver {
+  double _visibleFraction = 0;
+  bool _foreground = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground != _foreground) setState(() => _foreground = foreground);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = _foreground && _visibleFraction >= 0.5;
+    return VisibilityDetector(
+      key: ValueKey<String>('feed-video:${widget.path}'),
+      onVisibilityChanged: (info) {
+        if (!mounted || info.visibleFraction == _visibleFraction) return;
+        setState(() => _visibleFraction = info.visibleFraction);
+      },
+      child: _SocialVideo(
+        client: widget.client,
+        path: widget.path,
+        active: active,
+        preload: _visibleFraction > 0,
+        interactive: false,
+      ),
+    );
+  }
+}
+
 class _SocialVideo extends StatefulWidget {
   const _SocialVideo({
     required this.client,
     required this.path,
     this.active = true,
     this.preload = true,
+    this.interactive = true,
   });
   final ApiClient client;
   final String path;
   final bool active;
   final bool preload;
+  final bool interactive;
 
   @override
   State<_SocialVideo> createState() => _SocialVideoState();
 }
 
-class _SocialVideoState extends State<_SocialVideo> {
+class _SocialVideoState extends State<_SocialVideo>
+    with WidgetsBindingObserver {
   VideoPlayerController? controller;
   String? error;
   bool muted = true;
+  bool _appForeground = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.preload) _initialize();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground == _appForeground) return;
+    _appForeground = foreground;
+    _syncPlayback();
   }
 
   @override
   void didUpdateWidget(_SocialVideo oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.path != widget.path) {
+      SocialVideoPlaybackCoordinator.instance.release(this);
       controller?.dispose();
       controller = null;
       error = null;
@@ -6193,30 +6269,44 @@ class _SocialVideoState extends State<_SocialVideo> {
       return;
     }
     if (!widget.preload && controller != null) {
+      SocialVideoPlaybackCoordinator.instance.release(this);
       unawaited(controller!.pause());
       controller!.dispose();
       controller = null;
       return;
     }
     if (widget.preload && controller == null && error == null) _initialize();
+    _syncPlayback();
+  }
+
+  void _syncPlayback() {
     final player = controller;
     if (player == null || !player.value.isInitialized) return;
-    if (widget.active && !player.value.isPlaying) {
-      unawaited(player.play());
-    } else if (!widget.active && player.value.isPlaying) {
-      unawaited(player.pause());
+    if (widget.active && _appForeground) {
+      SocialVideoPlaybackCoordinator.instance.claim(this);
+      if (!player.value.isPlaying) unawaited(player.play());
+    } else {
+      SocialVideoPlaybackCoordinator.instance.release(this);
+      if (player.value.isPlaying) unawaited(player.pause());
     }
   }
 
+  void pauseForCoordinator() {
+    final player = controller;
+    if (player != null && player.value.isPlaying) unawaited(player.pause());
+  }
+
   void _initialize() {
+    final url = _socialAbsoluteUrl(widget.path) ?? widget.path;
+    final isApiMedia = url.startsWith(apiBaseUrl);
     final token = widget.client.accessToken;
     final headers = <String, String>{
-      'x-device-id': widget.client.storage.ensureDeviceId(),
-      if (token != null) 'authorization': 'Bearer $token',
+      if (isApiMedia) 'x-device-id': widget.client.storage.ensureDeviceId(),
+      if (isApiMedia && token != null) 'authorization': 'Bearer $token',
     };
     controller =
         VideoPlayerController.networkUrl(
-            Uri.parse('$apiBaseUrl${widget.path}'),
+            Uri.parse(url),
             httpHeaders: headers,
           )
           ..initialize()
@@ -6230,7 +6320,7 @@ class _SocialVideoState extends State<_SocialVideo> {
                 await player.setVolume(SocialVideoPolicy.volumeFor(muted: muted));
                 if (!mounted) return;
                 setState(() {});
-                if (widget.active) await player.play();
+                _syncPlayback();
               })
               .catchError((Object cause) {
                 if (mounted) setState(() => error = cause.toString());
@@ -6239,6 +6329,8 @@ class _SocialVideoState extends State<_SocialVideo> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    SocialVideoPlaybackCoordinator.instance.release(this);
     controller?.dispose();
     super.dispose();
   }
@@ -6258,25 +6350,22 @@ class _SocialVideoState extends State<_SocialVideo> {
         child: Center(child: CircularProgressIndicator()),
       );
     }
-    return GestureDetector(
-      onTap: () => setState(
-        () => player.value.isPlaying ? player.pause() : player.play(),
-      ),
-      child: AspectRatio(
-        aspectRatio: player.value.aspectRatio,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            VideoPlayer(player),
-            if (!player.value.isPlaying)
-              const CircleAvatar(
-                backgroundColor: Color(0xAA20261F),
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  color: Colors.white,
-                  size: 34,
-                ),
+    Widget content = AspectRatio(
+      aspectRatio: player.value.aspectRatio,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          VideoPlayer(player),
+          if (!player.value.isPlaying && widget.interactive)
+            const CircleAvatar(
+              backgroundColor: Color(0xAA20261F),
+              child: Icon(
+                Icons.play_arrow_rounded,
+                color: Colors.white,
+                size: 34,
               ),
+            ),
+          if (widget.interactive) ...[
             Positioned(
               right: 12,
               top: 12,
@@ -6312,9 +6401,18 @@ class _SocialVideoState extends State<_SocialVideo> {
               ),
             ),
           ],
-        ),
+        ],
       ),
     );
+    if (widget.interactive) {
+      content = GestureDetector(
+        onTap: () => setState(
+          () => player.value.isPlaying ? player.pause() : player.play(),
+        ),
+        child: content,
+      );
+    }
+    return content;
   }
 }
 

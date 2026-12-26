@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as img;
 import 'package:video_player/video_player.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'parcel/parcel_screen.dart';
@@ -554,12 +555,16 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+enum ConnectionStateLabel { connecting, connected, disconnected }
+
 class ApiClient {
   ApiClient(this.storage);
 
   final http.Client _http = http.Client();
   final AppStorage storage;
   final ValueNotifier<int> pendingSync = ValueNotifier(0);
+  final ValueNotifier<ConnectionStateLabel> connectionState =
+      ValueNotifier<ConnectionStateLabel>(ConnectionStateLabel.connecting);
   AppRealtimeService? _realtime;
   AppRealtimeService get realtime => _realtime ??= AppRealtimeService(this);
   Session? session;
@@ -570,6 +575,7 @@ class ApiClient {
 
   Future<void> warmUp() async {
     if (_warmedUp) return;
+    connectionState.value = ConnectionStateLabel.connecting;
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
         final response = await _http
@@ -578,6 +584,7 @@ class ApiClient {
         if (response.statusCode >= 200 && response.statusCode < 300) {
           _warmedUp = true;
           offline = false;
+          connectionState.value = ConnectionStateLabel.connected;
           return;
         }
       } catch (_) {}
@@ -585,6 +592,7 @@ class ApiClient {
         await Future<void>.delayed(Duration(milliseconds: 500 << attempt));
       }
     }
+    connectionState.value = ConnectionStateLabel.disconnected;
   }
 
   Future<dynamic> get(String path) => _send('GET', path);
@@ -818,6 +826,7 @@ class ApiClient {
       }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         offline = false;
+        connectionState.value = ConnectionStateLabel.connected;
         if (cacheResponse &&
             method == 'GET' &&
             path.startsWith('/v1/') &&
@@ -887,6 +896,7 @@ class ApiClient {
     bool allowCache = true,
   }) {
     offline = true;
+    connectionState.value = ConnectionStateLabel.disconnected;
     if (method == 'GET' && allowCache) {
       final cached = storage.readCachedResponse(path);
       if (cached != null) return cached;
@@ -1878,34 +1888,41 @@ class _CustomerHomeState extends State<CustomerHome> {
           ],
         ],
       ),
-      body: PageView(
-        controller: _pageController,
-        onPageChanged: (value) => setState(() => index = value),
+      body: Column(
         children: [
-          _KeptAlivePage(
-            child: SocialScreen(
-              key: _socialKey,
-              client: widget.client,
-              sharedData: _discoveryData,
-            ),
-          ),
-          _KeptAlivePage(
-            child: DiscoveryScreen(
-              client: widget.client,
-              sharedData: _discoveryData,
-            ),
-          ),
-          _KeptAlivePage(child: OrdersScreen(client: widget.client)),
-          _KeptAlivePage(child: ParcelScreen(client: widget.client)),
-          _KeptAlivePage(
-            child: AccountScreen(
-              user: user,
-              client: widget.client,
-              onSignOut: signOut,
-              onLocaleChanged: widget.onLocaleChanged,
-              onOpenCart: openCart,
-              themeMode: widget.themeMode,
-              onThemeModeChanged: widget.onThemeModeChanged,
+          ConnectionStatusBadge(client: widget.client),
+          Expanded(
+            child: PageView(
+              controller: _pageController,
+              onPageChanged: (value) => setState(() => index = value),
+              children: [
+                _KeptAlivePage(
+                  child: SocialScreen(
+                    key: _socialKey,
+                    client: widget.client,
+                    sharedData: _discoveryData,
+                  ),
+                ),
+                _KeptAlivePage(
+                  child: DiscoveryScreen(
+                    client: widget.client,
+                    sharedData: _discoveryData,
+                  ),
+                ),
+                _KeptAlivePage(child: OrdersScreen(client: widget.client)),
+                _KeptAlivePage(child: ParcelScreen(client: widget.client)),
+                _KeptAlivePage(
+                  child: AccountScreen(
+                    user: user,
+                    client: widget.client,
+                    onSignOut: signOut,
+                    onLocaleChanged: widget.onLocaleChanged,
+                    onOpenCart: openCart,
+                    themeMode: widget.themeMode,
+                    onThemeModeChanged: widget.onThemeModeChanged,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -8618,6 +8635,45 @@ class AppNetworkImage extends StatelessWidget {
         return fallback;
       },
       errorBuilder: (_, _, _) => fallback,
+    );
+  }
+}
+
+class ConnectionStatusBadge extends StatelessWidget {
+  const ConnectionStatusBadge({super.key, required this.client});
+
+  final ApiClient client;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<ConnectionStateLabel>(
+      valueListenable: client.connectionState,
+      builder: (context, state, _) {
+        final color = switch (state) {
+          ConnectionStateLabel.connecting => const Color(0xFFF4A63A),
+          ConnectionStateLabel.connected => const Color(0xFF2E7D52),
+          ConnectionStateLabel.disconnected => const Color(0xFFC62828),
+        };
+        final label = switch (state) {
+          ConnectionStateLabel.connecting => 'Connecting…',
+          ConnectionStateLabel.connected => 'Connected',
+          ConnectionStateLabel.disconnected => 'Offline — reconnecting',
+        };
+        return Container(
+          width: double.infinity,
+          color: color,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        );
+      },
     );
   }
 }

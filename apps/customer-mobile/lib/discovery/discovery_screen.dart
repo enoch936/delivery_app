@@ -2063,23 +2063,18 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           width: 48,
                           height: 48,
                           color: const Color(0xFFF0EAD9),
-                          child: product['imageUrl'] != null
-                              ? Image.network(
-                                  resolveMediaUrl(product['imageUrl'].toString()) ??
-                                      product['imageUrl'].toString(),
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (context, error, stack) =>
-                                      const Icon(
-                                        Icons.local_mall_rounded,
-                                        color: Color(0xFFE8613D),
-                                        size: 20,
-                                      ),
-                                )
-                              : const Icon(
-                                  Icons.local_mall_rounded,
-                                  color: Color(0xFFE8613D),
-                                  size: 20,
-                                ),
+                          child: AppNetworkImage(
+                            url: product['imageUrl']?.toString(),
+                            fit: BoxFit.cover,
+                            fallback: const ColoredBox(
+                              color: Color(0xFFF0EAD9),
+                              child: Icon(
+                                Icons.local_mall_rounded,
+                                color: Color(0xFFE8613D),
+                                size: 20,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 12),
