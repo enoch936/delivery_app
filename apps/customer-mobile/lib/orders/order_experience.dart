@@ -4108,13 +4108,9 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   Widget _composer(BuildContext context) {
     final theme = Theme.of(context);
     return Container(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(
-          top: BorderSide(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
-          ),
-        ),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
       ),
       child: SafeArea(
         top: false,
@@ -4448,22 +4444,22 @@ class _OxChatBubble extends StatelessWidget {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: mine
-            ? theme.colorScheme.primary
-            : theme.colorScheme.surfaceContainerHighest,
+        color: mine ? const Color(0xFF1F6F54) : Colors.white,
+        border: mine ? null : Border.all(color: const Color(0xFFE5E7EB)),
         borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(mine ? 18 : 6),
-          topRight: Radius.circular(mine ? 6 : 18),
-          bottomLeft: const Radius.circular(18),
-          bottomRight: const Radius.circular(18),
+          topLeft: Radius.circular(mine ? 16 : 6),
+          topRight: Radius.circular(mine ? 6 : 16),
+          bottomLeft: const Radius.circular(16),
+          bottomRight: const Radius.circular(16),
         ),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 6, offset: const Offset(0, 1)),
+        ],
       ),
       child: Text(
         body,
         style: theme.textTheme.bodyMedium?.copyWith(
-          color: mine
-              ? theme.colorScheme.onPrimary
-              : theme.colorScheme.onSurface,
+          color: mine ? Colors.white : const Color(0xFF1F2937),
           height: 1.35,
         ),
       ),
