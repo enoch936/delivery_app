@@ -925,8 +925,9 @@ class ApiClient {
         response.statusCode,
       );
     } on http.ClientException catch (error) {
-      if (method == 'GET' && attempt < maxAttempts - 1) {
-        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+      if (attempt < maxAttempts - 1) {
+        connectionState.value = ConnectionStateLabel.connecting;
+        await Future<void>.delayed(Duration(milliseconds: 600 << attempt));
         continue;
       }
       return _networkFailure(
@@ -936,14 +937,15 @@ class ApiClient {
         allowCache: cacheResponse,
       );
     } on TimeoutException {
-      if (method == 'GET' && attempt < maxAttempts - 1) {
-        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+      if (attempt < maxAttempts - 1) {
+        connectionState.value = ConnectionStateLabel.connecting;
+        await Future<void>.delayed(Duration(milliseconds: 600 << attempt));
         continue;
       }
       return _networkFailure(
         method,
         path,
-        'The request timed out.',
+        'The request timed out. Check your connection and try again.',
         allowCache: cacheResponse,
       );
     }
