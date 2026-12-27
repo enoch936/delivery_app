@@ -1,13 +1,14 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
-import type { AddressRecord } from "./addresses.types.js";
+import type { AddressRecord, AddressType } from "./addresses.types.js";
 
 const MAX_ADDRESSES_PER_USER = 20;
 
 type AddressRow = {
   id: string;
   label: string;
+  address_type: AddressType | null;
   recipient_name: string;
   phone_e164: string;
   address_line: string;
@@ -22,6 +23,7 @@ type AddressRow = {
 
 export type AddressInput = Readonly<{
   label?: string;
+  addressType?: AddressType;
   recipientName?: string;
   phoneE164?: string;
   addressLine?: string;
@@ -40,7 +42,7 @@ export class AddressesService {
 
   async list(userId: string): Promise<{ items: AddressRecord[] }> {
     const result = await this.database.query<AddressRow>(
-      `SELECT id, label, recipient_name, phone_e164, address_line, delivery_instructions,
+      `SELECT id, label, address_type, recipient_name, phone_e164, address_line, delivery_instructions,
               ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude,
               service_zone_id, is_default, created_at, updated_at
        FROM customer_addresses WHERE user_id = $1 ORDER BY is_default DESC, created_at DESC`,
@@ -65,15 +67,15 @@ export class AddressesService {
       if (input.isDefault) await client.query("UPDATE customer_addresses SET is_default = false WHERE user_id = $1 AND is_default = true", [userId]);
       const isDefault = input.isDefault || (count.rows[0]?.count ?? 0) === 0;
       const result = await client.query<AddressRow>(
-        `INSERT INTO customer_addresses (user_id, label, recipient_name, phone_e164, address_line, delivery_instructions, location, is_default)
-         VALUES ($1, $2, $3, $4, $5, $6,
-           CASE WHEN $7::double precision IS NULL OR $8::double precision IS NULL THEN NULL
-                ELSE ST_SetSRID(ST_MakePoint($8, $7), 4326) END,
-           $9)
-         RETURNING id, label, recipient_name, phone_e164, address_line, delivery_instructions,
+        `INSERT INTO customer_addresses (user_id, label, address_type, recipient_name, phone_e164, address_line, delivery_instructions, location, is_default)
+         VALUES ($1, $2, $3, $4, $5, $6, $7,
+           CASE WHEN $8::double precision IS NULL OR $9::double precision IS NULL THEN NULL
+                ELSE ST_SetSRID(ST_MakePoint($9, $8), 4326) END,
+           $10)
+         RETURNING id, label, address_type, recipient_name, phone_e164, address_line, delivery_instructions,
                    ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude,
                    service_zone_id, is_default, created_at, updated_at`,
-        [userId, input.label, input.recipientName, input.phoneE164, input.addressLine, input.deliveryInstructions ?? null, input.latitude ?? null, input.longitude ?? null, isDefault]
+        [userId, input.label, input.addressType ?? 'other', input.recipientName, input.phoneE164, input.addressLine, input.deliveryInstructions ?? null, input.latitude ?? null, input.longitude ?? null, isDefault]
       );
       const row = result.rows[0];
       if (!row) throw new Error("Address insert did not return a row.");
@@ -99,7 +101,7 @@ export class AddressesService {
   async update(userId: string, addressId: string, input: AddressInput, requestId: string | null = null): Promise<AddressRecord> {
     return this.database.withTransaction(async (client) => {
       const existing = await client.query<AddressRow>(
-        `SELECT id, label, recipient_name, phone_e164, address_line, delivery_instructions,
+        `SELECT id, label, address_type, recipient_name, phone_e164, address_line, delivery_instructions,
                 ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude,
                 service_zone_id, is_default, created_at, updated_at
          FROM customer_addresses WHERE id = $1 AND user_id = $2 FOR UPDATE`,
@@ -113,18 +115,19 @@ export class AddressesService {
       const result = await client.query<AddressRow>(
         `UPDATE customer_addresses SET
            label = COALESCE($3, label),
-           recipient_name = COALESCE($4, recipient_name),
-           phone_e164 = COALESCE($5, phone_e164),
-           address_line = COALESCE($6, address_line),
-           delivery_instructions = CASE WHEN $7 THEN $8 ELSE delivery_instructions END,
-           location = CASE WHEN $9::double precision IS NULL OR $10::double precision IS NULL THEN NULL
-                           ELSE ST_SetSRID(ST_MakePoint($10, $9), 4326) END,
-           is_default = COALESCE($11, is_default)
+           address_type = COALESCE($4, address_type),
+           recipient_name = COALESCE($5, recipient_name),
+           phone_e164 = COALESCE($6, phone_e164),
+           address_line = COALESCE($7, address_line),
+           delivery_instructions = CASE WHEN $8 THEN $9 ELSE delivery_instructions END,
+           location = CASE WHEN $10::double precision IS NULL OR $11::double precision IS NULL THEN NULL
+                           ELSE ST_SetSRID(ST_MakePoint($11, $10), 4326) END,
+           is_default = COALESCE($12, is_default)
          WHERE id = $1 AND user_id = $2
-         RETURNING id, label, recipient_name, phone_e164, address_line, delivery_instructions,
+         RETURNING id, label, address_type, recipient_name, phone_e164, address_line, delivery_instructions,
                    ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude,
                    service_zone_id, is_default, created_at, updated_at`,
-        [addressId, userId, input.label ?? null, input.recipientName ?? null, input.phoneE164 ?? null, input.addressLine ?? null,
+        [addressId, userId, input.label ?? null, input.addressType ?? null, input.recipientName ?? null, input.phoneE164 ?? null, input.addressLine ?? null,
           input.deliveryInstructions !== undefined, input.deliveryInstructions ?? null, latitude, longitude, input.isDefault ?? null]
       );
       const row = result.rows[0];
@@ -181,6 +184,7 @@ function mapAddress(row: AddressRow): AddressRecord {
   return {
     id: row.id,
     label: row.label,
+    addressType: row.address_type ?? 'other',
     recipientName: row.recipient_name,
     phoneE164: row.phone_e164,
     addressLine: row.address_line,

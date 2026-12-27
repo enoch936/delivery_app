@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { IsBoolean, IsLatitude, IsLongitude, IsOptional, IsString, Length, Matches, MaxLength } from "class-validator";
+import { IsBoolean, IsIn, IsLatitude, IsLongitude, IsOptional, IsString, Length, Matches, MaxLength } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
@@ -11,6 +11,7 @@ const trim = ({ value }: { value: unknown }) => (typeof value === "string" ? val
 
 class CreateAddressDto {
   @Transform(trim) @IsString() @Length(1, 40) label!: string;
+  @IsOptional() @IsIn(['home', 'work', 'other', 'saved_place']) addressType?: 'home' | 'work' | 'other' | 'saved_place';
   @Transform(trim) @IsString() @Length(2, 120) recipientName!: string;
   @Transform(trim) @Matches(/^\+[1-9]\d{7,14}$/) phoneE164!: string;
   @Transform(trim) @IsString() @Length(5, 400) addressLine!: string;
@@ -22,6 +23,7 @@ class CreateAddressDto {
 
 class UpdateAddressDto {
   @IsOptional() @Transform(trim) @IsString() @Length(1, 40) label?: string;
+  @IsOptional() @IsIn(['home', 'work', 'other', 'saved_place']) addressType?: 'home' | 'work' | 'other' | 'saved_place';
   @IsOptional() @Transform(trim) @IsString() @Length(2, 120) recipientName?: string;
   @IsOptional() @Transform(trim) @Matches(/^\+[1-9]\d{7,14}$/) phoneE164?: string;
   @IsOptional() @Transform(trim) @IsString() @Length(5, 400) addressLine?: string;

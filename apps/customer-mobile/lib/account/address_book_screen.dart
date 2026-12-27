@@ -134,8 +134,13 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                     children: [
                       Row(
                         children: [
-                          const Icon(
-                            Icons.location_on,
+                          Icon(
+                            switch (address['addressType']?.toString()) {
+                              'home' => Icons.home_rounded,
+                              'work' => Icons.work_rounded,
+                              'saved_place' => Icons.bookmark_rounded,
+                              _ => Icons.location_on_rounded,
+                            },
                             color: accountAccent,
                             size: 20,
                           ),
@@ -199,6 +204,8 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                             Icons.call_outlined,
                             address['phoneE164']?.toString() ?? '',
                           ),
+                          if (address['latitude'] != null && address['longitude'] != null)
+                            _meta(Icons.my_location_outlined, 'Pinned on map'),
                         ],
                       ),
                       if (instructions != null && instructions.isNotEmpty) ...[
@@ -274,12 +281,35 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
   late final TextEditingController line;
   late final TextEditingController instructions;
   late bool isDefault;
+  String addressType = 'other';
   double? latitude;
   double? longitude;
   String? pinnedAddress;
   bool busy = false;
 
   bool get editing => widget.address != null;
+
+  String _inferTypeFromLabel(String value) {
+    final v = value.trim().toLowerCase();
+    if (v == 'home') return 'home';
+    if (v == 'work') return 'work';
+    if (v == 'other') return 'other';
+    return v.isEmpty ? 'home' : 'saved_place';
+  }
+
+  void _selectType(String type) {
+    setState(() {
+      addressType = type;
+      if (type == 'home') label.text = 'Home';
+      if (type == 'work') label.text = 'Work';
+      if (type == 'other' && (label.text.trim().isEmpty || {'Home', 'Work'}.contains(label.text.trim()))) {
+        label.text = 'Other';
+      }
+      if (type == 'saved_place' && {'Home', 'Work', 'Other'}.contains(label.text.trim())) {
+        label.clear();
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -297,6 +327,9 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
       text: address['deliveryInstructions']?.toString() ?? '',
     );
     isDefault = address['isDefault'] == true;
+    addressType = (address['addressType']?.toString().isNotEmpty == true)
+        ? address['addressType'].toString()
+        : _inferTypeFromLabel(label.text);
     latitude = (address['latitude'] as num?)?.toDouble();
     longitude = (address['longitude'] as num?)?.toDouble();
   }
@@ -343,6 +376,7 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
     setState(() => busy = true);
     final payload = {
       'label': label.text.trim(),
+      'addressType': addressType,
       'recipientName': recipient.text.trim(),
       'phoneE164': phone.text.trim(),
       'addressLine': line.text.trim(),
@@ -379,13 +413,34 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
           children: [
+            const Text('Address type', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final entry in const [
+                  ('home', 'Home', Icons.home_outlined),
+                  ('work', 'Work', Icons.work_outline),
+                  ('other', 'Other', Icons.place_outlined),
+                  ('saved_place', 'Saved place', Icons.bookmark_border),
+                ])
+                  ChoiceChip(
+                    label: Text(entry.$2),
+                    avatar: Icon(entry.$3, size: 16),
+                    selected: addressType == entry.$1,
+                    onSelected: (_) => _selectType(entry.$1),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
             TextFormField(
               controller: label,
               textInputAction: TextInputAction.next,
               maxLength: 40,
-              decoration: const InputDecoration(
-                labelText: 'Label',
-                hintText: 'Home, Work, Parents…',
+              decoration: InputDecoration(
+                labelText: addressType == 'saved_place' ? 'Place name' : 'Label',
+                hintText: addressType == 'saved_place' ? 'Parents, Gym, School…' : 'Home, Work, Other…',
                 counterText: '',
               ),
               validator: (value) =>
