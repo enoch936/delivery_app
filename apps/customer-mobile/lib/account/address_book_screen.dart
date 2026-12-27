@@ -101,7 +101,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
       ),
       body: Builder(
         builder: (context) {
-          if (loading) return const AccountLoading();
+          if (loading) return AccountLoadingWithRetry(message: 'Connecting to load your addresses…', onRetry: _load);
           if (error != null) {
             return AccountEmpty(
               icon: Icons.cloud_off_outlined,

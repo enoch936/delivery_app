@@ -308,3 +308,64 @@ Future<bool> confirmAccountAction(
   );
   return result == true;
 }
+
+class AccountLoadingWithRetry extends StatefulWidget {
+  const AccountLoadingWithRetry({
+    super.key,
+    this.message = 'Connecting…',
+    this.timeout = const Duration(seconds: 12),
+    this.onRetry,
+  });
+
+  final String message;
+  final Duration timeout;
+  final Future<void> Function()? onRetry;
+
+  @override
+  State<AccountLoadingWithRetry> createState() => _AccountLoadingWithRetryState();
+}
+
+class _AccountLoadingWithRetryState extends State<AccountLoadingWithRetry> {
+  bool _timedOut = false;
+
+  @override
+  void initState() {
+    super.initState();
+    Future<void>.delayed(widget.timeout, () {
+      if (mounted) setState(() => _timedOut = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_timedOut) return const AccountLoading();
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.wifi_tethering, color: accountMuted, size: 32),
+            const SizedBox(height: 12),
+            Text(widget.message, textAlign: TextAlign.center, style: const TextStyle(color: accountMuted)),
+            const SizedBox(height: 12),
+            if (widget.onRetry != null)
+              FilledButton.icon(
+                onPressed: () async {
+                  setState(() => _timedOut = false);
+                  await widget.onRetry!.call();
+                  if (mounted) {
+                    Future<void>.delayed(widget.timeout, () {
+                      if (mounted) setState(() => _timedOut = true);
+                    });
+                  }
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
