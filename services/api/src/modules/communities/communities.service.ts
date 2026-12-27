@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+﻿import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
@@ -604,6 +604,39 @@ export class CommunitiesService {
     }));
   }
 
+  async listJoinRequests(userId: string, communityId: string) {
+    const auth = await this.authority(userId, communityId);
+    if (!canPerform("approve_requests", auth)) {
+      throw new ForbiddenException("Only the owner or admins with the approve requests permission can review join requests.");
+    }
+    const rows = await this.database.query<{ user_id: string; display_name: string | null; handle: string | null; created_at: Date }>(
+      `SELECT cm.user_id,u.display_name,sp.handle,cm.created_at FROM social_community_members cm
+       JOIN users u ON u.id=cm.user_id LEFT JOIN social_profiles sp ON sp.user_id=u.id
+       WHERE cm.community_id=$1 AND cm.status='pending' ORDER BY cm.created_at LIMIT 100`, [communityId]
+    );
+    return { items: rows.rows.map((row) => ({ userId: row.user_id, displayName: row.display_name, handle: row.handle, requestedAt: row.created_at.toISOString() })) };
+  }
+
+  async reviewJoinRequest(userId: string, communityId: string, targetUserId: string, action: "approve" | "reject", requestId: string | null) {
+    await this.assertJoinApprover(userId, communityId);
+    await this.transaction(async (query, emit) => {
+      const row = await query<{ status: string }>("SELECT status FROM social_community_members WHERE community_id=$1 AND user_id=$2 FOR UPDATE", [communityId, targetUserId]);
+      const current = row.rows[0];
+      if (!current || current.status !== "pending") throw new NotFoundException("Join request not found.");
+      if (action === "approve") {
+        await query("UPDATE social_community_members SET status='active', responded_at=now() WHERE community_id=$1 AND user_id=$2", [communityId, targetUserId]);
+      } else {
+        await query("DELETE FROM social_community_members WHERE community_id=$1 AND user_id=$2 AND status='pending'", [communityId, targetUserId]);
+      }
+      await emit(`community.join.${action}d`, { communityId, actorUserId: userId, targetUserId });
+    });
+    await this.audit.record({ actorUserId: userId, action: `community.join.${action}`, entityType: "social_community", entityId: communityId, requestId, metadata: { targetUserId } });
+    if (action === "approve") {
+      await this.notifications.create({ userId: targetUserId, type: "community.join_approved", title: "Join request approved", body: "Your request to join the community was approved.", data: { communityId } });
+    }
+    return { status: action === "approve" ? "active" : "rejected" };
+  }
+
   /** Used by SocialService join-request approval to enforce the approve_requests capability. */
   async assertJoinApprover(userId: string, communityId: string): Promise<void> {
     const auth = await this.authority(userId, communityId);
@@ -612,3 +645,4 @@ export class CommunitiesService {
     throw new ForbiddenException("Only the owner or admins with the approve requests permission can review join requests.");
   }
 }
+

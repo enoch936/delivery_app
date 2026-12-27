@@ -2874,6 +2874,7 @@ class _OxDeliveryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isPickup = order['fulfillmentType'] == 'pickup';
+    final isBooking = order['fulfillmentType'] == 'booking' || order['orderType'] == 'booking';
     final pickup = asMap(order['pickupLocation']);
     final address = asMap(order['deliveryAddress']);
     final lines =
@@ -2905,7 +2906,7 @@ class _OxDeliveryCard extends StatelessWidget {
                 const Icon(Icons.location_on_outlined, size: 20),
                 const SizedBox(width: 8),
                 Text(
-                  isPickup ? 'Pickup details' : 'Delivery details',
+                  isPickup ? 'Pickup details' : (isBooking ? 'Booking details' : 'Delivery details'),
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w800,
                   ),
@@ -2947,7 +2948,7 @@ class _OxDeliveryCard extends StatelessWidget {
                     const Icon(Icons.pin_outlined, size: 18),
                     const SizedBox(width: 8),
                     Text(
-                      isPickup ? 'Pickup code: ' : 'Delivery code: ',
+                      isPickup ? 'Pickup code: ' : (isBooking ? 'Booking reference: ' : 'Delivery code: '),
                       style: theme.textTheme.bodySmall,
                     ),
                     Text(

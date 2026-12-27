@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
+﻿import { Body, Controller, Delete, Get, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
@@ -140,8 +140,25 @@ export class CommunitiesController {
     return this.communities.moderateMessage(requireUser(request).id, communityId, messageId, action, requestId(request));
   }
 
+  @Get(":communityId/join-requests")
+  joinRequests(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) communityId: string) {
+    return this.communities.listJoinRequests(requireUser(request).id, communityId);
+  }
+
+  @Post(":communityId/join-requests/:targetUserId/:action")
+  @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "community-join-review" })
+  reviewJoinRequest(
+    @Req() request: AuthenticatedRequest,
+    @Param("communityId", ParseUUIDPipe) communityId: string,
+    @Param("targetUserId", ParseUUIDPipe) targetUserId: string,
+    @Param("action", new ParseEnumPipe(["approve", "reject"])) action: "approve" | "reject"
+  ) {
+    return this.communities.reviewJoinRequest(requireUser(request).id, communityId, targetUserId, action, requestId(request));
+  }
+
   @Get(":communityId/events")
   events(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) communityId: string, @Query() query: EventsQuery) {
     return this.communities.eventsSince(requireUser(request).id, communityId, query.sinceSeq ?? 0, query.limit ?? 100);
   }
 }
+
