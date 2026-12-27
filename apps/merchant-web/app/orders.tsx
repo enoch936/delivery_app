@@ -533,14 +533,14 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
       <span>Order source</span><span>{(detail.checkoutChannel ?? "app").replaceAll("_", " ")}</span>
       {detail.tableReference ? <><span>Table</span><span>{detail.tableReference}</span></> : null}
       {detail.pickupLocation ? <><span>Pickup location</span><span>{detail.pickupLocation.name}{detail.pickupLocation.addressLine ? ` · ${detail.pickupLocation.addressLine}` : ""}</span></> : null}
-      <span>Delivery estimate</span><span>{detail.deliveryEstimateMinutes ? `~${detail.deliveryEstimateMinutes} min` : "—"}</span>
+      <span>{detail.fulfillmentType === "booking" ? "Booking timing" : "Delivery estimate"}</span><span>{detail.deliveryEstimateMinutes ? `~${detail.deliveryEstimateMinutes} min` : "—"}</span>
       <span>Scheduled</span><span>{detail.scheduledFor ? new Date(detail.scheduledFor).toLocaleString() : "—"}</span>
     </div>
 
     {detail.fulfillmentType === "delivery" && <OrderDeliveryMap orderId={detail.id} />}
 
     {detail.customer ? <section className="panel">
-      <div className="panel-head"><div><p className="eyebrow">CUSTOMER</p><h2>Customer & delivery</h2></div></div>
+      <div className="panel-head"><div><p className="eyebrow">CUSTOMER</p><h2>{detail.fulfillmentType === "booking" ? "Customer & booking" : "Customer & delivery"}</h2></div></div>
       <div className="flag-row">
         <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
           <ProfileAvatar name={detail.customer.displayName} url={detail.customer.avatarUrl} size={44} />
