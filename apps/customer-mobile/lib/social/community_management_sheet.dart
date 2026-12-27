@@ -769,8 +769,8 @@ class _CommunityManagementScreenState
                       Expanded(
                         child: Text(
                           details['joinRequiresApproval'] == true
-                              ? 'Join requests require approval'
-                              : 'Anyone can join',
+                              ? 'Join requests require approval by the owner or admins with approve permission.'
+                              : 'Anyone can join this community.',
                         ),
                       ),
                     ],
