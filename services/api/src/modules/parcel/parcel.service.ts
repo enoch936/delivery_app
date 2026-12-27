@@ -7,7 +7,7 @@
   NotFoundException
 } from "@nestjs/common";
 import type { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
-import { calculateDeliveryPrice } from "@delivery-app/domain";
+import { assertParcelTransition, calculateDeliveryPrice, type ParcelRequestStatus } from "@delivery-app/domain";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
@@ -877,12 +877,12 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       if (parcel.assigned_courier_user_id !== courierUserId) {
         throw new ForbiddenException("This parcel is assigned to a different courier.");
       }
-      const nextStatus = action;
-      const validTransition =
-        (action === "picked_up" && parcel.status === "assigned") ||
-        (action === "in_transit" && parcel.status === "picked_up") ||
-        (action === "delivered" && parcel.status === "in_transit");
-      if (!validTransition) throw new ConflictException("This parcel cannot take that action in its current status.");
+      const nextStatus = action as ParcelRequestStatus;
+      try {
+        assertParcelTransition(parcel.status as ParcelRequestStatus, nextStatus);
+      } catch {
+        throw new ConflictException("This parcel cannot take that action in its current status.");
+      }
       if (action === "delivered") {
         if (parcel.delivery_attempt_count >= 5) {
           throw new ConflictException("Recipient code attempts are locked. Contact support to verify this handoff.");
@@ -1043,7 +1043,9 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       const parcel = result.rows[0];
       if (!parcel) throw new NotFoundException("Parcel request not found.");
       if (parcel.requester_user_id !== userId) throw new ForbiddenException("You cannot cancel this parcel request.");
-      if (["picked_up", "in_transit", ...TERMINAL_PARCEL_STATUSES].includes(parcel.status)) {
+      try {
+        assertParcelTransition(parcel.status as ParcelRequestStatus, "cancelled");
+      } catch {
         throw new ConflictException("This parcel can no longer be cancelled by the sender.");
       }
       await client.query(
