@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import test from "node:test";
 import type { PoolClient } from "pg";
 import type { AuditService } from "../src/common/audit.service.js";
@@ -97,7 +97,7 @@ test("courier earnings include paid delivered parcels in totals and recent histo
       throw new Error(`Unexpected query: ${sql}`);
     }
   } as unknown as DatabaseService;
-  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never);
+  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never, {} as never);
   const earnings = await service.earnings("courier-1");
   assert.equal(earnings.completedDeliveries, 2);
   assert.equal(earnings.grossEarningsMinor, 700);
@@ -137,7 +137,7 @@ test("courier earnings report today, weekly bars, cash on hand and delivery brea
       throw new Error(`Unexpected query: ${sql}`);
     }
   } as unknown as DatabaseService;
-  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never);
+  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never, {} as never);
   const earnings = await service.earnings("courier-1");
   assert.equal(earnings.todayEarningsMinor, 550);
   assert.equal(earnings.todayDeliveries, 1);
@@ -165,9 +165,11 @@ test("courier earnings disputes reject payouts belonging to another courier", as
       throw new Error(`Unexpected query: ${sql}`);
     }
   } as unknown as DatabaseService;
-  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never);
+  const service = new CourierService(database, {} as OrdersService, {} as SupportService, {} as LatestLocationService, { getJson: async () => null, setJson: async () => true } as never, {} as never);
   await assert.rejects(
     () => service.createEarningsDispute("courier-1", { subject: "Missing payout", message: "Payout missing", payoutId: "payout-other" }),
     /Payout not found/
   );
 });
+
+

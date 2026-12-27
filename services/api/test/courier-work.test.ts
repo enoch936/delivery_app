@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import test from "node:test";
 import type { PoolClient } from "pg";
 import { CourierService } from "../src/modules/courier/courier.service.js";
@@ -67,6 +67,7 @@ test("courier location retention cleanup deletes old samples in bounded batches"
     {} as never,
     {} as never,
     {} as never,
+    {} as never,
     {} as never
   );
   await (service as unknown as { cleanupLocationHistory(): Promise<void> }).cleanupLocationHistory();
@@ -98,7 +99,7 @@ test("recordLocation uses Redis fast path and batches DB writes when Redis is he
     setIfAbsent: async (key: string) => { if (seenKeys.has(key)) return false; seenKeys.add(key); return true; },
     del: async () => true
   };
-  const service = new CourierService(database as never, {} as never, {} as never, latestLocation as never, redis as never);
+  const service = new CourierService(database as never, {} as never, {} as never, latestLocation as never, redis as never, {} as never);
 
   const first = await service.recordLocation("courier-1", { latitude: 9.01, longitude: 38.75, accuracyMeters: 5 }, "op-key-1234567890");
   const dup = await service.recordLocation("courier-1", { latitude: 9.01, longitude: 38.75 }, "op-key-1234567890");
@@ -136,7 +137,7 @@ test("recordLocation falls back to PostgreSQL transaction when Redis is unavaila
     setIfAbsent: async () => null,
     del: async () => false
   };
-  const service = new CourierService(database as never, {} as never, {} as never, latestLocation as never, redis as never);
+  const service = new CourierService(database as never, {} as never, {} as never, latestLocation as never, redis as never, {} as never);
 
   const res = await service.recordLocation("courier-1", { latitude: 9.01, longitude: 38.75 }, "op-key-abcdefghij");
   assert.deepEqual(res, { recorded: true });
@@ -150,7 +151,7 @@ test("setAvailability invalidates cached courier availability", async () => {
     withTransaction: async (fn: (client: PoolClient) => Promise<unknown>) => fn({ query: async () => ({ rows: [], rowCount: 1 }) } as unknown as PoolClient)
   };
   const redis = { del: async (key: string) => { deleted.push(key); return true; } };
-  const service = new CourierService(database as never, {} as never, {} as never, {} as never, redis as never);
+  const service = new CourierService(database as never, {} as never, {} as never, {} as never, redis as never, {} as never);
 
   await service.setAvailability("courier-1", { isOnline: false });
   assert.deepEqual(deleted, ["courier:availability:courier-1"]);
@@ -204,7 +205,7 @@ test("courier profile exposes server-computed verification progress with require
       throw new Error(`Unexpected query: ${sql}`);
     }
   };
-  const service = new CourierService(database as never, {} as never, {} as never, {} as never, { getJson: async () => null, setJson: async () => false } as never);
+  const service = new CourierService(database as never, {} as never, {} as never, {} as never, { getJson: async () => null, setJson: async () => false } as never, {} as never);
 
   const profile = await service.profile("courier-1");
   assert.equal(profile.verificationProgress.total, 4);
@@ -255,7 +256,7 @@ test("completing safety training records a verification event and returns update
       throw new Error(`Unexpected query: ${sql}`);
     }
   };
-  const service = new CourierService(database as never, {} as never, {} as never, {} as never, { getJson: async () => null, setJson: async () => false } as never);
+  const service = new CourierService(database as never, {} as never, {} as never, {} as never, { getJson: async () => null, setJson: async () => false } as never, {} as never);
 
   const result = await service.completeTraining("courier-1", { trainingAcknowledged: true });
   assert.match(statements[0]?.sql ?? "", /jsonb_set/);
@@ -263,3 +264,4 @@ test("completing safety training records a verification event and returns update
   assert.equal(result.verificationProgress.steps[3]?.done, true);
   assert.equal(result.verificationProgress.percent, 75);
 });
+

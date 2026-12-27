@@ -45,7 +45,7 @@ export type RuntimeConfig = Readonly<{
   maxPendingOffersPerCourier: number;
   deliveryProofOtpRequired: boolean;
   taxRateBps: number;
-  mapsProvider: "disabled" | "configured";
+  mapsProvider: "disabled" | "estimate" | "valhalla" | "configured";
   pushProvider: "disabled" | "fcm";
   firebaseServiceAccountJson: string | undefined;
   publicApiBaseUrl: string;
@@ -195,7 +195,14 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
   if (paymentsProvider === "stripe" && (!environment.STRIPE_SECRET_KEY || !environment.STRIPE_WEBHOOK_SECRET)) {
     throw new Error("STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET are required when the stripe provider is enabled.");
   }
-  const mapsProvider = environment.MAPS_PROVIDER === "configured" ? "configured" : "disabled";
+  const rawMapsProvider = (environment.MAPS_PROVIDER ?? "").trim().toLowerCase();
+  const mapsProvider = rawMapsProvider === "valhalla"
+    ? "valhalla"
+    : rawMapsProvider === "estimate"
+      ? "estimate"
+      : rawMapsProvider === "configured"
+        ? "configured"
+        : "disabled";
   const pushProvider = environment.PUSH_PROVIDER === "fcm" ? "fcm" : "disabled";
   const aiBaseUrl = (environment.AI_BASE_URL?.trim() || environment.NEON_AI_GATEWAY_BASE_URL?.trim() || "").replace(/\/$/, "") || undefined;
   const aiApiKey = environment.AI_API_KEY?.trim() || environment.NEON_AI_GATEWAY_TOKEN?.trim() || undefined;

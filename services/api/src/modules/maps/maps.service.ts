@@ -78,8 +78,10 @@ export class MapsService {
         glyphs: Boolean(config.mapGlyphsUrl)
       },
       routing: {
-        provider: config.valhallaUrl ? "valhalla" : "estimate",
-        available: Boolean(config.valhallaUrl),
+        provider: (config.mapsProvider === "estimate" || config.mapsProvider === "disabled")
+          ? "estimate"
+          : (config.valhallaUrl ? "valhalla" : "estimate"),
+        available: config.mapsProvider !== "disabled" && (config.mapsProvider === "estimate" ? true : Boolean(config.valhallaUrl)),
         profiles: ["auto", "motorcycle", "pedestrian", "bicycle"],
         detourFactor: config.routeDetourFactor
       },
@@ -122,10 +124,11 @@ export class MapsService {
     };
     if (input.alternates > 0) body.alternates = Math.min(input.alternates, 2);
     const config = readRuntimeConfig();
-    const cacheKey = routeCacheKey(config.valhallaUrl ? "route" : "route-estimate", input.profile, body);
+    const useValhalla = config.mapsProvider !== "estimate" && config.mapsProvider !== "disabled" && Boolean(config.valhallaUrl);
+    const cacheKey = routeCacheKey(useValhalla ? "route" : "route-estimate", input.profile, body);
     const cached = await this.redis.getJson<RouteResult>(cacheKey);
     if (cached) return cached;
-    if (!config.valhallaUrl) {
+    if (!useValhalla) {
       const result = estimateRoute(input.locations, input.profile, config.routeDetourFactor, config.routeAverageSpeedKph[input.profile]);
       await this.redis.setJson(cacheKey, result, config.routeCacheTtlSeconds);
       return result;
@@ -151,10 +154,11 @@ export class MapsService {
       costing: input.profile
     };
     const config = readRuntimeConfig();
-    const cacheKey = routeCacheKey(config.valhallaUrl ? "matrix" : "matrix-estimate", input.profile, body);
+    const useValhalla = config.mapsProvider !== "estimate" && config.mapsProvider !== "disabled" && Boolean(config.valhallaUrl);
+    const cacheKey = routeCacheKey(useValhalla ? "matrix" : "matrix-estimate", input.profile, body);
     const cached = await this.redis.getJson<unknown>(cacheKey);
     if (cached) return cached;
-    if (!config.valhallaUrl) {
+    if (!useValhalla) {
       const result = {
         provider: "estimate" as const,
         profile: input.profile,
@@ -193,7 +197,8 @@ export class MapsService {
   async match(input: Readonly<{ shape: readonly GeoPoint[]; profile: RouteProfile }>) {
     if (input.shape.length < 2) throw new BadRequestException("At least two shape points are required.");
     const config = readRuntimeConfig();
-    if (!config.valhallaUrl) {
+    const useValhalla = config.mapsProvider !== "estimate" && config.mapsProvider !== "disabled" && Boolean(config.valhallaUrl);
+    if (!useValhalla) {
       const distanceMeters = estimateDistanceMeters(input.shape, config.routeDetourFactor);
       return {
         provider: "estimate" as const,

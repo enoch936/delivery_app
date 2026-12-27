@@ -35,6 +35,10 @@ function noopNotifications() {
   return { create: async () => undefined } as never;
 }
 
+function noopStorage() {
+  return { read: async () => Buffer.from(""), put: async () => ({ storageKey: "k", provider: "local_private", contentType: "application/octet-stream", sizeBytes: 0, checksumSha256: "", fileName: "f" }) } as never;
+}
+
 test("merchant status changes require a non-blank reason and audit the normalized value", async () => {
   const queries: { sql: string; values?: readonly unknown[] | undefined }[] = [];
   const { service: audit, entries } = auditRecorder();
@@ -42,7 +46,7 @@ test("merchant status changes require a non-blank reason and audit the normalize
     queries.push({ sql, values });
     return { rows: [{ id: TARGET, business_kind: "restaurant" }], rowCount: 1 };
   });
-  const admin = new AdminService(db, audit, noopNotifications());
+  const admin = new AdminService(db, audit, noopNotifications(), noopStorage());
 
   await assert.rejects(
     () => admin.setMerchantStatus(ACTOR, TARGET, "closed", "   ", null),
@@ -70,7 +74,7 @@ test("document and courier rejections or suspensions require a reason", async ()
     if (sql.includes("FROM courier_profiles")) return { rows: [{ status: "pending" }], rowCount: 1 };
     return { rows: [{ merchant_id: TARGET, courier_user_id: TARGET, document_type: "license" }], rowCount: 1 };
   });
-  const admin = new AdminService(db, audit, noopNotifications());
+  const admin = new AdminService(db, audit, noopNotifications(), noopStorage());
 
   await assert.rejects(() => admin.reviewMerchantDocument(ACTOR, TARGET, "rejected", "  ", null), BadRequestException);
   await assert.rejects(() => admin.reviewDocument(ACTOR, TARGET, "rejected", "", null), BadRequestException);

@@ -1,9 +1,8 @@
 ﻿import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException } from "@nestjs/common";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
+import { StorageService } from "../../common/storage/storage.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { SUPPORT_CATEGORIES, SUPPORT_FAQS, RUNTIME_CONFIG, SUPPORT_STATUS_TRANSITIONS, SUPPORT_TICKET_STATUSES, DEFAULT_SUPPORT_SLA_POLICY, canTransitionSupportStatus, isSupportTicketStatus, normalizeSupportPriority, supportStatusRequiresReason } from "./support.types.js";
 import type { SupportSlaPolicy, SupportTicketPriority } from "./support.types.js";
@@ -35,6 +34,7 @@ export class SupportService {
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly storage: StorageService,
     @Inject(RUNTIME_CONFIG) private readonly config: RuntimeConfig
   ) {}
 
@@ -129,26 +129,28 @@ export class SupportService {
     const detected = this.detectContentType(buffer);
     if (!detected || detected !== contentType) throw new BadRequestException("Attachment content does not match its declared type.");
     const safeName = this.sanitizeFileName(input.fileName, ext);
-    const root = this.storageRoot();
-    const dir = join(root, userId);
-    await mkdir(dir, { recursive: true });
-    const storageKey = join(userId, `${Date.now()}-${randomUUID()}.${ext}`).replace(/\\/g, "/");
-    await writeFile(join(root, storageKey), buffer);
-    const checksum = createHash("sha256").update(buffer).digest("hex");
+    const stored = await this.storage.put({
+      ownerId: userId,
+      fileName: safeName,
+      contentType,
+      data: buffer,
+      folder: "support-attachments",
+      visibility: "private"
+    });
     const result = await this.database.query<{ id: string; created_at: Date }>(
       `INSERT INTO support_message_attachments (message_id, ticket_id, uploaded_by, storage_key, file_name, content_type, size_bytes, checksum_sha256, storage_provider)
-       VALUES (NULL, NULL, $1, $2, $3, $4, $5, $6, 'local_private') RETURNING id, created_at`,
-      [userId, storageKey, safeName, contentType, buffer.length, checksum]
+       VALUES (NULL, NULL, $1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at`,
+      [userId, stored.url ?? stored.storageKey, safeName, contentType, buffer.length, stored.checksumSha256, stored.provider]
     );
     const row = result.rows[0];
     if (!row) throw new Error("Attachment upload failed.");
-    await this.audit.record({ actorUserId: userId, action: "support.attachment_uploaded", entityType: "support_attachment", entityId: row.id, requestId: null, metadata: { contentType, sizeBytes: buffer.length } });
+    await this.audit.record({ actorUserId: userId, action: "support.attachment_uploaded", entityType: "support_attachment", entityId: row.id, requestId: null, metadata: { contentType, sizeBytes: buffer.length, storageProvider: stored.provider } });
     return { id: row.id, fileName: safeName, contentType, sizeBytes: buffer.length, createdAt: row.created_at.toISOString() };
   }
 
   async downloadAttachment(userId: string, attachmentId: string, staff: boolean) {
-    const result = await this.database.query<{ id: string; ticket_id: string | null; message_id: string | null; uploaded_by: string; storage_key: string; file_name: string; content_type: string; ticket_user_id: string | null; merchant_id: string | null; message_is_internal: boolean | null }>(
-      `SELECT a.id, a.ticket_id, a.message_id, a.uploaded_by, a.storage_key, a.file_name, a.content_type,
+    const result = await this.database.query<{ id: string; ticket_id: string | null; message_id: string | null; uploaded_by: string; storage_key: string; file_name: string; content_type: string; storage_provider: string | null; ticket_user_id: string | null; merchant_id: string | null; message_is_internal: boolean | null }>(
+      `SELECT a.id, a.ticket_id, a.message_id, a.uploaded_by, a.storage_key, a.file_name, a.content_type, a.storage_provider,
               t.user_id AS ticket_user_id, t.merchant_id, m.is_internal AS message_is_internal
        FROM support_message_attachments a
        LEFT JOIN support_tickets t ON t.id = a.ticket_id
@@ -162,9 +164,7 @@ export class SupportService {
     if (row.message_is_internal && !staffAccess) throw new ForbiddenException("Attachment not found.");
     const canRead = staffAccess || row.uploaded_by === userId || row.ticket_user_id === userId || await this.isMerchantMember(userId, row.merchant_id);
     if (!canRead) throw new ForbiddenException("Attachment not found.");
-    const normalized = row.storage_key.replace(/\\/g, "/");
-    if (normalized.includes("..") || normalized.startsWith("/") || normalized.includes(":")) throw new ForbiddenException("Attachment not found.");
-    const body = await readFile(join(this.storageRoot(), normalized));
+    const body = await this.storage.read(row.storage_key, row.storage_provider, row.storage_key.startsWith("http") ? row.storage_key : null);
     return { body, fileName: row.file_name, contentType: row.content_type };
   }
 
@@ -946,9 +946,7 @@ export class SupportService {
     return (result.rowCount ?? 0) > 0;
   }
 
-  private storageRoot() {
-    return process.env.SUPPORT_ATTACHMENT_STORAGE_DIR || join(process.cwd(), "var", "support-attachments");
-  }
+
 }
 
 

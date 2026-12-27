@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { StorageService } from "../../common/storage/storage.service.js";
 import {
   allowedCourierActions,
   effectiveProofMode,
@@ -106,7 +107,8 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     private readonly orders: OrdersService,
     private readonly support: SupportService,
     private readonly latestLocation: LatestLocationService,
-    private readonly redis: RedisService
+    private readonly redis: RedisService,
+    private readonly storage: StorageService
   ) {}
 
   onModuleInit(): void {
@@ -418,20 +420,22 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     try { buffer = Buffer.from(base64, "base64"); } catch { throw new BadRequestException("Invalid document data."); }
     if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) throw new BadRequestException("Document must be between 1 byte and 5 MB.");
     const safeName = input.fileName.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120);
-    const storageRoot = process.env.COURIER_DOCUMENT_STORAGE_DIR || join(process.cwd(), "var", "courier-documents");
-    const directory = join(storageRoot, userId);
-    await mkdir(directory, { recursive: true });
-    const storageKey = join(userId, `${randomUUID()}-${safeName}`);
-    await writeFile(join(storageRoot, storageKey), buffer);
-    const checksum = createHash("sha256").update(buffer).digest("hex");
+    const stored = await this.storage.put({
+      ownerId: userId,
+      fileName: safeName,
+      contentType: input.contentType,
+      data: buffer,
+      folder: "courier-documents",
+      visibility: "private"
+    });
     const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
     if (expiresAt && Number.isNaN(expiresAt.getTime())) throw new BadRequestException("Invalid document expiry date.");
     const result = await this.database.query<{ id: string }>(
       `INSERT INTO courier_documents
         (courier_user_id, document_type, storage_key, storage_provider, original_name, content_type, size_bytes, checksum_sha256, expires_at, status)
-       VALUES ($1,$2,$3,'local_private',$4,$5,$6,$7,$8,'pending')
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending')
        RETURNING id`,
-      [userId, input.documentType, storageKey, safeName, input.contentType, buffer.length, checksum, expiresAt]
+      [userId, input.documentType, stored.url ?? stored.storageKey, stored.provider, safeName, input.contentType, buffer.length, stored.checksumSha256, expiresAt]
     );
     const documentId = result.rows[0]?.id;
     if (!documentId) throw new NotFoundException("Document upload failed.");
@@ -451,8 +455,7 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     if (!row) throw new NotFoundException("Document not found.");
     const isAdmin = roles.includes("admin") || roles.includes("operations") || roles.includes("support");
     if (!isAdmin && row.courier_user_id !== actorUserId) throw new ForbiddenException("You cannot access this document.");
-    const storageRoot = process.env.COURIER_DOCUMENT_STORAGE_DIR || join(process.cwd(), "var", "courier-documents");
-    const file = await readFile(join(storageRoot, row.storage_key));
+    const file = await this.storage.read(row.storage_key, row.storage_provider, row.storage_key.startsWith("http") ? row.storage_key : null);
     return { id: row.id, courierUserId: row.courier_user_id, fileName: row.original_name, contentType: row.content_type ?? "application/octet-stream", dataBase64: file.toString("base64") };
   }
 

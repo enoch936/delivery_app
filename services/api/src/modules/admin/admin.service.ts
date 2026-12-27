@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { StorageService } from "../../common/storage/storage.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { courierAvailabilityKey } from "../../redis/latest-location.service.js";
@@ -14,6 +15,7 @@ export class AdminService {
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly storage: StorageService,
     @Optional() private readonly redis?: RedisService
   ) {}
 
@@ -378,16 +380,15 @@ export class AdminService {
   }
 
   async courierDocumentFile(actorUserId: string, documentId: string, roles: readonly string[]) {
-    const result = await this.database.query<{ id: string; courier_user_id: string; storage_key: string; content_type: string | null; original_name: string | null }>(
-      "SELECT id, courier_user_id, storage_key, content_type, original_name FROM courier_documents WHERE id = $1",
+    const result = await this.database.query<{ id: string; courier_user_id: string; storage_key: string; storage_provider: string | null; content_type: string | null; original_name: string | null }>(
+      "SELECT id, courier_user_id, storage_key, storage_provider, content_type, original_name FROM courier_documents WHERE id = $1",
       [documentId]
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException("Document not found.");
     const isAdmin = roles.includes("admin") || roles.includes("operations") || roles.includes("support");
     if (!isAdmin) throw new ForbiddenException("You cannot access this document.");
-    const storageRoot = process.env.COURIER_DOCUMENT_STORAGE_DIR || join(process.cwd(), "var", "courier-documents");
-    const file = await readFile(join(storageRoot, row.storage_key));
+    const file = await this.storage.read(row.storage_key, row.storage_provider, row.storage_key.startsWith("http") ? row.storage_key : null);
     await this.audit.record({ actorUserId, action: "admin.courier_document_downloaded", entityType: "courier_document", entityId: documentId, requestId: null, metadata: { courierUserId: row.courier_user_id } });
     return { id: row.id, courierUserId: row.courier_user_id, fileName: row.original_name, contentType: row.content_type ?? "application/octet-stream", dataBase64: file.toString("base64") };
   }
