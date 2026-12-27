@@ -1,8 +1,7 @@
-﻿import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+﻿import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { assertBookingTransition, isBookingBusinessKind, type BookingStatus } from "@delivery-app/domain";
 import { DatabaseService } from "../../database/database.service.js";
 import { AuditService } from "../../common/audit.service.js";
-
-const BOOKING_KINDS = new Set(["hotel", "guest_house", "pension"]);
 
 @Injectable()
 export class BookingsService {
@@ -15,7 +14,7 @@ export class BookingsService {
     );
     const row = merchant.rows[0];
     if (!row) throw new NotFoundException("Business not found.");
-    if (!BOOKING_KINDS.has(String(row.business_kind ?? ""))) throw new BadRequestException("This business does not accept bookings.");
+    if (!isBookingBusinessKind(String(row.business_kind ?? ""))) throw new BadRequestException("This business does not accept bookings.");
     const checkIn = new Date(`${input.checkInDate}T00:00:00Z`);
     const checkOut = input.checkOutDate ? new Date(`${input.checkOutDate}T00:00:00Z`) : null;
     if (Number.isNaN(checkIn.getTime())) throw new BadRequestException("Check-in date is invalid.");
@@ -51,24 +50,36 @@ export class BookingsService {
   }
 
   async cancel(userId: string, bookingId: string, requestId: string | null) {
-    const result = await this.database.query<{ id: string }>(
-      "UPDATE business_bookings SET status='cancelled', updated_at=now() WHERE id=$1 AND user_id=$2 AND status='requested' RETURNING id",
+    const current = await this.database.query<{ id: string; status: string }>(
+      "SELECT id, status FROM business_bookings WHERE id=$1 AND user_id=$2",
       [bookingId, userId]
     );
-    if (!result.rows[0]) throw new NotFoundException("Booking not found or cannot be cancelled.");
+    const row = current.rows[0];
+    if (!row) throw new NotFoundException("Booking not found.");
+    try {
+      assertBookingTransition(row.status as BookingStatus, "cancelled");
+    } catch {
+      throw new ConflictException("Booking cannot be cancelled in its current state.");
+    }
+    await this.database.query("UPDATE business_bookings SET status='cancelled', updated_at=now() WHERE id=$1", [bookingId]);
     await this.audit.record({ actorUserId: userId, action: "booking.cancelled", entityType: "business_booking", entityId: bookingId, requestId });
     return { id: bookingId, status: "cancelled" };
   }
 
   async confirm(userId: string, bookingId: string, requestId: string | null) {
-    const row = await this.database.query<{ merchant_id: string }>("SELECT merchant_id FROM business_bookings WHERE id=$1", [bookingId]);
-    const merchantId = row.rows[0]?.merchant_id;
-    if (!merchantId) throw new NotFoundException("Booking not found.");
-    const allowed = await this.database.query("SELECT 1 FROM merchant_memberships WHERE merchant_id=$1 AND user_id=$2 AND role IN ('owner','manager','staff')", [merchantId, userId]);
+    const row = await this.database.query<{ merchant_id: string; status: string }>("SELECT merchant_id, status FROM business_bookings WHERE id=$1", [bookingId]);
+    const booking = row.rows[0];
+    if (!booking?.merchant_id) throw new NotFoundException("Booking not found.");
+    const allowed = await this.database.query("SELECT 1 FROM merchant_memberships WHERE merchant_id=$1 AND user_id=$2 AND role IN ('owner','manager','staff')", [booking.merchant_id, userId]);
     if (!allowed.rows[0]) throw new ForbiddenException("You do not have access to this business.");
-    const result = await this.database.query<{ id: string }>("UPDATE business_bookings SET status='confirmed', updated_at=now() WHERE id=$1 AND status='requested' RETURNING id", [bookingId]);
-    if (!result.rows[0]) throw new NotFoundException("Booking not found or cannot be confirmed.");
-    await this.audit.record({ actorUserId: userId, action: "booking.confirmed", entityType: "business_booking", entityId: bookingId, requestId, metadata: { merchantId } });
+    try {
+      assertBookingTransition(booking.status as BookingStatus, "confirmed");
+    } catch {
+      throw new ConflictException("Booking cannot be confirmed in its current state.");
+    }
+    const result = await this.database.query<{ id: string }>("UPDATE business_bookings SET status='confirmed', updated_at=now() WHERE id=$1 RETURNING id", [bookingId]);
+    if (!result.rows[0]) throw new NotFoundException("Booking not found.");
+    await this.audit.record({ actorUserId: userId, action: "booking.confirmed", entityType: "business_booking", entityId: bookingId, requestId, metadata: { merchantId: booking.merchant_id } });
     return { id: bookingId, status: "confirmed" };
   }
 

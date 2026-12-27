@@ -47,17 +47,23 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     );
     const notification = result.rows[0];
     if (!notification) throw new Error("Notification creation failed.");
+    const isOffer = input.type.startsWith("offer.");
+    const isSecurity = input.type.startsWith("security.") || input.type.startsWith("auth.");
+    const isOrder = input.type.startsWith("order.") || input.type.startsWith("merchant.order.") || input.type.startsWith("dispatch.") || input.type.startsWith("parcel.");
     await executor.query(
       `INSERT INTO notification_deliveries (notification_id, channel, status, attempted_at)
        SELECT $1::uuid, channel, CASE WHEN channel = 'push' THEN 'QUEUED' ELSE 'SENT' END,
          CASE WHEN channel = 'push' THEN NULL ELSE now() END
        FROM notification_preferences np, LATERAL (
          SELECT 'in_app' AS channel
-         UNION ALL SELECT 'push' WHERE np.push_enabled AND ($3::boolean IS FALSE OR (np.promotions AND np.offer_push_enabled))
+         UNION ALL SELECT 'push' WHERE np.push_enabled
+           AND ($3::boolean IS FALSE OR (np.promotions AND np.offer_push_enabled))
+           AND ($4::boolean IS FALSE OR np.security_alerts)
+           AND ($5::boolean IS FALSE OR np.order_updates)
        ) channels
        WHERE np.user_id = $2
        UNION ALL SELECT $1::uuid, 'in_app', 'SENT', now() WHERE NOT EXISTS (SELECT 1 FROM notification_preferences WHERE user_id = $2)`,
-      [notification.id, input.userId, input.type.startsWith("offer.")]
+      [notification.id, input.userId, isOffer, isSecurity, isOrder]
     );
     if (!client) void this.push.flushPending();
     const category = notificationCategory(input.type, input.data);

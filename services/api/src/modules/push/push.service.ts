@@ -92,10 +92,14 @@ export class PushService implements OnModuleDestroy {
       `SELECT dt.token
        FROM device_tokens dt
        LEFT JOIN notification_preferences np ON np.user_id = dt.user_id
+       JOIN notifications n ON n.id = $2
        WHERE dt.user_id = $1
          AND dt.revoked_at IS NULL
-         AND COALESCE(np.push_enabled, true) = true`,
-      [notification.userId]
+         AND COALESCE(np.push_enabled, true) = true
+         AND (n.notification_type NOT LIKE 'offer.%' OR (COALESCE(np.promotions, false) AND COALESCE(np.offer_push_enabled, false)))
+         AND (n.notification_type NOT LIKE 'security.%' AND n.notification_type NOT LIKE 'auth.%' OR COALESCE(np.security_alerts, true))
+         AND ((n.notification_type NOT LIKE 'order.%' AND n.notification_type NOT LIKE 'merchant.order.%' AND n.notification_type NOT LIKE 'dispatch.%' AND n.notification_type NOT LIKE 'parcel.%') OR COALESCE(np.order_updates, true))`,
+      [notification.userId, notification.notificationId]
     );
     if (result.rowCount === 0) {
       await this.database.query(

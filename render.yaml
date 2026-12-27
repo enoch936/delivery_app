@@ -6,7 +6,7 @@
     region: frankfurt
     branch: main
     autoDeployTrigger: commit
-    healthCheckPath: /api/health/ready
+    healthCheckPath: /api/health/live
     buildCommand: npm ci --include=dev && npm run build --workspace @delivery-app/domain --workspace @delivery-app/validation --workspace @delivery-app/api-contracts && npm run build --workspace @delivery-app/api
     startCommand: npm run start --workspace @delivery-app/api
     envVars:
