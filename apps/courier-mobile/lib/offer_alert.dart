@@ -134,7 +134,7 @@ class _OfferRoutePreviewState extends State<OfferRoutePreview> {
   LatLng get _center {
     final pickup = widget.pickup;
     final dropoff = widget.dropoffArea;
-    if (pickup == null) return dropoff ?? const LatLng(9.03, 38.74);
+    if (pickup == null) return dropoff ?? const LatLng(9.0192, 38.7578);
     if (dropoff == null) return pickup;
     return LatLng(
       (pickup.latitude + dropoff.latitude) / 2,

@@ -2006,7 +2006,7 @@ class _OxLiveMapState extends State<_OxLiveMap> {
         MapLibreMap(
           styleString: _styleUrl,
           initialCameraPosition: const CameraPosition(
-            target: LatLng(8.9806, 38.7578),
+            target: LatLng(9.0192, 38.7578),
             zoom: 12,
           ),
           onMapCreated: (controller) => _map = controller,

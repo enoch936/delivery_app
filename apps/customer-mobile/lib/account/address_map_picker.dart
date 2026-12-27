@@ -34,7 +34,7 @@ class AddressMapPickerScreen extends StatefulWidget {
 }
 
 class _AddressMapPickerScreenState extends State<AddressMapPickerScreen> {
-  static const _addisAbaba = LatLng(9.0110, 38.7865);
+  static const _addisAbaba = LatLng(9.0192, 38.7578);
 
   final search = TextEditingController();
   MapLibreMapController? _map;

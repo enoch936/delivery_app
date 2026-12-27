@@ -314,7 +314,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
-    final center = _destination ?? _pickup ?? const LatLng(8.9806, 38.7578);
+    final center = _destination ?? _pickup ?? const LatLng(9.0192, 38.7578);
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.t('Navigate to ${widget.title}', 'ወደ ${widget.title} አምራ')),
