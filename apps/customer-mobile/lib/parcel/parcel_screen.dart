@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../account/account_ui.dart';
 import '../account/address_map_picker.dart';
 import '../main.dart';
 
@@ -657,11 +658,23 @@ class _ParcelScreenState extends State<ParcelScreen> {
           ],
           _buildStepContent(theme),
           const SizedBox(height: 24),
-          Text(
-            'Recent requests',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Recent requests',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (widget.client.session != null && _recent.isNotEmpty)
+                TextButton.icon(
+                  onPressed: _recentLoading ? null : _loadRecent,
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Refresh'),
+                ),
+            ],
           ),
           const SizedBox(height: 8),
           if (widget.client.session == null)
@@ -689,25 +702,86 @@ class _ParcelScreenState extends State<ParcelScreen> {
                 'matching',
                 'assigned',
               }.contains(status);
+              final fee = r['estimatedPriceMinor'];
+              final createdAt = DateTime.tryParse(r['createdAt']?.toString() ?? '');
+              final statusColor = switch (status) {
+                'delivered' || 'completed' => accountSuccess,
+                'cancelled' || 'failed' || 'expired' => accountDanger,
+                'assigned' || 'in_transit' || 'picked_up' || 'en_route' =>
+                  theme.colorScheme.primary,
+                _ => accountMuted,
+              };
               return Card(
                 margin: const EdgeInsets.only(bottom: 8),
-                child: ListTile(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
                   onTap: id.isEmpty ? null : () => _openDetails(id),
-                  title: Text(
-                    '${r['pickupAddressLine'] ?? 'Pickup'} → ${r['dropoffAddressLine'] ?? 'Drop-off'}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '${r['pickupAddressLine'] ?? 'Pickup'} → ${r['dropoffAddressLine'] ?? 'Drop-off'}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  StatusPill(
+                                    label: label(status),
+                                    color: statusColor,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                [
+                                  r['deliveryTypeLabel']?.toString() ?? 'Parcel',
+                                  (r['packageSize']?.toString() ?? 'small')
+                                      .replaceAll('_', ' '),
+                                  if (createdAt != null)
+                                    '${createdAt.month}/${createdAt.day} ${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}',
+                                ].join(' · '),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: accountMuted,
+                                ),
+                              ),
+                              if (fee != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    money(fee as num?, r['currency']?.toString()),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: accountSuccess,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (canCancel && id.isNotEmpty)
+                          IconButton(
+                            tooltip: 'Cancel request',
+                            onPressed: _busy ? null : () => _cancelParcel(id),
+                            icon: const Icon(Icons.close_rounded),
+                          )
+                        else
+                          const Icon(Icons.chevron_right_rounded),
+                      ],
+                    ),
                   ),
-                  subtitle: Text(
-                    '${label(status)} · ${r['deliveryTypeLabel'] ?? 'Parcel'} · ${r['packageSize'] ?? 'small'}',
-                  ),
-                  trailing: canCancel && id.isNotEmpty
-                      ? IconButton(
-                          tooltip: 'Cancel request',
-                          onPressed: _busy ? null : () => _cancelParcel(id),
-                          icon: const Icon(Icons.close_rounded),
-                        )
-                      : const Icon(Icons.chevron_right_rounded),
                 ),
               );
             }),
@@ -731,7 +805,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
                     const Text('Estimated fee', style: TextStyle(fontSize: 12)),
                     Text(
                       _quoteLoading
-                          ? 'Calculating?'
+                          ? 'Calculating…'
                           : _quote == null
                               ? 'Pin both locations'
                               : money(_quote!['estimatedPriceMinor'] as num?, _quote!['currency']?.toString()),
@@ -751,7 +825,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
                 icon: _busy
                     ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
                     : Icon(_step == 3 ? Icons.lock_outline_rounded : Icons.arrow_forward_rounded),
-                label: Text(_busy ? 'Please wait?' : _step == 3 ? 'Request courier' : 'Continue'),
+                label: Text(_busy ? 'Please wait…' : _step == 3 ? 'Request courier' : 'Continue'),
               ),
             ],
           ),

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { api, apiBlob, loadSession, money } from "../lib/api";
+import { api, loadSession, money } from "../lib/api";
 import { subscribeRealtime } from "../lib/realtime";
 import { OrderDeliveryMap } from "./order-delivery-map";
 import { ProfileAvatar, apiAssetUrl } from "./profile-ui";
@@ -331,6 +331,7 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
 
   const readyForPickupCollection = detail?.status === "READY_FOR_PICKUP" && detail.fulfillmentType === "pickup";
   const readyForCourier = detail?.status === "READY_FOR_PICKUP" && detail.fulfillmentType === "delivery" && !detail.delivery?.courier;
+  const canHandToCourier = detail?.status === "READY_FOR_PICKUP" && detail.fulfillmentType === "delivery";
 
   const loadCouriers = useCallback(async () => {
     try {
@@ -422,6 +423,23 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
     }
   }
 
+  async function markHandedToCourier() {
+    if (!window.confirm("Confirm this order was handed to the courier?")) return;
+    setCourierBusy(true);
+    try {
+      await api(`/v1/merchant/orders/${orderId}/picked_up`, {
+        method: "POST",
+        body: JSON.stringify({})
+      });
+      notify("Order marked as handed to courier.");
+      await load(true);
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Could not update this handoff.");
+    } finally {
+      setCourierBusy(false);
+    }
+  }
+
   const pending = couriers?.pendingRequest ?? null;
   const pendingSeconds = pending ? Math.max(0, Math.ceil((new Date(pending.expiresAt).getTime() - now) / 1000)) : 0;
 
@@ -458,6 +476,11 @@ function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () 
     {readyForPickupCollection ? <div className="flag-row">
       <div><strong>{detail.pickupLocation?.name ?? "Store pickup"}</strong><small className="block">Confirm collection only after handing the order to the customer.</small></div>
       <button disabled={courierBusy} onClick={() => void markCollected()}>{courierBusy ? "Saving…" : "Confirm pickup"}</button>
+    </div> : null}
+
+    {canHandToCourier ? <div className="flag-row">
+      <div><strong>Handed to courier</strong><small className="block">Use this after the courier physically receives the package. This does not cancel the order.</small></div>
+      <button disabled={courierBusy} onClick={() => void markHandedToCourier()}>{courierBusy ? "Saving…" : "Handed to courier"}</button>
     </div> : null}
 
     {readyForCourier ? <section className="courier-panel">

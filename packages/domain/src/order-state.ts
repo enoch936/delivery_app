@@ -38,6 +38,14 @@ const merchantOnly: readonly OrderStatus[] = ["ACCEPTED_BY_MERCHANT", "PREPARING
 export function canTransition(orderType: string, from: OrderStatus, to: OrderStatus, fulfillmentType?: "delivery" | "pickup"): boolean {
   if (orderType === "PARCEL" && (merchantOnly.includes(to) || merchantOnly.includes(from))) return false;
   if (orderType === "MERCHANT_DELIVERY" && fulfillmentType === "pickup" && from === "READY_FOR_PICKUP" && to === "DELIVERED") return true;
+  if (
+    orderType === "MERCHANT_DELIVERY" &&
+    fulfillmentType === "delivery" &&
+    to === "PICKED_UP" &&
+    (from === "READY_FOR_PICKUP" || from === "COURIER_ARRIVING_PICKUP")
+  ) {
+    return true;
+  }
   return transitions[from]?.includes(to) ?? false;
 }
 

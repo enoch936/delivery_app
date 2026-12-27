@@ -1099,13 +1099,25 @@ export class OrdersService {
         }, client);
         return;
       }
-      const target: OrderStatus = input.action === "accept" ? "ACCEPTED_BY_MERCHANT" : input.action === "prepare" ? "PREPARING" : input.action === "ready" ? "READY_FOR_PICKUP" : "CANCELLED";
+      const target: OrderStatus = input.action === "accept" ? "ACCEPTED_BY_MERCHANT" : input.action === "prepare" ? "PREPARING" : input.action === "ready" ? "READY_FOR_PICKUP" : input.action === "picked_up" ? "PICKED_UP" : "CANCELLED";
       if (input.action === "reject") {
         if (["PICKED_UP", "IN_TRANSIT", "DELIVERED", "CANCELLED", "REFUNDED", "REFUND_PENDING"].includes(order.status)) throw new ConflictException("This order can no longer be rejected.");
+      } else if (input.action === "picked_up") {
+        if (order.fulfillment_type !== "delivery") throw new ConflictException("Only a delivery order can be handed to a courier.");
+        if (!canTransition("MERCHANT_DELIVERY", order.status as OrderStatus, target, "delivery")) {
+          throw new ConflictException(`Cannot ${input.action} an order that is ${order.status}.`);
+        }
       } else if (!canTransition("MERCHANT_DELIVERY", order.status as OrderStatus, target)) {
         throw new ConflictException(`Cannot ${input.action} an order that is ${order.status}.`);
       }
       if (input.action === "reject" && !input.reason?.trim()) throw new BadRequestException("A rejection reason is required.");
+      if (input.action === "picked_up") {
+        await client.query(
+          `UPDATE delivery_assignments SET status = 'picked_up', picked_up_at = now(), updated_at = now()
+           WHERE order_id = $1 AND status IN ('accepted','arrived_pickup')`,
+          [order.id]
+        );
+      }
       await client.query(
         `UPDATE orders SET status = $2, version = version + 1,
            accepted_at = CASE WHEN $2 = 'ACCEPTED_BY_MERCHANT' THEN now() ELSE accepted_at END,
