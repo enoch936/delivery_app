@@ -1051,7 +1051,7 @@ class _NotificationPreferencesScreenState
       ),
       body: Builder(
         builder: (context) {
-          if (loading) return const AccountLoading();
+          if (loading) return AccountLoadingWithRetry(onRetry: _load, message: 'Loading notification settings…');
           if (error != null) {
             return ListView(
               padding: const EdgeInsets.all(20),

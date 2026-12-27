@@ -54,7 +54,7 @@ class _ReviewsScreenState extends State<ReviewsScreen> {
       appBar: AppBar(title: const Text('Reviews & ratings')),
       body: Builder(
         builder: (context) {
-          if (loading) return const AccountLoading();
+          if (loading) return AccountLoadingWithRetry(onRetry: _load, message: 'Loading your reviews…');
           if (error != null && reviews.isEmpty) {
             return ListView(
               padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
