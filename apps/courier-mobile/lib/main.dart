@@ -3676,14 +3676,36 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   ...parcelHistory.map((parcel) {
                     final earning = parcel['courierEarningMinor'] as num?;
                     final isEarned = parcel['feeStatus'] == 'earned' && earning != null;
+                    final status = parcel['status']?.toString() ?? '';
+                    final statusColor = switch (status) {
+                      'delivered' || 'completed' => const Color(0xFF2F6B4F),
+                      'cancelled' || 'failed' || 'expired' => const Color(0xFFB83A3A),
+                      _ => const Color(0xFF6B7468),
+                    };
                     return Card(
                       margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        title: Text('${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}',
-                            maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text('${label(parcel['status']?.toString())} · ${isEarned ? 'Courier earning' : 'Estimate · no earning recorded'} · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}'),
-                        trailing: Text(money(isEarned ? earning : parcel['quotedFeeMinor'] as num?, parcel['currency']?.toString()),
-                            style: TextStyle(fontSize: 12, color: isEarned ? Theme.of(context).colorScheme.primary : const Color(0xFF6B7468), fontWeight: isEarned ? FontWeight.w700 : FontWeight.normal)),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                        child: Row(children: [
+                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text('${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${parcel['packageDescription'] ?? 'Delivery'}',
+                                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 4),
+                            Text('${isEarned ? 'Courier earning' : 'Estimate · no earning recorded'} · ${shortDate(parcel['deliveredAt']?.toString() ?? parcel['requestedAt']?.toString())}',
+                                style: const TextStyle(color: Color(0xFF6B7468), fontSize: 12)),
+                          ])),
+                          const SizedBox(width: 10),
+                          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                            Text(money(isEarned ? earning : parcel['quotedFeeMinor'] as num?, parcel['currency']?.toString()),
+                                style: TextStyle(fontSize: 13, color: isEarned ? Theme.of(context).colorScheme.primary : const Color(0xFF6B7468), fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(999)),
+                              child: Text(label(status), style: TextStyle(color: statusColor, fontSize: 11, fontWeight: FontWeight.w700)),
+                            ),
+                          ]),
+                        ]),
                       ),
                     );
                   }),
@@ -6069,30 +6091,45 @@ class DeliveryDetailScreen extends StatelessWidget {
     final currency = item['currency']?.toString() ?? 'ETB';
     final total = ((item['earningMinor'] as num?) ?? 0) + ((item['tipMinor'] as num?) ?? 0);
     String money(dynamic minor) => '${(minor is num ? minor : 0) / 100} $currency';
+    String text(dynamic value, {String fallback = 'Not recorded'}) {
+      final s = value?.toString().trim() ?? '';
+      return s.isEmpty ? fallback : s;
+    }
+    String when(dynamic value) {
+      final dt = DateTime.tryParse(value?.toString() ?? '');
+      if (dt == null) return 'Not recorded';
+      final local = dt.toLocal();
+      return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')} ${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+    }
     Widget row(String label, String value) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [SizedBox(width: 130, child: Text(label, style: const TextStyle(color: Color(0xFF6B7468)))), Expanded(child: Text(value, style: const TextStyle(fontWeight: FontWeight.w600)))]),
     );
+    final distance = item['distanceKm'] != null
+        ? '${item['distanceKm']} km'
+        : (item['distanceMeters'] is num ? '${((item['distanceMeters'] as num) / 1000).toStringAsFixed(2)} km' : 'Not recorded');
     return Scaffold(
       appBar: AppBar(title: const Text('Delivery details')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(item['orderNumber']?.toString() ?? 'Delivery', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+            Text(text(item['orderNumber'], fallback: 'Delivery'), style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 4),
+            Text(item['paymentMethod']?.toString() == 'cash' ? 'Cash collected' : 'Paid in app', style: const TextStyle(color: Color(0xFF6B7468))),
             const SizedBox(height: 12),
-            row('Customer', (item['customerName'] ?? item['recipientName'] ?? 'Customer').toString()),
-            row('What was delivered', (item['summary'] ?? item['itemSummary'] ?? item['packageDescription'] ?? 'Order delivery').toString()),
-            row('Picked up', (item['pickedUpAt'] ?? item['createdAt'] ?? '').toString()),
-            row('Delivered at', (item['deliveredAt'] ?? '').toString()),
-            row('Pickup', (item['pickupAddress'] ?? item['merchantName'] ?? '').toString()),
-            row('Dropoff / route', (item['dropoffAddress'] ?? item['deliveryAddress'] ?? '').toString()),
-            row('Distance', item['distanceKm'] != null ? '${item['distanceKm']} km' : (item['distanceMeters'] != null ? '${((item['distanceMeters'] as num) / 1000).toStringAsFixed(2)} km' : '')),
-            row('Payment', (item['paymentMethod']?.toString() == 'cash' ? 'Cash collected' : 'Paid in app')),
+            row('Customer', text(item['customerName'] ?? item['recipientName'], fallback: 'Customer')),
+            row('What was delivered', text(item['summary'] ?? item['itemSummary'] ?? item['packageDescription'], fallback: 'Order delivery')),
+            row('Picked up', when(item['pickedUpAt'] ?? item['createdAt'])),
+            row('Delivered at', when(item['deliveredAt'])),
+            row('Pickup', text(item['pickupAddress'] ?? item['merchantName'])),
+            row('Dropoff / route', text(item['dropoffAddress'] ?? item['deliveryAddress'])),
+            row('Distance', distance),
             row('Total earning', money(total)),
             row('Base', money(breakdown['baseDistanceMinor'] ?? item['earningMinor'] ?? 0)),
             row('Tip', money(breakdown['tipMinor'] ?? item['tipMinor'] ?? 0)),
             row('Bonus', money(breakdown['bonusMinor'] ?? 0)),
+            row('Deduction', money(breakdown['deductionsMinor'] ?? 0)),
           ]))),
         ],
       ),

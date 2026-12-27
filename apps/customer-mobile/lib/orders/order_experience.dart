@@ -633,9 +633,11 @@ class _OxOrderCard extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Text(
-                created == null
-                    ? ''
-                    : 'Placed ${shortDate(created.toIso8601String())}',
+                [
+                  if (created != null) 'Placed ${shortDate(created.toIso8601String())}',
+                  if ((order['fulfillmentType'] ?? order['orderType']) != null)
+                    label((order['fulfillmentType'] ?? order['orderType']).toString()),
+                ].join(' · '),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
