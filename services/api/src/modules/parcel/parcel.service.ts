@@ -7,7 +7,13 @@
   NotFoundException
 } from "@nestjs/common";
 import type { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
-import { assertParcelTransition, calculateDeliveryPrice, type ParcelRequestStatus } from "@delivery-app/domain";
+import {
+  assertDriverRequestTransition,
+  assertParcelTransition,
+  calculateDeliveryPrice,
+  type DriverRequestStatus,
+  type ParcelRequestStatus
+} from "@delivery-app/domain";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
@@ -247,6 +253,9 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
             return parcel.id;
           }
           const backoffSeconds = parcelDispatchBackoffSeconds(nextAttemptCount);
+          if (parcel.status !== 'matching') {
+            this.assertRequestTransition(parcel.request_mode, parcel.status, 'matching');
+          }
           await client.query(
             `UPDATE parcel_requests SET status = 'matching', dispatch_attempt_count = $2,
                dispatch_next_attempt_at = now() + ($3::int * interval '1 second'), updated_at = now()
@@ -269,6 +278,9 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         );
         const offerRow = offer.rows[0];
         if (!offerRow) throw new Error('Parcel dispatch offer creation failed.');
+        if (parcel.status !== 'matching') {
+          this.assertRequestTransition(parcel.request_mode, parcel.status, 'matching');
+        }
         await client.query(
           `UPDATE parcel_requests SET status = 'matching', dispatch_attempt_count = $2,
              dispatch_next_attempt_at = NULL, updated_at = now()
@@ -321,6 +333,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async exhaustDispatch(client: PoolClient, parcel: ParcelRow, attemptCount = PARCEL_DISPATCH_MAX_ATTEMPTS): Promise<void> {
+    this.assertRequestTransition(parcel.request_mode, parcel.status, 'failed');
     await client.query(
       `UPDATE parcel_requests SET status = 'failed', dispatch_attempt_count = $2,
          dispatch_next_attempt_at = NULL, dispatch_exhausted_at = now(), updated_at = now()
@@ -813,6 +826,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     })) {
       throw new ConflictException("Complete your active delivery or parcel before accepting another.");
     }
+    this.assertRequestTransition(parcel.request_mode, parcel.status, 'assigned');
     if (offerId) {
       await client.query(
         `UPDATE parcel_dispatch_offers SET status = 'accepted', responded_at = now() WHERE id = $1 AND status = 'pending'`,
@@ -879,7 +893,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       }
       const nextStatus = action as ParcelRequestStatus;
       try {
-        assertParcelTransition(parcel.status as ParcelRequestStatus, nextStatus);
+        this.assertRequestTransition(parcel.request_mode, parcel.status, nextStatus);
       } catch {
         throw new ConflictException("This parcel cannot take that action in its current status.");
       }
@@ -1044,7 +1058,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       if (!parcel) throw new NotFoundException("Parcel request not found.");
       if (parcel.requester_user_id !== userId) throw new ForbiddenException("You cannot cancel this parcel request.");
       try {
-        assertParcelTransition(parcel.status as ParcelRequestStatus, "cancelled");
+        this.assertRequestTransition(parcel.request_mode, parcel.status, "cancelled");
       } catch {
         throw new ConflictException("This parcel can no longer be cancelled by the sender.");
       }
@@ -1209,6 +1223,14 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         (!Number.isInteger(input.declaredValueMinor) || input.declaredValueMinor < 0 || input.declaredValueMinor > 100_000_000)) {
       throw new BadRequestException("Declared value must be a non-negative amount within the allowed limit.");
     }
+  }
+
+  private assertRequestTransition(requestMode: string | null | undefined, from: string, to: string) {
+    if ((requestMode ?? 'parcel_delivery') === 'driver_request') {
+      assertDriverRequestTransition(from as DriverRequestStatus, to as DriverRequestStatus);
+      return;
+    }
+    assertParcelTransition(from as ParcelRequestStatus, to as ParcelRequestStatus);
   }
 
   private async recordStatusEvent(
