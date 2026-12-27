@@ -411,6 +411,8 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+enum ConnectionStateLabel { connecting, connected, disconnected }
+
 class ApiClient {
   ApiClient(this.storage);
 
@@ -418,7 +420,8 @@ class ApiClient {
   final AppStorage storage;
   final ValueNotifier<int> pendingSync = ValueNotifier(0);
   final ValueNotifier<int> rejectedSync = ValueNotifier(0);
-  final ValueNotifier<bool> connected = ValueNotifier(true);
+  final ValueNotifier<ConnectionStateLabel> connectionState =
+      ValueNotifier<ConnectionStateLabel>(ConnectionStateLabel.connecting);
   final ValueNotifier<DateTime?> lastLocationSync = ValueNotifier(null);
   Session? session;
   bool _flushing = false;
@@ -427,6 +430,7 @@ class ApiClient {
 
   Future<void> warmUp() async {
     if (_warmedUp) return;
+    connectionState.value = ConnectionStateLabel.connecting;
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
         final request = await _http
@@ -437,7 +441,7 @@ class ApiClient {
         if (response.statusCode >= 200 && response.statusCode < 300) {
           _warmedUp = true;
           offline = false;
-          connected.value = true;
+          connectionState.value = ConnectionStateLabel.connected;
           return;
         }
       } catch (_) {}
@@ -445,6 +449,7 @@ class ApiClient {
         await Future<void>.delayed(Duration(milliseconds: 500 << attempt));
       }
     }
+    connectionState.value = ConnectionStateLabel.disconnected;
   }
 
   Future<dynamic> get(String path) => _send('GET', path);
@@ -492,7 +497,9 @@ class ApiClient {
   void _updateConnectivity(List<ConnectivityResult> results) {
     final online = results.any((result) => result != ConnectivityResult.none);
     offline = !online;
-    connected.value = online;
+    connectionState.value = online
+        ? ConnectionStateLabel.connected
+        : ConnectionStateLabel.disconnected;
     if (online) unawaited(flushQueue());
   }
 
@@ -629,7 +636,7 @@ class ApiClient {
       }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         offline = false;
-        connected.value = true;
+        connectionState.value = ConnectionStateLabel.connected;
         if (method == 'GET' &&
             path.startsWith('/v1/') &&
             !path.contains('/auth/')) {
@@ -689,7 +696,7 @@ class ApiClient {
     String message,
   ) async {
     offline = true;
-    connected.value = false;
+    connectionState.value = ConnectionStateLabel.disconnected;
     if (method == 'GET') {
       final cached = await storage.readCachedResponse(path);
       if (cached != null) return cached;
@@ -1151,7 +1158,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.client.pendingSync.addListener(_onPendingSync);
     widget.client.rejectedSync.addListener(_onPendingSync);
-    widget.client.connected.addListener(_onPendingSync);
+    widget.client.connectionState.addListener(_onPendingSync);
     widget.client.lastLocationSync.addListener(_onPendingSync);
     widget.push.addForegroundListener(_onPushMessage);
     _lastPendingSync = widget.client.pendingSync.value;
@@ -1168,7 +1175,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.client.pendingSync.removeListener(_onPendingSync);
     widget.client.rejectedSync.removeListener(_onPendingSync);
-    widget.client.connected.removeListener(_onPendingSync);
+    widget.client.connectionState.removeListener(_onPendingSync);
     widget.client.lastLocationSync.removeListener(_onPendingSync);
     widget.push.removeForegroundListener(_onPushMessage);
     _offerCountdown?.cancel();
@@ -2500,7 +2507,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   }
 
   Widget _onlineHero(bool online, bool approved, AppLocalizations l10n) {
-    final connected = widget.client.connected.value;
+    final state = widget.client.connectionState.value;
     final pending = widget.client.pendingSync.value;
     final rejected = widget.client.rejectedSync.value;
     final heroColor = online
@@ -2558,7 +2565,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        _syncChip(connected, pending),
+                        _syncChip(state, pending),
                         if (lastSync != null)
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -2640,7 +2647,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     );
   }
 
-  Widget _syncChip(bool connected, int pending) {
+  Widget _syncChip(ConnectionStateLabel state, int pending) {
+    final connected = state == ConnectionStateLabel.connected;
+    final connecting = state == ConnectionStateLabel.connecting;
+    final color = connected
+        ? const Color(0xFF28744C)
+        : connecting
+            ? const Color(0xFF8A6A1F)
+            : const Color(0xFFA63A32);
+    final label = connected
+        ? (pending > 0 ? '$pending pending' : 'Up to date')
+        : connecting
+            ? 'Connecting...'
+            : (pending > 0 ? 'Offline · $pending pending' : 'Offline');
     return InkWell(
       onTap: pending > 0 ? () => unawaited(widget.client.flushQueue()) : null,
       borderRadius: BorderRadius.circular(999),
@@ -2654,21 +2673,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              connected ? Icons.wifi : Icons.wifi_off,
+              connected ? Icons.wifi : connecting ? Icons.wifi_tethering : Icons.wifi_off,
               size: 13,
-              color: connected
-                  ? const Color(0xFF28744C)
-                  : const Color(0xFFA63A32),
+              color: color,
             ),
             const SizedBox(width: 5),
-            Text(
-              pending > 0
-                  ? '$pending pending'
-                  : connected
-                      ? 'Synced'
-                      : 'Offline',
-              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-            ),
+            Text(label, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
           ],
         ),
       ),
@@ -6061,11 +6071,19 @@ class _CourierConnectionStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: client.connected,
-      builder: (context, connected, _) {
-        final color = connected ? const Color(0xFF2E7D52) : const Color(0xFFC62828);
-        final label = connected ? 'Connected' : 'Offline — reconnecting';
+    return ValueListenableBuilder<ConnectionStateLabel>(
+      valueListenable: client.connectionState,
+      builder: (context, state, _) {
+        final color = switch (state) {
+          ConnectionStateLabel.connected => const Color(0xFF2E7D52),
+          ConnectionStateLabel.connecting => const Color(0xFF8A6A1F),
+          ConnectionStateLabel.disconnected => const Color(0xFFC62828),
+        };
+        final label = switch (state) {
+          ConnectionStateLabel.connected => 'Connected',
+          ConnectionStateLabel.connecting => 'Connecting...',
+          ConnectionStateLabel.disconnected => 'Offline — reconnecting',
+        };
         return Container(
           width: double.infinity,
           color: color,

@@ -61,14 +61,14 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
   void initState() {
     super.initState();
     widget.client.pendingSync.addListener(_onSyncChanged);
-    widget.client.connected.addListener(_onSyncChanged);
+    widget.client.connectionState.addListener(_onSyncChanged);
     _load();
   }
 
   @override
   void dispose() {
     widget.client.pendingSync.removeListener(_onSyncChanged);
-    widget.client.connected.removeListener(_onSyncChanged);
+    widget.client.connectionState.removeListener(_onSyncChanged);
     super.dispose();
   }
 
@@ -571,7 +571,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
         child: Column(
           children: [
             if (widget.client.pendingSync.value > 0 ||
-                !widget.client.connected.value)
+                widget.client.connectionState.value != ConnectionStateLabel.connected)
               _compactSyncBanner(),
             if (_error != null)
               Padding(
@@ -606,7 +606,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
 
   Widget _compactSyncBanner() {
     final pending = widget.client.pendingSync.value;
-    final connected = widget.client.connected.value;
+    final connected = widget.client.connectionState.value == ConnectionStateLabel.connected;
     return Container(
       margin: const EdgeInsets.fromLTRB(18, 6, 18, 0),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
