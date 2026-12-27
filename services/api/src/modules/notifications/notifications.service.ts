@@ -111,11 +111,17 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     );
     const unreadMessages = Number(messages.rows[0]?.count ?? "0");
     const activeOrders = await this.database.query<{ id: string; status: string }>(
-      `SELECT DISTINCT o.id, o.status FROM orders o
-       LEFT JOIN merchant_members mm ON mm.merchant_id = o.merchant_id AND mm.user_id = $1 AND mm.is_active = true
-       WHERE (o.user_id = $1 OR o.courier_user_id = $1 OR mm.user_id = $1)
-         AND o.status NOT IN ('DELIVERED','CANCELLED','FAILED','REFUNDED')
-       ORDER BY o.created_at DESC LIMIT 100`, [userId]
+      `SELECT o.id, o.status
+       FROM (
+         SELECT DISTINCT ON (o.id) o.id, o.status, o.created_at
+         FROM orders o
+         LEFT JOIN merchant_members mm ON mm.merchant_id = o.merchant_id AND mm.user_id = $1 AND mm.is_active = true
+         WHERE (o.user_id = $1 OR o.courier_user_id = $1 OR mm.user_id = $1)
+           AND o.status NOT IN ('DELIVERED','CANCELLED','FAILED','REFUNDED')
+         ORDER BY o.id, o.created_at DESC
+       ) o
+       ORDER BY o.created_at DESC
+       LIMIT 100`, [userId]
     );
     const activeOrderStatuses = Object.fromEntries(activeOrders.rows.map((order) => [order.id, order.status]));
     let pendingOrderCount = 0;
