@@ -1106,18 +1106,27 @@ export class SocialService {
   }
 
   private mapPostRow(row: Record<string, unknown>) {
+    const toIso = (value: unknown): string | null => {
+      if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+      if (typeof value === "string" || typeof value === "number") {
+        const date = new Date(value);
+        return Number.isNaN(date.getTime()) ? null : date.toISOString();
+      }
+      return null;
+    };
+    const createdAt = toIso(row.created_at) ?? new Date().toISOString();
     return {
       id: row.id, authorUserId: row.author_user_id, canDelete: Boolean(row.can_delete), authorType: row.author_type, authorEntityId: row.author_entity_id,
       authorName: row.author_name, authorHandle: row.handle, authorAvatarUrl: row.author_avatar_url, authorVisibility: row.author_visibility,
-      authorFollowerCount: Number(row.author_follower_count), authorIsFollowing: Boolean(row.author_is_following), authorFollowStatus: row.author_follow_status,
+      authorFollowerCount: Number(row.author_follower_count ?? 0), authorIsFollowing: Boolean(row.author_is_following), authorFollowStatus: row.author_follow_status,
       body: row.body, visibility: row.visibility,
-      createdAt: new Date(row.created_at as string | Date).toISOString(), editedAt: row.edited_at ? new Date(row.edited_at as string | Date).toISOString() : null,
-      likeCount: Number(row.like_count), commentCount: Number(row.comment_count), shareCount: Number(row.share_count), repostCount: Number(row.repost_count),
+      createdAt, editedAt: toIso(row.edited_at),
+      likeCount: Number(row.like_count ?? 0), commentCount: Number(row.comment_count ?? 0), shareCount: Number(row.share_count ?? 0), repostCount: Number(row.repost_count ?? 0),
       viewerLiked: Boolean(row.viewer_liked), viewerBookmarked: Boolean(row.viewer_bookmarked), viewerReposted: Boolean(row.viewer_reposted), media: row.media ?? [],
-      product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
+      product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor ?? 0), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
       promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, imageUrl: row.merchant_cover_image_url, merchantName: row.merchant_name } : null,
       community: row.community_id ? { id: row.community_id, name: row.community_name } : null,
-      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: row.original_created_at ? new Date(row.original_created_at as string | Date).toISOString() : null, authorUserId: row.original_author_user_id, authorEntityId: row.original_author_entity_id, authorAvatarUrl: row.original_author_avatar_url, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
+      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: toIso(row.original_created_at), authorUserId: row.original_author_user_id, authorEntityId: row.original_author_entity_id, authorAvatarUrl: row.original_author_avatar_url, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
     };
   }
 
