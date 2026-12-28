@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, loadSession, logout, saveSession, type Session } from "../lib/api";
+import { api, ensureFreshSession, logout, saveSession, type Session } from "../lib/api";
 import { AccountPhoto } from "./account-photo";
 import { Login, NoWorkspace } from "./admin-auth";
 import { AdminRealtimeNav } from "./admin-realtime-nav";
@@ -30,14 +30,28 @@ export default function AdminHome() {
   const [businessMembership, setBusinessMembership] = useState<boolean | null>(null);
 
   useEffect(() => {
-    setSession(loadSession());
-    setReady(true);
+    let cancelled = false;
+    void ensureFreshSession().then((next) => {
+      if (!cancelled) {
+        setSession(next);
+        setReady(true);
+      }
+    });
+    const onUpdated = (event: Event) => {
+      const next = (event as CustomEvent<Session>).detail;
+      if (next) setSession(next);
+    };
     const onExpired = () => {
       saveSession(null);
       setSession(null);
     };
+    window.addEventListener("delivery:session-updated", onUpdated);
     window.addEventListener("delivery:session-expired", onExpired);
-    return () => window.removeEventListener("delivery:session-expired", onExpired);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("delivery:session-updated", onUpdated);
+      window.removeEventListener("delivery:session-expired", onExpired);
+    };
   }, []);
 
   useEffect(() => {

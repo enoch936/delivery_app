@@ -83,6 +83,14 @@ async function parse<T>(response: Response): Promise<T> {
 }
 
 let refreshInFlight: { token: string; promise: Promise<Session | null> } | null = null;
+const EXPIRY_SKEW_MS = 30_000;
+
+export function isSessionExpired(session: Session, skewMs = EXPIRY_SKEW_MS): boolean {
+  if (!session.expiresAt) return false;
+  const expiresMs = Date.parse(session.expiresAt);
+  if (!Number.isFinite(expiresMs)) return false;
+  return Date.now() + skewMs >= expiresMs;
+}
 
 async function refresh(session: Session): Promise<Session | null> {
   if (!session.refreshToken) return null;
@@ -100,6 +108,9 @@ async function refresh(session: Session): Promise<Session | null> {
       const next = normalizeSession(await parse<Session>(response));
       if (!next) return null;
       saveSession(next);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent<Session>("delivery:session-updated", { detail: next }));
+      }
       return next;
     } catch {
       return null;
@@ -111,9 +122,28 @@ async function refresh(session: Session): Promise<Session | null> {
   return promise;
 }
 
-export async function api<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+function expireSession(): void {
+  if (loadSession()) {
+    saveSession(null);
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("delivery:session-expired"));
+  }
+}
+
+export async function ensureFreshSession(): Promise<Session | null> {
   const session = loadSession();
-  if (!session) throw new Error("Please sign in again.");
+  if (!session) return null;
+  if (!isSessionExpired(session)) return session;
+  const next = await refresh(session);
+  if (next) return next;
+  const latest = loadSession();
+  if (latest && latest.accessToken !== session.accessToken && !isSessionExpired(latest)) return latest;
+  expireSession();
+  return null;
+}
+
+export async function api<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+  const session = retry ? await ensureFreshSession() : loadSession();
+  if (!session) throw new Error("Your session expired. Please sign in again.");
   const headers = new Headers(init.headers);
   headers.set("authorization", `Bearer ${session.accessToken}`);
   if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
@@ -125,10 +155,7 @@ export async function api<T>(path: string, init: RequestInit = {}, retry = true)
     }
     const next = await refresh(session);
     if (next) return api<T>(path, init, false);
-    if (loadSession()) {
-      saveSession(null);
-      if (typeof window !== "undefined") window.dispatchEvent(new Event("delivery:session-expired"));
-    }
+    expireSession();
     throw new Error("Your session expired. Please sign in again.");
   }
   return parse<T>(response);

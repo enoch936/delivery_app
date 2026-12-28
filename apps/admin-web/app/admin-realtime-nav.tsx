@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, apiBaseUrl, loadSession, type Session } from "../lib/api";
+import { api, apiBaseUrl, ensureFreshSession, loadSession, type Session } from "../lib/api";
 import { groupBadge, type AttentionCounts, type Dashboard, type NavGroup, type NavGroupId, type Tab } from "./admin-types";
 import { FloatingCategoryBar, FloatingNav, type FloatingItem } from "./floating-bar";
 
@@ -43,8 +43,8 @@ export function AdminRealtimeNav({
         .then((snapshot) => setPendingOrders(snapshot.pendingOrderCount))
         .catch(() => undefined);
     };
-    const connect = () => {
-      const current = loadSession();
+    const connect = async () => {
+      const current = await ensureFreshSession();
       if (stopped || !current) return;
       const base = new URL(apiBaseUrl());
       base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
@@ -62,7 +62,7 @@ export function AdminRealtimeNav({
           }
         } catch { /* ignore malformed events */ }
       };
-      socket.onclose = () => { if (!stopped && loadSession()) timer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
+      socket.onclose = () => { if (!stopped && loadSession()) timer = window.setTimeout(() => void connect(), Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
       socket.onerror = () => socket?.close();
     };
     const onExpired = () => {
@@ -71,7 +71,7 @@ export function AdminRealtimeNav({
       socket?.close();
     };
     window.addEventListener("delivery:session-expired", onExpired);
-    connect();
+    void connect();
     return () => { stopped = true; window.removeEventListener("delivery:session-expired", onExpired); window.clearTimeout(timer); socket?.close(); };
   }, [session.accessToken]);
 

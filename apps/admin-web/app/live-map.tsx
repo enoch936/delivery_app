@@ -5,7 +5,7 @@ import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { FeatureCollection } from "geojson";
 import { resolveMapStyleUrl, type MapConfigResponse } from "@delivery-app/api-contracts";
-import { api, apiBaseUrl, loadSession, type Session } from "../lib/api";
+import { api, apiBaseUrl, ensureFreshSession, loadSession, type Session } from "../lib/api";
 
 type Participant = {
   id: string;
@@ -213,8 +213,8 @@ export function LiveMap({ session }: { session: Session }) {
       setError("");
     };
 
-    const connect = () => {
-      const current = loadSession();
+    const connect = async () => {
+      const current = await ensureFreshSession();
       if (disposed || !current) return;
       setConnection("connecting");
       const base = apiBaseUrl().replace(/^http/, "ws");
@@ -226,7 +226,7 @@ export function LiveMap({ session }: { session: Session }) {
           if ((message.type === "snapshot" || message.type === "participants") && message.data) applySnapshot(message.data);
         } catch { /* ignore malformed frame */ }
       };
-      socket.onclose = () => { if (disposed || !loadSession()) return; setConnection("offline"); retry = setTimeout(connect, 5000); };
+      socket.onclose = () => { if (disposed || !loadSession()) return; setConnection("offline"); retry = setTimeout(() => void connect(), 5000); };
       socket.onerror = () => socket?.close();
     };
 
@@ -238,7 +238,7 @@ export function LiveMap({ session }: { session: Session }) {
     window.addEventListener("delivery:session-expired", onExpired);
 
     void api<ParticipantsResponse>("/v1/tracking/participants").then(applySnapshot).catch(() => undefined);
-    connect();
+    void connect();
     return () => { disposed = true; window.removeEventListener("delivery:session-expired", onExpired); if (retry) clearTimeout(retry); socket?.close(); };
   }, [session.accessToken]);
 
