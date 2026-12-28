@@ -17,3 +17,13 @@
 | Mobile signing and store release | BLOCKED | Android release builds now require separate customer/courier upload-keystore environment variables and use R8, resource shrinking, Dart obfuscation, and App Bundles. Upload keystores, Play Console listing/data-safety setup, testing-track rollout, and app-release evidence remain outstanding; see [Android release builds](operations/android-release.md). iOS signing is not configured. |
 
 No production readiness claim is permitted while any gate is FAIL or BLOCKED.
+
+
+## Item 27 hardening (code-complete, rollout/config required)
+- Release mobile builds must set `--dart-define=API_BASE_URL=https://<api-host>/api`.
+- Certificate pinning is implemented (controlled rollout). It is inactive until pins are provided at build time:
+  - `--dart-define=API_CERT_SHA256_PINS=sha256/<base64-spki-sha256>[,sha256/<...>]`
+  - Current production API host (`delivery-app-api-v2i0.onrender.com`) observed SPKI SHA-256 pin on 2026-12-28: `sha256/kvzNepPqLHYdn2qgr9uVE4VtwoEEZZoGjQ/Nl6kjARE=` (verify before release; rotate pin when cert/key rotates).
+- Device integrity: Android/iOS best-effort root/jailbreak/emulator/debugger detection wired (release warning, non-blocking). Play Integrity is not end-to-end wired (needs Play Console + backend verification).
+- Render readiness now reports Redis as `not_configured` (missing REDIS_URL) vs `degraded` (configured but unavailable). Set `REDIS_URL` on Render if Redis is intended.
+- Migration `0082_courier_work_area.sql` verified applied on the real deployed Render API DB (ledger + `courier_profiles.work_*` columns/index present). The earlier failed attempt was against a different non-app DB.
