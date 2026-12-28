@@ -23,17 +23,21 @@ export class HealthController {
   @ApiOkResponse({ description: "The API process can serve persisted requests." })
   async ready(): Promise<{
     status: "ok";
-    checks: { database: "ok"; redis: "ok" | "degraded" };
+    checks: { database: "ok"; redis: "ok" | "degraded" | "not_configured" };
     timestamp: string;
   }> {
     const db = (this as any).database ?? (this as any).db;
     if (!db || typeof db.isReady !== "function") throw new ServiceUnavailableException("Readiness checks failed.");
     if (!(await db.isReady())) throw new ServiceUnavailableException("Readiness checks failed.");
     const redis = (this as any).redis;
-    const redisReady = redis && typeof redis.isReady === "function" ? await redis.isReady() : false;
+    const redisConfigured = redis && typeof redis === "object" ? (redis as any).configured === true : false;
+    const redisReady = redisConfigured && typeof redis.isReady === "function" ? await redis.isReady() : false;
     return {
       status: "ok",
-      checks: { database: "ok", redis: redisReady ? "ok" : "degraded" },
+      checks: {
+        database: "ok",
+        redis: !redisConfigured ? "not_configured" : redisReady ? "ok" : "degraded",
+      },
       timestamp: new Date().toISOString()
     };
   }
