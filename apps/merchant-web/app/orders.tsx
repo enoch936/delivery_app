@@ -39,7 +39,6 @@ function waitingTone(order: MerchantOrder, minutes: number): string {
 
 function fulfillmentLabel(order: MerchantOrder): string {
   if (order.orderType === "table") return `Table${order.tableReference ? ` · ${order.tableReference}` : ""}`;
-  if (order.orderType === "booking") return "Booking";
   return order.orderType === "pickup" ? "Pickup" : "Delivery";
 }
 

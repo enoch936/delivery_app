@@ -223,6 +223,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     ('wholesale', 'Wholesale', Icons.inventory_2_rounded),
     ('services', 'Services', Icons.home_repair_service_rounded),
     ('logistics', 'Logistics', Icons.local_shipping_rounded),
+    ('hotel', 'Hotels', Icons.hotel_rounded),
+    ('guest_house', 'Guest houses', Icons.bed_rounded),
+    ('pension', 'Pensions', Icons.house_rounded),
     ('individual_seller', 'Independent', Icons.storefront_rounded),
     ('other', 'Other', Icons.more_horiz_rounded),
   ];

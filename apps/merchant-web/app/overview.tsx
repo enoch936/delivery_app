@@ -17,6 +17,9 @@ function businessKindLabel(value: string | null | undefined): string {
     wholesale: "Wholesale",
     services: "Services",
     logistics: "Logistics",
+    hotel: "Hotel (bookings)",
+    guest_house: "Guest house (bookings)",
+    pension: "Pension (bookings)",
     individual_seller: "Independent seller",
     other: "Other business"
   };
@@ -186,9 +189,10 @@ export function Overview({ me, reload, notify, onOpenTab }: { me: MerchantMe; re
           <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} maxLength={2000} /></label>
           <label>Business type
             <select value={businessKind} onChange={(event) => setBusinessKind(event.target.value)}>
-              <option value="restaurant">Restaurant</option><option value="grocery">Grocery</option><option value="retail">Retail</option><option value="pharmacy">Pharmacy</option><option value="electronics">Electronics</option><option value="fashion">Fashion</option><option value="industrial">Industrial</option><option value="agriculture">Agriculture</option><option value="wholesale">Wholesale</option><option value="services">Services</option><option value="logistics">Logistics</option><option value="individual_seller">Individual seller</option><option value="other">Other</option>
+              <option value="restaurant">Restaurant</option><option value="grocery">Grocery</option><option value="retail">Retail</option><option value="pharmacy">Pharmacy</option><option value="electronics">Electronics</option><option value="fashion">Fashion</option><option value="industrial">Industrial</option><option value="agriculture">Agriculture</option><option value="wholesale">Wholesale</option><option value="services">Services</option><option value="logistics">Logistics</option><option value="hotel">Hotel (bookings)</option><option value="guest_house">Guest house (bookings)</option><option value="pension">Pension (bookings)</option><option value="individual_seller">Individual seller</option><option value="other">Other</option>
             </select>
             {businessKind === "pharmacy" ? <small className="muted">A public pharmacy storefront requires an operator-approved operating permit.</small> : null}
+            {["hotel", "guest_house", "pension"].includes(businessKind) ? <small className="muted">Lodging businesses use booking requests instead of delivery orders. Manage them under Bookings.</small> : null}
           </label>
           <label><input type="checkbox" checked={storefrontEnabled} onChange={(event) => setStorefrontEnabled(event.target.checked)} /> Storefront enabled</label>
           <label>Public storefront slug (optional)<input value={storefrontSlug} onChange={(event) => setStorefrontSlug(event.target.value)} placeholder="my-shop-slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" /><small className="muted">Your public link uses this slug. Leave it empty to use the store ID link.</small></label>

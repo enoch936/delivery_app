@@ -20,6 +20,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'parcel/parcel_screen.dart';
 
+import 'design/connecting_loader.dart';
 import 'design/floating_bars.dart';
 import 'design/motion.dart';
 
@@ -44,6 +45,11 @@ part 'social/social_screen.dart';
 part 'social/community_management_sheet.dart';
 part 'social/onboarding_screen.dart';
 part 'realtime/app_realtime.dart';
+
+/// Booking-first businesses (hotels, guest houses, pensions) use the booking
+/// experience instead of delivery/pickup checkout.
+bool isBookingBusinessKind(String? kind) =>
+    kind == 'hotel' || kind == 'guest_house' || kind == 'pension';
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -2682,6 +2688,9 @@ class MerchantCard extends StatelessWidget {
     final estTime = etaMin != null && etaMax != null
         ? '$etaMin-$etaMax min'
         : merchant['estimatedDeliveryTime']?.toString() ?? '25-35 min';
+    final isBooking = isBookingBusinessKind(
+      merchant['businessKind']?.toString() ?? '',
+    );
     final deliveryFeeMinor = merchant['deliveryFeeMinor'];
     final fee = deliveryFeeMinor is num
         ? money(deliveryFeeMinor, merchant['currency']?.toString() ?? 'ETB')
@@ -2943,13 +2952,22 @@ class MerchantCard extends StatelessWidget {
                     foreground: const Color(0xFFB26500),
                     background: const Color(0xFFFFF4E0),
                   ),
-                  _MetaPill(label: estTime, icon: Icons.schedule_rounded),
-                  _MetaPill(
-                    label: fee,
-                    icon: Icons.delivery_dining_rounded,
-                    foreground: const Color(0xFFE8613D),
-                    background: const Color(0xFFFBEAE7),
-                  ),
+                  if (isBooking)
+                    _MetaPill(
+                      label: 'Booking · Request a stay',
+                      icon: Icons.calendar_month_rounded,
+                      foreground: const Color(0xFF1F6A45),
+                      background: const Color(0xFFE8F5E9),
+                    )
+                  else ...[
+                    _MetaPill(label: estTime, icon: Icons.schedule_rounded),
+                    _MetaPill(
+                      label: fee,
+                      icon: Icons.delivery_dining_rounded,
+                      foreground: const Color(0xFFE8613D),
+                      background: const Color(0xFFFBEAE7),
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -3058,10 +3076,9 @@ class _MerchantScreenState extends State<MerchantScreen>
   final Map<String, GlobalKey> _categorySectionKeys = {};
   final GlobalKey _productListStartKey = GlobalKey();
 
-  bool get _isBookingBusiness {
-    final kind = merchant?['businessKind']?.toString();
-    return kind == 'hotel' || kind == 'guest_house' || kind == 'pension';
-  }
+  bool get _isBookingBusiness => isBookingBusinessKind(
+        merchant?['businessKind']?.toString(),
+      );
 
   @override
   void initState() {
@@ -5691,9 +5708,10 @@ class _CartScreenState extends State<CartScreen> {
         switchInCurve: AppMotion.curve,
         switchOutCurve: Curves.easeInCubic,
         child: loading
-            ? const Center(
-                key: ValueKey('cart-loading'),
-                child: CircularProgressIndicator(),
+            ? ConnectingLoader(
+                key: const ValueKey('cart-loading'),
+                message: 'Loading your cart…',
+                onRetry: _load,
               )
             : error != null
             ? Padding(
@@ -6538,7 +6556,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     if (loading) {
       return Scaffold(
         appBar: AppBar(title: const Text('Checkout')),
-        body: const Center(child: CircularProgressIndicator()),
+        body: ConnectingLoader(message: 'Connecting to checkout…', onRetry: _loadAddresses),
       );
     }
     if (order != null) {
@@ -7907,7 +7925,7 @@ class _LegacyOrdersScreenState extends State<LegacyOrdersScreen> {
           if (loading && orders.isEmpty)
             const Padding(
               padding: EdgeInsets.only(top: 120),
-              child: Center(child: CircularProgressIndicator()),
+              child: ConnectingLoader(message: 'Loading orders…'),
             ),
           if (!loading && orders.isEmpty && error == null)
             const EmptyState(
@@ -8251,7 +8269,7 @@ class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(order?['orderNumber']?.toString() ?? 'Order')),
       body: loading
-          ? const Center(child: CircularProgressIndicator())
+          ? ConnectingLoader(message: 'Loading order…', onRetry: _load)
           : order == null
           ? Padding(
               padding: const EdgeInsets.all(20),

@@ -55,7 +55,7 @@ class _CourierProfileScreenState extends State<CourierProfileScreen> {
       body: Builder(
         builder: (context) {
           if (loading) {
-            return const Center(child: CircularProgressIndicator());
+            return ConnectingLoader(message: 'Loading courier profile…', onRetry: _load);
           }
           if (error != null) {
             return ListView(

@@ -434,7 +434,7 @@ class _CommunityManagementScreenState
         ],
       ),
       body: loading
-          ? const Center(child: CircularProgressIndicator())
+          ? ConnectingLoader(message: 'Loading community…', onRetry: _load)
           : Column(
               children: [
                 if (error != null)
@@ -665,8 +665,8 @@ class _CommunityManagementScreenState
           const SizedBox(height: 6),
           Text(
             selectedChannelId == null
-                ? 'Group permissions'
-                : 'Channel permissions · ${channels.firstWhere((c) => c['id'] == selectedChannelId, orElse: () => const {})['name'] ?? 'channel'}',
+                ? 'Group permissions · use Permissions to assign group admins.'
+                : 'Channel permissions · ${channels.firstWhere((c) => c['id'] == selectedChannelId, orElse: () => const {})['name'] ?? 'channel'}. Use Permissions to assign channel admins and boost rights.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           if (permissions.contains('approve_requests') &&
@@ -719,6 +719,8 @@ class _CommunityManagementScreenState
                               .join(', ')),
                 ),
                 trailing: (permissions.contains('manage_permissions') ||
+                            (selectedChannelId != null &&
+                                channelPermissions.contains('manage_admins')) ||
                             details['isOwner'] == true) &&
                         member['role']?.toString() != 'owner'
                     ? TextButton(

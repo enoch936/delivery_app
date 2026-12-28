@@ -14,7 +14,7 @@ type PurchaseLine = { productId: string | null; productName: string; sku: string
 type PurchaseOrder = { id: string; buyerAccountId: string; buyerName: string; supplierAccountId: string; supplierName: string; supplierMerchantId: string; relationshipId: string; status: string; currency: string; buyerNote: string | null; supplierNote: string | null; requestedTotalMinor: number; quotedTotalMinor: number | null; quotedDeliveryFeeMinor: number; deliveryLocationId: string | null; quoteExpiresAt: string | null; checkoutQuoteId: string | null; deliveryOrderId: string | null; deliveryOrderNumber: string | null; deliveryOrderStatus: string | null; paymentStatus: string | null; deliveryAssignmentId: string | null; deliveryAssignmentStatus: string | null; createdAt: string; lines: PurchaseLine[] };
 type PaymentMethod = "cash" | "chapa" | "sandbox" | "telebirr" | "stripe";
 
-const BUSINESS_KINDS = ["restaurant", "grocery", "retail", "pharmacy", "electronics", "fashion", "industrial", "agriculture", "wholesale", "services", "logistics", "individual_seller", "other"];
+const BUSINESS_KINDS = ["restaurant", "grocery", "retail", "pharmacy", "electronics", "fashion", "industrial", "agriculture", "wholesale", "services", "logistics", "hotel", "guest_house", "pension", "individual_seller", "other"];
 const OPPORTUNITY_TYPES = ["supply_request", "supply_offer", "partnership", "distribution", "service"];
 const PAYMENT_LABELS: Record<PaymentMethod, string> = { cash: "Cash on delivery", chapa: "Chapa", sandbox: "Sandbox (test only)", telebirr: "Telebirr", stripe: "Card" };
 

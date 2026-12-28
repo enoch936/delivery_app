@@ -1431,7 +1431,7 @@ class _SocialScreenState extends State<SocialScreen> {
 
   Widget _sectionBody() {
     if (loading && posts.isEmpty && discovery.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return ConnectingLoader(message: 'Loading communities…', onRetry: _load);
     }
     return switch (section) {
       _SocialSection.feed => _feedBody(),
@@ -1662,25 +1662,44 @@ class _SocialScreenState extends State<SocialScreen> {
     final name = selected.isEmpty
         ? 'Community'
         : selected.first['name']?.toString() ?? 'Community';
+    final rules = communityDetails['rules']?.toString().trim() ?? '';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-        leading: const Icon(Icons.groups_rounded),
-        title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(
-          communityDetails['rules']?.toString() ?? 'Community discussion',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: IconButton(
-          tooltip: 'Back to your feed',
-          onPressed: () {
-            setState(() => selectedCommunityId = null);
-            unawaited(_load());
-          },
-          icon: const Icon(Icons.close),
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            leading: const Icon(Icons.groups_rounded),
+            title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: Text(
+              rules.isEmpty ? 'Community discussion' : 'Rules: $rules',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: IconButton(
+              tooltip: 'Back to your feed',
+              onPressed: () {
+                setState(() => selectedCommunityId = null);
+                unawaited(_load());
+              },
+              icon: const Icon(Icons.close),
+            ),
+          ),
+          if (communityDetails['joinRequiresApproval'] == true)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+              child: Text(
+                'Joining requires approval from the owner or an admin with approve permission. '
+                'Pending requests are visible to them in Requests.',
+                style: const TextStyle(
+                  color: Color(0xFF68716B),
+                  fontSize: 12,
+                  height: 1.35,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1998,6 +2017,30 @@ class _SocialScreenState extends State<SocialScreen> {
                     height: 1.35,
                   ),
                 ),
+                if (community['rules']?.toString().trim().isNotEmpty == true) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Rules: ${community['rules']}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFF5F6A62),
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+                if (community['joinRequiresApproval'] == true) ...[
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Join requests are reviewed by the owner or admins with approve permission.',
+                    style: TextStyle(
+                      color: Color(0xFF68716B),
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -2550,7 +2593,7 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
       );
     }
     if (shopLoading && shopProducts.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return ConnectingLoader(message: 'Loading shop products…', onRetry: _load);
     }
     final parentCategories = shopCategories
         .where((category) => category['parentId'] == null)
@@ -3038,7 +3081,7 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
     return Scaffold(
       appBar: AppBar(title: Text(name)),
       body: loading
-          ? const Center(child: CircularProgressIndicator())
+          ? ConnectingLoader(message: 'Loading profile…', onRetry: _load)
           : NestedScrollView(
               headerSliverBuilder: (context, innerBoxIsScrolled) => [
                 SliverToBoxAdapter(child: header),
@@ -3829,7 +3872,7 @@ class _SocialComposerPageState extends State<SocialComposerPage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Create a post')),
     body: loading
-        ? const Center(child: CircularProgressIndicator())
+        ? ConnectingLoader(message: 'Preparing post…', onRetry: _load)
         : error != null
         ? Center(
             child: Padding(
@@ -4706,7 +4749,7 @@ class _SocialConnectionListScreenState
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: loading && accounts.isEmpty
-          ? const Center(child: CircularProgressIndicator())
+          ? ConnectingLoader(message: 'Loading accounts…', onRetry: _load)
           : error != null && accounts.isEmpty
           ? Center(
               child: Column(
@@ -7124,7 +7167,7 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
               const SizedBox(height: 8),
               Expanded(
               child: loading
-                  ? const Center(child: CircularProgressIndicator())
+                  ? ConnectingLoader(message: 'Loading comments…', onRetry: _load)
                   : comments.isEmpty
                   ? const Center(
                       child: Text('Start a thoughtful conversation.'),
@@ -7714,7 +7757,7 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
           ),
         Expanded(
           child: loading
-              ? const Center(child: CircularProgressIndicator())
+              ? ConnectingLoader(message: 'Loading messages…', onRetry: _load)
               : messages.isEmpty
               ? const Center(child: Text('Start the conversation.'))
               : ListView.builder(

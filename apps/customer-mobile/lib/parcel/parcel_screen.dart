@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../account/account_ui.dart';
 import '../account/address_map_picker.dart';
+import '../design/connecting_loader.dart';
 import '../main.dart';
 
 String _parcelPaymentLabel(String method) => switch (method) {
@@ -1057,9 +1058,9 @@ class _ParcelDetailsSheetState extends State<ParcelDetailsSheet>
   Widget build(BuildContext context) {
     final detail = _detail;
     if (_loading && detail == null) {
-      return const SizedBox(
+      return SizedBox(
         height: 240,
-        child: Center(child: CircularProgressIndicator()),
+        child: ConnectingLoader(message: 'Connecting…', onRetry: _load),
       );
     }
     if (detail == null) {

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
-import { calculateDeliveryPrice } from "@delivery-app/domain";
+import { calculateDeliveryPrice, isBookingBusinessKind } from "@delivery-app/domain";
 import { readRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { haversineMeters } from "../../geo/distance.js";
@@ -170,7 +170,7 @@ export class CheckoutService {
       [cart.merchant_id]
     );
     const merchantKind = merchantKindResult.rows[0]?.business_kind ?? null;
-    if (merchantKind && ["hotel", "guest_house", "pension"].includes(merchantKind)) {
+    if (merchantKind && isBookingBusinessKind(merchantKind)) {
       throw new BadRequestException("This business uses bookings, not delivery or pickup checkout.");
     }
     const checkoutContext = resolveCheckoutContext({

@@ -1073,6 +1073,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   }
 
   Future<void> _openChatChooser() async {
+    final isBooking = isBookingBusinessKind(
+      asMap(_order?['merchant'])['businessKind']?.toString() ??
+          _order?['businessKind']?.toString(),
+    );
     final choice = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -1100,17 +1104,20 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
               ListTile(
                 leading: const Icon(Icons.storefront_rounded),
                 title: const Text('Chat with merchant'),
-                subtitle: const Text(
-                  'Order questions, substitutions and store updates',
+                subtitle: Text(
+                  isBooking
+                      ? 'Booking questions, stay details and property updates'
+                      : 'Order questions, substitutions and store updates',
                 ),
                 onTap: () => Navigator.pop(sheetContext, 'merchant'),
               ),
-              ListTile(
-                leading: const Icon(Icons.delivery_dining_rounded),
-                title: const Text('Chat with courier'),
-                subtitle: const Text('Delivery instructions and live updates'),
-                onTap: () => Navigator.pop(sheetContext, 'courier'),
-              ),
+              if (!isBooking)
+                ListTile(
+                  leading: const Icon(Icons.delivery_dining_rounded),
+                  title: const Text('Chat with courier'),
+                  subtitle: const Text('Delivery instructions and live updates'),
+                  onTap: () => Navigator.pop(sheetContext, 'courier'),
+                ),
               const SizedBox(height: 8),
             ],
           ),
@@ -1153,7 +1160,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
         ],
       ),
       body: _loading && order == null
-          ? const Center(child: CircularProgressIndicator())
+          ? ConnectingLoader(message: 'Loading order details…', onRetry: _load)
           : _error != null && order == null
           ? Center(
               child: Padding(
@@ -4297,7 +4304,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
             ),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator())
+                ? ConnectingLoader(message: 'Loading messages…', onRetry: _loadMessages)
                 : reversed.isEmpty
                 ? Center(
                     child: Padding(

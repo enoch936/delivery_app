@@ -173,6 +173,9 @@ function businessKindLabel(kind: string | null, language: "en" | "am" = "en"): s
     wholesale: "Wholesale",
     services: "Services",
     logistics: "Logistics",
+    hotel: "Hotel · Book a stay",
+    guest_house: "Guest house · Book a stay",
+    pension: "Pension · Book a stay",
     individual_seller: "Independent seller",
     other: "Business"
   };
@@ -180,7 +183,7 @@ function businessKindLabel(kind: string | null, language: "en" | "am" = "en"): s
     restaurant: "ምግብ ቤት", grocery: "ግሮሰሪ", retail: "ችርቻሮ", pharmacy: "ፋርማሲ",
     electronics: "ኤሌክትሮኒክስ", fashion: "ፋሽን", industrial: "የኢንዱስትሪ አቅራቢ",
     agriculture: "ግብርና", wholesale: "ጅምላ", services: "አገልግሎቶች",
-    logistics: "ሎጂስቲክስ", individual_seller: "ገለልተኛ ሻጭ", other: "ንግድ"
+    logistics: "ሎጂስቲክስ", hotel: "ሆቴል · ማስያዝ", guest_house: "የእንግዳ ማረፊያ · ማስያዝ", pension: "ፔንሽን · ማስያዝ", individual_seller: "ገለልተኛ ሻጭ", other: "ንግድ"
   };
   if (language === "am") return kind ? amharic[kind] ?? "ንግድ" : null;
   return kind ? labels[kind] ?? "Business" : null;
