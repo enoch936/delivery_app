@@ -432,7 +432,7 @@ export class AdminService {
     const result = await this.database.query(
       `SELECT u.id, u.phone_e164, u.display_name, u.account_status, u.created_at,
               COALESCE(jsonb_agg(DISTINCT ura.role) FILTER (WHERE ura.role IS NOT NULL),'[]'::jsonb) AS roles,
-              (SELECT count(*)::int FROM user_sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.access_expires_at > now()) AS active_sessions
+              (SELECT count(*)::int FROM user_sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now()) AS active_sessions
        FROM users u JOIN user_role_assignments ura ON ura.user_id = u.id
        WHERE ura.role IN ('admin','support','operations','finance','business_admin')
        GROUP BY u.id ORDER BY u.created_at DESC LIMIT $1 OFFSET $2`,

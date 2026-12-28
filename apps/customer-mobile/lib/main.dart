@@ -543,32 +543,68 @@ class Session {
   };
 }
 
+/// Converts local Ethiopian phone numbers (09XXXXXXXX / 00951...) into the
+/// E.164 format required by the API before any request is sent.
+String? normalizePhoneE164(String raw) {
+  var cleaned = raw.replaceAll(RegExp(r'[\s\-().]'), '');
+  if (cleaned.startsWith('00')) cleaned = '+${cleaned.substring(2)}';
+  if (cleaned.startsWith('0') && cleaned.length == 10) {
+    cleaned = '+251${cleaned.substring(1)}';
+  }
+  return RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(cleaned) ? cleaned : null;
+}
+
 String _friendlyValidationMessage(String raw) {
   final value = raw.trim();
   if (value.isEmpty) return 'Please check the highlighted fields.';
   final lower = value.toLowerCase();
-  if (lower.contains('must be a uuid')) return 'Something went wrong. Please try again.';
+  final field = value.split(RegExp(r'\s+')).first
+      .replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '')
+      .toLowerCase();
+  if (lower.contains('phonee164') && lower.contains('must match')) {
+    return 'Enter a valid phone number (e.g. +251911234567).';
+  }
+  if ((field == 'code' || lower.contains(r'\d{6}')) && lower.contains('must match')) {
+    return 'Enter the 6-digit verification code.';
+  }
+  if (field == 'challengeid' || lower.contains('challengeid must')) {
+    return 'Request a new sign-in code and try again.';
+  }
+  if (field == 'merchantid' || lower.contains('must be a uuid')) {
+    return 'This item is unavailable. Please go back and try again.';
+  }
+  if (lower.contains('whitelistvalidation') || lower.contains('should not exist')) {
+    return 'Some information could not be submitted. Please refresh and try again.';
+  }
   if (lower.contains('should not be empty') || lower.contains('must not be empty')) {
     return 'Please fill in all required fields.';
   }
-  if (lower.contains('must be a string')) return 'Please enter valid text.';
+  if (lower.contains('must be an email')) return 'Please enter a valid email address.';
+  if (lower.contains('must be a number') ||
+      lower.contains('must be an integer') ||
+      lower.contains('must be a positive')) {
+    return 'Please enter a valid number.';
+  }
   if (lower.contains('must be longer than or equal to') ||
       lower.contains('must be shorter than or equal to') ||
-      lower.contains('shorter') ||
-      lower.contains('longer') ||
       lower.contains('maxlength') ||
       lower.contains('minlength')) {
     return 'Please check the length of the information you entered.';
   }
-  if (lower.contains('must be an email')) return 'Please enter a valid email address.';
-  if (lower.contains('phone') && (lower.contains('valid') || lower.contains('match'))) {
-    return 'Please enter a valid phone number.';
-  }
-  if (lower.contains('whitelistvalidation') || lower.contains('should not exist')) {
-    return 'Some information could not be submitted. Please try again.';
-  }
+  if (lower.contains('must be a string')) return 'Please enter valid text.';
   if (lower.contains('must be')) return 'Please check the information you entered and try again.';
   return value;
+}
+
+Object? _normalizeRequestBody(Object? body) {
+  if (body is! Map) return body;
+  final phone = body['phoneE164'];
+  if (phone is! String) return body;
+  final normalized = normalizePhoneE164(phone);
+  if (normalized == null) {
+    throw ApiException('Enter a valid phone number (e.g. +251911234567).', 400);
+  }
+  return {...body, 'phoneE164': normalized};
 }
 
 String apiErrorMessage(dynamic body, int status) {
@@ -865,6 +901,7 @@ class ApiClient {
     bool retry = true,
     bool cacheResponse = true,
   }) async {
+    final requestBody = _normalizeRequestBody(body);
     final cacheAccountId = session?.user['id']?.toString();
     final maxAttempts = method == 'GET' ? 3 : 1;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
@@ -872,8 +909,8 @@ class ApiClient {
       final uri = Uri.parse('$apiBaseUrl$path');
       final requestHeaders = <String, String>{'x-device-id': storage.ensureDeviceId(), ...?headers};
       if (auth && session != null) requestHeaders['authorization'] = 'Bearer ${session!.accessToken}';
-      if (body != null) requestHeaders['content-type'] = 'application/json';
-      final encodedBody = body == null ? null : jsonEncode(body);
+      if (requestBody != null) requestHeaders['content-type'] = 'application/json';
+      final encodedBody = requestBody == null ? null : jsonEncode(requestBody);
       late http.Response response;
       switch (method) {
         case 'GET': response = await _http.get(uri, headers: requestHeaders).timeout(const Duration(seconds: 20));
@@ -1297,6 +1334,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final phoneController = TextEditingController();
   final codeController = TextEditingController();
   String? challengeId;
+  String? challengePhone;
   bool busy = false;
   bool connecting = false;
   int resendSeconds = 0;
@@ -1329,6 +1367,11 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> sendCode() async {
+    final phone = normalizePhoneE164(phoneController.text.trim());
+    if (phone == null) {
+      setState(() => error = 'Enter a valid phone number (e.g. +251911234567).');
+      return;
+    }
     setState(() {
       busy = true;
       connecting = true;
@@ -1336,12 +1379,11 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     try {
       unawaited(widget.client.warmUp());
-      final challenge = await widget.client.requestOtp(
-        phoneController.text.trim(),
-      );
+      final challenge = await widget.client.requestOtp(phone);
       if (!mounted) return;
       setState(() {
         challengeId = challenge['challengeId'] as String?;
+        challengePhone = phone;
         connecting = false;
       });
       _startResendCooldown();
@@ -1363,15 +1405,25 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
     Future<void> verify() async {
+    final challenge = challengeId;
+    if (challenge == null || challenge.isEmpty) {
+      setState(() => error = 'Request a sign-in code first.');
+      return;
+    }
+    final code = codeController.text.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      setState(() => error = 'Enter the 6-digit sign-in code.');
+      return;
+    }
     setState(() {
       busy = true;
       error = null;
     });
     try {
       await widget.client.verifyOtp(
-        phoneController.text.trim(),
-        codeController.text.trim(),
-        challengeId!,
+        challengePhone ?? phoneController.text.trim(),
+        code,
+        challenge,
       );
       widget.onSignedIn();
     } catch (cause) {
@@ -1462,6 +1514,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     ? null
                     : () => setState(() {
                         challengeId = null;
+                        challengePhone = null;
                         codeController.clear();
                         error = null;
                       }),
