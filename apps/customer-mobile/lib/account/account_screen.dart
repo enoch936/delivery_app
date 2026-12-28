@@ -598,9 +598,8 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
           AccountSection(
-            title: 'Addresses',
+            title: 'Address',
             children: [
               AccountTile(
                 icon: Icons.location_on_outlined,
@@ -624,7 +623,6 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
           AccountSection(
             title: 'Payment',
             children: [
@@ -636,7 +634,6 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
           AccountSection(
             title: 'Security and privacy',
             children: [
@@ -667,7 +664,6 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
           AccountSection(
             title: 'Notifications',
             children: [
@@ -680,7 +676,6 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
           AccountSection(
             title: 'Loyalty and referrals',
             children: [
@@ -698,7 +693,6 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
           AccountSection(
             title: 'Help',
             children: [
@@ -728,7 +722,6 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
           AccountSection(
             title: 'App preferences',
             children: [
@@ -772,7 +765,6 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 20),
           Text(
             kDebugMode ? '${l10n.connectedTo} $apiBaseUrl' : l10n.connectedTo,
             textAlign: TextAlign.center,

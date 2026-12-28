@@ -83,57 +83,87 @@ class AccountAvatar extends StatelessWidget {
 }
 
 class AccountSection extends StatelessWidget {
-  const AccountSection({super.key, this.title, required this.children});
+  const AccountSection({
+    super.key,
+    this.title,
+    required this.children,
+    this.spacing = 16,
+  });
 
   final String? title;
   final List<Widget> children;
+  final double spacing;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final dividerColor = scheme.outlineVariant.withValues(
+      alpha: isDark ? 0.28 : 0.55,
+    );
     final rows = <Widget>[];
     for (var index = 0; index < children.length; index++) {
-      if (index > 0) rows.add(const Divider(height: 1, indent: 56));
+      if (index > 0) {
+        rows.add(
+          Divider(
+            height: 1,
+            thickness: 0.6,
+            indent: 56,
+            endIndent: 0,
+            color: dividerColor,
+          ),
+        );
+      }
       rows.add(children[index]);
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (title != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-            child: Text(
-              title!,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                letterSpacing: 0,
-                fontWeight: FontWeight.w600,
+    return Padding(
+      padding: EdgeInsets.only(bottom: spacing),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (title != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+              child: Text(
+                title!,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  letterSpacing: 0,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          Container(
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: [
+                BoxShadow(
+                  color: scheme.shadow.withValues(alpha: isDark ? 0.22 : 0.06),
+                  blurRadius: isDark ? 18 : 14,
+                  spreadRadius: 0,
+                  offset: const Offset(0, 4),
+                ),
+                BoxShadow(
+                  color: scheme.shadow.withValues(alpha: isDark ? 0.10 : 0.02),
+                  blurRadius: 2,
+                  spreadRadius: 0,
+                  offset: const Offset(0, 1),
+                ),
+              ],
+            ),
+            child: Material(
+              color: Colors.transparent,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: rows,
               ),
             ),
           ),
-        Container(
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            color: scheme.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: scheme.outlineVariant.withValues(alpha: 0.45),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: scheme.shadow.withValues(alpha: 0.08),
-                blurRadius: 20,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Material(
-            color: Colors.transparent,
-            child: Column(children: rows),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -163,53 +193,60 @@ class AccountTile extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final color = destructive ? scheme.error : scheme.onSurface;
-    return ListTile(
-      enabled: enabled,
-      onTap: onTap,
-      isThreeLine: subtitle != null,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(
-          color: (destructive ? scheme.error : accountAccent).withValues(
-            alpha: 0.1,
+    final iconColor = destructive ? scheme.error : accountAccent;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 60),
+      child: ListTile(
+        enabled: enabled,
+        onTap: onTap,
+        dense: true,
+        visualDensity: const VisualDensity(horizontal: 0, vertical: -1),
+        minTileHeight: 60,
+        minVerticalPadding: 10,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        leading: Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: iconColor.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(10),
           ),
-          borderRadius: BorderRadius.circular(11),
+          child: Icon(icon, size: 18, color: iconColor),
         ),
-        child: Icon(
-          icon,
-          size: 19,
-          color: destructive ? scheme.error : accountAccent,
+        title: Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: color,
+            fontWeight: FontWeight.w600,
+            height: 1.2,
+          ),
         ),
-      ),
-      title: Text(
-        title,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.bodyLarge?.copyWith(
-          color: color,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      subtitle: subtitle == null
-          ? null
-          : Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                subtitle!,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
+        subtitle: subtitle == null
+            ? null
+            : Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  subtitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    height: 1.2,
+                  ),
                 ),
               ),
-            ),
-      trailing:
-          trailing ??
-          (onTap == null
-              ? null
-              : Icon(Icons.chevron_right, color: scheme.onSurfaceVariant)),
+        trailing:
+            trailing ??
+            (onTap == null
+                ? null
+                : Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                  )),
+      ),
     );
   }
 }
