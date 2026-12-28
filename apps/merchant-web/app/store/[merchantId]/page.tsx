@@ -876,10 +876,11 @@ export default function StorePage() {
                 <div>
                   <dt>Owner / representative</dt>
                   <dd>
-                    {merchant.owner?.avatarUrl ? (
+                    {safePublicUrl(merchant.owner?.avatarUrl) ? (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={merchant.owner.avatarUrl}
-                        alt={`${merchant.owner.name ?? "Business owner"} profile`}
+                        src={safePublicUrl(merchant.owner?.avatarUrl) ?? undefined}
+                        alt={`${merchant.owner?.name ?? "Business owner"} profile`}
                         className="store-thumb"
                         loading="lazy"
                       />

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, money, shortDate } from "../lib/api";
+import { AdminAvatar } from "./account-photo";
 import { inputDate, queryRange, type OrderRow, type Summary } from "./admin-types";
 import { Metric } from "./overview";
 import { StatusBadge } from "./status-badge";
@@ -23,9 +24,9 @@ type AdminOrder = OrderRow & {
 type AdminOrderDetail = {
   id: string; orderNumber: string; status: string; paymentStatus: string; fulfillmentType: string; currency: string;
   totals: { totalMinor: number; subtotalMinor: number; deliveryFeeMinor: number; serviceFeeMinor: number; discountMinor: number; tipMinor: number; currency: string };
-  merchant: { id: string; name: string; locationName: string | null; addressLine: string | null; phone: string | null; latitude: number | null; longitude: number | null; type: string };
+  merchant: { id: string; name: string; logoUrl?: string | null; locationName: string | null; addressLine: string | null; phone: string | null; latitude: number | null; longitude: number | null; type: string };
   customer: { userId: string; name: string; phone: string | null; avatarUrl: string | null; type: string };
-  courier: { userId: string; name: string; phone: string | null; type?: string; vehicleType: string | null; assignmentStatus: string | null; acceptedAt: string | null; arrivedAt: string | null; pickedUpAt: string | null; deliveredAt: string | null; location: { latitude: number; longitude: number; lastSeenAt: string | null } | null } | null;
+  courier: { userId: string; name: string; phone: string | null; avatarUrl?: string | null; type?: string; vehicleType: string | null; assignmentStatus: string | null; acceptedAt: string | null; arrivedAt: string | null; pickedUpAt: string | null; deliveredAt: string | null; location: { latitude: number; longitude: number; lastSeenAt: string | null } | null } | null;
   deliveryAddress: Record<string, unknown> | null;
   deliveryInstructions: string | null;
   items: Array<{ id: string; displayName: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number; imageUrl: string | null }>;
@@ -149,9 +150,9 @@ export function OrdersPanel({ statusFilter, refreshKey, onError }: { statusFilte
         <button className="secondary" type="button" onClick={() => { setSelected(null); setDetail(null); }}>Close</button>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-        <div className="panel"><p className="eyebrow">MERCHANT / PLACE</p><strong>{detail.merchant.name}</strong><div className="muted">{detail.merchant.locationName ?? "Location"}</div><div>{detail.merchant.addressLine ?? "No address"}</div><div className="muted">{detail.merchant.latitude != null && detail.merchant.longitude != null ? `${detail.merchant.latitude.toFixed(5)}, ${detail.merchant.longitude.toFixed(5)}` : "No coordinates"}</div></div>
-        <div className="panel"><p className="eyebrow">CUSTOMER</p><strong>{detail.customer.name}</strong><div className="muted">Type: {detail.customer.type}</div><div>{detail.customer.phone ?? "No phone"}</div><div className="muted">Address: {addressText(detail.deliveryAddress)}</div></div>
-        <div className="panel"><p className="eyebrow">COURIER / HANDLER</p>{detail.courier ? <><strong>{detail.courier.name}</strong><div className="muted">Type: {detail.courier.type ?? "courier"} · {detail.courier.phone ?? "No phone"}</div><div>Status: {detail.courier.assignmentStatus ?? "assigned"}</div><div className="muted">Accepted: {detail.courier.acceptedAt ? shortDate(detail.courier.acceptedAt) : "—"} · Arrived: {detail.courier.arrivedAt ? shortDate(detail.courier.arrivedAt) : "—"}</div><div className="muted">Picked up: {detail.courier.pickedUpAt ? shortDate(detail.courier.pickedUpAt) : "—"} · Delivered: {detail.courier.deliveredAt ? shortDate(detail.courier.deliveredAt) : "—"}</div></> : <div className="muted">No courier assigned.</div>}</div>
+        <div className="panel"><p className="eyebrow">MERCHANT / PLACE</p><div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 6 }}><AdminAvatar name={detail.merchant.name} url={detail.merchant.logoUrl} size={36} /><strong>{detail.merchant.name}</strong></div><div className="muted">{detail.merchant.locationName ?? "Location"}</div><div>{detail.merchant.addressLine ?? "No address"}</div><div className="muted">{detail.merchant.latitude != null && detail.merchant.longitude != null ? `${detail.merchant.latitude.toFixed(5)}, ${detail.merchant.longitude.toFixed(5)}` : "No coordinates"}</div></div>
+        <div className="panel"><p className="eyebrow">CUSTOMER</p><div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 6 }}><AdminAvatar name={detail.customer.name} url={detail.customer.avatarUrl} size={36} /><strong>{detail.customer.name}</strong></div><div className="muted">Type: {detail.customer.type}</div><div>{detail.customer.phone ?? "No phone"}</div><div className="muted">Address: {addressText(detail.deliveryAddress)}</div></div>
+        <div className="panel"><p className="eyebrow">COURIER / HANDLER</p>{detail.courier ? <><div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 6 }}><AdminAvatar name={detail.courier.name} url={detail.courier.avatarUrl} size={36} /><strong>{detail.courier.name}</strong></div><div className="muted">Type: {detail.courier.type ?? "courier"} · {detail.courier.phone ?? "No phone"}</div><div>Status: {detail.courier.assignmentStatus ?? "assigned"}</div><div className="muted">Accepted: {detail.courier.acceptedAt ? shortDate(detail.courier.acceptedAt) : "—"} · Arrived: {detail.courier.arrivedAt ? shortDate(detail.courier.arrivedAt) : "—"}</div><div className="muted">Picked up: {detail.courier.pickedUpAt ? shortDate(detail.courier.pickedUpAt) : "—"} · Delivered: {detail.courier.deliveredAt ? shortDate(detail.courier.deliveredAt) : "—"}</div></> : <div className="muted">No courier assigned.</div>}</div>
       </div>
       <div className="panel">
         <p className="eyebrow">ORDER ITEMS / PHOTO</p>

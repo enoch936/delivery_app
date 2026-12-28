@@ -12,7 +12,7 @@ import { readRuntimeConfig, type RuntimeConfig } from "./config/runtime-config.j
 export async function createApp(config: RuntimeConfig = readRuntimeConfig()): Promise<NestFastifyApplication> {
   const adapter = new FastifyAdapter({
     logger: config.nodeEnv === "production" ? { level: "info" } : false,
-    bodyLimit: 1_048_576,
+    bodyLimit: 12_582_912,
     trustProxy: true,
     requestIdHeader: "x-request-id",
     keepAliveTimeout: 65_000

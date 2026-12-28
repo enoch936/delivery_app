@@ -157,7 +157,7 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
       }
       return;
     }
-    if (change.type === "post.created" || change.type === "post.deleted" || change.type === "post.updated") {
+    if (change.type === "post.created" || change.type === "post.deleted" || change.type === "post.updated" || change.type === "merchant.profile.updated" || change.type === "profile.avatar.updated") {
       void load();
       void loadFeed();
       return;

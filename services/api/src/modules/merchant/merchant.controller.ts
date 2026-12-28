@@ -2,7 +2,7 @@
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import type { FastifyReply } from "fastify";
 import { Type } from "class-transformer";
-import { IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Length, Matches, Max, Min, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateNested } from "class-validator";
+import { IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Length, Matches, Max, Min, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateBy, ValidateNested, isURL } from "class-validator";
 import { BUSINESS_KINDS } from "@delivery-app/domain";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
@@ -12,11 +12,31 @@ import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { MERCHANT_PERMISSIONS } from "./merchant.permissions.js";
 import { MerchantService } from "./merchant.service.js";
 
-class UpdateMerchantDto {
+const MERCHANT_RELATIVE_MEDIA_PATH = /^\/v1\/merchant\/profile-images\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:logo|cover)(?:\?[A-Za-z0-9_=&-]+)?$/i;
+
+function IsMerchantMediaUrl() {
+  return ValidateBy({
+    name: "isMerchantMediaUrl",
+    validator: {
+      validate(value: unknown) {
+        if (value === null || value === undefined) return true;
+        if (typeof value !== "string") return false;
+        const trimmed = value.trim();
+        if (!trimmed || trimmed.length > 500) return false;
+        return MERCHANT_RELATIVE_MEDIA_PATH.test(trimmed) || isURL(trimmed, { protocols: ["http", "https"], require_protocol: true });
+      },
+      defaultMessage() {
+        return "Must be a valid http(s) URL or uploaded merchant image path.";
+      }
+    }
+  });
+}
+
+export class UpdateMerchantDto {
   @IsOptional() @IsString() @Length(2, 120) displayName?: string;
   @IsOptional() @IsString() @Length(0, 2000) description?: string;
-  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 500) logoUrl?: string | null;
-  @IsOptional() @IsUrl({ protocols: ["http", "https"], require_protocol: true }) @Length(1, 500) coverImageUrl?: string | null;
+  @IsOptional() @IsMerchantMediaUrl() logoUrl?: string | null;
+  @IsOptional() @IsMerchantMediaUrl() coverImageUrl?: string | null;
   @IsOptional() @IsString() @Length(0, 160) legalName?: string;
   @IsOptional() @IsString() @Length(0, 40) businessPhone?: string;
   @IsOptional() @IsEmail() businessEmail?: string;
@@ -879,10 +899,16 @@ export class MerchantProfileImagesController {
   @Get(":merchantId/:kind")
   @UseGuards(RateLimitGuard)
   @RateLimit({ points: 600, durationSeconds: 60 })
-  async image(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Param("kind") kind: string, @Res({ passthrough: true }) response: FastifyReply) {
+  async image(
+    @Param("merchantId", ParseUUIDPipe) merchantId: string,
+    @Param("kind") kind: string,
+    @Res({ passthrough: true }) response: FastifyReply,
+    @Query("v") version?: string
+  ) {
     const file = await this.service.profileImageFile(merchantId, kind);
     response.header("Content-Type", file.contentType);
-    response.header("Cache-Control", "public, max-age=86400");
+    // Versioned URLs (?v=...) are safe to cache longer; unversioned URLs revalidate quickly.
+    response.header("Cache-Control", version ? "public, max-age=86400" : "public, max-age=60, must-revalidate");
     return new StreamableFile(file.buffer);
   }
 }

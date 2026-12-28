@@ -701,6 +701,32 @@ class _SocialScreenState extends State<SocialScreen> {
 
   Future<void> _handleRealtime(Map<String, dynamic> event) async {
     final type = event['type']?.toString();
+    if (type == 'profile.avatar.updated') {
+      final userId = event['userId']?.toString();
+      final nextAvatar = event['avatarUrl']?.toString();
+      final myId =
+          (widget.client.session?.user['id'] ??
+                  widget.client.session?.user['userId'])
+              ?.toString();
+      if (userId != null && userId == myId) {
+        final previous = resolveMediaUrl(
+          widget.client.session?.user['avatarUrl']?.toString(),
+        );
+        if (previous != null) {
+          PaintingBinding.instance.imageCache.evict(NetworkImage(previous));
+        }
+        widget.client.session?.user['avatarUrl'] = nextAvatar;
+      }
+      await widget.client.storage.clearApiCache();
+      await _load();
+      return;
+    }
+    if (type == 'merchant.profile.updated') {
+      await widget.client.storage.clearApiCache();
+      unawaited(_sharedData.refreshAll());
+      await _load();
+      return;
+    }
     final postId = event['postId']?.toString();
     if (postId == null) return;
     final myId =
@@ -2307,12 +2333,27 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
         await widget.client.patch('/v1/users/me', {'displayName': name});
       }
       if (avatarFile != null && avatarBytes != null) {
-        await widget.client.post('/v1/users/me/avatar', {
-          'fileName': avatarFile!.name,
-          'contentType': _mimeForName(avatarFile!.name),
-          'dataBase64': base64Encode(avatarBytes!),
-        });
+        final previousAvatar = _profileAvatarUrl;
+        final updated = asMap(
+          await widget.client.post('/v1/users/me/avatar', {
+            'fileName': avatarFile!.name,
+            'contentType': _mimeForName(avatarFile!.name),
+            'dataBase64': base64Encode(avatarBytes!),
+          }),
+        );
         await widget.client.storage.clearApiCache();
+        if (previousAvatar != null) {
+          PaintingBinding.instance.imageCache.evict(
+            NetworkImage(previousAvatar),
+          );
+        }
+        final nextResolved = _socialAbsoluteUrl(
+          updated['avatarUrl']?.toString(),
+        );
+        if (nextResolved != null) {
+          PaintingBinding.instance.imageCache.evict(NetworkImage(nextResolved));
+        }
+        widget.client.session?.user['avatarUrl'] = updated['avatarUrl'];
       }
       await widget.client.post('/v1/social/profile', {
         'handle': handle.text.trim().isEmpty ? null : handle.text.trim(),

@@ -61,7 +61,7 @@ export class TrackingService {
               COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name,
               o.delivery_estimate_minutes, o.delivery_address_snapshot, o.delivered_at, o.cancelled_at, o.created_at,
               o.delivery_lat, o.delivery_lng,
-              u.display_name AS courier_name, u.phone_e164 AS courier_phone, COALESCE(cp.avatar_url, u.avatar_url) AS courier_avatar_url,
+              u.display_name AS courier_name, u.phone_e164 AS courier_phone, COALESCE(u.avatar_url, cp.avatar_url) AS courier_avatar_url,
               cp.vehicle_type AS courier_vehicle, cp.rating_average AS courier_rating,
               ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude, ca.last_seen_at,
               (SELECT heading_degrees FROM courier_location_samples s WHERE s.courier_user_id = o.courier_user_id ORDER BY recorded_at DESC LIMIT 1)::text AS heading_degrees,

@@ -732,7 +732,7 @@ export class OrdersService {
       courier: {
         userId: row.courier_user_id,
         displayName: row.full_name,
-        avatarUrl: row.profile_avatar_url ?? row.user_avatar_url,
+        avatarUrl: row.user_avatar_url ?? row.profile_avatar_url,
         ratingAverage: reviewAverage,
         ratingCount: reviewCount,
         verification: {
@@ -1498,8 +1498,8 @@ export class OrdersService {
   }
 
   private async loadDetail(executor: Queryable, orderId: string, viewer: OrderViewer): Promise<OrderDetailRecord> {
-    const orderResult = await executor.query<OrderRow>(
-      `SELECT o.*, COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name
+    const orderResult = await executor.query<OrderRow & { merchant_logo_url?: string | null }>(
+      `SELECT o.*, COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name, m.logo_url AS merchant_logo_url
        FROM orders o JOIN merchants m ON m.id = o.merchant_id WHERE o.id = $1`,
       [orderId]
     );
@@ -1515,7 +1515,7 @@ export class OrdersService {
       latitude: number | null; longitude: number | null; last_seen_at: Date | null;
     }>(
       `SELECT da.id, da.status, da.courier_user_id, da.accepted_at, da.picked_up_at, da.delivered_at,
-              u.display_name, u.phone_e164, COALESCE(cp.avatar_url, u.avatar_url) AS avatar_url, cp.vehicle_type, cp.rating_average,
+              u.display_name, u.phone_e164, COALESCE(u.avatar_url, cp.avatar_url) AS avatar_url, cp.vehicle_type, cp.rating_average,
               ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude, ca.last_seen_at
        FROM delivery_assignments da
        JOIN users u ON u.id = da.courier_user_id
@@ -1659,7 +1659,7 @@ export class OrdersService {
       paymentStatus: order.payment_status,
       paymentMethod: order.payment_method ?? null,
       currency: order.currency,
-      merchant: { id: order.merchant_id, displayName: order.merchant_name },
+      merchant: { id: order.merchant_id, displayName: order.merchant_name, logoUrl: order.merchant_logo_url ?? null },
       totals: {
         itemsSubtotalMinor: Number(order.items_subtotal_minor), deliveryFeeMinor: Number(order.delivery_fee_minor),
         serviceFeeMinor: Number(order.service_fee_minor), discountMinor: Number(order.discount_minor),

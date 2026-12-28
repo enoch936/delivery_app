@@ -1,11 +1,14 @@
-﻿import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+﻿import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
 import { DatabaseService } from "../../database/database.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { decodeKeysetCursor, encodeKeysetCursor } from "../../common/cursor.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { OrdersService } from "../orders/orders.service.js";
 import { PromotionsService } from "../promotions/promotions.service.js";
+import { CloudinaryMediaClient, extractCloudinaryPublicId, readCloudinaryConfig } from "../social/cloudinary-media.js";
+import { SocialEvents } from "../social/social.events.js";
 import { SupportService } from "../support/support.service.js";
 import { validateProductAttributes } from "./product-attributes.js";
 import { optimizeProductImage } from "./product-images.js";
@@ -46,14 +49,51 @@ type MerchantDocumentRow = Readonly<{
 
 @Injectable()
 export class MerchantService {
+  private readonly cloudinary: CloudinaryMediaClient | null;
+  private readonly events: SocialEvents;
+  private readonly redis: RedisService | null;
+
   constructor(
     private readonly database: DatabaseService,
     private readonly orders: OrdersService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly promotions: PromotionsService,
-    private readonly support: SupportService
-  ) {}
+    private readonly support: SupportService,
+    @Optional() @Inject("CLOUDINARY_MEDIA_CLIENT") cloudinary?: CloudinaryMediaClient | null,
+    @Optional() events?: SocialEvents,
+    @Optional() redis?: RedisService
+  ) {
+    const config = readCloudinaryConfig();
+    this.cloudinary = cloudinary === undefined ? (config ? new CloudinaryMediaClient(config) : null) : cloudinary;
+    this.events = events ?? new SocialEvents();
+    this.redis = redis ?? null;
+  }
+
+  private emitMerchantProfileUpdated(
+    actorUserId: string,
+    merchantId: string,
+    patch: { logoUrl?: string | null; coverImageUrl?: string | null; displayName?: string }
+  ): void {
+    const event = {
+      type: "merchant.profile.updated" as const,
+      actorUserId,
+      merchantId,
+      ...(patch.logoUrl !== undefined ? { logoUrl: patch.logoUrl } : {}),
+      ...(patch.coverImageUrl !== undefined ? { coverImageUrl: patch.coverImageUrl } : {}),
+      ...(patch.displayName !== undefined ? { displayName: patch.displayName } : {}),
+      updatedAt: new Date().toISOString()
+    };
+    this.events.emitLocal(event);
+    if (this.redis) void this.redis.publish("social:events", { ...event, origin: this.events.origin });
+  }
+
+  private async destroyCloudinaryIfOwned(url: string | null | undefined): Promise<void> {
+    if (!this.cloudinary || !url) return;
+    const publicId = extractCloudinaryPublicId(url, this.cloudinary.settings, "image");
+    if (!publicId) return;
+    await this.cloudinary.destroy(publicId, "image").catch(() => undefined);
+  }
 
   async membership(userId: string): Promise<Membership> {
     const result = await this.database.query<Record<string, unknown>>(
@@ -732,36 +772,98 @@ export class MerchantService {
         input.coverImageUrl !== undefined
       ]
     );
-    if (input.logoUrl === null) await this.database.query("DELETE FROM merchant_profile_images WHERE merchant_id = $1 AND kind = 'logo'", [membership.merchantId]);
-    if (input.coverImageUrl === null) await this.database.query("DELETE FROM merchant_profile_images WHERE merchant_id = $1 AND kind = 'cover'", [membership.merchantId]);
+    const previousImages = (input.logoUrl === null || input.coverImageUrl === null)
+      ? await this.database.query<{ logo_url: string | null; cover_image_url: string | null }>(
+          "SELECT logo_url, cover_image_url FROM merchants WHERE id = $1",
+          [membership.merchantId]
+        )
+      : null;
+    if (input.logoUrl === null) {
+      await this.database.query("DELETE FROM merchant_profile_images WHERE merchant_id = $1 AND kind = 'logo'", [membership.merchantId]);
+      await this.destroyCloudinaryIfOwned(previousImages?.rows[0]?.logo_url);
+    }
+    if (input.coverImageUrl === null) {
+      await this.database.query("DELETE FROM merchant_profile_images WHERE merchant_id = $1 AND kind = 'cover'", [membership.merchantId]);
+      await this.destroyCloudinaryIfOwned(previousImages?.rows[0]?.cover_image_url);
+    }
     await this.recordAudit(userId, "merchant.profile_updated", "merchant", membership.merchantId, null, {
       fields: Object.keys(input).filter((key) => (input as Record<string, unknown>)[key] !== undefined)
     });
-    return this.me(userId);
+    const updated = await this.me(userId);
+    if (input.logoUrl !== undefined || input.coverImageUrl !== undefined || input.displayName !== undefined) {
+      this.emitMerchantProfileUpdated(userId, membership.merchantId, {
+        ...(input.logoUrl !== undefined ? { logoUrl: updated.merchant.logoUrl } : {}),
+        ...(input.coverImageUrl !== undefined ? { coverImageUrl: updated.merchant.coverImageUrl } : {}),
+        ...(input.displayName !== undefined ? { displayName: updated.merchant.displayName } : {})
+      });
+    }
+    return updated;
   }
 
   async uploadProfileImage(userId: string, kind: string, input: Readonly<{ contentType: string; dataBase64: string }>, requestId: string | null) {
     if (kind !== "logo" && kind !== "cover") throw new BadRequestException("Choose a logo or cover image.");
     const membership = await this.requireManager(userId);
     const image = await optimizeProductImage(input);
-    const imageUrl = `/v1/merchant/profile-images/${membership.merchantId}/${kind}?v=${Date.now()}`;
-    return this.database.withTransaction(async (client) => {
+    const column = kind === "logo" ? "logo_url" : "cover_image_url";
+    const previous = await this.database.query<{ previous_url: string | null }>(
+      `SELECT ${column} AS previous_url FROM merchants WHERE id = $1`,
+      [membership.merchantId]
+    );
+    const previousUrl = previous.rows[0]?.previous_url ?? null;
+    const now = Date.now();
+    let imageUrl = `/v1/merchant/profile-images/${membership.merchantId}/${kind}?v=${now}`;
+    let uploadedPublicId: string | null = null;
+    let storage: "cloudinary" | "database" = "database";
+    if (this.cloudinary) {
+      const uploaded = await this.cloudinary.upload({
+        data: image.data,
+        contentType: image.contentType,
+        resourceType: "image",
+        publicId: `${this.cloudinary.settings.folder}/merchants/${membership.merchantId}/${kind}/${now}`
+      });
+      imageUrl = uploaded.url;
+      uploadedPublicId = uploaded.publicId;
+      storage = "cloudinary";
+    }
+    const result = await this.database.withTransaction(async (client) => {
+      if (storage === "database") {
+        await client.query(
+          `INSERT INTO merchant_profile_images (merchant_id, kind, image_data, content_type)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (merchant_id, kind) DO UPDATE SET image_data = EXCLUDED.image_data, content_type = EXCLUDED.content_type, updated_at = now()`,
+          [membership.merchantId, kind, image.data, image.contentType]
+        );
+      } else {
+        await client.query(
+          "DELETE FROM merchant_profile_images WHERE merchant_id = $1 AND kind = $2",
+          [membership.merchantId, kind]
+        );
+      }
       await client.query(
-        `INSERT INTO merchant_profile_images (merchant_id, kind, image_data, content_type)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (merchant_id, kind) DO UPDATE SET image_data = EXCLUDED.image_data, content_type = EXCLUDED.content_type, updated_at = now()`,
-        [membership.merchantId, kind, image.data, image.contentType]
-      );
-      await client.query(
-        `UPDATE merchants SET ${kind === "logo" ? "logo_url" : "cover_image_url"} = $2, updated_at = now() WHERE id = $1`,
+        `UPDATE merchants SET ${column} = $2, updated_at = now() WHERE id = $1`,
         [membership.merchantId, imageUrl]
       );
       await this.audit.record({
         actorUserId: userId, action: `merchant.profile_${kind}_upload`, entityType: "merchant", entityId: membership.merchantId,
-        requestId, metadata: { contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length }
+        requestId, metadata: { contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length, storage, publicId: uploadedPublicId }
       }, client);
-      return { imageUrl, contentType: image.contentType, width: image.width, height: image.height, sizeBytes: image.data.length };
+      return {
+        imageUrl,
+        ...(kind === "logo" ? { logoUrl: imageUrl } : { coverImageUrl: imageUrl }),
+        publicId: uploadedPublicId,
+        storage,
+        updatedAt: new Date(now).toISOString(),
+        contentType: image.contentType,
+        width: image.width,
+        height: image.height,
+        sizeBytes: image.data.length
+      };
     });
+    if (storage === "cloudinary" && previousUrl && previousUrl !== imageUrl) {
+      await this.destroyCloudinaryIfOwned(previousUrl);
+    }
+    this.emitMerchantProfileUpdated(userId, membership.merchantId, kind === "logo" ? { logoUrl: imageUrl } : { coverImageUrl: imageUrl });
+    return result;
   }
 
   async profileImageFile(merchantId: string, kind: string): Promise<{ buffer: Buffer; contentType: string }> {

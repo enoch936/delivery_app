@@ -13,15 +13,7 @@ const accountSuccess = Color(0xFF2F6B4F);
 const accountDanger = Color(0xFFA63A32);
 
 /// Absolute URL for a server-relative account asset (for example an avatar).
-String accountAssetUrl(String value) {
-  if (value.startsWith('http://') || value.startsWith('https://')) {
-    return value;
-  }
-  final base = Uri.parse(apiBaseUrl);
-  final origin =
-      '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
-  return '$origin$value';
-}
+String accountAssetUrl(String value) => resolveMediaUrl(value) ?? value;
 
 /// Profile photo with a deterministic initials fallback so every surface
 /// renders identically whether or not the person uploaded a photo.

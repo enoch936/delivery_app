@@ -54,11 +54,24 @@ export function AdminRealtimeNav({
       socket.onopen = () => { retry = 0; catchUp(); };
       socket.onmessage = (event) => {
         try {
-          const message = JSON.parse(String(event.data)) as { type?: string };
+          const message = JSON.parse(String(event.data)) as { type?: string; data?: Record<string, unknown> };
           if (message.type === "order.created") newOrderRef.current();
           if (message.type === "order.created" || message.type === "order.status.changed") {
             catchUp();
             orderChangeRef.current();
+          }
+          if (message.type === "social.event" && message.data) {
+            const eventType = message.data.type;
+            if (eventType === "profile.avatar.updated") {
+              if (message.data.userId === session.user.id) {
+                window.dispatchEvent(new CustomEvent("delivery:self-avatar-updated", {
+                  detail: { avatarUrl: typeof message.data.avatarUrl === "string" ? message.data.avatarUrl : null }
+                }));
+              }
+              orderChangeRef.current();
+            } else if (eventType === "merchant.profile.updated") {
+              orderChangeRef.current();
+            }
           }
         } catch { /* ignore malformed events */ }
       };

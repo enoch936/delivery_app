@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -26,6 +27,7 @@ import 'location_service.dart';
 import 'offer_alert.dart';
 
 import 'push_service.dart';
+import 'security/app_security.dart';
 
 /// Visible connecting state with timeout and retry for courier loading screens.
 class CourierConnectingLoader extends StatefulWidget {
@@ -111,12 +113,18 @@ class _CourierConnectingLoaderState extends State<CourierConnectingLoader> {
   }
 }
 const String _apiBaseUrlEnv = String.fromEnvironment('API_BASE_URL');
+const String _apiCertPinsEnv = String.fromEnvironment('API_CERT_SHA256_PINS');
 String get apiBaseUrl {
   if (_apiBaseUrlEnv.isNotEmpty) return _apiBaseUrlEnv;
   if (kDebugMode) return 'http://localhost:3000/api';
   return '';
 }
 bool get hasApiBaseUrl => apiBaseUrl.trim().isNotEmpty;
+Set<String> get _configuredApiCertPins => _apiCertPinsEnv
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .where((e) => e.isNotEmpty)
+    .toSet();
 
 String? resolveMediaUrl(String? value) {
   final raw = value?.trim();
@@ -167,6 +175,8 @@ class _CourierAppState extends State<CourierApp> {
   Locale? _locale;
   ThemeMode _themeMode = ThemeMode.light;
   bool _highContrast = false;
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
+  bool _securityWarned = false;
 
   @override
   void initState() {
@@ -175,6 +185,15 @@ class _CourierAppState extends State<CourierApp> {
     if (code != null && code.isNotEmpty) _locale = Locale(code);
     _themeMode = _themeModeFromCode(widget.storage.themeModeCode);
     _highContrast = widget.storage.highContrast;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _warnSecurityOnce());
+  }
+
+  Future<void> _warnSecurityOnce() async {
+    if (_securityWarned) return;
+    _securityWarned = true;
+    final ctx = _navKey.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    await AppSecurity.warnIfUnsafe(ctx, action: 'use courier account features');
   }
 
   void _changeLocale(String code) {
@@ -689,6 +708,42 @@ class ApiClient {
     }
   }
 
+  bool _certPinChecked = false;
+
+  Future<void> _verifyCertPinIfConfigured() async {
+    final pins = _configuredApiCertPins;
+    if (pins.isEmpty || _certPinChecked) return;
+    final uri = Uri.parse(_requiredApiBaseUrl);
+    if (uri.scheme != 'https') {
+      if (kDebugMode) {
+        _certPinChecked = true;
+        return;
+      }
+      throw ApiException('Secure connection required.', 0);
+    }
+    final socket = await SecureSocket.connect(
+      uri.host,
+      uri.hasPort ? uri.port : 443,
+      timeout: const Duration(seconds: 10),
+      onBadCertificate: (_) => false,
+    );
+    try {
+      final cert = socket.peerCertificate;
+      final der = cert?.der;
+      if (der == null) throw ApiException('Secure connection could not be verified.', 0);
+      final digest = sha256.convert(der);
+      final hex = digest.toString().toLowerCase();
+      final b64 = base64Encode(digest.bytes);
+      final ok = pins.contains(hex) || pins.contains(b64.toLowerCase()) || pins.contains('sha256/$b64'.toLowerCase()) || pins.contains('sha256/$hex');
+      if (!ok) {
+        throw ApiException('Secure connection check failed. Please update the official app.', 0);
+      }
+      _certPinChecked = true;
+    } finally {
+      socket.destroy();
+    }
+  }
+
   String get _requiredApiBaseUrl {
     final base = apiBaseUrl.trim();
     if (base.isEmpty) {
@@ -713,6 +768,7 @@ class ApiClient {
     final maxAttempts = method == 'GET' ? 3 : 1;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
     try {
+      await _verifyCertPinIfConfigured();
       final request = await _http
           .openUrl(
             method,
@@ -1240,6 +1296,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   List<Map<String, dynamic>> disputes = [];
   Map<String, dynamic>? earnings;
   bool busy = false;
+  bool _photoUploading = false;
+  String? _photoStatus;
+  String? _photoError;
   String? error;
   bool _sendingLocation = false;
   bool _locationConsent = false;
@@ -4341,6 +4400,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
 
   String _resolveApiUrl(String value) => resolveMediaUrl(value) ?? value;
 
+  void _evictImage(String? rawUrl) {
+    final resolved = resolveMediaUrl(rawUrl);
+    if (resolved == null) return;
+    PaintingBinding.instance.imageCache.evict(NetworkImage(resolved));
+  }
+
   Future<void> _uploadProfilePhoto() async {
     final picked = await ImagePicker().pickImage(
       source: ImageSource.gallery,
@@ -4349,9 +4414,27 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       imageQuality: 85,
     );
     if (picked == null || !mounted) return;
-    setState(() => busy = true);
+    final previousAvatarUrl = profile?['avatarUrl']?.toString();
+    setState(() {
+      busy = true;
+      _photoUploading = true;
+      _photoStatus = 'Uploading profile photo…';
+      _photoError = null;
+    });
     try {
       final bytes = await picked.readAsBytes();
+      if (bytes.length > 2 * 1024 * 1024) {
+        if (mounted) {
+          setState(() {
+            _photoStatus = null;
+            _photoError = 'Choose a photo smaller than 2 MB.';
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Choose a photo smaller than 2 MB.')),
+          );
+        }
+        return;
+      }
       final lower = picked.name.toLowerCase();
       final mime = lower.endsWith('.png')
           ? 'image/png'
@@ -4366,18 +4449,37 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         }),
       );
       await widget.client.storage.clearApiCache();
+      _evictImage(previousAvatarUrl);
+      _evictImage(updated['avatarUrl']?.toString());
+      widget.client.session?.user['avatarUrl'] = updated['avatarUrl'];
       if (!mounted) return;
       setState(() {
         profile = {...?profile, 'avatarUrl': updated['avatarUrl']};
+        _photoStatus = 'Profile photo updated.';
+        _photoError = null;
       });
+      await _refreshData();
+      if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Profile photo updated.')));
     } catch (cause) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(cause.toString())));
+      if (mounted) {
+        final message = cause.toString();
+        setState(() {
+          _photoStatus = null;
+          _photoError = message;
+        });
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          _photoUploading = false;
+        });
+      }
     }
   }
 
@@ -4682,23 +4784,33 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                           CircleAvatar(
                             radius: 30,
                             backgroundColor: const Color(0xFF1E2A24),
-                            backgroundImage:
-                                avatarUrl != null && avatarUrl.isNotEmpty
-                                ? NetworkImage(_resolveApiUrl(avatarUrl))
-                                : null,
-                            child: avatarUrl == null || avatarUrl.isEmpty
-                                ? Text(
-                                    (profile?['fullName']?.toString() ?? 'C')
-                                        .characters
-                                        .first
-                                        .toUpperCase(),
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  )
-                                : null,
+                            child: (() {
+                              final fallback = Text(
+                                (profile?['fullName']?.toString().trim().isNotEmpty == true
+                                        ? profile!['fullName'].toString().trim()
+                                        : 'C')
+                                    .characters
+                                    .first
+                                    .toUpperCase(),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              );
+                              if (avatarUrl == null || avatarUrl.isEmpty) {
+                                return fallback;
+                              }
+                              return ClipOval(
+                                child: Image.network(
+                                  _resolveApiUrl(avatarUrl),
+                                  width: 60,
+                                  height: 60,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) => fallback,
+                                ),
+                              );
+                            })(),
                           ),
                           Positioned(
                             right: -2,
@@ -4706,11 +4818,20 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                             child: CircleAvatar(
                               radius: 12,
                               backgroundColor: theme.colorScheme.primary,
-                              child: const Icon(
-                                Icons.photo_camera,
-                                size: 13,
-                                color: Colors.white,
-                              ),
+                              child: _photoUploading
+                                  ? const SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.photo_camera,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
                             ),
                           ),
                         ],
@@ -4732,6 +4853,32 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                             label(profile?['status']?.toString()),
                             style: const TextStyle(color: Color(0xFF6B7468)),
                           ),
+                          if (_photoUploading) ...[
+                            const SizedBox(height: 6),
+                            const LinearProgressIndicator(minHeight: 3),
+                          ],
+                          if (_photoStatus != null && _photoError == null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              _photoStatus!,
+                              style: const TextStyle(
+                                color: Color(0xFF2F6B4F),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                          if (_photoError != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              _photoError!,
+                              style: TextStyle(
+                                color: theme.colorScheme.error,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

@@ -6,6 +6,7 @@ import {
   ROLES, USER_STATUSES,
   type CourierRow, type DocumentRow, type MerchantDocumentRow, type MerchantRow, type UserRow
 } from "./admin-types";
+import { AdminAvatar } from "./account-photo";
 import { DataTable, type TableColumn } from "./data-table";
 import { ReasonDialog } from "./reason-dialog";
 import { StatusBadge } from "./status-badge";
@@ -13,7 +14,7 @@ import { StatusBadge } from "./status-badge";
 type PanelProps = { refreshKey: number; notify: (message: string) => void; onError: (message: string) => void };
 
 const MERCHANT_COLUMNS: TableColumn<MerchantRow>[] = [
-  { key: "merchant", label: "Merchant", render: (row) => <><strong>{row.displayName}</strong><small className="block">{row.slug}</small></>, sort: (row) => row.displayName },
+  { key: "merchant", label: "Merchant", render: (row) => <div style={{ display: "flex", gap: 10, alignItems: "center" }}><AdminAvatar name={row.displayName} url={row.logoUrl} size={32} /><div><strong>{row.displayName}</strong><small className="block">{row.slug}</small></div></div>, sort: (row) => row.displayName },
   { key: "owner", label: "Owner", render: (row) => row.ownerPhone ?? "—", sort: (row) => row.ownerPhone ?? "" },
   { key: "orders", label: "Orders", render: (row) => row.orderCount, sort: (row) => row.orderCount, align: "right" },
   { key: "rating", label: "Rating", render: (row) => <>{row.rating.toFixed(1)} <small>({row.ratingCount})</small></>, sort: (row) => row.rating, align: "right" },
@@ -23,7 +24,7 @@ const MERCHANT_COLUMNS: TableColumn<MerchantRow>[] = [
 ];
 
 const COURIER_COLUMNS: TableColumn<CourierRow>[] = [
-  { key: "courier", label: "Courier", render: (row) => <><strong>{row.fullName ?? "Unnamed courier"}</strong><small className="block">{row.phoneE164}{row.isOnline ? " · online" : ""}</small></>, sort: (row) => row.fullName ?? row.phoneE164 ?? "" },
+  { key: "courier", label: "Courier", render: (row) => <div style={{ display: "flex", gap: 10, alignItems: "center" }}><AdminAvatar name={row.fullName ?? row.phoneE164} url={row.avatarUrl} size={32} /><div><strong>{row.fullName ?? "Unnamed courier"}</strong><small className="block">{row.phoneE164}{row.isOnline ? " · online" : ""}</small></div></div>, sort: (row) => row.fullName ?? row.phoneE164 ?? "" },
   { key: "vehicle", label: "Vehicle", render: (row) => <>{row.vehicleType ?? "—"}<small className="block">{row.vehiclePlate ?? ""}</small></>, sort: (row) => row.vehicleType ?? "" },
   { key: "rating", label: "Rating", render: (row) => row.rating.toFixed(1), sort: (row) => row.rating, align: "right" },
   { key: "deliveries", label: "Deliveries", render: (row) => row.completedDeliveries, sort: (row) => row.completedDeliveries, align: "right" },
@@ -32,7 +33,7 @@ const COURIER_COLUMNS: TableColumn<CourierRow>[] = [
 ];
 
 const USER_COLUMNS: TableColumn<UserRow>[] = [
-  { key: "user", label: "User", render: (row) => <strong>{row.displayName ?? "Unnamed"}</strong>, sort: (row) => row.displayName ?? "" },
+  { key: "user", label: "User", render: (row) => <div style={{ display: "flex", gap: 10, alignItems: "center" }}><AdminAvatar name={row.displayName ?? row.phoneE164} url={row.avatarUrl} size={30} /><strong>{row.displayName ?? "Unnamed"}</strong></div>, sort: (row) => row.displayName ?? "" },
   { key: "contact", label: "Contact", render: (row) => <>{row.phoneE164 ?? "—"}<small className="block">{row.email ?? ""}</small></>, sort: (row) => row.phoneE164 ?? row.email ?? "" },
   { key: "roles", label: "Roles", render: (row) => Array.isArray(row.roles) ? row.roles.join(", ") || "—" : "—", sort: (row) => row.roles.join(", ") },
   { key: "status", label: "Status", render: (row) => <StatusBadge status={row.accountStatus} />, sort: (row) => row.accountStatus },

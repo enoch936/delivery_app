@@ -2,7 +2,8 @@
 
 import { resolveApiMediaUrl } from "@delivery-app/api-contracts";
 import { useEffect, useRef, useState } from "react";
-import { api, apiBaseUrl } from "../lib/api";
+import { api, apiBaseUrl, loadSession } from "../lib/api";
+import { subscribeRealtime } from "../lib/realtime";
 
 export function apiAssetUrl(value: string | null | undefined): string | null {
   return resolveApiMediaUrl(value, apiBaseUrl());
@@ -10,9 +11,9 @@ export function apiAssetUrl(value: string | null | undefined): string | null {
 
 export function ProfileAvatar({ name, url, size = 40 }: { name: string | null; url: string | null; size?: number }) {
   const initial = (name ?? "").trim().charAt(0).toUpperCase() || "?";
-  const raw = url?.trim();
-  // Profile photos are stored as server-relative paths; the portal talks to a different origin.
-  const trimmed = apiAssetUrl(raw);
+  const trimmed = apiAssetUrl(url?.trim());
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const showImage = Boolean(trimmed && failedUrl !== trimmed);
   const style: React.CSSProperties = {
     width: size,
     height: size,
@@ -24,11 +25,18 @@ export function ProfileAvatar({ name, url, size = 40 }: { name: string | null; u
     fontWeight: 800,
     fontSize: size * 0.38,
     flex: "0 0 auto",
-    backgroundSize: "cover",
-    backgroundPosition: "center",
-    ...(trimmed ? { backgroundImage: `url(${trimmed})`, color: "transparent" } : {})
+    overflow: "hidden"
   };
-  return <span style={style}>{trimmed ? null : initial}</span>;
+  return <span style={style}>
+    {showImage
+      ? <img
+          src={trimmed!}
+          alt={name?.trim() || "Profile photo"}
+          onError={() => setFailedUrl(trimmed)}
+          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+        />
+      : initial}
+  </span>;
 }
 
 export type SelfProfile = { displayName: string | null; avatarUrl: string | null; phoneE164: string | null };
@@ -71,53 +79,86 @@ export function AccountPhoto({ name, notify, size = 34 }: { name: string | null;
   const [profile, setProfile] = useState<SelfProfile | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void api<SelfProfile>("/v1/users/me")
       .then((loaded) => setProfile({ displayName: loaded.displayName, avatarUrl: loaded.avatarUrl, phoneE164: loaded.phoneE164 }))
       .catch(() => undefined);
-  }, []);
+    const onSelfUpdated = (event: Event) => {
+      const next = (event as CustomEvent<SelfProfile>).detail;
+      if (next) setProfile(next);
+    };
+    window.addEventListener("delivery:self-avatar-updated", onSelfUpdated);
+    const offRealtime = subscribeRealtime((event) => {
+      if (event.type !== "social.event") return;
+      if (event.data.type !== "profile.avatar.updated") return;
+      const myUserId = loadSession()?.user.id;
+      if (!myUserId || event.data.userId !== myUserId) return;
+      const avatarUrl = typeof event.data.avatarUrl === "string" ? event.data.avatarUrl : null;
+      setProfile((current) => current ? { ...current, avatarUrl } : { displayName: name, avatarUrl, phoneE164: null });
+    });
+    return () => {
+      window.removeEventListener("delivery:self-avatar-updated", onSelfUpdated);
+      offRealtime();
+    };
+  }, [name]);
 
   const upload = async (file: File | undefined) => {
     if (!file) return;
     setBusy(true);
+    setError(null);
+    setStatusMessage("Uploading photo…");
     try {
       const payload = await prepareAvatarUpload(file);
       const updated = await api<SelfProfile>("/v1/users/me/avatar", { method: "POST", body: JSON.stringify(payload) });
       setProfile(updated);
+      window.dispatchEvent(new CustomEvent("delivery:self-avatar-updated", { detail: updated }));
+      setStatusMessage("Photo updated.");
       notify("Profile photo updated.");
+      setOpen(false);
     } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "Could not update the profile photo.");
+      const message = cause instanceof Error ? cause.message : "Could not update the profile photo.";
+      setError(message);
+      setStatusMessage(null);
+      notify(message);
     } finally {
       setBusy(false);
-      setOpen(false);
       if (input.current) input.current.value = "";
     }
   };
 
   const remove = async () => {
     setBusy(true);
+    setError(null);
+    setStatusMessage("Removing photo…");
     try {
       const updated = await api<SelfProfile>("/v1/users/me/avatar", { method: "DELETE" });
       setProfile(updated);
+      window.dispatchEvent(new CustomEvent("delivery:self-avatar-updated", { detail: updated }));
+      setStatusMessage("Photo removed.");
       notify("Profile photo removed.");
+      setOpen(false);
     } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "Could not remove the profile photo.");
+      const message = cause instanceof Error ? cause.message : "Could not remove the profile photo.";
+      setError(message);
+      setStatusMessage(null);
+      notify(message);
     } finally {
       setBusy(false);
-      setOpen(false);
     }
   };
 
   return <div style={{ position: "relative" }}>
     <button
       type="button"
-      onClick={() => setOpen((value) => !value)}
+      onClick={() => { setOpen((value) => !value); setError(null); }}
       disabled={busy}
       aria-label="Profile photo options"
       aria-expanded={open}
-      style={{ background: "none", border: 0, padding: 0, cursor: busy ? "progress" : "pointer", display: "grid" }}
+      style={{ background: "none", border: 0, padding: 0, cursor: busy ? "progress" : "pointer", display: "grid", opacity: busy ? 0.7 : 1 }}
     >
       <ProfileAvatar name={profile?.displayName ?? name} url={profile?.avatarUrl ?? null} size={size} />
     </button>
@@ -128,11 +169,13 @@ export function AccountPhoto({ name, notify, size = 34 }: { name: string | null;
       hidden
       onChange={(event) => void upload(event.target.files?.[0])}
     />
-    {open ? <div className="panel" style={{ position: "absolute", right: 0, top: "calc(100% + .5rem)", zIndex: 40, display: "grid", gap: ".3rem", padding: ".45rem", minWidth: 180 }}>
+    {open ? <div className="panel" style={{ position: "absolute", right: 0, top: "calc(100% + .5rem)", zIndex: 40, display: "grid", gap: ".3rem", padding: ".45rem", minWidth: 190 }}>
       <button className="ghost" disabled={busy} onClick={() => input.current?.click()}>
-        {profile?.avatarUrl ? "Replace photo" : "Add photo"}
+        {busy ? "Working…" : profile?.avatarUrl ? "Replace photo" : "Add photo"}
       </button>
       {profile?.avatarUrl ? <button className="ghost" disabled={busy} onClick={() => void remove()}>Remove photo</button> : null}
+      {statusMessage && !error ? <small className="muted" role="status" style={{ padding: "0 .3rem" }}>{statusMessage}</small> : null}
+      {error ? <small role="alert" style={{ color: "#b42318", padding: "0 .3rem", maxWidth: 240 }}>{error}</small> : null}
     </div> : null}
   </div>;
 }

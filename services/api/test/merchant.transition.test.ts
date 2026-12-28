@@ -55,6 +55,7 @@ test("merchant profile image fields can be explicitly cleared", async () => {
         updateValues = values;
         return { rows: [], rowCount: 1 };
       }
+      if (sql.includes("SELECT logo_url, cover_image_url FROM merchants")) return { rows: [{ logo_url: null, cover_image_url: null }], rowCount: 1 };
       if (sql.startsWith("DELETE FROM merchant_profile_images")) return { rows: [], rowCount: 0 };
       if (sql.includes("SELECT * FROM merchants")) return { rows: [{ id: "merchant-1", display_name: "Example Merchant", status: "active" }], rowCount: 1 };
       if (sql.includes("FROM merchant_locations")) return { rows: [], rowCount: 0 };

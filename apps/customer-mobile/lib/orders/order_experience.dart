@@ -229,14 +229,6 @@ String _oxEtaLabel(Map<String, dynamic> eta) {
   return 'Calculating';
 }
 
-String _resolveApiUrl(String value) {
-  if (value.startsWith('http://') || value.startsWith('https://')) return value;
-  final base = Uri.parse(apiBaseUrl);
-  final origin =
-      '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
-  return '$origin$value';
-}
-
 Color _oxEtaColor(String? confidence) {
   switch (confidence) {
     case 'high':
@@ -2342,18 +2334,26 @@ class _OxCourierCard extends StatelessWidget {
                     CircleAvatar(
                       radius: 26,
                       backgroundColor: theme.colorScheme.primaryContainer,
-                      backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty
-                          ? NetworkImage(_resolveApiUrl(avatarUrl))
-                          : null,
-                      child: avatarUrl == null || avatarUrl.isEmpty
-                          ? Text(
-                              initial,
-                              style: theme.textTheme.titleLarge?.copyWith(
-                                fontWeight: FontWeight.w800,
-                                color: theme.colorScheme.onPrimaryContainer,
-                              ),
-                            )
-                          : null,
+                      child: (() {
+                        final resolved = resolveMediaUrl(avatarUrl);
+                        final fallback = Text(
+                          initial,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: theme.colorScheme.onPrimaryContainer,
+                          ),
+                        );
+                        if (resolved == null) return fallback;
+                        return ClipOval(
+                          child: Image.network(
+                            resolved,
+                            width: 52,
+                            height: 52,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => fallback,
+                          ),
+                        );
+                      })(),
                     ),
                     Positioned(
                       right: 1,
@@ -3389,27 +3389,29 @@ class _OxReviewAvatar extends StatelessWidget {
     final theme = Theme.of(context);
     final label = (name ?? '').trim();
     final initial = label.isEmpty ? '?' : label[0].toUpperCase();
-    final url = avatarUrl?.trim();
-    if (url != null && url.isNotEmpty) {
-      return CircleAvatar(
-        radius: radius,
-        backgroundColor: theme.colorScheme.primaryContainer,
-        backgroundImage: NetworkImage(url),
-        onBackgroundImageError: (_, _) {},
-        child: const SizedBox.shrink(),
-      );
-    }
+    final resolved = resolveMediaUrl(avatarUrl);
+    final fallback = Text(
+      initial,
+      style: TextStyle(
+        fontWeight: FontWeight.w800,
+        color: theme.colorScheme.onPrimaryContainer,
+        fontSize: radius * 0.8,
+      ),
+    );
     return CircleAvatar(
       radius: radius,
       backgroundColor: theme.colorScheme.primaryContainer,
-      child: Text(
-        initial,
-        style: TextStyle(
-          fontWeight: FontWeight.w800,
-          color: theme.colorScheme.onPrimaryContainer,
-          fontSize: radius * 0.8,
-        ),
-      ),
+      child: resolved == null
+          ? fallback
+          : ClipOval(
+              child: Image.network(
+                resolved,
+                width: radius * 2,
+                height: radius * 2,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => fallback,
+              ),
+            ),
     );
   }
 }

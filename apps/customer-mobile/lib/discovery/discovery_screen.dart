@@ -151,6 +151,15 @@ class DiscoverySharedData extends ChangeNotifier {
     if (changed && !_disposed) notifyListeners();
   }
 
+  Future<void> refreshAll() async {
+    _homeCache.clear();
+    _nearbyCache.clear();
+    await Future.wait([
+      loadHome(homePath, refresh: true),
+      loadNearby(nearbyPath, refresh: true),
+    ]);
+  }
+
   @override
   void dispose() {
     _disposed = true;

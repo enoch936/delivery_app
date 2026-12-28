@@ -5,8 +5,10 @@ import { extname, join } from "node:path";
 import { AuditService } from "../../common/audit.service.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { decodeAvatarImage, optimizeAvatarImage } from "./avatar-image.js";
 import { CloudinaryMediaClient, readCloudinaryConfig } from "../social/cloudinary-media.js";
+import { SocialEvents } from "../social/social.events.js";
 
 const DELETION_GRACE_DAYS = 30;
 
@@ -57,26 +59,44 @@ export type UpdateProfileInput = Readonly<{
 @Injectable()
 export class UsersService {
   private readonly cloudinary: CloudinaryMediaClient | null;
+  private readonly events: SocialEvents;
+  private readonly redis: RedisService | null;
 
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
-    @Optional() @Inject("CLOUDINARY_MEDIA_CLIENT") cloudinary?: CloudinaryMediaClient | null
+    @Optional() @Inject("CLOUDINARY_MEDIA_CLIENT") cloudinary?: CloudinaryMediaClient | null,
+    @Optional() events?: SocialEvents,
+    @Optional() redis?: RedisService
   ) {
     const config = readCloudinaryConfig();
     this.cloudinary = cloudinary === undefined ? (config ? new CloudinaryMediaClient(config) : null) : cloudinary;
+    this.events = events ?? new SocialEvents();
+    this.redis = redis ?? null;
+  }
+
+  private emitAvatarUpdated(userId: string, avatarUrl: string | null): void {
+    const event = {
+      type: "profile.avatar.updated" as const,
+      actorUserId: userId,
+      userId,
+      avatarUrl,
+      updatedAt: new Date().toISOString()
+    };
+    this.events.emitLocal(event);
+    if (this.redis) void this.redis.publish("social:events", { ...event, origin: this.events.origin });
   }
 
   async profile(userId: string) {
     const result = await this.database.query<{
-      id: string; phone_e164: string | null; email: string | null; display_name: string | null; avatar_url: string | null; account_status: string;
+      id: string; phone_e164: string | null; email: string | null; display_name: string | null; avatar_url: string | null; avatar_updated_at?: Date | null; account_status: string;
       preferred_locale: string | null; marketing_consent: boolean | null; analytics_consent: boolean | null;
       deletion_requested_at: Date | null; created_at: Date; email_verified_at: Date | null;
       text_scale: string | null; reduce_motion: boolean | null; high_contrast: boolean | null; screen_reader_hints: boolean | null;
       terms_accepted_at: Date | null; privacy_accepted_at: Date | null;
       rating_average: string; rating_count: number;
     }>(
-      `SELECT u.id, u.phone_e164, u.email, u.display_name, u.avatar_url, u.account_status, u.created_at, u.email_verified_at,
+      `SELECT u.id, u.phone_e164, u.email, u.display_name, u.avatar_url, u.avatar_updated_at, u.account_status, u.created_at, u.email_verified_at,
               u.rating_average, u.rating_count,
               p.preferred_locale, p.marketing_consent, p.analytics_consent, p.deletion_requested_at,
               p.text_scale, p.reduce_motion, p.high_contrast, p.screen_reader_hints,
@@ -104,6 +124,7 @@ export class UsersService {
       email: user.email,
       displayName: user.display_name,
       avatarUrl: user.avatar_url,
+      avatarUpdatedAt: user.avatar_updated_at instanceof Date ? user.avatar_updated_at.toISOString() : null,
       ratingAverage: Number(user.rating_average ?? 0),
       ratingCount: user.rating_count ?? 0,
       accountStatus: user.account_status,
@@ -136,11 +157,11 @@ export class UsersService {
 
   async publicProfile(userId: string) {
     const result = await this.database.query<{
-      id: string; display_name: string | null; avatar_url: string | null; account_status: string; created_at: Date;
+      id: string; display_name: string | null; avatar_url: string | null; avatar_updated_at?: Date | null; account_status: string; created_at: Date;
       rating_average: string; rating_count: number; courier_status: string | null; vehicle_type: string | null;
       courier_rating_average: string | null; courier_rating_count: number;
     }>(
-      `SELECT u.id, u.display_name, u.avatar_url, u.account_status, u.created_at, u.rating_average, u.rating_count,
+      `SELECT u.id, u.display_name, u.avatar_url, u.avatar_updated_at, u.account_status, u.created_at, u.rating_average, u.rating_count,
               cp.status AS courier_status, cp.vehicle_type, cp.rating_average AS courier_rating_average,
               (SELECT count(*)::int FROM party_reviews pr
                 WHERE pr.subject_type = 'courier' AND pr.subject_user_id = u.id AND pr.is_hidden = false) AS courier_rating_count
@@ -163,6 +184,7 @@ export class UsersService {
       id: user.id,
       displayName: user.display_name,
       avatarUrl: user.avatar_url,
+      avatarUpdatedAt: user.avatar_updated_at instanceof Date ? user.avatar_updated_at.toISOString() : null,
       accountStatus: user.account_status,
       createdAt: user.created_at.toISOString(),
       customer: { ratingAverage: Number(user.rating_average ?? 0), ratingCount: user.rating_count ?? 0 },
@@ -256,7 +278,9 @@ export class UsersService {
         storage: this.cloudinary ? "cloudinary" : "database"
       }
     });
-    return this.profile(userId);
+    const updated = await this.profile(userId);
+    this.emitAvatarUpdated(userId, updated.avatarUrl);
+    return updated;
   }
 
   async removeAvatar(userId: string, requestId: string | null = null) {
@@ -295,7 +319,9 @@ export class UsersService {
       entityId: userId,
       requestId
     });
-    return this.profile(userId);
+    const updated = await this.profile(userId);
+    this.emitAvatarUpdated(userId, null);
+    return updated;
   }
 
   async avatarFile(userId: string): Promise<{ buffer: Buffer; contentType: string }> {
@@ -312,8 +338,11 @@ export class UsersService {
     }
     if (row.avatar_storage_key?.startsWith("cloudinary:")) {
       if (!this.cloudinary || !row.avatar_url) throw new NotFoundException("Profile photo not found.");
-      const buffer = await this.cloudinary.fetchBytes(row.avatar_url);
-      return { buffer, contentType: buffer.length > 0 ? "image/webp" : "application/octet-stream" };
+      const asset = await this.cloudinary.fetchAsset(row.avatar_url);
+      return {
+        buffer: asset.buffer,
+        contentType: asset.contentType ?? (asset.buffer.length > 0 ? "image/webp" : "application/octet-stream")
+      };
     }
     // Fallback for photos written before storage moved into the database.
     if (!row.avatar_storage_key) throw new NotFoundException("Profile photo not found.");

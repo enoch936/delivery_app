@@ -12,7 +12,7 @@ import { FloatingCategoryBar, type FloatingItem } from "./floating-bar";
 import { BusinessNetwork } from "./business-network";
 import { SocialStudio } from "./social-studio";
 import { LiveMap } from "./live-map";
-import { startRealtime } from "../lib/realtime";
+import { startRealtime, subscribeRealtime } from "../lib/realtime";
 import { AccountPhoto } from "./profile-ui";
 import { Orders } from "./orders";
 import { Login } from "./login";
@@ -142,6 +142,12 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: () => 
   }, [onSignOut]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => subscribeRealtime((event) => {
+    if (event.type !== "social.event") return;
+    if (event.data.type !== "merchant.profile.updated") return;
+    const merchantId = typeof event.data.merchantId === "string" ? event.data.merchantId : null;
+    if (merchantId && me?.merchant.id === merchantId) void refresh();
+  }), [me?.merchant.id, refresh]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 3500);

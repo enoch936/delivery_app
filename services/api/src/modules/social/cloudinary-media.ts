@@ -32,6 +32,7 @@ export interface CloudinaryDeliveryOptions {
   readonly quality?: "auto" | number;
   readonly format?: "auto" | "jpg" | "webp";
   readonly startSecond?: number;
+  readonly version?: string | number | null;
 }
 
 export function readCloudinaryConfig(
@@ -93,8 +94,41 @@ export function cloudinaryDeliveryUrl(
     transforms[0] = `f_${options.format}`;
   }
   if (options.startSecond !== undefined) transforms.push(`so_${options.startSecond}`);
+  const rawVersion = options.version === undefined || options.version === null ? "" : String(options.version).trim();
+  const versionSegment = /^\d+$/.test(rawVersion) ? `v${rawVersion}/` : "";
   const encodedId = publicId.split("/").map(encodeURIComponent).join("/");
-  return `https://res.cloudinary.com/${encodeURIComponent(config.cloudName)}/${resourceType}/upload/${transforms.join(",")}/${encodedId}`;
+  return `https://res.cloudinary.com/${encodeURIComponent(config.cloudName)}/${resourceType}/upload/${transforms.join(",")}/${versionSegment}${encodedId}`;
+}
+
+export function extractCloudinaryPublicId(
+  url: string | null | undefined,
+  config: CloudinaryConfig,
+  resourceType: CloudinaryResourceType = "image"
+): string | null {
+  if (!url) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "res.cloudinary.com") return null;
+  const prefix = `/${encodeURIComponent(config.cloudName)}/${resourceType}/upload/`;
+  if (!parsed.pathname.startsWith(prefix)) return null;
+  const remainder = parsed.pathname.slice(prefix.length);
+  const parts = remainder.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  // Drop optional transform segment(s) and optional v<digits> version segment.
+  let index = 0;
+  if (parts[index]?.includes("_") || parts[index]?.includes(",")) index += 1;
+  if (parts[index] && /^v\d+$/.test(parts[index]!)) index += 1;
+  const idParts = parts.slice(index);
+  if (idParts.length === 0) return null;
+  const decoded = idParts.map((part) => {
+    try { return decodeURIComponent(part); } catch { return part; }
+  }).join("/");
+  return decoded.replace(/\.[a-z0-9]{2,5}$/i, "") || null;
 }
 
 export function cloudinaryVideoThumbnailUrl(
@@ -164,13 +198,14 @@ export class CloudinaryMediaClient {
     const secureUrl = typeof payload.secure_url === "string" ? payload.secure_url : null;
     const returnedPublicId = typeof payload.public_id === "string" ? payload.public_id : null;
     if (!secureUrl || !returnedPublicId) throw new Error("Cloudinary upload response did not include a secure URL and public id.");
+    const version = payload.version === undefined || payload.version === null ? null : String(payload.version);
     return {
-      url: cloudinaryDeliveryUrl(this.config, returnedPublicId, resourceType),
+      url: cloudinaryDeliveryUrl(this.config, returnedPublicId, resourceType, version ? { version } : {}),
       publicId: returnedPublicId,
       resourceType,
       format: typeof payload.format === "string" ? payload.format : null,
       bytes: typeof payload.bytes === "number" ? payload.bytes : null,
-      version: payload.version === undefined ? null : String(payload.version)
+      version
     };
   }
 
@@ -192,9 +227,14 @@ export class CloudinaryMediaClient {
     }
   }
 
-  async fetchBytes(url: string): Promise<Buffer> {
+  async fetchAsset(url: string): Promise<{ buffer: Buffer; contentType: string | null }> {
     const response = await this.fetchImpl(url);
     if (!response.ok) throw new Error(`Cloudinary delivery failed (${response.status}).`);
-    return Buffer.from(await response.arrayBuffer());
+    const contentType = response.headers.get("content-type")?.split(";")[0]?.trim() || null;
+    return { buffer: Buffer.from(await response.arrayBuffer()), contentType };
+  }
+
+  async fetchBytes(url: string): Promise<Buffer> {
+    return (await this.fetchAsset(url)).buffer;
   }
 }

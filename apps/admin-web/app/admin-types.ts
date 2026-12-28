@@ -23,13 +23,13 @@ export type OrderRow = {
   createdAt: string; deliveredAt: string | null;
 };
 export type MerchantRow = {
-  id: string; slug: string; displayName: string; status: string; rating: number; ratingCount: number;
+  id: string; slug: string; displayName: string; status: string; logoUrl?: string | null; coverImageUrl?: string | null; rating: number; ratingCount: number;
   orderCount: number; ownerPhone: string | null; createdAt: string;
   rejectionReason: string | null; suspensionReason: string | null; pendingDocuments: number;
 };
 export type MerchantDocumentRow = { id: string; merchantId: string; documentType: string; storageKey: string; status: string; reviewNotes: string | null; reviewedAt: string | null; createdAt: string };
 export type CourierRow = {
-  userId: string; status: string; fullName: string | null; phoneE164: string | null; vehicleType: string | null;
+  userId: string; status: string; fullName: string | null; phoneE164: string | null; avatarUrl?: string | null; vehicleType: string | null;
   vehiclePlate: string | null; rating: number; completedDeliveries: number; rejectionReason: string | null;
   isOnline: boolean; pendingDocuments: number; createdAt: string;
 };
@@ -38,7 +38,7 @@ export type DocumentRow = {
   review_notes: string | null; reviewed_at: string | null; created_at: string;
 };
 export type UserRow = {
-  id: string; phoneE164: string | null; email: string | null; displayName: string | null;
+  id: string; phoneE164: string | null; email: string | null; displayName: string | null; avatarUrl?: string | null;
   accountStatus: string; roles: string[]; createdAt: string;
 };
 export type FlagRow = { key: string; description: string; enabled: boolean; updatedAt: string };

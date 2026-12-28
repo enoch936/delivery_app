@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../app_localizations.dart';
 import '../design/connecting_loader.dart';
+import '../security/app_security.dart';
 import '../main.dart';
 import 'accessibility_controller.dart';
 import 'accessibility_screen.dart';
@@ -98,7 +99,9 @@ class _AccountScreenState extends State<AccountScreen> {
       widget.user
         ..['displayName'] = next['displayName']
         ..['email'] = next['email']
-        ..['emailVerified'] = next['emailVerified'];
+        ..['emailVerified'] = next['emailVerified']
+        ..['avatarUrl'] = next['avatarUrl'];
+      widget.client.session?.user['avatarUrl'] = next['avatarUrl'];
       if (!mounted) return;
       setState(() {
         profile = next;
@@ -108,11 +111,19 @@ class _AccountScreenState extends State<AccountScreen> {
     } catch (cause) {
       if (mounted) setState(() => error = cause.toString());
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted) {
+        setState(() => loading = false);
+        // Release-only best-effort warning for rooted/jailbroken/emulator/debugger contexts.
+        // Never blocks normal use; sensitive actions can require explicit confirmation.
+        // ignore: unawaited_futures
+        AppSecurity.warnIfUnsafe(context, action: 'manage your account');
+      }
     }
   }
 
   void _updateProfile(Map<String, dynamic> updated) {
+    widget.user['avatarUrl'] = updated['avatarUrl'];
+    widget.client.session?.user['avatarUrl'] = updated['avatarUrl'];
     setState(() {
       profile = updated;
       if (socialProfile.isNotEmpty) {

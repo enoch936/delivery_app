@@ -28,6 +28,15 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
   const [refundPolicy, setRefundPolicy] = useState(m.refundPolicy ?? "");
   const [saving, setSaving] = useState(false);
   const [uploadingProfileImage, setUploadingProfileImage] = useState<"logo" | "cover" | null>(null);
+  const [imageStatus, setImageStatus] = useState<{ logo?: { tone: "progress" | "success" | "error"; text: string }; cover?: { tone: "progress" | "success" | "error"; text: string } }>({});
+  const [failedPreview, setFailedPreview] = useState<{ logo?: string | null; cover?: string | null }>({});
+
+  useEffect(() => {
+    setLogoUrl(m.logoUrl ?? "");
+  }, [m.logoUrl]);
+  useEffect(() => {
+    setCoverImageUrl(m.coverImageUrl ?? "");
+  }, [m.coverImageUrl]);
 
   const [savingLocationId, setSavingLocationId] = useState<string | null>(null);
   const [hoursDrafts, setHoursDrafts] = useState<Record<string, string>>({});
@@ -204,10 +213,13 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
   async function uploadProfileImage(kind: "logo" | "cover", file: File | undefined) {
     if (!file) return;
     if (!new Set(["image/jpeg", "image/png", "image/webp"]).has(file.type) || file.size > 8 * 1024 * 1024) {
-      notify("Choose a JPEG, PNG, or WebP image smaller than 8 MB.");
+      const text = "Choose a JPEG, PNG, or WebP image smaller than 8 MB.";
+      setImageStatus((current) => ({ ...current, [kind]: { tone: "error", text } }));
+      notify(text);
       return;
     }
     setUploadingProfileImage(kind);
+    setImageStatus((current) => ({ ...current, [kind]: { tone: "progress", text: `Preparing and uploading ${kind}…` } }));
     try {
       const bitmap = await createImageBitmap(file);
       let longestEdge = kind === "logo" ? 1000 : 1600;
@@ -233,12 +245,21 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
         method: "POST",
         body: JSON.stringify({ contentType: "image/webp", dataBase64: btoa(binary) })
       });
-      if (kind === "logo") setLogoUrl(result.imageUrl);
-      else setCoverImageUrl(result.imageUrl);
-      notify(`${kind === "logo" ? "Logo" : "Cover image"} uploaded and ready to preview.`);
+      if (kind === "logo") {
+        setLogoUrl(result.imageUrl);
+        setFailedPreview((current) => ({ ...current, logo: null }));
+      } else {
+        setCoverImageUrl(result.imageUrl);
+        setFailedPreview((current) => ({ ...current, cover: null }));
+      }
+      const successText = `${kind === "logo" ? "Logo" : "Cover image"} updated and live everywhere.`;
+      setImageStatus((current) => ({ ...current, [kind]: { tone: "success", text: successText } }));
+      notify(successText);
       await reload();
     } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "Could not upload this image.");
+      const errorText = cause instanceof Error ? cause.message : "Could not upload this image.";
+      setImageStatus((current) => ({ ...current, [kind]: { tone: "error", text: errorText } }));
+      notify(errorText);
     } finally {
       setUploadingProfileImage(null);
     }
@@ -278,16 +299,28 @@ export function Business({ me, reload, notify }: { me: MerchantMe; reload: () =>
         <label>Description / Our Story<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} maxLength={2000} /></label>
         <div className="form-grid">
           <div className="business-image-editor">
-            <label>Logo URL<input value={logoUrl} onChange={(event) => setLogoUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/logo.png" /></label>
-            <div className="business-image-preview">{imagePreviewUrl(logoUrl) ? <img src={imagePreviewUrl(logoUrl) ?? undefined} alt="Store logo preview" /> : <span className="business-image-empty">No logo selected</span>}</div>
+            <label>Logo URL<input value={logoUrl} onChange={(event) => { setLogoUrl(event.target.value); setFailedPreview((current) => ({ ...current, logo: null })); }} maxLength={500} placeholder="https://cdn.example.com/logo.png" /></label>
+            <div className="business-image-preview">{(() => {
+              const src = imagePreviewUrl(logoUrl);
+              return src && failedPreview.logo !== src
+                ? <img src={src} alt="Store logo preview" onError={() => setFailedPreview((current) => ({ ...current, logo: src }))} />
+                : <span className="business-image-empty">{(displayName.trim().charAt(0) || "M").toUpperCase()}</span>;
+            })()}</div>
             <label className="ghost business-image-upload">{uploadingProfileImage === "logo" ? "Uploading logo…" : "Upload logo"}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingProfileImage !== null} onChange={(event) => { void uploadProfileImage("logo", event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
-            {logoUrl ? <button type="button" className="ghost danger" onClick={() => setLogoUrl("")}>Remove logo</button> : null}
+            {imageStatus.logo ? <small role={imageStatus.logo.tone === "error" ? "alert" : "status"} className={imageStatus.logo.tone === "error" ? "form-error" : "muted"}>{imageStatus.logo.text}</small> : null}
+            {logoUrl ? <button type="button" className="ghost danger" onClick={() => { setLogoUrl(""); setFailedPreview((current) => ({ ...current, logo: null })); setImageStatus((current) => ({ ...current, logo: { tone: "success", text: "Logo cleared. Click Save store profile to apply." } })); }}>Remove logo</button> : null}
           </div>
           <div className="business-image-editor">
-            <label>Cover image URL<input value={coverImageUrl} onChange={(event) => setCoverImageUrl(event.target.value)} maxLength={500} placeholder="https://cdn.example.com/cover.jpg" /></label>
-            <div className="business-image-preview business-cover-preview">{imagePreviewUrl(coverImageUrl) ? <img src={imagePreviewUrl(coverImageUrl) ?? undefined} alt="Store cover preview" /> : <span className="business-image-empty">No cover selected</span>}</div>
+            <label>Cover image URL<input value={coverImageUrl} onChange={(event) => { setCoverImageUrl(event.target.value); setFailedPreview((current) => ({ ...current, cover: null })); }} maxLength={500} placeholder="https://cdn.example.com/cover.jpg" /></label>
+            <div className="business-image-preview business-cover-preview">{(() => {
+              const src = imagePreviewUrl(coverImageUrl);
+              return src && failedPreview.cover !== src
+                ? <img src={src} alt="Store cover preview" onError={() => setFailedPreview((current) => ({ ...current, cover: src }))} />
+                : <span className="business-image-empty">No cover selected</span>;
+            })()}</div>
             <label className="ghost business-image-upload">{uploadingProfileImage === "cover" ? "Uploading cover…" : "Upload cover"}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingProfileImage !== null} onChange={(event) => { void uploadProfileImage("cover", event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
-            {coverImageUrl ? <button type="button" className="ghost danger" onClick={() => setCoverImageUrl("")}>Remove cover</button> : null}
+            {imageStatus.cover ? <small role={imageStatus.cover.tone === "error" ? "alert" : "status"} className={imageStatus.cover.tone === "error" ? "form-error" : "muted"}>{imageStatus.cover.text}</small> : null}
+            {coverImageUrl ? <button type="button" className="ghost danger" onClick={() => { setCoverImageUrl(""); setFailedPreview((current) => ({ ...current, cover: null })); setImageStatus((current) => ({ ...current, cover: { tone: "success", text: "Cover cleared. Click Save store profile to apply." } })); }}>Remove cover</button> : null}
           </div>
         </div>
         <label>Gallery image or video URLs (one per line)<textarea value={galleryText} onChange={(event) => setGalleryText(event.target.value)} rows={4} maxLength={6000} placeholder="https://..." /><small className="muted">Use HTTPS links where available. MP4, WebM, and OGG videos play in your public storefront.</small></label>

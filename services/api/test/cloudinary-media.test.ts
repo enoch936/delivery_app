@@ -6,6 +6,7 @@ import {
   cloudinaryDeliveryUrl,
   cloudinaryResponsiveSrcSet,
   cloudinaryVideoThumbnailUrl,
+  extractCloudinaryPublicId,
   readCloudinaryConfig,
   resourceTypeForContentType,
   signCloudinaryParams
@@ -82,5 +83,19 @@ test("Cloudinary upload signs parameters server-side and returns the optimized U
   assert.equal(form?.get("upload_preset"), env.CLOUDINARY_UPLOAD_PRESET);
   assert.equal(result.publicId, "delivery-media/photo");
   assert.equal(result.resourceType, "image");
-  assert.equal(result.url, "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto/delivery-media/photo");
+  assert.equal(result.version, "1");
+  assert.equal(result.url, "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto/v1/delivery-media/photo");
+  assert.equal(
+    cloudinaryDeliveryUrl(config, "delivery-media/photo", "image", { version: 1735000009 }),
+    "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto/v1735000009/delivery-media/photo"
+  );
+  assert.equal(
+    extractCloudinaryPublicId(result.url, config, "image"),
+    "delivery-media/photo"
+  );
+  assert.equal(
+    extractCloudinaryPublicId("https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto/v42/delivery-media/merchants/m1/logo/123.webp", config, "image"),
+    "delivery-media/merchants/m1/logo/123"
+  );
+  assert.equal(extractCloudinaryPublicId("https://other.cdn.example.com/logo.png", config, "image"), null);
 });

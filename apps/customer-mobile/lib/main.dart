@@ -53,12 +53,18 @@ bool isBookingBusinessKind(String? kind) =>
     kind == 'hotel' || kind == 'guest_house' || kind == 'pension';
 
 const String _apiBaseUrlEnv = String.fromEnvironment('API_BASE_URL');
+const String _apiCertPinsEnv = String.fromEnvironment('API_CERT_SHA256_PINS');
 String get apiBaseUrl {
   if (_apiBaseUrlEnv.isNotEmpty) return _apiBaseUrlEnv;
   if (kDebugMode) return 'http://localhost:3000/api';
   return '';
 }
 bool get hasApiBaseUrl => apiBaseUrl.trim().isNotEmpty;
+Set<String> get _configuredApiCertPins => _apiCertPinsEnv
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .where((e) => e.isNotEmpty)
+    .toSet();
 
 String? resolveMediaUrl(String? value) {
   final raw = value?.trim();
@@ -741,6 +747,7 @@ class ApiClient {
   }
 
   Future<Uint8List> getBytes(String path) async {
+    await _verifyCertPinIfConfigured();
     final headers = <String, String>{'x-device-id': storage.ensureDeviceId()};
     if (session != null) headers['authorization'] = 'Bearer ${session!.accessToken}';
     final response = await _http.get(Uri.parse('$_requiredApiBaseUrl$path'), headers: headers).timeout(const Duration(seconds: 20));
@@ -897,6 +904,42 @@ class ApiClient {
     return WebSocketChannel.connect(uri);
   }
 
+  bool _certPinChecked = false;
+
+  Future<void> _verifyCertPinIfConfigured() async {
+    final pins = _configuredApiCertPins;
+    if (pins.isEmpty || _certPinChecked) return;
+    final uri = Uri.parse(_requiredApiBaseUrl);
+    if (uri.scheme != 'https') {
+      if (kDebugMode) {
+        _certPinChecked = true;
+        return;
+      }
+      throw ApiException('Secure connection required.', 0);
+    }
+    final socket = await SecureSocket.connect(
+      uri.host,
+      uri.hasPort ? uri.port : 443,
+      timeout: const Duration(seconds: 10),
+      onBadCertificate: (_) => false,
+    );
+    try {
+      final cert = socket.peerCertificate;
+      final der = cert?.der;
+      if (der == null) throw ApiException('Secure connection could not be verified.', 0);
+      final digest = sha256.convert(der);
+      final hex = digest.toString().toLowerCase();
+      final b64 = base64Encode(digest.bytes);
+      final ok = pins.contains(hex) || pins.contains(b64.toLowerCase()) || pins.contains('sha256/$b64'.toLowerCase()) || pins.contains('sha256/$hex');
+      if (!ok) {
+        throw ApiException('Secure connection check failed. Please update the official app.', 0);
+      }
+      _certPinChecked = true;
+    } finally {
+      socket.destroy();
+    }
+  }
+
   String get _requiredApiBaseUrl {
     final base = apiBaseUrl.trim();
     if (base.isEmpty) {
@@ -924,6 +967,7 @@ class ApiClient {
     final maxAttempts = method == 'GET' ? 3 : 1;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
     try {
+      await _verifyCertPinIfConfigured();
       final uri = Uri.parse('$_requiredApiBaseUrl$path');
       final requestHeaders = <String, String>{'x-device-id': storage.ensureDeviceId(), ...?headers};
       if (auth && session != null) requestHeaders['authorization'] = 'Bearer ${session!.accessToken}';
@@ -1627,16 +1671,42 @@ class _CustomerHomeState extends State<CustomerHome> {
   );
   final GlobalKey<_SocialScreenState> _socialKey =
       GlobalKey<_SocialScreenState>();
+  StreamSubscription<RealtimeEvent>? _realtimeSub;
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: 0);
     widget.client.realtime.start();
+    _realtimeSub = widget.client.realtime.events.listen((event) {
+      if (event.type != RealtimeEventType.socialEvent) return;
+      final type = event.data['type']?.toString();
+      if (type == 'profile.avatar.updated') {
+        final userId = event.data['userId']?.toString();
+        final myId =
+            (widget.client.session?.user['id'] ??
+                    widget.client.session?.user['userId'])
+                ?.toString();
+        if (userId != null && userId == myId) {
+          final previous = resolveMediaUrl(
+            widget.client.session?.user['avatarUrl']?.toString(),
+          );
+          if (previous != null) {
+            PaintingBinding.instance.imageCache.evict(NetworkImage(previous));
+          }
+          widget.client.session?.user['avatarUrl'] = event.data['avatarUrl'];
+          if (mounted) setState(() {});
+        }
+      } else if (type == 'merchant.profile.updated') {
+        unawaited(widget.client.storage.clearApiCache());
+        unawaited(_discoveryData.refreshAll());
+      }
+    });
   }
 
   @override
   void dispose() {
+    _realtimeSub?.cancel();
     widget.client.disposeRealtime();
     _discoveryData.dispose();
     _pageController.dispose();
@@ -1672,6 +1742,7 @@ class _CustomerHomeState extends State<CustomerHome> {
         ),
       ),
     );
+    if (mounted) setState(() {});
   }
 
   Future<void> composeSocialPost() async {
@@ -1779,25 +1850,33 @@ class _CustomerHomeState extends State<CustomerHome> {
           icon: CircleAvatar(
             radius: 17,
             backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-            backgroundImage: resolveMediaUrl(user['avatarUrl']?.toString()) != null
-                ? NetworkImage(resolveMediaUrl(user['avatarUrl']?.toString())!)
-                : null,
-            child: resolveMediaUrl(user['avatarUrl']?.toString()) != null
-                ? null
-                : Text(
-                    (user['displayName']?.toString().trim().isNotEmpty == true
-                            ? user['displayName']
-                                  .toString()
-                                  .trim()
-                                  .characters
-                                  .first
-                            : 'Y')
-                        .toUpperCase(),
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
+            child: (() {
+              final resolved = resolveMediaUrl(user['avatarUrl']?.toString());
+              final fallback = Text(
+                (user['displayName']?.toString().trim().isNotEmpty == true
+                        ? user['displayName']
+                              .toString()
+                              .trim()
+                              .characters
+                              .first
+                        : 'Y')
+                    .toUpperCase(),
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                ),
+              );
+              if (resolved == null) return fallback;
+              return ClipOval(
+                child: Image.network(
+                  resolved,
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => fallback,
+                ),
+              );
+            })(),
           ),
         ),
         title: Text(titles[index]),

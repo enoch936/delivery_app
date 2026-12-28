@@ -29,6 +29,8 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   late Map<String, dynamic> profile;
   bool busy = false;
   bool photoBusy = false;
+  String? photoStatus;
+  String? photoError;
 
   @override
   void initState() {
@@ -52,14 +54,10 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   bool get emailVerified => profile['emailVerified'] == true;
   String? get avatarUrl => profile['avatarUrl']?.toString();
 
-  String _resolveUrl(String value) {
-    if (value.startsWith('http://') || value.startsWith('https://')) {
-      return value;
-    }
-    final base = Uri.parse(apiBaseUrl);
-    final origin =
-        '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
-    return '$origin$value';
+  void _evictImage(String? rawUrl) {
+    final resolved = resolveMediaUrl(rawUrl);
+    if (resolved == null) return;
+    PaintingBinding.instance.imageCache.evict(NetworkImage(resolved));
   }
 
   Future<void> changePhoto() async {
@@ -71,11 +69,20 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       imageQuality: 85,
     );
     if (picked == null || !mounted) return;
-    setState(() => photoBusy = true);
+    final previousAvatarUrl = profile['avatarUrl']?.toString();
+    setState(() {
+      photoBusy = true;
+      photoError = null;
+      photoStatus = 'Uploading profile photo…';
+    });
     try {
       final bytes = await picked.readAsBytes();
       if (bytes.length > 2 * 1024 * 1024) {
         if (mounted) {
+          setState(() {
+            photoStatus = null;
+            photoError = 'Choose a photo smaller than 2 MB.';
+          });
           showAccountMessage(context, 'Choose a photo smaller than 2 MB.');
         }
         return;
@@ -90,29 +97,61 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       );
       if (!mounted) return;
       await widget.client.storage.clearApiCache();
+      _evictImage(previousAvatarUrl);
+      _evictImage(updated['avatarUrl']?.toString());
+      widget.client.session?.user['avatarUrl'] = updated['avatarUrl'];
       if (!mounted) return;
-      setState(() => profile = updated);
+      setState(() {
+        profile = updated;
+        photoStatus = 'Profile photo updated.';
+        photoError = null;
+      });
       widget.onUpdated(updated);
       showAccountMessage(context, 'Profile photo updated.');
     } catch (cause) {
-      if (mounted) showAccountMessage(context, cause.toString());
+      if (mounted) {
+        final message = cause.toString();
+        setState(() {
+          photoStatus = null;
+          photoError = message;
+        });
+        showAccountMessage(context, message);
+      }
     } finally {
       if (mounted) setState(() => photoBusy = false);
     }
   }
 
   Future<void> removePhoto() async {
-    setState(() => photoBusy = true);
+    final previousAvatarUrl = profile['avatarUrl']?.toString();
+    setState(() {
+      photoBusy = true;
+      photoError = null;
+      photoStatus = 'Removing profile photo…';
+    });
     try {
       final updated = asMap(await widget.client.delete('/v1/users/me/avatar'));
       if (!mounted) return;
       await widget.client.storage.clearApiCache();
+      _evictImage(previousAvatarUrl);
+      widget.client.session?.user['avatarUrl'] = updated['avatarUrl'];
       if (!mounted) return;
-      setState(() => profile = updated);
+      setState(() {
+        profile = updated;
+        photoStatus = 'Profile photo removed.';
+        photoError = null;
+      });
       widget.onUpdated(updated);
       showAccountMessage(context, 'Profile photo removed.');
     } catch (cause) {
-      if (mounted) showAccountMessage(context, cause.toString());
+      if (mounted) {
+        final message = cause.toString();
+        setState(() {
+          photoStatus = null;
+          photoError = message;
+        });
+        showAccountMessage(context, message);
+      }
     } finally {
       if (mounted) setState(() => photoBusy = false);
     }
@@ -207,25 +246,10 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
               children: [
                 Stack(
                   children: [
-                    CircleAvatar(
-                      radius: 30,
-                      backgroundColor: accountInk,
-                      backgroundImage:
-                          avatarUrl != null && avatarUrl!.isNotEmpty
-                          ? NetworkImage(_resolveUrl(avatarUrl!))
-                          : null,
-                      child: avatarUrl == null || avatarUrl!.isEmpty
-                          ? Text(
-                              _initial(
-                                profile['displayName']?.toString() ?? phone,
-                              ),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 20,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            )
-                          : null,
+                    AccountAvatar(
+                      name: profile['displayName']?.toString() ?? phone,
+                      url: avatarUrl,
+                      size: 60,
                     ),
                     Positioned(
                       right: -4,
@@ -299,6 +323,30 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                             ),
                         ],
                       ),
+                      if (photoBusy) ...[
+                        const SizedBox(height: 4),
+                        const LinearProgressIndicator(minHeight: 3),
+                      ],
+                      if (photoStatus != null && photoError == null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          photoStatus!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: accountSuccess,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      if (photoError != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          photoError!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: accountDanger,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -439,12 +487,6 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       ),
     );
   }
-}
-
-String _initial(String value) {
-  final trimmed = value.trim();
-  if (trimmed.isEmpty) return 'U';
-  return trimmed.characters.first.toUpperCase();
 }
 
 class _EmailVerificationDialog extends StatefulWidget {

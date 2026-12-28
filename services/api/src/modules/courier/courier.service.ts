@@ -258,7 +258,7 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
 
   async profile(userId: string) {
     const result = await this.database.query<CourierProfileRow & { work_address_line: string | null; work_area_label: string | null; work_latitude: number | null; work_longitude: number | null; work_radius_meters: number | null; work_area_updated_at: Date | null }>(
-      `SELECT cp.*, COALESCE(cp.avatar_url, u.avatar_url) AS avatar_url,
+      `SELECT cp.*, COALESCE(u.avatar_url, cp.avatar_url) AS avatar_url,
               ca.is_online, ca.accepting_offers, ca.last_seen_at, ca.active_order_id,
               ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude,
               cp.work_address_line, cp.work_area_label,

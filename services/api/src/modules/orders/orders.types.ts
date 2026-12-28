@@ -121,7 +121,7 @@ export type OrderDetailRecord = Readonly<{
   paymentStatus: string;
   paymentMethod: string | null;
   currency: string;
-  merchant: { id: string; displayName: string };
+  merchant: { id: string; displayName: string; logoUrl?: string | null };
   totals: OrderTotals;
   items: readonly OrderItemRecord[];
   deliveryAddress: Record<string, unknown>;

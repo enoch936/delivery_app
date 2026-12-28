@@ -201,7 +201,7 @@ export class AdminService {
 
   async merchants(status: string | undefined, limit: number, offset: number) {
     const result = await this.database.query(
-      `SELECT m.id, m.slug, m.display_name, m.status, m.rating_average, m.rating_count, m.created_at,
+      `SELECT m.id, m.slug, m.display_name, m.logo_url, m.cover_image_url, m.status, m.rating_average, m.rating_count, m.created_at,
               (SELECT count(*)::int FROM orders o WHERE o.merchant_id = m.id) AS order_count,
               (SELECT u.phone_e164 FROM merchant_members mm JOIN users u ON u.id = mm.user_id WHERE mm.merchant_id = m.id AND mm.role = 'owner' LIMIT 1) AS owner_phone,
               m.rejection_reason, m.suspension_reason,
@@ -212,6 +212,7 @@ export class AdminService {
     return {
       items: result.rows.map((row) => ({
         id: row.id as string, slug: row.slug as string, displayName: row.display_name as string, status: row.status as string,
+        logoUrl: (row.logo_url as string | null) ?? null, coverImageUrl: (row.cover_image_url as string | null) ?? null,
         rating: Number(row.rating_average), ratingCount: row.rating_count as number, orderCount: row.order_count as number,
         ownerPhone: row.owner_phone as string | null, createdAt: (row.created_at as Date).toISOString(),
         rejectionReason: row.rejection_reason as string | null, suspensionReason: row.suspension_reason as string | null,
@@ -300,12 +301,12 @@ export class AdminService {
               o.delivery_fee_minor, o.service_fee_minor, o.discount_minor, o.tip_minor, o.currency,
               o.created_at, o.delivered_at, o.cancelled_at, o.delivery_instructions, o.delivery_address_snapshot,
               o.merchant_name_snapshot, o.scheduled_for,
-              COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name, m.id AS merchant_id,
+              COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name, m.id AS merchant_id, m.logo_url AS merchant_logo_url,
               ml.name AS merchant_location_name, ml.address_line AS merchant_address, ml.contact_phone_e164 AS merchant_phone,
               ST_Y(ml.location::geometry)::float8 AS merchant_lat, ST_X(ml.location::geometry)::float8 AS merchant_lng,
               u.id AS customer_user_id, u.phone_e164 AS customer_phone, u.display_name AS customer_name, u.avatar_url AS customer_avatar,
               da.id AS assignment_id, da.status AS assignment_status, da.courier_user_id,
-              cu.display_name AS courier_name, cu.phone_e164 AS courier_phone, cu.avatar_url AS courier_avatar,
+              cu.display_name AS courier_name, cu.phone_e164 AS courier_phone, COALESCE(cu.avatar_url, cp.avatar_url) AS courier_avatar,
               cp.vehicle_type AS courier_vehicle, cp.rating_average AS courier_rating,
               da.accepted_at, da.arrived_at, da.picked_up_at, da.delivered_at AS assignment_delivered_at, da.cancelled_at AS assignment_cancelled_at,
               ST_Y(ca.last_location::geometry)::float8 AS courier_lat, ST_X(ca.last_location::geometry)::float8 AS courier_lng, ca.last_seen_at AS courier_last_seen_at
@@ -363,6 +364,7 @@ export class AdminService {
       merchant: {
         id: row.merchant_id,
         name: row.merchant_name,
+        logoUrl: (row.merchant_logo_url as string | null) ?? null,
         locationName: row.merchant_location_name ?? null,
         addressLine: row.merchant_address ?? null,
         phone: row.merchant_phone ?? null,
@@ -485,7 +487,7 @@ export class AdminService {
   async couriers(status: string | undefined, limit: number, offset: number) {
     const result = await this.database.query(
       `SELECT cp.user_id, cp.status, cp.full_name, cp.vehicle_type, cp.vehicle_plate, cp.rating_average, cp.completed_deliveries,
-              cp.rejection_reason, cp.created_at, u.phone_e164, ca.is_online,
+              cp.rejection_reason, cp.created_at, u.phone_e164, COALESCE(u.avatar_url, cp.avatar_url) AS avatar_url, ca.is_online,
               (SELECT count(*)::int FROM courier_documents d WHERE d.courier_user_id = cp.user_id AND d.status = 'pending') AS pending_documents
        FROM courier_profiles cp JOIN users u ON u.id = cp.user_id
        LEFT JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
@@ -495,7 +497,7 @@ export class AdminService {
     return {
       items: result.rows.map((row) => ({
         userId: row.user_id as string, status: row.status as string, fullName: row.full_name,
-        phoneE164: row.phone_e164, vehicleType: row.vehicle_type, vehiclePlate: row.vehicle_plate,
+        phoneE164: row.phone_e164, avatarUrl: (row.avatar_url as string | null) ?? null, vehicleType: row.vehicle_type, vehiclePlate: row.vehicle_plate,
         rating: Number(row.rating_average), completedDeliveries: row.completed_deliveries as number,
         rejectionReason: row.rejection_reason, isOnline: row.is_online ?? false,
         pendingDocuments: row.pending_documents as number, createdAt: (row.created_at as Date).toISOString()
@@ -573,7 +575,7 @@ export class AdminService {
   }
   async users(search: string | undefined, limit: number, offset: number) {
     const result = await this.database.query(
-      `SELECT u.id, u.phone_e164, u.email, u.display_name, u.account_status, u.created_at,
+      `SELECT u.id, u.phone_e164, u.email, u.display_name, u.avatar_url, u.account_status, u.created_at,
               COALESCE(jsonb_agg(DISTINCT ura.role) FILTER (WHERE ura.role IS NOT NULL),'[]'::jsonb) AS roles
        FROM users u LEFT JOIN user_role_assignments ura ON ura.user_id = u.id
        WHERE ($1::text IS NULL OR u.phone_e164 ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%' OR u.display_name ILIKE '%' || $1 || '%')
@@ -583,6 +585,7 @@ export class AdminService {
     return {
       items: result.rows.map((row) => ({
         id: row.id as string, phoneE164: row.phone_e164, email: row.email, displayName: row.display_name,
+        avatarUrl: (row.avatar_url as string | null) ?? null,
         accountStatus: row.account_status, roles: row.roles, createdAt: (row.created_at as Date).toISOString()
       }))
     };
