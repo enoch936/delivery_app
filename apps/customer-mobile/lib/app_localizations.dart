@@ -53,15 +53,31 @@ class AppLocalizations {
   String get continueLabel => _t('Continue', 'ቀጥል');
   String get differentNumber => _t('Use a different number', 'ሌላ ቁጥር ተጠቀም');
   String get resendCode => _t('Resend code', 'ኮዱን እንደገና ላክ');
-  String get welcomeTitle => _t('Delivery that fits your day.', 'ከቀንዎ ጋር የሚስማማ ማድረስ።');
-  String get welcomeBody => _t('Shop trusted local merchants, follow every order, and get help when you need it.', 'ከታመኑ የአካባቢ ነጋዴዎች ይግዙ፣ ትዕዛዝዎን ይከታተሉ እና እገዛ ሲያስፈልግዎ ያግኙ።');
-  String get welcomeDiscoveryTitle => _t('Everything nearby.', 'በአቅራቢያዎ ያለው ሁሉ።');
-  String get welcomeDiscoveryBody => _t('Find meals, groceries, and everyday essentials with clear prices and delivery estimates.', 'ምግብ፣ ግሮሰሪ እና የዕለት ተዕለት እቃዎችን በግልጽ ዋጋ እና የማድረሻ ግምት ያግኙ።');
-  String get welcomeTrustTitle => _t('Always in the loop.', 'ሁልጊዜ መረጃ ይኑርዎት።');
-  String get welcomeTrustBody => _t('See order progress, courier updates, and support in one place.', 'የትዕዛዝ ሂደትን፣ የማድረሻ ዝመናዎችን እና እገዛን በአንድ ቦታ ይመልከቱ።');
-  String get welcomeParcelTitle => _t('Send parcels safely', 'ጥቅሎችን በደህና ይላኩ');
-  String get welcomeParcelBody => _t('Book parcel delivery with clear pickup, drop-off, and tracking.', 'ጥቅል ማድረስን ግልጽ በሆነ መውሰጃ፣ መላኪያ እና ክትትል ያስይዙ።');
-  String get getStarted => _t('Get started', 'ጀምር');
+  String get welcomeShoppingEyebrow => _t('SHOP + DISCOVER', 'ይግዙ + ያግኙ');
+  String get welcomeShoppingTitle => _t('Your city,\nat your door.', 'ከተማዎ፣\nበበርዎ ላይ።');
+  String get welcomeShoppingBody => _t(
+        'Browse food, shops and everyday finds from local merchants, then have it brought to you in one simple flow.',
+        'ምግብ፣ ሱቆች እና የዕለት ተዕለት እቃዎችን ከአካባቢ ነጋዴዎች ይፈልጉ፤ ሁሉንም በአንድ ቀላል ሂደት ይቀበሉ።',
+      );
+  String get welcomeParcelEyebrow => _t('PARCELS + DRIVERS', 'ጥቅሎች + አሽከርካሪዎች');
+  String get welcomeParcelTitle => _t('Move what\nmatters.', 'የሚያስፈልገውን\nያንቀሳቅሱ።');
+  String get welcomeParcelBody => _t(
+        'Send a parcel across town, follow the driver live, and know what is happening at every handoff.',
+        'ጥቅል በከተማው ውስጥ ይላኩ፣ አሽከርካሪውን በቀጥታ ይከታተሉ እና በእያንዳንዱ ርክክብ ላይ የሚሆነውን ይወቁ።',
+      );
+  String get welcomeSocialEyebrow => _t('FEED + COMMUNITY', 'ምግብ + ማህበረሰብ');
+  String get welcomeSocialTitle => _t('Find your\npeople here.', 'የራስዎን ሰዎች\nእዚህ ያግኙ።');
+  String get welcomeSocialBody => _t(
+        'See what people are loving, share a post, follow communities and keep the city feeling close.',
+        'ሰዎች የሚወዱትን ይመልከቱ፣ ልጥፍ ያጋሩ፣ ማህበረሰቦችን ይከተሉ እና ከተማዎን ቅርብ ያድርጉ።',
+      );
+  String get welcomeSecurityEyebrow => _t('SECURE + QUICK', 'ደህንነት + ፍጥነት');
+  String get welcomeSecurityTitle => _t('Fast when you\nneed it.', 'ሲያስፈልግዎ\nፈጣን።');
+  String get welcomeSecurityBody => _t(
+        'Clear prices, protected sign-in, live order updates and support that stays with you from tap to doorstep.',
+        'ግልጽ ዋጋዎች፣ የተጠበቀ መግቢያ፣ የቀጥታ ትዕዛዝ ዝመና እና ከመንካት እስከ በርዎ የሚከተልዎ ድጋፍ።',
+      );
+  String get welcomeContinue => _t('Continue to sign in', 'ወደ መግቢያ ቀጥል');
   String get next => _t('Next', 'ቀጣይ');
   String get skip => _t('Skip', 'ዝለል');
   String get notificationPreferences => _t('Notification preferences', 'የማሳወቂያ ምርጫዎች');

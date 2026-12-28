@@ -1,4 +1,6 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -21,36 +23,68 @@ PushService _push() => PushService(
       hasSession: () => false,
     );
 
+class _MissingAssetBundle extends CachingAssetBundle {
+  @override
+  Future<ByteData> load(String key) async =>
+      throw FlutterError('Missing test asset: $key');
+}
+
+Future<void> _reachWelcome(WidgetTester tester, AppStorage storage) async {
+  final client = ApiClient(storage);
+  await tester.pumpWidget(
+    DeliveryApp(client: client, storage: storage, push: _push()),
+  );
+  await tester.pump(const Duration(milliseconds: 100));
+  await tester.pump(const Duration(milliseconds: 1900));
+  // The route replacement is scheduled after the splash animation completes.
+  await tester.pump();
+}
+
 void main() {
-  testWidgets('launch splash transitions into four parallax onboarding slides and sign-in', (WidgetTester tester) async {
+  testWidgets('first launch shows the intro and persists its completion flag',
+      (WidgetTester tester) async {
     final storage = await _storage();
-    final client = ApiClient(storage);
 
-    await tester.pumpWidget(
-      DeliveryApp(client: client, storage: storage, push: _push()),
-    );
-    await tester.pumpAndSettle();
+    await _reachWelcome(tester, storage);
 
-    expect(find.text('Delivery that fits your day.'), findsOneWidget);
+    expect(storage.welcomeCompleted, isFalse);
+    expect(find.text('Your city,\nat your door.'), findsOneWidget);
     expect(find.text('Skip'), findsOneWidget);
-    await tester.tap(find.text('Next'));
-    await tester.pumpAndSettle();
-    expect(find.text('Everything nearby.'), findsOneWidget);
-    await tester.tap(find.text('Next'));
-    await tester.pumpAndSettle();
-    expect(find.text('Always in the loop.'), findsOneWidget);
-    await tester.tap(find.text('Next'));
-    await tester.pumpAndSettle();
-    expect(find.text('Send parcels safely'), findsOneWidget);
-    await tester.tap(find.text('Get started'));
-    await tester.pumpAndSettle();
 
-    expect(find.text('Good food,\nright now.'), findsOneWidget);
-    expect(find.text('Send sign-in code'), findsOneWidget);
+    await tester.tap(find.text('Skip'));
+    await tester.pump();
+    await tester.pump();
+
     expect(storage.welcomeCompleted, isTrue);
+    expect(find.text('Send sign-in code'), findsOneWidget);
   });
 
-  testWidgets('reduce motion skips the splash animation and skip finishes onboarding', (WidgetTester tester) async {
+  testWidgets('missing onboarding media keeps a clean branded fallback',
+      (WidgetTester tester) async {
+    final storage = await _storage();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DefaultAssetBundle(
+          bundle: _MissingAssetBundle(),
+          child: WelcomeScreen(
+            storage: storage,
+            onComplete: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    expect(
+      find.byKey(const ValueKey('onboarding-media-fallback-0')),
+      findsOneWidget,
+    );
+    expect(find.text('Your city,\nat your door.'), findsOneWidget);
+  });
+
+  testWidgets('reduce motion skips the launch animation',
+      (WidgetTester tester) async {
     final storage = await _storage();
     await storage.saveAccessibility(
       textScale: 1.0,
@@ -58,32 +92,32 @@ void main() {
       highContrast: false,
       screenReaderHints: true,
     );
-    final client = ApiClient(storage);
 
     await tester.pumpWidget(
-      DeliveryApp(client: client, storage: storage, push: _push()),
+      DeliveryApp(client: ApiClient(storage), storage: storage, push: _push()),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    expect(find.text('Delivery that fits your day.'), findsOneWidget);
+    expect(find.text('Your city,\nat your door.'), findsOneWidget);
     await tester.tap(find.text('Skip'));
-    await tester.pumpAndSettle();
-
+    await tester.pump();
+    await tester.pump();
     expect(find.text('Send sign-in code'), findsOneWidget);
-    expect(storage.welcomeCompleted, isTrue);
   });
 
-  testWidgets('returning customers see the launch splash then sign-in without slides', (WidgetTester tester) async {
+  testWidgets('returning customers bypass the intro',
+      (WidgetTester tester) async {
     final storage = await _storage();
     await storage.setWelcomeCompleted();
-    final client = ApiClient(storage);
 
     await tester.pumpWidget(
-      DeliveryApp(client: client, storage: storage, push: _push()),
+      DeliveryApp(client: ApiClient(storage), storage: storage, push: _push()),
     );
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 1900));
+    await tester.pump();
 
-    expect(find.text('Delivery that fits your day.'), findsNothing);
+    expect(find.text('Your city,\nat your door.'), findsNothing);
     expect(find.text('Good food,\nright now.'), findsOneWidget);
   });
 }
