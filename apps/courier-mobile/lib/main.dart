@@ -23,8 +23,92 @@ import 'app_localizations.dart';
 import 'app_storage.dart';
 import 'location_service.dart';
 import 'offer_alert.dart';
+
 import 'push_service.dart';
 
+/// Visible connecting state with timeout and retry for courier loading screens.
+class CourierConnectingLoader extends StatefulWidget {
+  const CourierConnectingLoader({
+    super.key,
+    this.message = 'Connecting to server…',
+    this.timeout = const Duration(seconds: 12),
+    this.onRetry,
+  });
+
+  final String message;
+  final Duration timeout;
+  final Future<void> Function()? onRetry;
+
+  @override
+  State<CourierConnectingLoader> createState() => _CourierConnectingLoaderState();
+}
+
+class _CourierConnectingLoaderState extends State<CourierConnectingLoader> {
+  Timer? _timer;
+  bool _timedOut = false;
+
+  void _startTimer() {
+    _timer?.cancel();
+    _timer = Timer(widget.timeout, () {
+      if (mounted) setState(() => _timedOut = true);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _startTimer();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!_timedOut)
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              )
+            else
+              Icon(Icons.wifi_tethering, color: muted, size: 32),
+            const SizedBox(height: 14),
+            Text(
+              _timedOut
+                  ? '${widget.message} Taking longer than usual.'
+                  : widget.message,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: muted),
+            ),
+            if (_timedOut && widget.onRetry != null) ...[
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                onPressed: () async {
+                  setState(() => _timedOut = false);
+                  await widget.onRetry?.call();
+                  if (mounted) _startTimer();
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
   defaultValue: 'https://delivery-app-api-v2i0.onrender.com/api',
@@ -2057,7 +2141,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     if (initializing) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const Scaffold(
+        body: CourierConnectingLoader(message: 'Starting courier app…'),
+      );
     }
     if (needsOnboarding) {
       return OnboardingScreen(
@@ -5658,7 +5744,10 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Courier support')),
       body: loading
-          ? const Center(child: CircularProgressIndicator())
+          ? CourierConnectingLoader(
+              message: 'Loading support tickets…',
+              onRetry: () => _load(),
+            )
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
