@@ -14,6 +14,7 @@ import {
   UseGuards
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from "@nestjs/swagger";
+import { createHash } from "node:crypto";
 import { Type } from "class-transformer";
 import type { FastifyReply } from "fastify";
 import {
@@ -150,7 +151,34 @@ export class MapsController {
     if (fontstack !== "Noto Sans Ethiopic Regular" || !/^\d{1,6}-\d{1,6}$/.test(range)) {
       throw new BadRequestException("Unsupported glyph request.");
     }
-    return this.mapAsset(`fonts/${fontstack}/${range}.pbf`, request, response);
+    const [startRaw, endRaw] = range.split("-");
+    const start = Number(startRaw);
+    const end = Number(endRaw);
+    if (
+      !Number.isInteger(start)
+      || !Number.isInteger(end)
+      || start < 0
+      || start % 256 !== 0
+      || end !== start + 255
+      || end > 65_535
+    ) {
+      throw new BadRequestException("Unsupported glyph range.");
+    }
+    const asset = await this.mapTiles.asset(`fonts/${fontstack}/${range}.pbf`);
+    if (asset) return this.sendAsset(asset, request, response);
+    // Return a valid empty fontstack protobuf for Unicode blocks absent from the
+    // stored font subset so MapLibre falls back to local glyph rendering cleanly
+    // without logging 404 console errors for punctuation or secondary scripts.
+    const empty = encodeEmptyGlyphStack(fontstack, range);
+    return this.sendAsset(
+      {
+        content: empty,
+        contentType: "application/x-protobuf",
+        etag: createHash("md5").update(empty).digest("hex")
+      },
+      request,
+      response
+    );
   }
 
   @Get("sprites/:file")
@@ -166,6 +194,14 @@ export class MapsController {
   private async mapAsset(path: string, request: AuthenticatedRequest, response: FastifyReply) {
     const asset = await this.mapTiles.asset(path);
     if (!asset) throw new NotFoundException("Map asset was not found.");
+    return this.sendAsset(asset, request, response);
+  }
+
+  private sendAsset(
+    asset: Readonly<{ content: Buffer; contentType: string; etag: string }>,
+    request: AuthenticatedRequest,
+    response: FastifyReply
+  ) {
     const etag = `"${asset.etag}"`;
     response.header("Content-Type", asset.contentType);
     response.header("Cache-Control", "public, max-age=86400");
@@ -307,4 +343,29 @@ export class DeliveryMapsController {
 
 function toPoint(point: CoordinateDto): GeoPoint {
   return { latitude: point.latitude, longitude: point.longitude };
+}
+
+function encodeVarint(value: number): Buffer {
+  const bytes: number[] = [];
+  let n = value;
+  while (n >= 0x80) {
+    bytes.push((n & 0x7f) | 0x80);
+    n >>>= 7;
+  }
+  bytes.push(n);
+  return Buffer.from(bytes);
+}
+
+export function encodeEmptyGlyphStack(fontstack: string, range: string): Buffer {
+  const nameBytes = Buffer.from(fontstack, "utf8");
+  const rangeBytes = Buffer.from(range, "utf8");
+  const stackBody = Buffer.concat([
+    Buffer.from([0x0a]),
+    encodeVarint(nameBytes.length),
+    nameBytes,
+    Buffer.from([0x12]),
+    encodeVarint(rangeBytes.length),
+    rangeBytes
+  ]);
+  return Buffer.concat([Buffer.from([0x0a]), encodeVarint(stackBody.length), stackBody]);
 }

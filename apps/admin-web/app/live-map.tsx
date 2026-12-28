@@ -158,7 +158,14 @@ export function LiveMap({ session }: { session: Session }) {
           id: "participants-labels",
           type: "symbol",
           source: "participants",
-          layout: { "text-field": ["get", "label"], "text-size": 11, "text-offset": [0, 1.2], "text-anchor": "top", "text-optional": true },
+          layout: {
+            "text-field": ["get", "label"],
+            "text-font": ["Noto Sans Ethiopic Regular"],
+            "text-size": 11,
+            "text-offset": [0, 1.2],
+            "text-anchor": "top",
+            "text-optional": true
+          },
           paint: { "text-color": "#334155", "text-halo-color": "#ffffff", "text-halo-width": 1 }
         });
       }

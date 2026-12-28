@@ -296,7 +296,7 @@ export class AdminService {
 
   async orderDetail(orderId: string) {
     const result = await this.database.query(
-      `SELECT o.id, o.order_number, o.status, o.payment_status, o.fulfillment_type, o.total_minor, o.subtotal_minor,
+      `SELECT o.id, o.order_number, o.status, o.payment_status, o.fulfillment_type, o.total_minor, o.items_subtotal_minor AS subtotal_minor,
               o.delivery_fee_minor, o.service_fee_minor, o.discount_minor, o.tip_minor, o.currency,
               o.created_at, o.delivered_at, o.cancelled_at, o.delivery_instructions, o.delivery_address_snapshot,
               o.merchant_name_snapshot, o.scheduled_for,
@@ -307,7 +307,7 @@ export class AdminService {
               da.id AS assignment_id, da.status AS assignment_status, da.courier_user_id,
               cu.display_name AS courier_name, cu.phone_e164 AS courier_phone, cu.avatar_url AS courier_avatar,
               cp.vehicle_type AS courier_vehicle, cp.rating_average AS courier_rating,
-              da.accepted_at, da.arrived_at, da.picked_up_at, da.delivered_at AS assignment_delivered_at, da.failed_at, da.cancelled_at AS assignment_cancelled_at,
+              da.accepted_at, da.arrived_at, da.picked_up_at, da.delivered_at AS assignment_delivered_at, da.cancelled_at AS assignment_cancelled_at,
               ST_Y(ca.last_location::geometry)::float8 AS courier_lat, ST_X(ca.last_location::geometry)::float8 AS courier_lng, ca.last_seen_at AS courier_last_seen_at
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
@@ -332,8 +332,11 @@ export class AdminService {
     if (!row) throw new NotFoundException("Order not found.");
     const [items, events] = await Promise.all([
       this.database.query(
-        `SELECT id, display_name, quantity, unit_price_minor, line_total_minor, image_url, options
-         FROM order_items WHERE order_id = $1 ORDER BY created_at ASC`,
+        `SELECT oi.id, oi.display_name, oi.quantity, oi.unit_price_minor, oi.line_total_minor, p.image_url, oi.options
+         FROM order_items oi
+         LEFT JOIN products p ON p.id = oi.product_id
+         WHERE oi.order_id = $1
+         ORDER BY oi.display_name ASC, oi.id ASC`,
         [orderId]
       ),
       this.database.query(
@@ -388,7 +391,7 @@ export class AdminService {
         arrivedAt: (row.arrived_at as Date | null)?.toISOString() ?? null,
         pickedUpAt: (row.picked_up_at as Date | null)?.toISOString() ?? null,
         deliveredAt: (row.assignment_delivered_at as Date | null)?.toISOString() ?? null,
-        failedAt: (row.failed_at as Date | null)?.toISOString() ?? null,
+        failedAt: null,
         cancelledAt: (row.assignment_cancelled_at as Date | null)?.toISOString() ?? null,
         location: row.courier_lat === null || row.courier_lat === undefined || row.courier_lng === null || row.courier_lng === undefined
           ? null

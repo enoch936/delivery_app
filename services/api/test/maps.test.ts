@@ -4,6 +4,7 @@ import { buildMapStyle } from "../src/modules/maps/map-style.service.js";
 import { decodePolyline } from "../src/modules/maps/polyline.js";
 import { xyzToTmsRow } from "../src/modules/maps/map-tile-database.service.js";
 import { MapsService } from "../src/modules/maps/maps.service.js";
+import { encodeEmptyGlyphStack } from "../src/modules/maps/maps.controller.js";
 import { mapProfileFromVehicleType, type MapRuntimeSettings } from "../src/modules/maps/maps.types.js";
 import type { DatabaseService } from "../src/database/database.service.js";
 import type { RedisService } from "../src/redis/redis.service.js";
@@ -222,4 +223,16 @@ test("MapsService.deliveryRoute supports live courier origin, target legs, and v
     assert.equal(explicitPickup.profile, "bicycle");
     assert.equal(explicitPickup.destination?.latitude, 9.015);
   });
+});
+
+test("encodeEmptyGlyphStack produces a valid empty MapLibre glyphs protobuf", () => {
+  const buf = encodeEmptyGlyphStack("Noto Sans Ethiopic Regular", "8192-8447");
+  assert.equal(buf[0], 0x0a);
+  assert.equal(buf[1], buf.length - 2);
+  assert.equal(buf[2], 0x0a);
+  assert.equal(buf[3], 26);
+  assert.equal(buf.subarray(4, 30).toString("utf8"), "Noto Sans Ethiopic Regular");
+  assert.equal(buf[30], 0x12);
+  assert.equal(buf[31], 9);
+  assert.equal(buf.subarray(32, 41).toString("utf8"), "8192-8447");
 });
