@@ -72,7 +72,11 @@ class AppStorage {
 
   static Future<AppStorage> open() async {
     final preferences = await SharedPreferences.getInstance();
-    final storage = AppStorage(preferences, const FlutterSecureStorage());
+    const secureStorage = FlutterSecureStorage(
+      aOptions: AndroidOptions(),
+      iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+    );
+    final storage = AppStorage(preferences, secureStorage);
     await storage._removeLegacyCache();
     return storage;
   }

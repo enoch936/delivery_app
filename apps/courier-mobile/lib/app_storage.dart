@@ -62,7 +62,11 @@ class AppStorage {
 
   static Future<AppStorage> open() async {
     final preferences = await SharedPreferences.getInstance();
-    return AppStorage(preferences, const FlutterSecureStorage());
+    const secureStorage = FlutterSecureStorage(
+      aOptions: AndroidOptions(),
+      iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+    );
+    return AppStorage(preferences, secureStorage);
   }
 
   Future<void> saveSession(Map<String, dynamic> session) =>

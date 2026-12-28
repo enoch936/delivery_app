@@ -765,11 +765,12 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
-          Text(
-            kDebugMode ? '${l10n.connectedTo} $apiBaseUrl' : l10n.connectedTo,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: accountMuted, fontSize: 11),
-          ),
+          if (kDebugMode)
+            Text(
+              '${l10n.connectedTo} $apiBaseUrl',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: accountMuted, fontSize: 11),
+            ),
         ],
       ),
     );

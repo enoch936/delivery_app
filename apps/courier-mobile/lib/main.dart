@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -109,16 +110,20 @@ class _CourierConnectingLoaderState extends State<CourierConnectingLoader> {
     );
   }
 }
-const apiBaseUrl = String.fromEnvironment(
-  'API_BASE_URL',
-  defaultValue: 'https://delivery-app-api-v2i0.onrender.com/api',
-);
+const String _apiBaseUrlEnv = String.fromEnvironment('API_BASE_URL');
+String get apiBaseUrl {
+  if (_apiBaseUrlEnv.isNotEmpty) return _apiBaseUrlEnv;
+  if (kDebugMode) return 'http://localhost:3000/api';
+  return '';
+}
+bool get hasApiBaseUrl => apiBaseUrl.trim().isNotEmpty;
 
 String? resolveMediaUrl(String? value) {
   final raw = value?.trim();
   if (raw == null || raw.isEmpty) return null;
   if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
   final base = apiBaseUrl.replaceAll(RegExp(r'/+$'), '');
+  if (base.isEmpty) return null;
   return '$base${raw.startsWith('/') ? raw : '/$raw'}';
 }
 
@@ -684,6 +689,19 @@ class ApiClient {
     }
   }
 
+  String get _requiredApiBaseUrl {
+    final base = apiBaseUrl.trim();
+    if (base.isEmpty) {
+      throw ApiException(
+        kDebugMode
+            ? 'API_BASE_URL is missing. Run with --dart-define=API_BASE_URL=http://localhost:3000/api'
+            : 'This app build is not configured correctly. Please update or reinstall the official app.',
+        0,
+      );
+    }
+    return base;
+  }
+
   Future<dynamic> _send(
     String method,
     String path, {
@@ -698,7 +716,7 @@ class ApiClient {
       final request = await _http
           .openUrl(
             method,
-            Uri.parse('$apiBaseUrl$path'),
+            Uri.parse('$_requiredApiBaseUrl$path'),
           )
           .timeout(const Duration(seconds: 20));
       final hasBody = body != null;
