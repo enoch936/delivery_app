@@ -2,31 +2,23 @@
 
 import * as maplibregl from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
-import type { FeatureCollection, LineString, Point } from "geojson";
+import type { FeatureCollection, Point } from "geojson";
 import type { Map as MapLibreMap } from "maplibre-gl";
+import {
+  formatRouteDistance,
+  formatRouteDuration,
+  resolveMapStyleUrl,
+  type DeliveryRouteResponse,
+  type MapConfigResponse
+} from "@delivery-app/api-contracts";
 import { api, apiBaseUrl } from "../lib/api";
-
-type Stop = Readonly<{ latitude: number; longitude: number; name: string | null }>;
-type DeliveryRoute = Readonly<{
-  available: boolean;
-  reason: string | null;
-  pickup: Stop | null;
-  dropoff: Stop | null;
-  route: Readonly<{
-    provider: "valhalla" | "estimate";
-    distanceMeters: number;
-    durationSeconds: number;
-    geometry: LineString;
-  }> | null;
-}>;
-type MapConfig = Readonly<{ styleUrls: Readonly<{ standard: string }> }>;
 
 const EMPTY_POINTS: FeatureCollection<Point> = { type: "FeatureCollection", features: [] };
 
 export function OrderDeliveryMap({ orderId }: { orderId: string }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
-  const [route, setRoute] = useState<DeliveryRoute | null>(null);
+  const [route, setRoute] = useState<DeliveryRouteResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -36,15 +28,16 @@ export function OrderDeliveryMap({ orderId }: { orderId: string }) {
     setRoute(null);
     setError("");
     void Promise.all([
-      api<DeliveryRoute>(`/v1/deliveries/${encodeURIComponent(orderId)}/route`),
-      api<MapConfig>("/v1/maps/config")
+      api<DeliveryRouteResponse>(`/v1/deliveries/${encodeURIComponent(orderId)}/route`),
+      api<MapConfigResponse>("/v1/maps/config")
     ]).then(([deliveryRoute, config]) => {
       if (cancelled) return;
       setRoute(deliveryRoute);
       if (!deliveryRoute.available) setError("A route is not available because a pickup or delivery pin is missing.");
 
-      const styleUrl = absoluteStyleUrl(config.styleUrls.standard);
+      const styleUrl = resolveMapStyleUrl(config.styleUrls[config.defaultStyle] ?? config.styleUrls.standard, apiBaseUrl());
       if (!styleUrl || !containerRef.current) return;
+      maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
       const map = new maplibregl.Map({
         container: containerRef.current,
         style: styleUrl,
@@ -60,16 +53,26 @@ export function OrderDeliveryMap({ orderId }: { orderId: string }) {
             type: "geojson",
             data: {
               type: "Feature",
-              geometry: deliveryRoute.route.geometry,
+              geometry: {
+                type: "LineString",
+                coordinates: deliveryRoute.route.geometry.coordinates.map(([lng, lat]) => [lng, lat])
+              },
               properties: {}
             }
+          });
+          map.addLayer({
+            id: "order-route-casing",
+            type: "line",
+            source: "order-route",
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: { "line-color": "#143a24", "line-width": 8, "line-opacity": 0.45 }
           });
           map.addLayer({
             id: "order-route-line",
             type: "line",
             source: "order-route",
             layout: { "line-cap": "round", "line-join": "round" },
-            paint: { "line-color": "#0b6e99", "line-width": 5, "line-opacity": 0.85 }
+            paint: { "line-color": "#1f6a45", "line-width": 5, "line-opacity": 0.92 }
           });
         }
         map.addSource("order-stops", { type: "geojson", data: stopFeatures(deliveryRoute) });
@@ -78,7 +81,7 @@ export function OrderDeliveryMap({ orderId }: { orderId: string }) {
           type: "circle",
           source: "order-stops",
           paint: {
-            "circle-color": ["match", ["get", "kind"], "pickup", "#e8613d", "#2e7d5b"],
+            "circle-color": ["match", ["get", "kind"], "pickup", "#2f6b4f", "#e8613d"],
             "circle-radius": 8,
             "circle-stroke-color": "#ffffff",
             "circle-stroke-width": 2.5
@@ -112,28 +115,38 @@ export function OrderDeliveryMap({ orderId }: { orderId: string }) {
     };
   }, [orderId]);
 
+  const activeRoute = route?.route ?? null;
+  const isEstimate = activeRoute?.provider === "estimate";
+
   return (
     <section className="order-delivery-map-panel">
       <div className="order-delivery-map-heading">
-        <div><p className="eyebrow">DELIVERY MAP</p><h2>Pickup and drop-off</h2></div>
-        {route?.route && <span className="status-pill">{route.route.provider === "estimate" ? "Approximate route" : "Road route"}</span>}
+        <div>
+          <p className="eyebrow">DELIVERY MAP</p>
+          <h2>Pickup and drop-off</h2>
+          {activeRoute && (
+            <p className="fine-print">
+              {isEstimate ? "~" : ""}{formatRouteDistance(activeRoute.distanceMeters)} · ETA {isEstimate ? "~" : ""}{formatRouteDuration(activeRoute.durationSeconds)}
+            </p>
+          )}
+        </div>
+        {activeRoute && <span className="status-pill">{isEstimate ? "Estimated route" : "Road route"}</span>}
       </div>
       <div ref={containerRef} className="order-delivery-map-canvas" />
       {loading && <p className="fine-print">Loading map…</p>}
-      {route?.route?.provider === "estimate" && <p className="fine-print">Distance and time are estimates. Courier navigation uses a separate navigation app.</p>}
+      {activeRoute && (
+        <p className="fine-print">
+          {isEstimate
+            ? "Distance and travel time are estimates. Couriers can navigate in-app or launch Google Maps as an option."
+            : "Calculated on the road network. Couriers can navigate in-app or launch Google Maps as an option."}
+        </p>
+      )}
       {error && <p className="map-error">{error}</p>}
     </section>
   );
 }
 
-function absoluteStyleUrl(value: string | undefined): string | null {
-  if (!value) return null;
-  if (/^https?:\/\//i.test(value)) return value;
-  const origin = new URL(apiBaseUrl()).origin;
-  return `${origin}${value.startsWith("/") ? "" : "/"}${value}`;
-}
-
-function stopFeatures(route: DeliveryRoute): FeatureCollection<Point> {
+function stopFeatures(route: DeliveryRouteResponse): FeatureCollection<Point> {
   const features: FeatureCollection<Point>["features"] = [];
   if (route.pickup) {
     features.push({

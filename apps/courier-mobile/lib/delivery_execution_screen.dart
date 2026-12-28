@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -12,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'location_service.dart';
 import 'main.dart';
+import 'maps_client.dart';
 import 'navigation_screen.dart';
 import 'design/motion.dart';
 
@@ -485,7 +485,11 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     );
   }
 
-  Future<void> _navigate(Map<String, dynamic> stop, String fallbackName) async {
+  Future<void> _navigate(
+    Map<String, dynamic> stop,
+    String fallbackName, {
+    required bool isPickupLeg,
+  }) async {
     final latitude = (stop['latitude'] as num?)?.toDouble();
     final longitude = (stop['longitude'] as num?)?.toDouble();
     final address = (stop['address']?.toString() ?? '').trim();
@@ -497,12 +501,16 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
       return;
     }
     final pickup = asMap(_delivery['pickup']);
+    final orderStatus = _delivery['orderStatus']?.toString();
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => NavigationScreen(
           client: widget.client,
           location: widget.location,
           title: fallbackName,
+          orderId: widget.orderId,
+          orderStatus: orderStatus,
+          isPickupLeg: isPickupLeg,
           pickupLatitude: (pickup['latitude'] as num?)?.toDouble(),
           pickupLongitude: (pickup['longitude'] as num?)?.toDouble(),
           pickupName: pickup['name']?.toString(),
@@ -855,12 +863,16 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
               ),
             ],
             const SizedBox(height: 14),
-            _guidedMiniMap(step, delivery),
+            _guidedMiniMap(step, delivery, target, targetName),
             const SizedBox(height: 14),
             SizedBox(
               height: 56,
               child: FilledButton.icon(
-                onPressed: () => _navigate(target, targetName),
+                onPressed: () => _navigate(
+                  target,
+                  targetName,
+                  isPickupLeg: step <= 1,
+                ),
                 icon: const Icon(Icons.navigation_outlined),
                 label: const Text(
                   'Navigate',
@@ -917,7 +929,12 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
     );
   }
 
-  Widget _guidedMiniMap(int step, Map<String, dynamic> delivery) {
+  Widget _guidedMiniMap(
+    int step,
+    Map<String, dynamic> delivery,
+    Map<String, dynamic> targetStop,
+    String targetName,
+  ) {
     final pickup = asMap(delivery['pickup']);
     final dropoff = asMap(delivery['dropoff']);
     LatLng? pointOf(Map<String, dynamic> stop) {
@@ -930,10 +947,8 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
 
     final pickupPoint = pointOf(pickup);
     final dropoffPoint = pointOf(dropoff);
-    final target = step <= 1 ? pickupPoint : dropoffPoint;
-    final distanceMeters = pickupPoint != null && dropoffPoint != null
-        ? _straightLineMeters(pickupPoint, dropoffPoint)
-        : null;
+    final isPickupLeg = step <= 1;
+    final target = isPickupLeg ? pickupPoint : dropoffPoint;
     if (target == null) {
       return Container(
         height: 92,
@@ -952,56 +967,27 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
         ),
       );
     }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: SizedBox(
-        height: 152,
-        child: Stack(
-          children: [
-            _GuidedMiniMap(
-              styleUrl:
-                  '$apiBaseUrl/v1/maps/styles/standard/style.json',
-              pickup: pickupPoint,
-              dropoff: dropoffPoint,
-              focus: target,
-            ),
-            Positioned(
-              left: 10,
-              bottom: 10,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.92),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  distanceMeters == null
-                      ? 'Straight line to destination'
-                      : 'Straight line ${(distanceMeters / 1000).toStringAsFixed(1)} km',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ),
-          ],
+    return GestureDetector(
+      onTap: () => _navigate(
+        targetStop,
+        targetName,
+        isPickupLeg: isPickupLeg,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: SizedBox(
+          height: 164,
+          child: _GuidedMiniMap(
+            client: widget.client,
+            orderId: widget.orderId,
+            pickup: pickupPoint,
+            dropoff: dropoffPoint,
+            focus: target,
+            isPickupLeg: isPickupLeg,
+          ),
         ),
       ),
     );
-  }
-
-  double _straightLineMeters(LatLng a, LatLng b) {
-    const earthRadius = 6371000.0;
-    final dLat = (b.latitude - a.latitude) * math.pi / 180;
-    final dLng = (b.longitude - a.longitude) * math.pi / 180;
-    final lat1 = a.latitude * math.pi / 180;
-    final lat2 = b.latitude * math.pi / 180;
-    final h = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(lat1) * math.cos(lat2) *
-            math.sin(dLng / 2) * math.sin(dLng / 2);
-    return 2 * earthRadius * math.asin(math.sqrt(h.clamp(0.0, 1.0)));
   }
 
   Widget _bottomAction(String? primary, Map<String, dynamic> delivery) {
@@ -2699,28 +2685,98 @@ Future<void> showCourierReviewFlow(
   }
 }
 
-/// Lightweight street map that highlights the active stop with a pin.
+/// Lightweight street map that previews the calculated delivery route,
+/// distance, and ETA behind the shared MapsClient interface.
 class _GuidedMiniMap extends StatefulWidget {
   const _GuidedMiniMap({
-    required this.styleUrl,
+    required this.client,
+    required this.orderId,
     required this.pickup,
     required this.dropoff,
     required this.focus,
+    required this.isPickupLeg,
   });
 
-  final String styleUrl;
+  final ApiClient client;
+  final String orderId;
   final LatLng? pickup;
   final LatLng? dropoff;
   final LatLng focus;
+  final bool isPickupLeg;
 
   @override
   State<_GuidedMiniMap> createState() => _GuidedMiniMapState();
 }
 
 class _GuidedMiniMapState extends State<_GuidedMiniMap> {
+  late final MapsClient _maps = MapsClient(
+    get: widget.client.get,
+    post: widget.client.post,
+    apiBaseUrl: apiBaseUrl,
+  );
+
   MapLibreMapController? _map;
+  String _styleUrl = resolveAbsoluteMapStyleUrl(defaultMapStylePath, apiBaseUrl);
+  CalculatedRoute? _route;
   bool _styleReady = false;
   bool _drawn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadMapData());
+  }
+
+  @override
+  void didUpdateWidget(covariant _GuidedMiniMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final changed =
+        oldWidget.orderId != widget.orderId ||
+        oldWidget.pickup != widget.pickup ||
+        oldWidget.dropoff != widget.dropoff ||
+        oldWidget.focus != widget.focus ||
+        oldWidget.isPickupLeg != widget.isPickupLeg;
+    if (changed) {
+      _drawn = false;
+      unawaited(_loadMapData());
+    }
+  }
+
+  Future<void> _loadMapData() async {
+    final config = await _maps.getConfig();
+    if (!mounted) return;
+    final nextStyle = config.styleUrl(apiBaseUrl);
+    if (nextStyle != _styleUrl) {
+      setState(() {
+        _styleUrl = nextStyle;
+        _styleReady = false;
+        _drawn = false;
+      });
+    }
+    CalculatedRoute? route;
+    if (widget.pickup != null && widget.dropoff != null) {
+      route = await _maps.fetchDeliveryRoute(
+        orderId: widget.orderId,
+        destination: widget.dropoff,
+        target: 'auto',
+        alternates: 0,
+        detourFactor: config.detourFactor,
+      );
+      if (route.geometry.length < 2) {
+        route = await _maps.calculateRoute(
+          locations: [widget.pickup!, widget.dropoff!],
+          alternates: 0,
+          detourFactor: config.detourFactor,
+        );
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _route = route;
+      _drawn = false;
+    });
+    unawaited(_draw());
+  }
 
   Future<void> _draw() async {
     final map = _map;
@@ -2731,13 +2787,27 @@ class _GuidedMiniMapState extends State<_GuidedMiniMap> {
       await map.clearLines();
       final pickup = widget.pickup;
       final dropoff = widget.dropoff;
-      if (pickup != null && dropoff != null) {
+      final routeGeometry = _route?.geometry ??
+          (pickup != null && dropoff != null
+              ? <LatLng>[pickup, dropoff]
+              : const <LatLng>[]);
+      if (routeGeometry.length >= 2) {
         await map.addLine(
           LineOptions(
-            geometry: [pickup, dropoff],
-            lineColor: '#1F6A45',
-            lineWidth: 3,
-            lineOpacity: 0.8,
+            geometry: routeGeometry,
+            lineColor: '#143A24',
+            lineWidth: 6.5,
+            lineOpacity: 0.65,
+            lineJoin: 'round',
+          ),
+        );
+        await map.addLine(
+          LineOptions(
+            geometry: routeGeometry,
+            lineColor: _route?.isRoadRoute == true ? '#2E9E62' : '#0B6E99',
+            lineWidth: 3.5,
+            lineOpacity: 0.94,
+            lineJoin: 'round',
           ),
         );
       }
@@ -2745,7 +2815,7 @@ class _GuidedMiniMapState extends State<_GuidedMiniMap> {
         await map.addCircle(
           CircleOptions(
             geometry: pickup,
-            circleRadius: pickup == widget.focus ? 11 : 7,
+            circleRadius: pickup == widget.focus ? 10 : 7,
             circleColor: '#1F6A45',
             circleStrokeColor: '#FFFFFF',
             circleStrokeWidth: 2.5,
@@ -2756,42 +2826,135 @@ class _GuidedMiniMapState extends State<_GuidedMiniMap> {
         await map.addCircle(
           CircleOptions(
             geometry: dropoff,
-            circleRadius: dropoff == widget.focus ? 11 : 7,
+            circleRadius: dropoff == widget.focus ? 10 : 7,
             circleColor: '#E8613D',
             circleStrokeColor: '#FFFFFF',
             circleStrokeWidth: 2.5,
           ),
         );
       }
-      await map.animateCamera(
-        CameraUpdate.newLatLngZoom(widget.focus, 15),
-        duration: const Duration(milliseconds: 250),
-      );
+      final fitPoints = <LatLng>[
+        ...routeGeometry,
+        ?pickup,
+        ?dropoff,
+      ];
+      if (fitPoints.length >= 2) {
+        var south = fitPoints.first.latitude;
+        var north = fitPoints.first.latitude;
+        var west = fitPoints.first.longitude;
+        var east = fitPoints.first.longitude;
+        for (final point in fitPoints.skip(1)) {
+          south = point.latitude < south ? point.latitude : south;
+          north = point.latitude > north ? point.latitude : north;
+          west = point.longitude < west ? point.longitude : west;
+          east = point.longitude > east ? point.longitude : east;
+        }
+        await map.animateCamera(
+          CameraUpdate.newLatLngBounds(
+            LatLngBounds(
+              southwest: LatLng(south, west),
+              northeast: LatLng(north, east),
+            ),
+            left: 32,
+            right: 32,
+            top: 28,
+            bottom: 42,
+          ),
+          duration: const Duration(milliseconds: 250),
+        );
+      } else {
+        await map.animateCamera(
+          CameraUpdate.newLatLngZoom(widget.focus, 15),
+          duration: const Duration(milliseconds: 250),
+        );
+      }
     } catch (_) {
       _drawn = false;
     }
   }
 
+  String _summaryLabel() {
+    final route = _route;
+    if (route == null) {
+      return widget.isPickupLeg ? 'Tap to navigate to pickup' : 'Tap to navigate to customer';
+    }
+    final prefix = route.isEstimate ? '~' : '';
+    final dist = formatDistanceMeters(route.distanceMeters);
+    final eta = formatDurationSeconds(route.durationSeconds);
+    final kind = route.isRoadRoute ? 'road' : 'est.';
+    return '$prefix$dist · $prefix$eta ($kind)';
+  }
+
   @override
   Widget build(BuildContext context) {
-    return MapLibreMap(
-      styleString: widget.styleUrl,
-      initialCameraPosition:
-          CameraPosition(target: widget.focus, zoom: 15),
-      rotateGesturesEnabled: false,
-      tiltGesturesEnabled: false,
-      scrollGesturesEnabled: false,
-      zoomGesturesEnabled: false,
-      doubleClickZoomEnabled: false,
-      onMapCreated: (controller) {
-        _map = controller;
-        unawaited(_draw());
-      },
-      onStyleLoadedCallback: () {
-        _styleReady = true;
-        _drawn = false;
-        unawaited(_draw());
-      },
+    return Stack(
+      children: [
+        MapLibreMap(
+          key: ValueKey(_styleUrl),
+          styleString: _styleUrl,
+          initialCameraPosition:
+              CameraPosition(target: widget.focus, zoom: 14),
+          rotateGesturesEnabled: false,
+          tiltGesturesEnabled: false,
+          scrollGesturesEnabled: false,
+          zoomGesturesEnabled: false,
+          doubleClickZoomEnabled: false,
+          onMapCreated: (controller) {
+            _map = controller;
+            unawaited(_draw());
+          },
+          onStyleLoadedCallback: () {
+            _styleReady = true;
+            _drawn = false;
+            unawaited(_draw());
+          },
+        ),
+        Positioned(
+          left: 10,
+          bottom: 10,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.94),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              _summaryLabel(),
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF123626),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: 10,
+          top: 10,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFF123626).withValues(alpha: 0.88),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.open_in_full_rounded, size: 12, color: Colors.white),
+                SizedBox(width: 4),
+                Text(
+                  'Open map',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

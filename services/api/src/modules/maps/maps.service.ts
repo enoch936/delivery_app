@@ -13,7 +13,7 @@ import { RedisService } from "../../redis/redis.service.js";
 import { estimateDistanceMeters, estimateDurationSeconds, haversineMeters } from "../../geo/distance.js";
 import { GeocodingService } from "../geocoding/geocoding.service.js";
 import { buildMapStyle } from "./map-style.service.js";
-import type { GeoPoint, MapStyleName, RouteProfile, RouteResult } from "./maps.types.js";
+import { mapProfileFromVehicleType, type DeliveryRouteOptions, type GeoPoint, type MapStyleName, type RouteProfile, type RouteResult } from "./maps.types.js";
 import { decodePolyline } from "./polyline.js";
 
 type Viewer = Readonly<{ userId: string; roles: readonly string[] }>;
@@ -58,6 +58,10 @@ export class MapsService {
     const tileTemplate = config.mapTilesDatabaseUrl
       ? `${config.publicApiBaseUrl.replace(/\/$/, "")}/api/v1/maps/tiles/{z}/{x}/{y}.pbf`
       : config.mapTileServerUrl ? `${config.mapTileServerUrl}/${config.mapTileSet}/{z}/{x}/{y}` : undefined;
+    const roadRouting = shouldUseValhalla(config);
+    const routingAvailable = config.mapsProvider !== "disabled" && (config.mapsProvider === "estimate" ? true : roadRouting);
+    const routingProvider = roadRouting ? "valhalla" : "estimate";
+    const routingMode = config.mapsProvider === "disabled" ? "disabled" : roadRouting ? "valhalla" : "estimate";
     return {
       defaultStyle: config.mapDefaultStyle,
       styles: [{ id: "standard", label: "Standard" }],
@@ -74,16 +78,20 @@ export class MapsService {
       capabilities: {
         tiles: Boolean(tileTemplate),
         search: config.geocodingProvider !== "none",
-        routing: Boolean(config.valhallaUrl),
+        routing: routingAvailable,
         glyphs: Boolean(config.mapGlyphsUrl)
       },
       routing: {
-        provider: (config.mapsProvider === "estimate" || config.mapsProvider === "disabled")
-          ? "estimate"
-          : (config.valhallaUrl ? "valhalla" : "estimate"),
-        available: config.mapsProvider !== "disabled" && (config.mapsProvider === "estimate" ? true : Boolean(config.valhallaUrl)),
+        provider: routingProvider,
+        mode: routingMode,
+        available: routingAvailable,
+        roadRouting,
         profiles: ["auto", "motorcycle", "pedestrian", "bicycle"],
         detourFactor: config.routeDetourFactor
+      },
+      navigation: {
+        inAppSupported: true,
+        externalProvider: "google_maps"
       },
       geocoding: { provider: config.geocodingProvider, countryCode: config.launchCountryCode },
       tracking: {
@@ -124,7 +132,7 @@ export class MapsService {
     };
     if (input.alternates > 0) body.alternates = Math.min(input.alternates, 2);
     const config = readRuntimeConfig();
-    const useValhalla = config.mapsProvider !== "estimate" && config.mapsProvider !== "disabled" && Boolean(config.valhallaUrl);
+    const useValhalla = shouldUseValhalla(config);
     const cacheKey = routeCacheKey(useValhalla ? "route" : "route-estimate", input.profile, body);
     const cached = await this.redis.getJson<RouteResult>(cacheKey);
     if (cached) return cached;
@@ -133,11 +141,17 @@ export class MapsService {
       await this.redis.setJson(cacheKey, result, config.routeCacheTtlSeconds);
       return result;
     }
-    const payload = await this.valhalla<ValhallaRoutePayload>("/route", body);
-    if (!payload.trip) throw new ServiceUnavailableException("Routing provider returned no route.");
-    const result = parseRoute(payload, input.profile);
-    await this.redis.setJson(cacheKey, result, readRuntimeConfig().routeCacheTtlSeconds);
-    return result;
+    try {
+      const payload = await this.valhalla<ValhallaRoutePayload>("/route", body);
+      if (!payload.trip) throw new ServiceUnavailableException("Routing provider returned no route.");
+      const result = parseRoute(payload, input.profile);
+      await this.redis.setJson(cacheKey, result, config.routeCacheTtlSeconds);
+      return result;
+    } catch (error) {
+      if (!(error instanceof ServiceUnavailableException)) throw error;
+      this.logger.warn(`Falling back to estimated route because Valhalla failed: ${error.message}`);
+      return estimateRoute(input.locations, input.profile, config.routeDetourFactor, config.routeAverageSpeedKph[input.profile], true);
+    }
   }
 
   async matrix(input: Readonly<{
@@ -154,72 +168,90 @@ export class MapsService {
       costing: input.profile
     };
     const config = readRuntimeConfig();
-    const useValhalla = config.mapsProvider !== "estimate" && config.mapsProvider !== "disabled" && Boolean(config.valhallaUrl);
+    const useValhalla = shouldUseValhalla(config);
     const cacheKey = routeCacheKey(useValhalla ? "matrix" : "matrix-estimate", input.profile, body);
     const cached = await this.redis.getJson<unknown>(cacheKey);
     if (cached) return cached;
-    if (!useValhalla) {
-      const result = {
-        provider: "estimate" as const,
-        profile: input.profile,
-        sources: input.sources.length,
-        targets: input.targets.length,
-        distancesMeters: input.sources.map((source) => input.targets.map((target) => estimateDistanceMeters([source, target], config.routeDetourFactor))),
-        durationsSeconds: input.sources.map((source) => input.targets.map((target) => estimateDurationSeconds(
-          estimateDistanceMeters([source, target], config.routeDetourFactor),
-          config.routeAverageSpeedKph[input.profile]
-        )))
-      };
-      await this.redis.setJson(cacheKey, result, config.routeCacheTtlSeconds);
-      return result;
-    }
-    const payload = await this.valhalla<{
-      sources_to_targets?: readonly (readonly Readonly<{
-        distance?: number;
-        time?: number;
-        from_index?: number;
-        to_index?: number;
-      }>[])[];
-    }>("/matrix", body);
-    const rows = payload.sources_to_targets ?? [];
-    const result = {
-      provider: "valhalla",
+    const buildEstimate = (fallback = false) => ({
+      provider: "estimate" as const,
       profile: input.profile,
       sources: input.sources.length,
       targets: input.targets.length,
-      distancesMeters: rows.map((row) => row.map((cell) => Math.round((cell.distance ?? 0) * 1000))),
-      durationsSeconds: rows.map((row) => row.map((cell) => Math.round(cell.time ?? 0)))
-    };
-    await this.redis.setJson(cacheKey, result, readRuntimeConfig().routeCacheTtlSeconds);
-    return result;
+      distancesMeters: input.sources.map((source) => input.targets.map((target) => estimateDistanceMeters([source, target], config.routeDetourFactor))),
+      durationsSeconds: input.sources.map((source) => input.targets.map((target) => estimateDurationSeconds(
+        estimateDistanceMeters([source, target], config.routeDetourFactor),
+        config.routeAverageSpeedKph[input.profile]
+      ))),
+      ...(fallback ? { fallback: true, fallbackReason: "routing_service_unavailable" } : {})
+    });
+    if (!useValhalla) {
+      const result = buildEstimate(false);
+      await this.redis.setJson(cacheKey, result, config.routeCacheTtlSeconds);
+      return result;
+    }
+    try {
+      const payload = await this.valhalla<{
+        sources_to_targets?: readonly (readonly Readonly<{
+          distance?: number;
+          time?: number;
+          from_index?: number;
+          to_index?: number;
+        }>[])[];
+      }>("/matrix", body);
+      const rows = payload.sources_to_targets ?? [];
+      const result = {
+        provider: "valhalla",
+        profile: input.profile,
+        sources: input.sources.length,
+        targets: input.targets.length,
+        distancesMeters: rows.map((row) => row.map((cell) => Math.round((cell.distance ?? 0) * 1000))),
+        durationsSeconds: rows.map((row) => row.map((cell) => Math.round(cell.time ?? 0)))
+      };
+      await this.redis.setJson(cacheKey, result, config.routeCacheTtlSeconds);
+      return result;
+    } catch (error) {
+      if (!(error instanceof ServiceUnavailableException)) throw error;
+      this.logger.warn(`Falling back to estimated matrix because Valhalla failed: ${error.message}`);
+      return buildEstimate(true);
+    }
   }
 
   async match(input: Readonly<{ shape: readonly GeoPoint[]; profile: RouteProfile }>) {
     if (input.shape.length < 2) throw new BadRequestException("At least two shape points are required.");
     const config = readRuntimeConfig();
-    const useValhalla = config.mapsProvider !== "estimate" && config.mapsProvider !== "disabled" && Boolean(config.valhallaUrl);
-    if (!useValhalla) {
+    const useValhalla = shouldUseValhalla(config);
+    const buildEstimate = (fallback = false) => {
       const distanceMeters = estimateDistanceMeters(input.shape, config.routeDetourFactor);
       return {
         provider: "estimate" as const,
         profile: input.profile,
         distanceMeters,
         durationSeconds: estimateDurationSeconds(distanceMeters, config.routeAverageSpeedKph[input.profile]),
-        points: input.shape.map((point) => ({ ...point, type: "unmatched" }))
+        points: input.shape.map((point) => ({ ...point, type: "unmatched" })),
+        ...(fallback ? { fallback: true, fallbackReason: "routing_service_unavailable" } : {})
       };
+    };
+    if (!useValhalla) {
+      return buildEstimate(false);
     }
     const body = {
       shape: input.shape.map((point) => ({ lat: point.latitude, lon: point.longitude })),
       costing: input.profile,
       shape_match: "map_snap"
     };
-    const payload = await this.valhalla<{
-      matched_points?: readonly Readonly<{ lat?: number; lon?: number; type?: string; distance_along_edge?: number }>[];
-    }>("/trace_route", body);
-    const points = (payload.matched_points ?? [])
-      .filter((point) => typeof point.lat === "number" && typeof point.lon === "number")
-      .map((point) => ({ latitude: point.lat as number, longitude: point.lon as number, type: point.type ?? null }));
-    return { provider: "valhalla", profile: input.profile, points };
+    try {
+      const payload = await this.valhalla<{
+        matched_points?: readonly Readonly<{ lat?: number; lon?: number; type?: string; distance_along_edge?: number }>[];
+      }>("/trace_route", body);
+      const points = (payload.matched_points ?? [])
+        .filter((point) => typeof point.lat === "number" && typeof point.lon === "number")
+        .map((point) => ({ latitude: point.lat as number, longitude: point.lon as number, type: point.type ?? null }));
+      return { provider: "valhalla", profile: input.profile, points };
+    } catch (error) {
+      if (!(error instanceof ServiceUnavailableException)) throw error;
+      this.logger.warn(`Falling back to unmatched shape because Valhalla failed: ${error.message}`);
+      return buildEstimate(true);
+    }
   }
 
   async nearby(input: Readonly<{
@@ -344,7 +376,7 @@ export class MapsService {
     return this.geocoding.reverse({ latitude, longitude });
   }
 
-  async deliveryRoute(orderId: string, viewer: Viewer) {
+  async deliveryRoute(orderId: string, viewer: Viewer, options: DeliveryRouteOptions = {}) {
     const result = await this.database.query<{
       id: string;
       user_id: string;
@@ -359,12 +391,15 @@ export class MapsService {
       pickup_address: string | null;
       pickup_lat: number | null;
       pickup_lng: number | null;
+      courier_vehicle_type: string | null;
     }>(
       `SELECT o.id, o.user_id, o.merchant_id, o.courier_user_id, o.status,
               o.delivery_lat, o.delivery_lng, o.delivery_address_snapshot->>'formattedAddress' AS dropoff_address,
               ml.id AS pickup_id, ml.name AS pickup_name, ml.address_line AS pickup_address,
-              ST_Y(ml.location::geometry) AS pickup_lat, ST_X(ml.location::geometry) AS pickup_lng
+              ST_Y(ml.location::geometry) AS pickup_lat, ST_X(ml.location::geometry) AS pickup_lng,
+              cp.vehicle_type AS courier_vehicle_type
        FROM orders o
+       LEFT JOIN courier_profiles cp ON cp.user_id = o.courier_user_id
        LEFT JOIN LATERAL (
          SELECT ml.id, ml.name, ml.address_line, ml.location
          FROM merchant_locations ml
@@ -385,13 +420,51 @@ export class MapsService {
     const dropoff = order.delivery_lat !== null && order.delivery_lng !== null
       ? { latitude: Number(order.delivery_lat), longitude: Number(order.delivery_lng), name: null, address: order.dropoff_address, id: null }
       : null;
+    const profile = options.profile ?? mapProfileFromVehicleType(order.courier_vehicle_type);
+    const origin = options.origin ?? null;
+    const target = options.target ?? "auto";
+    const postPickupStatuses = new Set(["PICKED_UP", "IN_TRANSIT", "DELIVERED"]);
 
-    if (!pickup || !dropoff) {
+    let leg: "pickup" | "dropoff" | "delivery" = "delivery";
+    let routeFrom: { latitude: number; longitude: number; name: string | null; address: string | null; id: string | null } | null = pickup;
+    let routeTo: { latitude: number; longitude: number; name: string | null; address: string | null; id: string | null } | null = dropoff;
+    let missingReason: string | null = null;
+
+    if (origin) {
+      routeFrom = { latitude: origin.latitude, longitude: origin.longitude, name: null, address: null, id: null };
+      if (target === "pickup") {
+        leg = "pickup";
+        routeTo = pickup;
+        if (!pickup) missingReason = "missing_merchant_location";
+      } else if (target === "dropoff") {
+        leg = "dropoff";
+        routeTo = dropoff;
+        if (!dropoff) missingReason = "missing_delivery_location";
+      } else if (postPickupStatuses.has(order.status) || !pickup) {
+        leg = "dropoff";
+        routeTo = dropoff;
+        if (!dropoff) missingReason = "missing_delivery_location";
+      } else {
+        leg = "pickup";
+        routeTo = pickup;
+      }
+    } else if (!pickup) {
+      missingReason = "missing_merchant_location";
+    } else if (!dropoff) {
+      missingReason = "missing_delivery_location";
+    }
+
+    if (missingReason || !routeFrom || !routeTo) {
       return {
         orderId: order.id,
         status: order.status,
         available: false,
-        reason: !pickup ? "missing_merchant_location" : "missing_delivery_location",
+        reason: missingReason ?? (!pickup ? "missing_merchant_location" : "missing_delivery_location"),
+        leg,
+        profile,
+        etaAt: null,
+        origin,
+        destination: routeTo,
         pickup,
         dropoff,
         route: null,
@@ -400,16 +473,22 @@ export class MapsService {
     }
 
     const route = await this.route({
-      locations: [pickup, dropoff],
-      profile: "auto",
-      alternates: 0,
-      language: "en"
+      locations: [routeFrom, routeTo],
+      profile,
+      alternates: options.alternates ?? 0,
+      language: options.language ?? "en"
     });
+    const etaAt = new Date(Date.now() + route.durationSeconds * 1000).toISOString();
     return {
       orderId: order.id,
       status: order.status,
       available: true,
       reason: null,
+      leg,
+      profile,
+      etaAt,
+      origin,
+      destination: routeTo,
       pickup,
       dropoff,
       route,
@@ -484,11 +563,16 @@ function routeCacheKey(kind: string, profile: string, body: unknown): string {
   return `maps:${kind}:${profile}:${digest}`;
 }
 
+function shouldUseValhalla(config: ReturnType<typeof readRuntimeConfig>): boolean {
+  return config.mapsProvider !== "estimate" && config.mapsProvider !== "disabled" && Boolean(config.valhallaUrl);
+}
+
 function estimateRoute(
   points: readonly GeoPoint[],
   profile: RouteProfile,
   detourFactor: number,
-  averageSpeedKph: number
+  averageSpeedKph: number,
+  fallback = false
 ): RouteResult {
   const distanceMeters = estimateDistanceMeters(points, detourFactor);
   const durationSeconds = estimateDurationSeconds(distanceMeters, averageSpeedKph);
@@ -500,7 +584,8 @@ function estimateRoute(
     durationSeconds,
     geometry,
     legs: [{ distanceMeters, durationSeconds, maneuvers: [] }],
-    alternatives: []
+    alternatives: [],
+    ...(fallback ? { fallback: true, fallbackReason: "routing_service_unavailable" } : {})
   };
 }
 

@@ -1,4 +1,4 @@
-﻿-- 0082_courier_work_area.sql
+-- 0082_courier_work_area.sql
 -- Additive: courier-chosen work/home area for dispatch visibility and "I work from here".
 
 ALTER TABLE courier_profiles

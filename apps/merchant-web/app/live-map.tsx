@@ -4,14 +4,8 @@ import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { FeatureCollection } from "geojson";
+import { resolveMapStyleUrl, type MapConfigResponse } from "@delivery-app/api-contracts";
 import { api, apiBaseUrl, type Session } from "../lib/api";
-
-type MapConfig = {
-  defaultStyle: "standard";
-  styleUrls: Record<string, string>;
-  capabilities: { search: boolean };
-  tracking: { activeIntervalSeconds: number };
-};
 
 type Participant = {
   id: string;
@@ -86,7 +80,7 @@ export function LiveMap({ session }: { session: Session }) {
   const latestRef = useRef<Participant[]>([]);
   const visibleLayersRef = useRef<VisibleLayers>({ courier: true, merchant: true, customer: true, operator: true });
   const markerRef = useRef<maplibregl.Marker | null>(null);
-  const [config, setConfig] = useState<MapConfig | null>(null);
+  const [config, setConfig] = useState<MapConfigResponse | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<GeocodeResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -101,7 +95,7 @@ export function LiveMap({ session }: { session: Session }) {
 
   useEffect(() => {
     let cancelled = false;
-    void api<MapConfig>("/v1/maps/config")
+    void api<MapConfigResponse>("/v1/maps/config")
       .then((value) => { if (!cancelled) setConfig(value); })
       .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load map configuration."); });
     return () => { cancelled = true; };
@@ -109,7 +103,7 @@ export function LiveMap({ session }: { session: Session }) {
 
   useEffect(() => {
     if (!config || !containerRef.current || mapRef.current) return;
-    const styleUrl = absoluteStyleUrl(config.styleUrls.standard);
+    const styleUrl = resolveMapStyleUrl(config.styleUrls[config.defaultStyle] ?? config.styleUrls.standard, apiBaseUrl());
     if (!styleUrl) { setError("Map style is not configured."); return; }
     maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
     const map = new maplibregl.Map({
@@ -330,13 +324,6 @@ export function LiveMap({ session }: { session: Session }) {
       </div>
     </div>
   );
-}
-
-function absoluteStyleUrl(value: string | undefined): string | null {
-  if (!value) return null;
-  if (/^https?:\/\//i.test(value)) return value;
-  const origin = new URL(apiBaseUrl()).origin;
-  return `${origin}${value.startsWith("/") ? "" : "/"}${value}`;
 }
 
 function toFeatureCollection(participants: readonly Participant[], visibleLayers: VisibleLayers): FeatureCollection {

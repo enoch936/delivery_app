@@ -35,9 +35,10 @@ import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { MapsService } from "./maps.service.js";
 import { MapTileDatabaseService } from "./map-tile-database.service.js";
-import type { GeoPoint, RouteProfile } from "./maps.types.js";
+import type { DeliveryRouteTarget, GeoPoint, RouteProfile } from "./maps.types.js";
 
 const PROFILES = ["auto", "motorcycle", "pedestrian", "bicycle"] as const;
+const DELIVERY_TARGETS = ["auto", "pickup", "dropoff"] as const;
 
 class CoordinateDto {
   @Type(() => Number) @IsNumber() @Min(-90) @Max(90) latitude!: number;
@@ -93,6 +94,15 @@ class BuildingsQueryDto {
   @IsString() bbox!: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(5_000) limit?: number;
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(0.001) simplify?: number;
+}
+
+class DeliveryRouteQueryDto {
+  @IsOptional() @IsIn(PROFILES) profile?: RouteProfile;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-90) @Max(90) originLat?: number;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-180) @Max(180) originLng?: number;
+  @IsOptional() @IsIn(DELIVERY_TARGETS) target?: DeliveryRouteTarget;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(2) alternates?: number;
+  @IsOptional() @IsString() @Length(2, 8) language?: string;
 }
 
 @ApiTags("maps")
@@ -269,10 +279,29 @@ export class DeliveryMapsController {
   constructor(private readonly maps: MapsService) {}
 
   @Get(":orderId/route")
-  @ApiOkResponse({ description: "Server-calculated pickup-to-dropoff route for an accessible delivery." })
-  route(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string) {
+  @ApiOkResponse({ description: "Server-calculated delivery route for an accessible delivery." })
+  route(
+    @Req() request: AuthenticatedRequest,
+    @Param("orderId", ParseUUIDPipe) orderId: string,
+    @Query() query: DeliveryRouteQueryDto
+  ) {
+    const hasLat = typeof query.originLat === "number";
+    const hasLng = typeof query.originLng === "number";
+    if (hasLat !== hasLng) {
+      throw new BadRequestException("Both originLat and originLng are required when specifying an origin.");
+    }
     const user = requireUser(request);
-    return this.maps.deliveryRoute(orderId, { userId: user.id, roles: user.roles });
+    return this.maps.deliveryRoute(
+      orderId,
+      { userId: user.id, roles: user.roles },
+      {
+        ...(hasLat && hasLng ? { origin: { latitude: query.originLat!, longitude: query.originLng! } } : {}),
+        ...(query.profile ? { profile: query.profile } : {}),
+        ...(query.target ? { target: query.target } : {}),
+        ...(query.alternates !== undefined ? { alternates: query.alternates } : {}),
+        ...(query.language ? { language: query.language } : {})
+      }
+    );
   }
 }
 
