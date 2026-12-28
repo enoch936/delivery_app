@@ -62,11 +62,17 @@ export function AdminRealtimeNav({
           }
         } catch { /* ignore malformed events */ }
       };
-      socket.onclose = () => { if (!stopped) timer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
+      socket.onclose = () => { if (!stopped && loadSession()) timer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
       socket.onerror = () => socket?.close();
     };
+    const onExpired = () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      socket?.close();
+    };
+    window.addEventListener("delivery:session-expired", onExpired);
     connect();
-    return () => { stopped = true; window.clearTimeout(timer); socket?.close(); };
+    return () => { stopped = true; window.removeEventListener("delivery:session-expired", onExpired); window.clearTimeout(timer); socket?.close(); };
   }, [session.accessToken]);
 
   useEffect(() => {
@@ -77,7 +83,7 @@ export function AdminRealtimeNav({
         let flaggedPosts = 0;
         if (session.user.roles.includes("admin")) {
           try {
-            const reports = await api<{ items: unknown[] }>("/v1/social/admin/reports?status=open&limit=100");
+            const reports = await api<{ items: unknown[] }>("/v1/social/admin/reports?status=open&limit=50");
             flaggedPosts = reports.items.length;
           } catch { /* flagged post reports require the admin role */ }
         }

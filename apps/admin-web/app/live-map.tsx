@@ -4,14 +4,8 @@ import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { FeatureCollection } from "geojson";
-import { api, apiBaseUrl, type Session } from "../lib/api";
-
-type MapConfig = {
-  defaultStyle: "standard";
-  styleUrls: Record<string, string>;
-  capabilities: { search: boolean };
-  tracking: { activeIntervalSeconds: number };
-};
+import { resolveMapStyleUrl, type MapConfigResponse } from "@delivery-app/api-contracts";
+import { api, apiBaseUrl, loadSession, type Session } from "../lib/api";
 
 type Participant = {
   id: string;
@@ -73,7 +67,7 @@ export function LiveMap({ session }: { session: Session }) {
   const [filter, setFilter] = useState<FilterValue>("all");
   const [panelOpen, setPanelOpen] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [config, setConfig] = useState<MapConfig | null>(null);
+  const [config, setConfig] = useState<MapConfigResponse | null>(null);
   const [connection, setConnection] = useState<"connecting" | "live" | "offline">("connecting");
   const [error, setError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -89,14 +83,26 @@ export function LiveMap({ session }: { session: Session }) {
   const [lngDraft, setLngDraft] = useState("");
   const [savingAddress, setSavingAddress] = useState(false);
 
+  const participantsRef = useRef<Participant[]>([]);
+  const filterRef = useRef<FilterValue>("all");
+  const selectedIdRef = useRef<string | null>(null);
+  participantsRef.current = participants;
+  filterRef.current = filter;
+  selectedIdRef.current = selectedId;
+
   useEffect(() => {
     let cancelled = false;
-    void api<MapConfig>("/v1/maps/config")
+    void api<MapConfigResponse>("/v1/maps/config")
       .then((next) => { if (!cancelled) setConfig(next); })
       .catch((cause) => {
         if (!cancelled) {
           setError(cause instanceof Error ? cause.message : "Map config unavailable.");
-          setConfig({ defaultStyle: "standard", styleUrls: { standard: "/v1/maps/styles/standard/style.json" }, capabilities: { search: false }, tracking: { activeIntervalSeconds: 30 } });
+          setConfig({
+            defaultStyle: "standard",
+            styleUrls: { standard: "/api/v1/maps/styles/standard/style.json" },
+            capabilities: { search: false },
+            tracking: { activeIntervalSeconds: 30 }
+          });
         }
       });
     return () => { cancelled = true; };
@@ -104,9 +110,10 @@ export function LiveMap({ session }: { session: Session }) {
 
   useEffect(() => {
     if (!config || !containerRef.current || mapRef.current) return;
-    const styleUrl = absoluteStyleUrl(config.styleUrls.standard);
+    const styleUrl = resolveMapStyleUrl(config.styleUrls[config.defaultStyle] ?? config.styleUrls.standard, apiBaseUrl());
     if (!styleUrl) { setError("Map style is not configured."); return; }
 
+    maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: styleUrl,
@@ -119,11 +126,11 @@ export function LiveMap({ session }: { session: Session }) {
 
     const applyFeatures = () => {
       const source = map.getSource("participants") as GeoJSONSource | undefined;
-      if (source) source.setData(toFeatureCollection(participants, filter));
+      if (source) source.setData(toFeatureCollection(participantsRef.current, filterRef.current, selectedIdRef.current));
     };
     const ensureLayer = () => {
       if (!map.getSource("participants")) {
-        map.addSource("participants", { type: "geojson", data: toFeatureCollection(participants, filter) });
+        map.addSource("participants", { type: "geojson", data: toFeatureCollection(participantsRef.current, filterRef.current, selectedIdRef.current) });
       }
       if (!map.getLayer("participants-circles")) {
         map.addLayer({
@@ -142,7 +149,7 @@ export function LiveMap({ session }: { session: Session }) {
             ],
             "circle-stroke-width": 2,
             "circle-stroke-color": "#ffffff",
-            "circle-opacity": ["case", ["get", "stale"], true, 0.55, 0.95]
+            "circle-opacity": ["case", ["==", ["get", "stale"], true], 0.55, 0.95]
           }
         });
       }
@@ -200,10 +207,11 @@ export function LiveMap({ session }: { session: Session }) {
     };
 
     const connect = () => {
-      if (disposed) return;
+      const current = loadSession();
+      if (disposed || !current) return;
       setConnection("connecting");
       const base = apiBaseUrl().replace(/^http/, "ws");
-      socket = new WebSocket(`${base}/v1/tracking/participants/ws?access_token=${encodeURIComponent(session.accessToken)}`);
+      socket = new WebSocket(`${base}/v1/tracking/participants/ws?access_token=${encodeURIComponent(current.accessToken)}`);
       socket.onopen = () => setConnection("live");
       socket.onmessage = (event) => {
         try {
@@ -211,13 +219,20 @@ export function LiveMap({ session }: { session: Session }) {
           if ((message.type === "snapshot" || message.type === "participants") && message.data) applySnapshot(message.data);
         } catch { /* ignore malformed frame */ }
       };
-      socket.onclose = () => { if (disposed) return; setConnection("offline"); retry = setTimeout(connect, 5000); };
+      socket.onclose = () => { if (disposed || !loadSession()) return; setConnection("offline"); retry = setTimeout(connect, 5000); };
       socket.onerror = () => socket?.close();
     };
 
+    const onExpired = () => {
+      disposed = true;
+      if (retry) clearTimeout(retry);
+      socket?.close();
+    };
+    window.addEventListener("delivery:session-expired", onExpired);
+
     void api<ParticipantsResponse>("/v1/tracking/participants").then(applySnapshot).catch(() => undefined);
     connect();
-    return () => { disposed = true; if (retry) clearTimeout(retry); socket?.close(); };
+    return () => { disposed = true; window.removeEventListener("delivery:session-expired", onExpired); if (retry) clearTimeout(retry); socket?.close(); };
   }, [session.accessToken]);
 
   const visible = useMemo(() => participants.filter((p) => filter === "all" || p.kind === filter), [participants, filter]);
@@ -416,13 +431,6 @@ export function LiveMap({ session }: { session: Session }) {
       </div>
     </div>
   );
-}
-
-function absoluteStyleUrl(value: string | undefined): string | null {
-  if (!value) return null;
-  if (/^https?:\/\//i.test(value)) return value;
-  const origin = new URL(apiBaseUrl()).origin;
-  return `${origin}${value.startsWith("/") ? "" : "/"}${value}`;
 }
 
 function toFeatureCollection(participants: readonly Participant[], filter: FilterValue, selectedId?: string | null): FeatureCollection {

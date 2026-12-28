@@ -32,6 +32,12 @@ export default function AdminHome() {
   useEffect(() => {
     setSession(loadSession());
     setReady(true);
+    const onExpired = () => {
+      saveSession(null);
+      setSession(null);
+    };
+    window.addEventListener("delivery:session-expired", onExpired);
+    return () => window.removeEventListener("delivery:session-expired", onExpired);
   }, []);
 
   useEffect(() => {

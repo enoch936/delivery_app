@@ -19,7 +19,7 @@ export function SocialModeration({ notify }: { notify: (message: string) => void
   const load = useCallback(async () => {
     setLoading(true); setError(null);
     try {
-      const result = await api<{ items: SocialReport[] }>(`/v1/social/admin/reports?status=${status}&limit=100`);
+      const result = await api<{ items: SocialReport[] }>(`/v1/social/admin/reports?status=${status}&limit=50`);
       setReports(result.items ?? []);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load social reports."); }
     finally { setLoading(false); }

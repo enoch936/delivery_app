@@ -82,21 +82,33 @@ async function parse<T>(response: Response): Promise<T> {
   return body as T;
 }
 
+let refreshInFlight: { token: string; promise: Promise<Session | null> } | null = null;
+
 async function refresh(session: Session): Promise<Session | null> {
-  try {
-    const response = await fetch(`${API_BASE}/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ refreshToken: session.refreshToken })
-    });
-    if (!response.ok) return null;
-    const next = normalizeSession(await parse<Session>(response));
-    if (!next) return null;
-    saveSession(next);
-    return next;
-  } catch {
-    return null;
+  if (!session.refreshToken) return null;
+  if (refreshInFlight && refreshInFlight.token === session.refreshToken) {
+    return refreshInFlight.promise;
   }
+  const promise = (async () => {
+    try {
+      const response = await fetch(`${API_BASE}/v1/auth/refresh`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ refreshToken: session.refreshToken })
+      });
+      if (!response.ok) return null;
+      const next = normalizeSession(await parse<Session>(response));
+      if (!next) return null;
+      saveSession(next);
+      return next;
+    } catch {
+      return null;
+    } finally {
+      if (refreshInFlight?.token === session.refreshToken) refreshInFlight = null;
+    }
+  })();
+  refreshInFlight = { token: session.refreshToken, promise };
+  return promise;
 }
 
 export async function api<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
@@ -107,10 +119,17 @@ export async function api<T>(path: string, init: RequestInit = {}, retry = true)
   if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
   if (response.status === 401 && retry) {
+    const latest = loadSession();
+    if (latest && latest.accessToken !== session.accessToken) {
+      return api<T>(path, init, false);
+    }
     const next = await refresh(session);
     if (next) return api<T>(path, init, false);
-    saveSession(null);
-    if (typeof window !== "undefined") window.dispatchEvent(new Event("delivery:session-expired"));
+    if (loadSession()) {
+      saveSession(null);
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("delivery:session-expired"));
+    }
+    throw new Error("Your session expired. Please sign in again.");
   }
   return parse<T>(response);
 }
