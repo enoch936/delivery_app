@@ -12,10 +12,15 @@ const ORDER_BOARD_COLUMNS = [
   { id: "accepted", label: "Accepted", statuses: ["ACCEPTED_BY_MERCHANT"] },
   { id: "preparing", label: "Preparing", statuses: ["PREPARING"] },
   { id: "ready", label: "Ready", statuses: ["READY_FOR_PICKUP"] },
-  { id: "moving", label: "On the way / collected", statuses: ["COURIER_ASSIGNED", "COURIER_ARRIVING_PICKUP", "IN_TRANSIT", "PICKED_UP", "DELIVERED"] },
+  { id: "picked_up", label: "Picked up", statuses: ["PICKED_UP"] },
+  { id: "on_the_way", label: "On the way", statuses: ["COURIER_ASSIGNED", "COURIER_ARRIVING_PICKUP", "IN_TRANSIT"] },
+  { id: "delivered", label: "Delivered", statuses: ["DELIVERED"] },
+  { id: "cancelled", label: "Cancelled / failed", statuses: ["CANCELLED", "FAILED", "REFUNDED", "REFUND_PENDING"] },
 ] as const;
 
 type OrderBoardColumnId = typeof ORDER_BOARD_COLUMNS[number]["id"];
+const ACTIVE_COLUMNS: OrderBoardColumnId[] = ["new", "accepted", "preparing", "ready", "picked_up", "on_the_way", "delivered", "cancelled"];
+const HISTORY_COLUMNS: OrderBoardColumnId[] = ["delivered", "cancelled"];
 
 function orderColumnForStatus(status: string): OrderBoardColumnId | null {
   return ORDER_BOARD_COLUMNS.find((column) => column.statuses.includes(status as never))?.id ?? null;
@@ -42,6 +47,22 @@ function fulfillmentLabel(order: MerchantOrder): string {
   return order.orderType === "pickup" ? "Pickup" : "Delivery";
 }
 
+function statusLabel(status: string): string {
+  return status.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase());
+}
+
+function orderDateKey(value: string): string {
+  const d = new Date(value);
+  if (!Number.isFinite(d.getTime())) return "Unknown date";
+  return d.toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+}
+
+
+function OrderProductThumb({ imageUrl, name, size }: { imageUrl: string | null; name: string; size: number }) {
+  const src = apiAssetUrl(imageUrl);
+  return src ? <img src={src} alt={name} width={size} height={size} loading="lazy" className="order-product-thumb" />
+    : <span className="order-product-thumb placeholder" style={{ width: size, height: size }} aria-label={`${name} photo unavailable`}><span aria-hidden="true">▧</span></span>;
+}
 function OrderBoardCard({
   order,
   now,
@@ -69,14 +90,19 @@ function OrderBoardCard({
         ? "Mark ready"
         : column === "ready"
           ? order.fulfillmentType === "delivery" ? "Choose courier" : "Confirm pickup"
-          : "View details";
+          : column === "picked_up"
+            ? "View details"
+            : column === "on_the_way"
+              ? "Track / details"
+              : "View details";
   const canReject = ["new", "accepted", "preparing", "ready"].includes(column ?? "");
+  const showWaiting = !["delivered", "cancelled"].includes(column ?? "");
 
   return <article
     className="order-card order-board-card"
-    draggable={column !== null && column !== "moving"}
+    draggable={column !== null && !["delivered", "cancelled", "on_the_way", "picked_up"].includes(column)}
     onDragStart={onDragStart}
-    aria-label={`${order.orderNumber}, ${fulfillmentLabel(order)}, ${waitingLabel(minutes)}`}
+    aria-label={`${order.orderNumber}, ${fulfillmentLabel(order)}, ${statusLabel(order.status)}`}
   >
     <div className="order-head">
       <div className="order-customer">
@@ -91,11 +117,11 @@ function OrderBoardCard({
     <div className="order-meta">
       <span className={`fulfillment-badge ${order.orderType}`}>{fulfillmentLabel(order)}</span>
       <span className="order-board-location">{order.fulfillmentType === "delivery" ? order.deliveryAddress ?? "Address unavailable" : order.pickupLocationName ?? "Store counter"}</span>
-      <span className="board-payment-status">{order.paymentStatus.replaceAll("_", " ")}</span>
+      <span className={`status-pill ${order.status === "DELIVERED" ? "active" : order.status === "CANCELLED" || order.status === "FAILED" ? "danger" : "pending"}`}>{statusLabel(order.status)}</span>
     </div>
-    <div className={`order-wait ${waitingTone(order, minutes)}`}>
+    {showWaiting ? <div className={`order-wait ${waitingTone(order, minutes)}`}>
       <span aria-hidden="true">◷</span> {waitingLabel(minutes)}
-    </div>
+    </div> : <div className="order-wait"><span aria-hidden="true">•</span> {new Date(order.createdAt).toLocaleString()}</div>}
     <div className="order-preview-items" aria-label={`${order.itemCount} ordered items`}>
       {order.previewItems.slice(0, 3).map((item, index) => {
         const extras = (item.options ?? []).filter((option) => option.displayName.trim());
@@ -129,6 +155,10 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<OrderBoardColumnId | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [fulfillmentFilter, setFulfillmentFilter] = useState<string>("all");
+
+  const historyMode = status === "history";
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -143,9 +173,7 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
     }
   }, [status]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   useEffect(() => subscribeRealtime((event) => {
     const notificationType = String(event.data.notificationType ?? "");
@@ -167,10 +195,7 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
     if (action === "collected") {
       pickupCode = window.prompt("Ask the customer for the 6-digit pickup code shown in their app.")?.trim();
       if (!pickupCode) return;
-      if (!/^\d{6}$/.test(pickupCode)) {
-        notify("Enter the customer's 6-digit pickup code.");
-        return;
-      }
+      if (!/^\d{6}$/.test(pickupCode)) { notify("Enter the customer's 6-digit pickup code."); return; }
     }
     setBusyId(order.id);
     try {
@@ -188,9 +213,18 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
   }
 
   const term = search.trim().toLocaleLowerCase();
-  const visibleOrders = orders.filter((order) => !term ||
-    order.orderNumber.toLocaleLowerCase().includes(term) ||
-    order.customerName?.toLocaleLowerCase().includes(term));
+  const visibleOrders = orders.filter((order) => {
+    if (term) {
+      const hay = `${order.orderNumber} ${order.customerName ?? ""} ${order.customerPhone ?? ""} ${order.deliveryAddress ?? ""}`.toLocaleLowerCase();
+      if (!hay.includes(term)) return false;
+    }
+    if (fulfillmentFilter !== "all" && order.fulfillmentType !== fulfillmentFilter) return false;
+    if (statusFilter !== "all") {
+      if (statusFilter === "active") return !["DELIVERED", "CANCELLED", "FAILED", "REFUNDED", "REFUND_PENDING"].includes(order.status);
+      if (order.status !== statusFilter) return false;
+    }
+    return true;
+  });
 
   async function advance(order: MerchantOrder) {
     const column = orderColumnForStatus(order.status);
@@ -206,7 +240,7 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
     if (source === "new" && target === "accepted") return transition(order, "accept");
     if (source === "accepted" && target === "preparing") return transition(order, "prepare");
     if (source === "preparing" && target === "ready") return transition(order, "ready");
-    if (source === "ready" && target === "moving") {
+    if (source === "ready" && target === "picked_up") {
       if (order.fulfillmentType === "pickup") return transition(order, "collected");
       setSelectedId(order.id);
     }
@@ -227,61 +261,87 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
     if (order) void dropOn(order, target);
   }
 
+  const boardColumns = historyMode ? HISTORY_COLUMNS : ACTIVE_COLUMNS;
+  const visibleBoardColumns = boardColumns.filter((id) => {
+    if (statusFilter === "all" || statusFilter === "active") return true;
+    const column = ORDER_BOARD_COLUMNS.find((c) => c.id === id);
+    return Boolean(column?.statuses.some((st) => st === statusFilter) || orderColumnForStatus(statusFilter) === id);
+  });
+
+  const groupedHistory = useMemo(() => {
+    const groups = new Map<string, MerchantOrder[]>();
+    for (const order of visibleOrders) {
+      const key = orderDateKey(order.createdAt);
+      const list = groups.get(key) ?? [];
+      list.push(order);
+      groups.set(key, list);
+    }
+    return [...groups.entries()];
+  }, [visibleOrders]);
+
   return (
     <>
       <section className="panel">
         <div className="panel-head">
-          <div><p className="eyebrow">FULFILMENT</p><h2>{total} orders</h2></div>
+          <div><p className="eyebrow">{historyMode ? "HISTORY" : "FULFILMENT"}</p><h2>{total} orders</h2></div>
           <div className="toolbar-inline">
-            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search order number" />
+            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search order, customer, phone" />
+            <select value={fulfillmentFilter} onChange={(event) => setFulfillmentFilter(event.target.value)} aria-label="Filter by fulfillment">
+              <option value="all">All types</option>
+              <option value="delivery">Delivery</option>
+              <option value="pickup">Pickup</option>
+            </select>
+            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter by status">
+              <option value="all">All statuses</option>
+              {!historyMode ? <option value="active">Active only</option> : null}
+              {ORDER_BOARD_COLUMNS.flatMap((c) => c.statuses).map((s) => <option key={s} value={s}>{statusLabel(s)}</option>)}
+            </select>
             <button className="ghost" onClick={() => void load()}>Refresh</button>
           </div>
         </div>
-    {loading ? <p className="muted">Loading orders…</p> : error ? <p className="form-error">{error}</p> : status ? (visibleOrders.length === 0 ? <div className="empty"><h3>No order history yet</h3><p>Completed deliveries will appear here.</p></div> : <div className="order-list">
-      {visibleOrders.map((order) => <article key={order.id} className="order-card">
-        <div className="order-head">
-          <div className="order-customer">
-            <ProfileAvatar name={order.customerName ?? null} url={order.customerAvatarUrl ?? null} size={34} />
-            <div className="order-customer-copy"><strong>{order.customerName?.trim() || order.customerPhone || "Customer name unavailable"}</strong><p>{order.orderNumber} · {new Date(order.createdAt).toLocaleString()}</p></div>
-          </div>
-          <div className="order-total"><strong>{money(order.totalMinor, order.currency)}</strong><span className={`status-text ${order.status.toLowerCase()}`}>{order.status.replaceAll("_", " ")}</span></div>
-        </div>
-        <div className="order-meta">
-          <span className={`fulfillment-badge ${order.orderType}`}>
-            {fulfillmentLabel(order)}
-          </span>
-          <span>{order.orderType === "delivery" ? order.deliveryAddress ?? "Address unavailable" : order.pickupLocationName ?? "Store counter"}</span>
-          <span>{order.paymentStatus.replaceAll("_", " ")}</span>
-          {order.deliveryEstimateMinutes ? <span>~{order.deliveryEstimateMinutes} min</span> : null}
-        </div>
-        <div className="order-preview-items" aria-label={`${order.itemCount} ordered items`}>
-          {order.previewItems.slice(0, 3).map((item, index) => (
-            <div className="order-preview-item" key={`${order.id}-${index}`}>
-              <OrderProductThumb imageUrl={item.imageUrl} name={item.name} size={34} />
-              <span>{item.quantity} × {item.name}</span>
+        {loading ? <p className="muted">Loading orders…</p> : error ? <p className="form-error">{error}</p> : visibleOrders.length === 0 ? <div className="empty"><h3>{historyMode ? "No order history yet" : "No orders found"}</h3><p>{historyMode ? "Completed and cancelled orders will appear here." : "Try clearing filters or wait for new orders."}</p></div> : historyMode ? <div className="stack order-history-groups">
+          {groupedHistory.map(([day, items]) => <section key={day} className="order-history-group">
+            <div className="order-history-group-head"><h3>{day}</h3><span>{items.length} order{items.length === 1 ? "" : "s"}</span></div>
+            <div className="order-list">
+              {items.map((order) => <article key={order.id} className="order-card">
+                <div className="order-head">
+                  <div className="order-customer">
+                    <ProfileAvatar name={order.customerName ?? null} url={order.customerAvatarUrl ?? null} size={34} />
+                    <div className="order-customer-copy"><strong>{order.customerName?.trim() || order.customerPhone || "Customer name unavailable"}</strong><p>{order.orderNumber} · {new Date(order.createdAt).toLocaleString()}</p></div>
+                  </div>
+                  <div className="order-total"><strong>{money(order.totalMinor, order.currency)}</strong><span className={`status-text ${order.status.toLowerCase()}`}>{statusLabel(order.status)}</span></div>
+                </div>
+                <div className="order-meta">
+                  <span className={`fulfillment-badge ${order.orderType}`}>{fulfillmentLabel(order)}</span>
+                  <span>{order.orderType === "delivery" ? order.deliveryAddress ?? "Address unavailable" : order.pickupLocationName ?? "Store counter"}</span>
+                  <span>{order.paymentStatus.replaceAll("_", " ")}</span>
+                </div>
+                <div className="order-preview-items" aria-label={`${order.itemCount} ordered items`}>
+                  {order.previewItems.slice(0, 3).map((item, index) => (
+                    <div className="order-preview-item" key={`${order.id}-${index}`}>
+                      <OrderProductThumb imageUrl={item.imageUrl} name={item.name} size={34} />
+                      <span>{item.quantity} × {item.name}</span>
+                    </div>
+                  ))}
+                  {order.itemCount > order.previewItems.length ? <small>and {order.itemCount - order.previewItems.length} more</small> : null}
+                </div>
+                <div className="order-actions">
+                  <button className="ghost" onClick={() => setSelectedId(order.id)}>View details</button>
+                </div>
+              </article>)}
             </div>
-          ))}
-          {order.itemCount > order.previewItems.length ? <small>and {order.itemCount - order.previewItems.length} more</small> : null}
-        </div>
-        <div className="order-actions">
-          <button className="ghost" onClick={() => setSelectedId(order.id)}>{order.status === "READY_FOR_PICKUP" && order.fulfillmentType === "delivery" ? "Choose courier" : "View"}</button>
-          {["PENDING_CONFIRMATION", "AWAITING_PAYMENT", "CONFIRMED"].includes(order.status) ? <button disabled={busyId === order.id} onClick={() => void transition(order, "accept")}>Accept</button> : null}
-          {order.status === "ACCEPTED_BY_MERCHANT" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "prepare")}>Start preparing</button> : null}
-          {order.status === "PREPARING" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "ready")}>Mark ready</button> : null}
-          {order.status === "READY_FOR_PICKUP" && order.fulfillmentType !== "pickup" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "picked_up")}>Handed to courier</button> : null}
-          {order.status === "READY_FOR_PICKUP" && order.fulfillmentType === "pickup" ? <button disabled={busyId === order.id} onClick={() => void transition(order, "collected")}>Confirm pickup</button> : null}
-          {!["DELIVERED", "CANCELLED", "REFUNDED", "REFUND_PENDING", "FAILED", "PICKED_UP", "IN_TRANSIT"].includes(order.status) ? <button className="danger" disabled={busyId === order.id} onClick={() => void transition(order, "reject")}>Reject</button> : null}
-        </div>
-      </article>)}
-        </div>) : visibleOrders.length === 0 ? <div className="empty"><h3>No new orders</h3><p>New orders will appear here when customers check out.</p></div> : <div className="order-board-wrap">
+          </section>)}
+        </div> : <div className="order-board-wrap">
           <div className="order-board-mobile-tabs" role="tablist" aria-label="Order board columns">
-            {ORDER_BOARD_COLUMNS.map((column) => {
-              const count = visibleOrders.filter((order) => orderColumnForStatus(order.status) === column.id).length;
+            {boardColumns.map((columnId) => {
+              const column = ORDER_BOARD_COLUMNS.find((c) => c.id === columnId)!;
+              const count = visibleOrders.filter((order) => orderColumnForStatus(order.status) === columnId).length;
               return <button key={column.id} type="button" role="tab" aria-selected={activeColumn === column.id} className={activeColumn === column.id ? "chip active" : "chip"} onClick={() => setActiveColumn(column.id)}>{column.label} <span>{count}</span></button>;
             })}
           </div>
           <div className="order-board">
-            {ORDER_BOARD_COLUMNS.map((column) => {
+            {boardColumns.map((columnId) => {
+              const column = ORDER_BOARD_COLUMNS.find((c) => c.id === columnId)!;
               const columnOrders = visibleOrders
                 .filter((order) => orderColumnForStatus(order.status) === column.id)
                 .sort((left, right) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime());
@@ -319,6 +379,7 @@ export function Orders({ notify, status }: { notify: (message: string) => void; 
     </>
   );
 }
+
 
 function OrderDetail({ orderId, onBack, notify }: { orderId: string; onBack: () => void; notify: (message: string) => void }) {
   const [detail, setDetail] = useState<MerchantOrderDetail | null>(null);
@@ -690,11 +751,6 @@ function snapshotText(snapshot: Record<string, unknown>, key: string): string | 
   return text.length > 0 ? text : null;
 }
 
-function OrderProductThumb({ imageUrl, name, size }: { imageUrl: string | null; name: string; size: number }) {
-  const src = apiAssetUrl(imageUrl);
-  return src ? <img src={src} alt={name} width={size} height={size} loading="lazy" className="order-product-thumb" />
-    : <span className="order-product-thumb placeholder" style={{ width: size, height: size }} aria-label={`${name} photo unavailable`}><span aria-hidden="true">▧</span></span>;
-}
 
 function formatOrderOptions(value: unknown): string {
   let options: unknown = value;

@@ -285,10 +285,12 @@ export class TrackingService {
       location_recorded_at: Date | null;
       pickup_id: string | null;
       pickup_name: string | null;
+      pickup_address: string | null;
       pickup_lat: number | null;
       pickup_lng: number | null;
       delivery_lat: number | null;
       delivery_lng: number | null;
+      delivery_address_snapshot: unknown;
     }>(
       `SELECT o.id, o.order_number, o.status, o.user_id, o.merchant_id, o.courier_user_id,
               u.display_name AS courier_name, cu.display_name AS customer_name,
@@ -296,8 +298,9 @@ export class TrackingService {
               ca.last_seen_at, ca.accuracy_meters::text, ca.heading_degrees::text, ca.speed_mps::text,
               ca.location_recorded_at,
               ml.id AS pickup_id, COALESCE(ml.name, m.display_name) AS pickup_name,
+              ml.address_line AS pickup_address,
               ST_Y(ml.location::geometry) AS pickup_lat, ST_X(ml.location::geometry) AS pickup_lng,
-              o.delivery_lat, o.delivery_lng
+              o.delivery_lat, o.delivery_lng, o.delivery_address_snapshot
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
        LEFT JOIN users u ON u.id = o.courier_user_id
@@ -348,6 +351,7 @@ export class TrackingService {
             id: `courier:${row.courier_user_id}`,
             kind: "courier",
             label: row.courier_name ?? "Courier",
+            addressLine: null,
             latitude,
             longitude,
             headingDegrees: recent?.headingDegrees ?? numberOrNull(row.heading_degrees),
@@ -366,6 +370,7 @@ export class TrackingService {
           id: `merchant:${row.pickup_id}`,
           kind: "merchant",
           label: row.pickup_name ?? "Merchant",
+          addressLine: row.pickup_address ?? null,
           latitude: Number(row.pickup_lat),
           longitude: Number(row.pickup_lng),
           headingDegrees: null,
@@ -379,10 +384,18 @@ export class TrackingService {
         });
       }
       if (row.delivery_lat !== null && row.delivery_lng !== null) {
+        const snapshot = typeof row.delivery_address_snapshot === "object" && row.delivery_address_snapshot !== null
+          ? row.delivery_address_snapshot as Record<string, unknown>
+          : null;
+        const deliveryAddress = typeof snapshot?.addressLine === "string" ? snapshot.addressLine
+          : typeof snapshot?.address_line === "string" ? snapshot.address_line
+          : typeof snapshot?.label === "string" ? snapshot.label
+          : null;
         add(`customer:${row.id}`, {
           id: `customer:${row.id}`,
           kind: "customer",
           label: row.customer_name ?? "Customer",
+          addressLine: deliveryAddress,
           latitude: Number(row.delivery_lat),
           longitude: Number(row.delivery_lng),
           headingDegrees: null,

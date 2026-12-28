@@ -47,7 +47,9 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
   const [visibility, setVisibility] = useState("public");
   const [postVisibility, setPostVisibility] = useState("public");
   const [followersList, setFollowersList] = useState<FollowRequest[]>([]);
-  const [followingList, setFollowingList] = useState<Array<{ id?: string; displayName?: string; handle?: string; type?: string; name?: string }>>([]);
+  const [followingList, setFollowingList] = useState<Array<{ id?: string; displayName?: string; handle?: string; type?: string; name?: string; avatarUrl?: string | null }>>([]);
+  const [audienceMode, setAudienceMode] = useState<"followers" | "following">("followers");
+  const [audienceQuery, setAudienceQuery] = useState("");
   const [productId, setProductId] = useState("");
   const [promotionId, setPromotionId] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -288,8 +290,8 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
     <section className="panel">
       <div className="panel-head"><div><p className="eyebrow">BUSINESS SOCIAL</p><h2>{merchantName}</h2></div><button className="ghost" onClick={() => void load()}>Refresh</button></div>
       <div className="stats-grid">
-        <div className="stat-card"><span>Followers</span><strong>{profile?.followerCount ?? 0}</strong></div>
-        <div className="stat-card"><span>Following</span><strong>{followingCount}</strong></div>
+        <button type="button" className="stat-card stat-card-link" onClick={() => { setAudienceMode("followers"); setTab("audience"); void loadAudience(); }}><span>Followers</span><strong>{profile?.followerCount ?? 0}</strong></button>
+        <button type="button" className="stat-card stat-card-link" onClick={() => { setAudienceMode("following"); setTab("audience"); void loadAudience(); }}><span>Following</span><strong>{followingCount}</strong></button>
         <div className="stat-card"><span>Published posts</span><strong>{profile?.postCount ?? 0}</strong></div>
         <div className="stat-card"><span>Requests</span><strong>{requests.length}</strong></div>
         <div className="stat-card"><span>Messages</span><strong>{conversations.length}</strong></div>
@@ -378,15 +380,56 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
         </div>
       </div> : null}
 
-      {tab === "audience" ? <div className="two-column">
-        <div className="stack">
-          <div className="panel-head"><div><p className="eyebrow">FOLLOWERS</p><h3>Followers</h3></div><button className="ghost" onClick={() => void loadAudience()}>Refresh</button></div>
-          {!followersList.length ? <p className="muted">No followers to show yet.</p> : followersList.map((item) => <div className="flag-row" key={item.userId}><div><strong>{item.displayName ?? "delivery_app member"}</strong><p>@{item.handle ?? "member"}</p></div><span className="status-pill active">Follower</span></div>)}
+      {tab === "audience" ? <div className="stack">
+        <div className="panel-head">
+          <div><p className="eyebrow">AUDIENCE</p><h3>{audienceMode === "followers" ? "Followers" : "Following"}</h3></div>
+          <div className="toolbar-inline">
+            <div className="segmented" role="tablist" aria-label="Audience list">
+              <button type="button" className={audienceMode === "followers" ? "selected" : "ghost"} onClick={() => setAudienceMode("followers")}>Followers ({profile?.followerCount ?? 0})</button>
+              <button type="button" className={audienceMode === "following" ? "selected" : "ghost"} onClick={() => setAudienceMode("following")}>Following ({followingCount})</button>
+            </div>
+            <input value={audienceQuery} onChange={(event) => setAudienceQuery(event.target.value)} placeholder="Search by name or handle" aria-label="Search audience" />
+            <button className="ghost" onClick={() => void loadAudience()}>Refresh</button>
+          </div>
         </div>
-        <div className="stack">
-          <div className="panel-head"><div><p className="eyebrow">FOLLOWING</p><h3>Following</h3></div></div>
-          {!followingList.length ? <div className="panel"><strong>{followingCount}</strong><p className="muted">No following accounts loaded yet.</p></div> : followingList.map((item, index) => <div className="flag-row" key={`${item.id ?? "following"}-${index}`}><div><strong>{item.displayName ?? item.name ?? "Account"}</strong><p>{item.handle ? `@${item.handle}` : (item.type ?? "account")}</p></div><span className="status-pill active">Following</span></div>)}
-        </div>
+        {audienceMode === "followers" ? (
+          !followersList.length ? <p className="muted">No followers to show yet.</p> : followersList.filter((item) => {
+            const q = audienceQuery.trim().toLowerCase();
+            if (!q) return true;
+            return `${item.displayName ?? ""} ${item.handle ?? ""}`.toLowerCase().includes(q);
+          }).map((item) => <div className="flag-row audience-row" key={item.userId}>
+            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+              <span className="social-author-avatar">{(item.displayName ?? "M").trim().slice(0, 1).toUpperCase()}</span>
+              <div><strong>{item.displayName ?? "delivery_app member"}</strong><p>@{item.handle ?? "member"} · Follower</p></div>
+            </div>
+            <span className="status-pill active">Follower</span>
+          </div>)
+        ) : (
+          !followingList.length ? <p className="muted">You are not following any accounts yet.</p> : followingList.filter((item) => {
+            const q = audienceQuery.trim().toLowerCase();
+            if (!q) return true;
+            return `${item.displayName ?? item.name ?? ""} ${item.handle ?? ""} ${item.type ?? ""}`.toLowerCase().includes(q);
+          }).map((item, index) => {
+            const id = item.id ?? "";
+            const type = (item.type ?? "").toLowerCase();
+            const name = item.displayName ?? item.name ?? "Account";
+            return <div className="flag-row audience-row" key={`${id || "following"}-${index}`}>
+              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                <span className="social-author-avatar">{name.trim().slice(0, 1).toUpperCase()}</span>
+                <div><strong>{name}</strong><p>{item.handle ? `@${item.handle}` : type || "account"}{type ? ` · ${type}` : ""}</p></div>
+              </div>
+              <div className="toolbar-inline">
+                {id && (type === "user" || type === "") ? <button className="ghost danger" onClick={async () => {
+                  try { await api(`/v1/social/follow/${encodeURIComponent(id)}`, { method: "DELETE" }); notify("Unfollowed."); await load(); await loadAudience(); }
+                  catch (cause) { notify(cause instanceof Error ? cause.message : "Could not unfollow."); }
+                }}>Unfollow</button> : id && type === "merchant" ? <button className="ghost danger" onClick={async () => {
+                  try { await api(`/v1/social/merchants/${encodeURIComponent(id)}/follow`, { method: "DELETE" }); notify("Unfollowed."); await load(); await loadAudience(); }
+                  catch (cause) { notify(cause instanceof Error ? cause.message : "Could not unfollow."); }
+                }}>Unfollow</button> : <span className="status-pill active">Following</span>}
+              </div>
+            </div>;
+          })
+        )}
       </div> : null}
     </section>
   </div>;
@@ -396,6 +439,19 @@ function mediaAssetUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   if (/^https?:\/\//i.test(url)) return url;
   return `${apiBaseUrl()}${url.startsWith("/") ? url : `/${url}`}`;
+}
+
+function optimizeCloudinaryMediaUrl(url: string, kind: "image" | "video"): string {
+  // Cloudinary URLs: /upload/... -> insert transformations for smaller/faster delivery.
+  const m = url.match(/^(https?:\/\/res\.cloudinary\.com\/[^/]+\/(?:image|video)\/upload\/)(.+)$/i);
+  if (!m || !m[1] || !m[2]) return url;
+  const prefix = m[1];
+  const rest = m[2];
+  if (/^(?:w_|h_|c_|q_|f_|vc_|ac_|br_)/.test(rest)) return url; // already transformed
+  const tx = kind === "video"
+    ? "f_auto,q_auto:eco,vc_auto,w_960,c_limit,br_900k"
+    : "f_auto,q_auto,w_1200,c_limit";
+  return prefix + tx + "/" + rest;
 }
 
 function SecureSocialMedia({ media }: { media: { id: string; contentType: string; url: string } }) {
@@ -408,13 +464,14 @@ function SecureSocialMedia({ media }: { media: { id: string; contentType: string
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
-    void apiBlob(media.url).then((blob) => {
+    const sourceUrl = isVideo ? optimizeCloudinaryMediaUrl(media.url, "video") : isAudio ? media.url : optimizeCloudinaryMediaUrl(media.url, "image");
+    void apiBlob(sourceUrl).then((blob) => {
       objectUrl = URL.createObjectURL(blob);
       if (active) setSrc(objectUrl);
       else URL.revokeObjectURL(objectUrl);
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [media.url]);
+  }, [media.url, isVideo, isAudio]);
   useEffect(() => {
     if (!isVideo || !src) return;
     let active = true;
@@ -446,12 +503,12 @@ function SecureSocialMedia({ media }: { media: { id: string; contentType: string
   if (error) return <div className="social-media-placeholder">Media unavailable</div>;
   if (!src) return <div className="social-media-placeholder">Loading media…</div>;
   return <>
-    {isVideo ? <div className="social-media-frame" style={{ borderRadius: 12, overflow: "hidden", background: "#111" }}>
-      <video src={src} controls playsInline preload="metadata" style={{ width: "100%", display: "block", maxHeight: 420 }} />
-    </div> : isAudio ? <div className="social-media-frame" style={{ padding: 12, borderRadius: 12, background: "#f3f1e9" }}><audio src={src} controls preload="metadata" style={{ width: "100%" }} /></div> : <button type="button" className="social-media-frame social-media-preview-button" onClick={() => setOpen(true)} aria-label="Open image preview">
-      <img src={src} alt="Post media preview" loading="lazy" />
+    {isVideo ? <div className="social-media-frame" style={{ borderRadius: 12, overflow: "hidden", background: "#111", maxWidth: 720 }}>
+      <video src={src} poster={poster ?? undefined} controls autoPlay muted loop playsInline preload="metadata" style={{ width: "100%", display: "block", maxHeight: 420, objectFit: "contain", background: "#111" }} />
+    </div> : isAudio ? <div className="social-media-frame" style={{ padding: 12, borderRadius: 12, background: "#f3f1e9", maxWidth: 720 }}><audio src={src} controls preload="metadata" style={{ width: "100%" }} /></div> : <button type="button" className="social-media-frame social-media-preview-button" onClick={() => setOpen(true)} aria-label="Open image preview" style={{ maxWidth: 720 }}>
+      <img src={src} alt="Post media preview" loading="lazy" style={{ width: "100%", display: "block", maxHeight: 520, objectFit: "cover" }} />
     </button>}
-    {open && !isVideo ? <div className="social-media-lightbox-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
+    {open && !isVideo && !isAudio ? <div className="social-media-lightbox-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
       <div className="social-media-lightbox" role="dialog" aria-modal="true" aria-label="Image preview">
         <button type="button" className="social-media-lightbox-close" onClick={() => setOpen(false)} aria-label="Close media preview">×</button>
         <img src={src} alt="Expanded post media" />
