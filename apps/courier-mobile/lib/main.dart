@@ -1225,11 +1225,16 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   String? error;
   bool _sendingLocation = false;
   bool _locationConsent = false;
+  bool _savingWorkArea = false;
   bool? _trackingForDelivery;
   int _lastPendingSync = 0;
   String _todayFilter = 'offers';
   bool _todayFilterTouched = false;
   String _earningsFilter = 'all';
+  Map<String, dynamic>? _workArea;
+  final TextEditingController _workAreaLabel = TextEditingController(text: 'My work area');
+  final TextEditingController _workAreaAddress = TextEditingController();
+  final TextEditingController _workAreaRadius = TextEditingController(text: '3000');
   final LocationService _location = LocationService();
   final Set<String> _knownOfferIds = <String>{};
   bool _offerDialogOpen = false;
@@ -1264,6 +1269,9 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     widget.push.removeForegroundListener(_onPushMessage);
     _offerCountdown?.cancel();
     _offerCountdown = null;
+    _workAreaLabel.dispose();
+    _workAreaAddress.dispose();
+    _workAreaRadius.dispose();
     unawaited(_location.stop());
     super.dispose();
   }
@@ -1333,8 +1341,19 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       _knownOfferIds
         ..clear()
         ..addAll(loadedOffers.map((offer) => _offerId(offer)));
+      final loadedWorkArea = result['workArea'] is Map ? asMap(result['workArea']) : <String, dynamic>{};
       setState(() {
         profile = result;
+        _workArea = loadedWorkArea.isEmpty ? null : loadedWorkArea;
+        if ((loadedWorkArea['label'] ?? '').toString().trim().isNotEmpty) {
+          _workAreaLabel.text = loadedWorkArea['label'].toString();
+        }
+        if ((loadedWorkArea['addressLine'] ?? '').toString().trim().isNotEmpty) {
+          _workAreaAddress.text = loadedWorkArea['addressLine'].toString();
+        }
+        if (loadedWorkArea['radiusMeters'] != null) {
+          _workAreaRadius.text = loadedWorkArea['radiusMeters'].toString();
+        }
         activeDelivery = active['delivery'] == null
             ? null
             : asMap(active['delivery']);
@@ -2387,6 +2406,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               }, child: const Text('Enable')),
             )),
           ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: _workAreaCard(),
+        ),
         if (!showOffers) _onlineHero(online, approved, l10n),
         if (!showOffers && showChecklist) _locationChecklistCard(l10n),
         Expanded(
@@ -2768,6 +2791,135 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           ],
         ),
       ),
+    );
+  }
+
+  Future<void> _saveWorkArea({double? latitude, double? longitude}) async {
+    if (_savingWorkArea) return;
+    setState(() { _savingWorkArea = true; error = null; });
+    try {
+      double? lat = latitude;
+      double? lng = longitude;
+      if (lat == null || lng == null) {
+        final position = await _location.currentPosition();
+        lat = position.latitude;
+        lng = position.longitude;
+      }
+      final radius = int.tryParse(_workAreaRadius.text.trim());
+      final response = asMap(await widget.client.put('/v1/courier/work-area', <String, dynamic>{
+        'latitude': lat,
+        'longitude': lng,
+        'radiusMeters': ?radius,
+        'addressLine': _workAreaAddress.text.trim(),
+        'label': _workAreaLabel.text.trim().isEmpty ? 'My work area' : _workAreaLabel.text.trim(),
+      }));
+      if (!mounted) return;
+      setState(() {
+        _workArea = asMap(response['workArea']);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Work area saved. Nearby dispatch can use this area.')));
+    } catch (cause) {
+      if (mounted) setState(() => error = cause.toString());
+    } finally {
+      if (mounted) setState(() => _savingWorkArea = false);
+    }
+  }
+
+  Future<void> _pickWorkAreaOnMap() async {
+    final initialLat = (_workArea?['latitude'] as num?)?.toDouble();
+    final initialLng = (_workArea?['longitude'] as num?)?.toDouble();
+    final radius = int.tryParse(_workAreaRadius.text.trim()) ?? 3000;
+    final picked = await showModalBottomSheet<Map<String, double>>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) {
+        double? lat = initialLat;
+        double? lng = initialLng;
+        double pickedRadius = radius.toDouble();
+        return StatefulBuilder(builder: (context, setSheet) {
+          return SizedBox(
+            height: MediaQuery.of(context).size.height * 0.82,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Pin your work area', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                const Text('Tap the map to choose where you work from. This helps dispatch and nearby requests.'),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: MapLibreMap(
+                      styleString: '$apiBaseUrl/v1/maps/styles/standard/style.json',
+                      initialCameraPosition: CameraPosition(target: LatLng(lat ?? 8.9806, lng ?? 38.7578), zoom: lat == null ? 11 : 14),
+                      onMapClick: (point, coordinates) => setSheet(() {
+                        lat = coordinates.latitude;
+                        lng = coordinates.longitude;
+                      }),
+                      onStyleLoadedCallback: () {},
+                      myLocationEnabled: false,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (lat != null && lng != null)
+                  Text('Pinned: ${lat!.toStringAsFixed(5)}, ${lng!.toStringAsFixed(5)}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                Row(children: [
+                  const Text('Area radius'),
+                  Expanded(child: Slider(min: 500, max: 20000, divisions: 39, value: pickedRadius, label: '${pickedRadius.round()} m', onChanged: (v) => setSheet(() => pickedRadius = v))),
+                  Text('${pickedRadius.round()} m'),
+                ]),
+                Row(children: [
+                  Expanded(child: OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))),
+                  const SizedBox(width: 8),
+                  Expanded(child: FilledButton(
+                    onPressed: lat == null || lng == null ? null : () => Navigator.pop(context, {'lat': lat!, 'lng': lng!, 'radius': pickedRadius}),
+                    child: const Text('Use this spot'),
+                  )),
+                ]),
+              ]),
+            ),
+          );
+        });
+      },
+    );
+    if (picked == null || !mounted) return;
+    _workAreaRadius.text = picked['radius']!.round().toString();
+    await _saveWorkArea(latitude: picked['lat'], longitude: picked['lng']);
+  }
+
+  Widget _workAreaCard() {
+    final area = _workArea ?? const <String, dynamic>{};
+    final lat = (area['latitude'] as num?)?.toDouble();
+    final lng = (area['longitude'] as num?)?.toDouble();
+    final radius = (area['radiusMeters'] as num?)?.toInt();
+    final label = (area['label'] ?? '').toString().trim();
+    final address = (area['addressLine'] ?? '').toString().trim();
+    final updatedAt = (area['updatedAt'] ?? '').toString();
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFE0DDD6))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Row(children: [Icon(Icons.place_outlined, color: Color(0xFFD8572A)), SizedBox(width: 8), Expanded(child: Text('Work area', style: TextStyle(fontWeight: FontWeight.w700)))]),
+        const SizedBox(height: 6),
+        Text(lat == null ? 'Pin where you work from so dispatch and merchants can find you nearby.' : '${label.isEmpty ? 'My work area' : label}${address.isEmpty ? '' : ' · $address'}'),
+        if (lat != null && lng != null)
+          Padding(padding: const EdgeInsets.only(top: 4), child: Text('Pinned: ${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}${radius == null ? '' : ' · ${radius}m radius'}', style: const TextStyle(fontSize: 12, color: Color(0xFF5A6258)))),
+        if (updatedAt.isNotEmpty)
+          Padding(padding: const EdgeInsets.only(top: 2), child: Text('Updated: $updatedAt', style: const TextStyle(fontSize: 11, color: Color(0xFF7A7A72)))),
+        const SizedBox(height: 10),
+        TextField(controller: _workAreaLabel, decoration: const InputDecoration(labelText: 'Area label (e.g. Bole, Piassa)', border: OutlineInputBorder())),
+        const SizedBox(height: 8),
+        TextField(controller: _workAreaAddress, decoration: const InputDecoration(labelText: 'Work address / landmark (optional)', border: OutlineInputBorder())),
+        const SizedBox(height: 8),
+        TextField(controller: _workAreaRadius, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Work radius meters', border: OutlineInputBorder())),
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          FilledButton.icon(onPressed: _savingWorkArea ? null : () => _saveWorkArea(), icon: const Icon(Icons.my_location), label: Text(_savingWorkArea ? 'Saving…' : 'I work from here (current location)')),
+          OutlinedButton.icon(onPressed: _savingWorkArea ? null : _pickWorkAreaOnMap, icon: const Icon(Icons.map_outlined), label: const Text('Pin on map')),
+        ]),
+      ]),
     );
   }
 

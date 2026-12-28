@@ -1,4 +1,4 @@
-export type PaymentProviderName = "disabled" | "sandbox" | "chapa" | "stripe" | "telebirr";
+﻿export type PaymentProviderName = "disabled" | "sandbox" | "chapa" | "stripe" | "telebirr";
 export type TelebirrEnvironment = "test" | "production";
 
 export type RuntimeConfig = Readonly<{
@@ -43,6 +43,8 @@ export type RuntimeConfig = Readonly<{
   courierOfferTimeoutSeconds: number;
   dispatchRadiusMeters: number;
   maxPendingOffersPerCourier: number;
+  dispatchHardAssignmentEnabled: boolean;
+  dispatchHardAssignmentRoles: string[];
   deliveryProofOtpRequired: boolean;
   taxRateBps: number;
   mapsProvider: "disabled" | "estimate" | "valhalla" | "configured";
@@ -331,6 +333,8 @@ export function readRuntimeConfig(environment: NodeJS.ProcessEnv = process.env):
     courierOfferTimeoutSeconds: positiveInteger(environment.COURIER_OFFER_TIMEOUT_SECONDS, 45),
     dispatchRadiusMeters: positiveInteger(environment.DISPATCH_RADIUS_METERS, 8000),
     maxPendingOffersPerCourier: positiveInteger(environment.MAX_PENDING_OFFERS_PER_COURIER, 3),
+    dispatchHardAssignmentEnabled: (environment.DISPATCH_HARD_ASSIGNMENT_ENABLED ?? 'true').toLowerCase() !== 'false',
+    dispatchHardAssignmentRoles: (environment.DISPATCH_HARD_ASSIGNMENT_ROLES ?? 'admin,operations').split(',').map((v) => v.trim()).filter(Boolean),
     deliveryProofOtpRequired: (environment.DELIVERY_PROOF_OTP_REQUIRED ?? "true") === "true",
     taxRateBps: parseBasisPoints(environment.TAX_RATE_BPS, 0),
     mapsProvider,
@@ -418,3 +422,4 @@ function parseBasisPoints(value: string | undefined, fallback: number): number {
 }
 
 export const RUNTIME_CONFIG = Symbol("RUNTIME_CONFIG");
+

@@ -222,22 +222,198 @@ export class AdminService {
 
   async orders(status: string | undefined, limit: number, offset: number) {
     const result = await this.database.query(
-      `SELECT o.id, o.order_number, o.status, o.payment_status, o.total_minor, o.currency, o.created_at, o.delivered_at,
-              COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name, u.phone_e164 AS customer_phone,
-              (SELECT u2.phone_e164 FROM delivery_assignments da JOIN users u2 ON u2.id = da.courier_user_id WHERE da.order_id = o.id AND da.status = 'delivered' LIMIT 1) AS courier_phone
-       FROM orders o JOIN merchants m ON m.id = o.merchant_id JOIN users u ON u.id = o.user_id
+      `SELECT o.id, o.order_number, o.status, o.payment_status, o.fulfillment_type, o.total_minor, o.currency, o.created_at, o.delivered_at,
+              o.delivery_address_snapshot, o.merchant_name_snapshot,
+              COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name,
+              ml.name AS merchant_location_name, ml.address_line AS merchant_address, ST_Y(ml.location::geometry)::float8 AS merchant_lat, ST_X(ml.location::geometry)::float8 AS merchant_lng,
+              u.id AS customer_user_id, u.phone_e164 AS customer_phone, u.display_name AS customer_name,
+              ca.display_name AS courier_name, ca.phone_e164 AS courier_phone, da.courier_user_id, da.status AS assignment_status,
+              da.accepted_at, da.arrived_at, da.picked_up_at, da.delivered_at AS assignment_delivered_at,
+              (SELECT oi.display_name FROM order_items oi WHERE oi.order_id = o.id ORDER BY oi.created_at ASC LIMIT 1) AS first_item_name,
+              (SELECT oi.image_url FROM order_items oi WHERE oi.order_id = o.id AND oi.image_url IS NOT NULL ORDER BY oi.created_at ASC LIMIT 1) AS first_item_image,
+              (SELECT count(*)::int FROM order_items oi WHERE oi.order_id = o.id) AS item_count
+       FROM orders o
+       JOIN merchants m ON m.id = o.merchant_id
+       JOIN users u ON u.id = o.user_id
+       LEFT JOIN LATERAL (
+         SELECT ml.id, ml.name, ml.address_line, ml.location
+         FROM merchant_locations ml WHERE ml.merchant_id = o.merchant_id AND ml.is_active = true
+         ORDER BY ml.created_at ASC LIMIT 1
+       ) ml ON true
+       LEFT JOIN LATERAL (
+         SELECT da.courier_user_id, da.status, da.accepted_at, da.arrived_at, da.picked_up_at, da.delivered_at
+         FROM delivery_assignments da
+         WHERE da.order_id = o.id AND da.status NOT IN ('cancelled','failed','rejected')
+         ORDER BY da.created_at DESC LIMIT 1
+       ) da ON true
+       LEFT JOIN users ca ON ca.id = da.courier_user_id
        WHERE ($1::text IS NULL OR o.status = $1)
        ORDER BY o.created_at DESC LIMIT $2 OFFSET $3`,
       [status ?? null, limit, offset]
     );
     return {
       items: result.rows.map((row) => ({
-        id: row.id as string, orderNumber: row.order_number as string, status: row.status as string,
-        paymentStatus: row.payment_status as string, totalMinor: Number(row.total_minor), currency: row.currency as string,
-        merchantName: row.merchant_name as string, customerPhone: row.customer_phone as string | null,
-        courierPhone: row.courier_phone as string | null, createdAt: (row.created_at as Date).toISOString(),
+        id: row.id as string,
+        orderNumber: row.order_number as string,
+        status: row.status as string,
+        paymentStatus: row.payment_status as string,
+        fulfillmentType: row.fulfillment_type as string,
+        totalMinor: Number(row.total_minor),
+        currency: row.currency as string,
+        merchantName: row.merchant_name as string,
+        merchantLocationName: row.merchant_location_name as string | null,
+        merchantAddress: row.merchant_address as string | null,
+        merchantLatitude: row.merchant_lat === null ? null : Number(row.merchant_lat),
+        merchantLongitude: row.merchant_lng === null ? null : Number(row.merchant_lng),
+        customer: {
+          userId: row.customer_user_id as string,
+          name: (row.customer_name as string | null) ?? (row.customer_phone as string | null) ?? "Customer",
+          phone: row.customer_phone as string | null,
+          type: "customer" as const
+        },
+        customerPhone: row.customer_phone as string | null,
+        courier: row.courier_user_id ? {
+          userId: row.courier_user_id as string,
+          name: (row.courier_name as string | null) ?? (row.courier_phone as string | null) ?? "Courier",
+          phone: row.courier_phone as string | null,
+          type: "courier" as const,
+          assignmentStatus: row.assignment_status as string | null,
+          acceptedAt: (row.accepted_at as Date | null)?.toISOString() ?? null,
+          arrivedAt: (row.arrived_at as Date | null)?.toISOString() ?? null,
+          pickedUpAt: (row.picked_up_at as Date | null)?.toISOString() ?? null,
+          deliveredAt: (row.assignment_delivered_at as Date | null)?.toISOString() ?? null
+        } : null,
+        courierPhone: row.courier_phone as string | null,
+        orderName: (row.first_item_name as string | null) ?? row.order_number as string,
+        orderPhoto: row.first_item_image as string | null,
+        itemCount: Number(row.item_count ?? 0),
+        deliveryAddress: row.delivery_address_snapshot as Record<string, unknown> | null,
+        createdAt: (row.created_at as Date).toISOString(),
         deliveredAt: (row.delivered_at as Date | null)?.toISOString() ?? null
       }))
+    };
+  }
+
+  async orderDetail(orderId: string) {
+    const result = await this.database.query(
+      `SELECT o.id, o.order_number, o.status, o.payment_status, o.fulfillment_type, o.total_minor, o.subtotal_minor,
+              o.delivery_fee_minor, o.service_fee_minor, o.discount_minor, o.tip_minor, o.currency,
+              o.created_at, o.delivered_at, o.cancelled_at, o.delivery_instructions, o.delivery_address_snapshot,
+              o.merchant_name_snapshot, o.scheduled_for,
+              COALESCE(o.merchant_name_snapshot, m.display_name) AS merchant_name, m.id AS merchant_id,
+              ml.name AS merchant_location_name, ml.address_line AS merchant_address, ml.contact_phone_e164 AS merchant_phone,
+              ST_Y(ml.location::geometry)::float8 AS merchant_lat, ST_X(ml.location::geometry)::float8 AS merchant_lng,
+              u.id AS customer_user_id, u.phone_e164 AS customer_phone, u.display_name AS customer_name, u.avatar_url AS customer_avatar,
+              da.id AS assignment_id, da.status AS assignment_status, da.courier_user_id,
+              cu.display_name AS courier_name, cu.phone_e164 AS courier_phone, cu.avatar_url AS courier_avatar,
+              cp.vehicle_type AS courier_vehicle, cp.rating_average AS courier_rating,
+              da.accepted_at, da.arrived_at, da.picked_up_at, da.delivered_at AS assignment_delivered_at, da.failed_at, da.cancelled_at AS assignment_cancelled_at,
+              ST_Y(ca.last_location::geometry)::float8 AS courier_lat, ST_X(ca.last_location::geometry)::float8 AS courier_lng, ca.last_seen_at AS courier_last_seen_at
+       FROM orders o
+       JOIN merchants m ON m.id = o.merchant_id
+       JOIN users u ON u.id = o.user_id
+       LEFT JOIN LATERAL (
+         SELECT ml.id, ml.name, ml.address_line, ml.contact_phone_e164, ml.location
+         FROM merchant_locations ml WHERE ml.merchant_id = o.merchant_id
+         ORDER BY ml.is_active DESC, ml.created_at ASC LIMIT 1
+       ) ml ON true
+       LEFT JOIN LATERAL (
+         SELECT * FROM delivery_assignments da
+         WHERE da.order_id = o.id
+         ORDER BY da.created_at DESC LIMIT 1
+       ) da ON true
+       LEFT JOIN users cu ON cu.id = da.courier_user_id
+       LEFT JOIN courier_profiles cp ON cp.user_id = da.courier_user_id
+       LEFT JOIN courier_availability ca ON ca.courier_user_id = da.courier_user_id
+       WHERE o.id = $1`,
+      [orderId]
+    );
+    const row = result.rows[0] as Record<string, unknown> | undefined;
+    if (!row) throw new NotFoundException("Order not found.");
+    const [items, events] = await Promise.all([
+      this.database.query(
+        `SELECT id, display_name, quantity, unit_price_minor, line_total_minor, image_url, options
+         FROM order_items WHERE order_id = $1 ORDER BY created_at ASC`,
+        [orderId]
+      ),
+      this.database.query(
+        `SELECT to_status, created_at, metadata FROM order_status_events WHERE order_id = $1 ORDER BY created_at ASC`,
+        [orderId]
+      )
+    ]);
+    return {
+      id: row.id,
+      orderNumber: row.order_number,
+      status: row.status,
+      paymentStatus: row.payment_status,
+      fulfillmentType: row.fulfillment_type,
+      currency: row.currency,
+      totals: {
+        subtotalMinor: Number(row.subtotal_minor ?? 0),
+        deliveryFeeMinor: Number(row.delivery_fee_minor ?? 0),
+        serviceFeeMinor: Number(row.service_fee_minor ?? 0),
+        discountMinor: Number(row.discount_minor ?? 0),
+        tipMinor: Number(row.tip_minor ?? 0),
+        totalMinor: Number(row.total_minor ?? 0),
+        currency: row.currency
+      },
+      merchant: {
+        id: row.merchant_id,
+        name: row.merchant_name,
+        locationName: row.merchant_location_name ?? null,
+        addressLine: row.merchant_address ?? null,
+        phone: row.merchant_phone ?? null,
+        latitude: row.merchant_lat === null || row.merchant_lat === undefined ? null : Number(row.merchant_lat),
+        longitude: row.merchant_lng === null || row.merchant_lng === undefined ? null : Number(row.merchant_lng),
+        type: "merchant" as const
+      },
+      customer: {
+        userId: row.customer_user_id,
+        name: (row.customer_name as string | null) ?? (row.customer_phone as string | null) ?? "Customer",
+        phone: row.customer_phone ?? null,
+        avatarUrl: row.customer_avatar ?? null,
+        type: "customer" as const
+      },
+      courier: row.courier_user_id ? {
+        userId: row.courier_user_id,
+        name: (row.courier_name as string | null) ?? (row.courier_phone as string | null) ?? "Courier",
+        phone: row.courier_phone ?? null,
+        avatarUrl: row.courier_avatar ?? null,
+        vehicleType: row.courier_vehicle ?? null,
+        rating: row.courier_rating === null || row.courier_rating === undefined ? null : Number(row.courier_rating),
+        type: "courier" as const,
+        assignmentId: row.assignment_id ?? null,
+        assignmentStatus: row.assignment_status ?? null,
+        acceptedAt: (row.accepted_at as Date | null)?.toISOString() ?? null,
+        arrivedAt: (row.arrived_at as Date | null)?.toISOString() ?? null,
+        pickedUpAt: (row.picked_up_at as Date | null)?.toISOString() ?? null,
+        deliveredAt: (row.assignment_delivered_at as Date | null)?.toISOString() ?? null,
+        failedAt: (row.failed_at as Date | null)?.toISOString() ?? null,
+        cancelledAt: (row.assignment_cancelled_at as Date | null)?.toISOString() ?? null,
+        location: row.courier_lat === null || row.courier_lat === undefined || row.courier_lng === null || row.courier_lng === undefined
+          ? null
+          : { latitude: Number(row.courier_lat), longitude: Number(row.courier_lng), lastSeenAt: (row.courier_last_seen_at as Date | null)?.toISOString() ?? null }
+      } : null,
+      deliveryAddress: row.delivery_address_snapshot ?? null,
+      deliveryInstructions: row.delivery_instructions ?? null,
+      scheduledFor: (row.scheduled_for as Date | null)?.toISOString() ?? null,
+      items: items.rows.map((item) => ({
+        id: item.id,
+        displayName: item.display_name,
+        quantity: Number(item.quantity),
+        unitPriceMinor: Number(item.unit_price_minor),
+        lineTotalMinor: Number(item.line_total_minor),
+        imageUrl: item.image_url ?? null,
+        options: item.options ?? null
+      })),
+      timeline: events.rows.map((event) => ({
+        status: event.to_status,
+        at: (event.created_at as Date).toISOString(),
+        note: (event.metadata as { note?: string } | null)?.note ?? null
+      })),
+      createdAt: (row.created_at as Date).toISOString(),
+      deliveredAt: (row.delivered_at as Date | null)?.toISOString() ?? null,
+      cancelledAt: (row.cancelled_at as Date | null)?.toISOString() ?? null
     };
   }
 
@@ -574,6 +750,23 @@ export class AdminService {
         sortOrder: row.sort_order as number, createdAt: (row.created_at as Date).toISOString(), updatedAt: (row.updated_at as Date).toISOString()
       }))
     };
+  }
+
+  async updateMerchantLocation(actorUserId: string, locationId: string, input: Readonly<{ name?: string; addressLine?: string; latitude?: number; longitude?: number }>, requestId: string | null) {
+    const result = await this.database.query<{ id: string }>(
+      `UPDATE merchant_locations
+       SET name = COALESCE($2, name),
+           address_line = COALESCE($3, address_line),
+           location = CASE WHEN $4::float8 IS NOT NULL AND $5::float8 IS NOT NULL THEN ST_SetSRID(ST_MakePoint($5, $4), 4326)::geography ELSE location END,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING id`,
+      [locationId, input.name?.trim() || null, input.addressLine?.trim() || null, input.latitude ?? null, input.longitude ?? null]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Merchant location not found.");
+    await this.audit.record({ actorUserId, action: "admin.merchant_location_updated", entityType: "merchant_location", entityId: locationId, requestId, metadata: { fields: Object.keys(input) } });
+    return { id: locationId, updated: true };
   }
 
   async createCatalogCategory(

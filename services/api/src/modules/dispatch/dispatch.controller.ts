@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req, UseGuards } from "@nestjs/common";
+﻿import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { IsOptional, IsString, IsUUID, Length } from "class-validator";
 import { hashIp, requireUser, requestId } from "../../common/auth-context.js";
@@ -46,7 +46,7 @@ export class DispatchController {
   @Roles("admin", "operations")
   async reassign(@Req() request: AuthenticatedRequest, @Param("orderId", ParseUUIDPipe) orderId: string, @Body() body: ReassignDto) {
     const user = requireUser(request);
-    await this.service.reassign({ orderId, courierId: body.courierId, actorUserId: user.id, reason: body.reason, requestId: requestId(request) });
+    await this.service.reassign({ orderId, courierId: body.courierId, actorUserId: user.id, roles: user.roles, reason: body.reason, requestId: requestId(request) });
     return { reassigned: true };
   }
 
@@ -104,3 +104,4 @@ export class DispatchController {
     return { rejected: true };
   }
 }
+

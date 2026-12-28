@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, U
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { BUSINESS_KINDS } from "@delivery-app/domain";
 import { Type } from "class-transformer";
-import { ArrayUnique, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsOptional, IsString, IsUrl, IsUUID, Length, Matches, Max, Min } from "class-validator";
+import { ArrayUnique, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUrl, IsUUID, Length, Matches, Max, Min } from "class-validator";
 import { requireUser, requestId } from "../../common/auth-context.js";
 import { Roles } from "../auth/roles.decorator.js";
 import { RolesGuard } from "../auth/roles.guard.js";
@@ -66,6 +66,13 @@ class ApplicationReviewDto {
   @IsIn(["under_review", "approved", "rejected"]) status!: "under_review" | "approved" | "rejected";
   @IsOptional() @IsString() @Length(0, 1000) notes?: string;
   @IsOptional() @IsString() @Length(0, 500) rejectionReason?: string;
+}
+
+class MerchantLocationUpdateDto {
+  @IsOptional() @IsString() @Length(1, 200) name?: string;
+  @IsOptional() @IsString() @Length(0, 500) addressLine?: string;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-90) @Max(90) latitude?: number;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-180) @Max(180) longitude?: number;
 }
 
 class CatalogCategoryDto {
@@ -148,6 +155,12 @@ export class AdminController {
     return this.service.reviewMerchantDocument(requireUser(request).id, documentId, body.status, body.notes ?? null, requestId(request));
   }
 
+  @Patch("merchant-locations/:locationId")
+  @Roles("admin", "operations")
+  updateMerchantLocation(@Req() request: AuthenticatedRequest, @Param("locationId", ParseUUIDPipe) locationId: string, @Body() body: MerchantLocationUpdateDto) {
+    return this.service.updateMerchantLocation(requireUser(request).id, locationId, body, requestId(request));
+  }
+
   @Patch("merchants/:merchantId/status")
   @Roles("admin", "operations")
   setMerchantStatus(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) merchantId: string, @Body() body: MerchantStatusDto) {
@@ -206,6 +219,12 @@ export class AdminController {
   @Roles("admin", "operations", "support")
   orders(@Query() query: PageQuery) {
     return this.service.orders(query.status, query.limit ?? 50, query.offset ?? 0);
+  }
+
+  @Get("orders/:orderId")
+  @Roles("admin", "operations", "support")
+  orderDetail(@Param("orderId", ParseUUIDPipe) orderId: string) {
+    return this.service.orderDetail(orderId);
   }
 
   @Get("business-applications")

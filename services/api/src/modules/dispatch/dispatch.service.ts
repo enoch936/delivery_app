@@ -719,7 +719,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     await this.publishOfferEvent("rejected", { offerId, orderId: rejected.order_id, assignmentId: rejected.assignment_id, courierId, reason: reason ?? null });
   }
 
-  async reassign(input: Readonly<{ orderId: string; courierId: string; actorUserId: string; reason: string; requestId: string | null }>): Promise<void> {
+  async reassign(input: Readonly<{ orderId: string; courierId: string; actorUserId: string; roles: readonly string[]; reason: string; requestId: string | null }>): Promise<void> {
+    if (!this.config.dispatchHardAssignmentEnabled) {
+      throw new ForbiddenException('Hard courier assignment is disabled by dispatch settings.');
+    }
+    const allowed = input.roles.some((role) => this.config.dispatchHardAssignmentRoles.includes(role));
+    if (!allowed) {
+      throw new ForbiddenException('You do not have permission to force-assign a courier.');
+    }
     await this.database.withTransaction(async (client) => {
       const order = await client.query<{ id: string; status: string; user_id: string; fulfillment_type: string; merchant_id: string }>("SELECT id, status, user_id, fulfillment_type, merchant_id FROM orders WHERE id = $1 FOR UPDATE", [input.orderId]);
       const row = order.rows[0];
@@ -780,4 +787,5 @@ function coarseAddressArea(address: string | null): string | null {
   const area = parts.length > 1 ? parts[parts.length - 1] : parts[0];
   return area ? area.slice(0, 80) : null;
 }
+
 

@@ -79,6 +79,14 @@ class LocationDto {
   @IsOptional() @IsNumber() speedMps?: number;
 }
 
+class WorkAreaDto {
+  @Type(() => Number) @IsLatitude() latitude!: number;
+  @Type(() => Number) @IsLongitude() longitude!: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(100) @Max(50000) radiusMeters?: number;
+  @IsOptional() @IsString() @Length(0, 300) addressLine?: string;
+  @IsOptional() @IsString() @Length(0, 120) label?: string;
+}
+
 class EarningsDisputeDto {
   @IsString() @Length(3, 160) subject!: string;
   @IsString() @Length(1, 4000) message!: string;
@@ -188,6 +196,12 @@ export class CourierController {
   @Roles("courier")
   location(@Req() request: AuthenticatedRequest, @Body() body: LocationDto, @Headers("idempotency-key") idempotencyKey: string | undefined) {
     return this.service.recordLocation(requireUser(request).id, body, idempotencyKey);
+  }
+
+  @Put("work-area")
+  @Roles("courier")
+  setWorkArea(@Req() request: AuthenticatedRequest, @Body() body: WorkAreaDto) {
+    return this.service.setWorkArea(requireUser(request).id, body);
   }
 
   @Get("deliveries/active")

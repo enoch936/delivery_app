@@ -275,7 +275,9 @@ export class TrackingService {
       merchant_id: string;
       courier_user_id: string | null;
       courier_name: string | null;
+      courier_phone: string | null;
       customer_name: string | null;
+      customer_phone: string | null;
       courier_lat: number | null;
       courier_lng: number | null;
       last_seen_at: Date | null;
@@ -293,7 +295,8 @@ export class TrackingService {
       delivery_address_snapshot: unknown;
     }>(
       `SELECT o.id, o.order_number, o.status, o.user_id, o.merchant_id, o.courier_user_id,
-              u.display_name AS courier_name, cu.display_name AS customer_name,
+              u.display_name AS courier_name, u.phone_e164 AS courier_phone,
+              cu.display_name AS customer_name, cu.phone_e164 AS customer_phone,
               ST_Y(ca.last_location::geometry) AS courier_lat, ST_X(ca.last_location::geometry) AS courier_lng,
               ca.last_seen_at, ca.accuracy_meters::text, ca.heading_degrees::text, ca.speed_mps::text,
               ca.location_recorded_at,
@@ -307,7 +310,7 @@ export class TrackingService {
        LEFT JOIN users cu ON cu.id = o.user_id
        LEFT JOIN courier_availability ca ON ca.courier_user_id = o.courier_user_id
        LEFT JOIN LATERAL (
-         SELECT ml.id, ml.name, ml.location
+         SELECT ml.id, ml.name, ml.address_line, ml.location
          FROM merchant_locations ml
          WHERE ml.merchant_id = o.merchant_id AND ml.location IS NOT NULL
          ORDER BY ml.is_active DESC, ml.created_at ASC
@@ -350,7 +353,9 @@ export class TrackingService {
           add(`courier:${row.courier_user_id}`, {
             id: `courier:${row.courier_user_id}`,
             kind: "courier",
+            role: "courier",
             label: row.courier_name ?? "Courier",
+            phone: operator ? (row.courier_phone ?? null) : null,
             addressLine: null,
             latitude,
             longitude,
@@ -369,6 +374,7 @@ export class TrackingService {
         add(`merchant:${row.pickup_id}`, {
           id: `merchant:${row.pickup_id}`,
           kind: "merchant",
+          role: "merchant",
           label: row.pickup_name ?? "Merchant",
           addressLine: row.pickup_address ?? null,
           latitude: Number(row.pickup_lat),
@@ -394,7 +400,9 @@ export class TrackingService {
         add(`customer:${row.id}`, {
           id: `customer:${row.id}`,
           kind: "customer",
+          role: "customer",
           label: row.customer_name ?? "Customer",
+          phone: operator ? (row.customer_phone ?? null) : null,
           addressLine: deliveryAddress,
           latitude: Number(row.delivery_lat),
           longitude: Number(row.delivery_lng),
@@ -406,6 +414,95 @@ export class TrackingService {
           orderId: row.id,
           orderNumber: row.order_number,
           status: row.status
+        });
+      }
+    }
+
+    if (operator) {
+      const controllers = await this.database.query<{
+        id: string; display_name: string | null; phone_e164: string | null; roles: string[]; account_status: string;
+      }>(
+        `SELECT u.id, u.display_name, u.phone_e164,
+                COALESCE(array_agg(ura.role) FILTER (WHERE ura.role IS NOT NULL), ARRAY[]::text[]) AS roles,
+                u.account_status
+         FROM users u
+         JOIN user_role_assignments ura ON ura.user_id = u.id AND ura.role IN ('admin','operations','support','finance')
+         GROUP BY u.id, u.display_name, u.phone_e164, u.account_status
+         ORDER BY u.display_name NULLS LAST, u.phone_e164 NULLS LAST
+         LIMIT 200`
+      );
+      for (const c of controllers.rows) {
+        const role = c.roles.includes("admin") ? "admin" : c.roles.includes("operations") ? "operations" : c.roles.includes("support") ? "support" : "finance";
+        add(`operator:${c.id}`, {
+          id: `operator:${c.id}`,
+          kind: "operator",
+          role,
+          label: c.display_name ?? c.phone_e164 ?? "Platform operator",
+          phone: c.phone_e164 ?? null,
+          addressLine: null,
+          latitude: null,
+          longitude: null,
+          headingDegrees: null,
+          speedMps: null,
+          accuracyMeters: null,
+          updatedAt: null,
+          stale: false,
+          orderId: "",
+          orderNumber: "",
+          status: c.account_status
+        });
+      }
+
+      const idleCouriers = await this.database.query<{
+        user_id: string; name: string | null; phone: string | null; status: string;
+        is_online: boolean; accepting_offers: boolean; active_order_id: string | null;
+        lat: number | null; lng: number | null; last_seen_at: Date | null;
+        work_lat: number | null; work_lng: number | null; work_address: string | null; work_label: string | null;
+      }>(
+        `SELECT cp.user_id, COALESCE(u.display_name, cp.full_name) AS name, u.phone_e164 AS phone,
+                cp.status,
+                COALESCE(ca.is_online,false) AS is_online, COALESCE(ca.accepting_offers,false) AS accepting_offers,
+                ca.active_order_id,
+                ST_Y(ca.last_location::geometry)::float8 AS lat, ST_X(ca.last_location::geometry)::float8 AS lng,
+                ca.last_seen_at,
+                COALESCE(cp.work_latitude, ST_Y(cp.work_location::geometry))::float8 AS work_lat,
+                COALESCE(cp.work_longitude, ST_X(cp.work_location::geometry))::float8 AS work_lng,
+                cp.work_address_line AS work_address, cp.work_area_label AS work_label
+         FROM courier_profiles cp
+         JOIN users u ON u.id = cp.user_id
+         LEFT JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
+         WHERE cp.status = 'approved'
+           AND (
+             (ca.last_location IS NOT NULL AND ca.last_seen_at > now() - interval '24 hours')
+             OR cp.work_location IS NOT NULL
+           )
+         ORDER BY ca.is_online DESC, ca.last_seen_at DESC NULLS LAST
+         LIMIT 300`
+      );
+      for (const c of idleCouriers.rows) {
+        const lat = c.lat ?? c.work_lat;
+        const lng = c.lng ?? c.work_lng;
+        if (lat === null || lng === null) continue;
+        const key = `courier:${c.user_id}`;
+        if (participants.has(key)) continue;
+        const recordedAt = c.last_seen_at?.toISOString() ?? null;
+        add(key, {
+          id: key,
+          kind: "courier",
+          role: "courier",
+          label: c.name ?? "Courier",
+          phone: c.phone ?? null,
+          addressLine: c.work_address ?? c.work_label ?? (c.lat == null ? "Work area (no live GPS)" : null),
+          latitude: Number(lat),
+          longitude: Number(lng),
+          headingDegrees: null,
+          speedMps: null,
+          accuracyMeters: null,
+          updatedAt: recordedAt,
+          stale: recordedAt === null || now - new Date(recordedAt).getTime() > 120_000,
+          orderId: c.active_order_id ?? "",
+          orderNumber: "",
+          status: c.active_order_id ? "ACTIVE_ORDER" : c.is_online ? (c.accepting_offers ? "ONLINE_AVAILABLE" : "ONLINE") : "OFFLINE"
         });
       }
     }

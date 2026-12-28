@@ -257,10 +257,14 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
   }
 
   async profile(userId: string) {
-    const result = await this.database.query<CourierProfileRow>(
+    const result = await this.database.query<CourierProfileRow & { work_address_line: string | null; work_area_label: string | null; work_latitude: number | null; work_longitude: number | null; work_radius_meters: number | null; work_area_updated_at: Date | null }>(
       `SELECT cp.*, COALESCE(cp.avatar_url, u.avatar_url) AS avatar_url,
               ca.is_online, ca.accepting_offers, ca.last_seen_at, ca.active_order_id,
-              ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude
+              ST_Y(ca.last_location::geometry) AS latitude, ST_X(ca.last_location::geometry) AS longitude,
+              cp.work_address_line, cp.work_area_label,
+              COALESCE(cp.work_latitude, ST_Y(cp.work_location::geometry)) AS work_latitude,
+              COALESCE(cp.work_longitude, ST_X(cp.work_location::geometry)) AS work_longitude,
+              cp.work_radius_meters, cp.work_area_updated_at
        FROM courier_profiles cp
        JOIN users u ON u.id = cp.user_id
        LEFT JOIN courier_availability ca ON ca.courier_user_id = cp.user_id
@@ -329,6 +333,14 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
       verificationSubmittedAt: row.verification_submitted_at?.toISOString() ?? null,
       verificationProgress,
       suspendedAt: row.suspended_at?.toISOString() ?? null, reactivatedAt: row.reactivated_at?.toISOString() ?? null,
+      workArea: {
+        label: row.work_area_label ?? null,
+        addressLine: row.work_address_line ?? null,
+        latitude: row.work_latitude === null || row.work_latitude === undefined ? null : Number(row.work_latitude),
+        longitude: row.work_longitude === null || row.work_longitude === undefined ? null : Number(row.work_longitude),
+        radiusMeters: row.work_radius_meters === null || row.work_radius_meters === undefined ? null : Number(row.work_radius_meters),
+        updatedAt: row.work_area_updated_at?.toISOString() ?? null
+      },
       availability: {
         isOnline: row.is_online ?? false, acceptingOffers: row.accepting_offers ?? false,
         lastSeenAt: row.last_seen_at?.toISOString() ?? null, activeOrderId: row.active_order_id,
@@ -527,6 +539,37 @@ export class CourierService implements OnModuleInit, OnModuleDestroy {
     });
     await this.redis.del(courierAvailabilityKey(userId));
     return { isOnline: input.isOnline, acceptingOffers: input.acceptingOffers ?? true };
+  }
+
+  async setWorkArea(userId: string, input: Readonly<{ latitude: number; longitude: number; radiusMeters?: number | undefined; addressLine?: string | undefined; label?: string | undefined }>) {
+    const profile = await this.database.query("SELECT 1 FROM courier_profiles WHERE user_id = $1", [userId]);
+    if ((profile.rowCount ?? 0) === 0) throw new NotFoundException("Courier profile not found.");
+    const radius = input.radiusMeters ?? 3000;
+    const label = input.label?.trim() || "My work area";
+    const addressLine = input.addressLine?.trim() || null;
+    await this.database.query(
+      `UPDATE courier_profiles
+       SET work_latitude = $2,
+           work_longitude = $3,
+           work_radius_meters = $4,
+           work_address_line = $5,
+           work_area_label = $6,
+           work_location = ST_SetSRID(ST_MakePoint($3, $2), 4326)::geography,
+           work_area_updated_at = now(),
+           updated_at = now()
+       WHERE user_id = $1`,
+      [userId, input.latitude, input.longitude, radius, addressLine, label]
+    );
+    return {
+      workArea: {
+        label,
+        addressLine,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        radiusMeters: radius,
+        updatedAt: new Date().toISOString()
+      }
+    };
   }
 
   async recordLocation(userId: string, input: Readonly<{ latitude: number; longitude: number; accuracyMeters?: number | undefined; headingDegrees?: number | undefined; speedMps?: number | undefined }>, idempotencyKey: string | undefined) {
