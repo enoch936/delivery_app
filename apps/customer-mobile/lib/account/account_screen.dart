@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_localizations.dart';
+import '../design/connecting_loader.dart';
 import '../main.dart';
 import 'accessibility_controller.dart';
 import 'accessibility_screen.dart';
@@ -758,6 +759,17 @@ class _AccountScreenState extends State<AccountScreen> {
                   ),
                 ),
               ),
+              AccountTile(
+                icon: Icons.auto_awesome_outlined,
+                title: 'Replay app introduction',
+                subtitle: 'See shopping, parcels, community and security again',
+                onTap: () => _open(
+                  WelcomeScreen(
+                    storage: widget.client.storage,
+                    onComplete: () => Navigator.of(context).pop(),
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 20),
@@ -910,7 +922,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('My bookings')),
-      body: loading ? const Center(child: CircularProgressIndicator())
+      body: loading ? ConnectingLoader(message: 'Loading your bookings…', onRetry: _load)
         : error != null ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [Text(error!, textAlign: TextAlign.center), const SizedBox(height: 12), FilledButton(onPressed: _load, child: const Text('Retry'))])))
         : items.isEmpty ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No bookings yet. Hotels, guest houses, and pensions use booking instead of delivery.', textAlign: TextAlign.center)))
         : RefreshIndicator(onRefresh: _load, child: ListView.separated(padding: const EdgeInsets.all(16), itemCount: items.length, separatorBuilder: (_, _) => const SizedBox(height: 10), itemBuilder: (context, index) {
@@ -976,7 +988,7 @@ class _SavedBusinessesScreenState extends State<SavedBusinessesScreen> {
       child: Scaffold(
         appBar: AppBar(title: const Text('Saved'), bottom: const TabBar(tabs: [Tab(text: 'Businesses'), Tab(text: 'Products')])),
         body: loading
-            ? const Center(child: CircularProgressIndicator())
+            ? ConnectingLoader(message: 'Loading saved items…', onRetry: _load)
             : error != null
                 ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [Text(error!, textAlign: TextAlign.center), const SizedBox(height: 12), FilledButton(onPressed: _load, child: const Text('Retry'))])))
                 : TabBarView(children: [_businessesTab(context), _productsTab(context)]),
@@ -991,7 +1003,7 @@ class _SavedBusinessesScreenState extends State<SavedBusinessesScreen> {
       final name = (merchant['displayName'] ?? merchant['name'] ?? 'Business').toString();
       final id = (merchant['id'] ?? '').toString();
       final kind = (merchant['businessKind'] ?? '').toString();
-      final isBooking = kind == 'hotel' || kind == 'guest_house' || kind == 'pension';
+      final isBooking = isBookingBusinessKind(kind);
       return ListTile(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant)),
         leading: const Icon(Icons.storefront_outlined),
