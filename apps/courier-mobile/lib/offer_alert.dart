@@ -281,29 +281,154 @@ Future<bool?> showOfferForegroundAlert({
   required Duration remaining,
   required int totalSeconds,
   required bool canAccept,
+  bool Function()? canAcceptNow,
+  Duration Function()? remainingNow,
   required VoidCallback onAccept,
   required VoidCallback onDecline,
+  VoidCallback? onClose,
 }) {
   return showDialog<bool>(
     context: context,
+    useRootNavigator: true,
     useSafeArea: true,
     barrierDismissible: false,
     barrierColor: const Color(0xCC0E1A12),
-    builder: (dialogContext) => PopScope(
-      canPop: false,
+    builder: (dialogContext) => OfferForegroundAlertDialog(
+      payoutLabel: payoutLabel,
+      merchantName: merchantName,
+      pickupArea: pickupArea,
+      dropoffArea: dropoffArea,
+      distanceLabel: distanceLabel,
+      initialRemaining: remaining,
+      totalSeconds: totalSeconds,
+      canAccept: canAccept,
+      canAcceptNow: canAcceptNow,
+      remainingNow: remainingNow,
+      onAccept: onAccept,
+      onDecline: onDecline,
+      onClose: onClose,
+    ),
+  );
+}
+
+class OfferForegroundAlertDialog extends StatefulWidget {
+  const OfferForegroundAlertDialog({
+    super.key,
+    required this.payoutLabel,
+    required this.merchantName,
+    required this.pickupArea,
+    required this.dropoffArea,
+    required this.distanceLabel,
+    required this.initialRemaining,
+    required this.totalSeconds,
+    required this.canAccept,
+    this.canAcceptNow,
+    this.remainingNow,
+    required this.onAccept,
+    required this.onDecline,
+    this.onClose,
+  });
+
+  final String payoutLabel;
+  final String merchantName;
+  final String pickupArea;
+  final String dropoffArea;
+  final String distanceLabel;
+  final Duration initialRemaining;
+  final int totalSeconds;
+  final bool canAccept;
+  final bool Function()? canAcceptNow;
+  final Duration Function()? remainingNow;
+  final VoidCallback onAccept;
+  final VoidCallback onDecline;
+  final VoidCallback? onClose;
+
+  @override
+  State<OfferForegroundAlertDialog> createState() => _OfferForegroundAlertDialogState();
+}
+
+class _OfferForegroundAlertDialogState extends State<OfferForegroundAlertDialog> {
+  late Duration _remaining;
+  Timer? _timer;
+  bool _closed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _remaining = _currentRemaining();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+  }
+
+  Duration _currentRemaining() {
+    final now = widget.remainingNow?.call() ?? _remaining;
+    if (now.isNegative) return Duration.zero;
+    return now;
+  }
+
+  void _tick() {
+    if (!mounted || _closed) return;
+    final next = _currentRemaining();
+    if (next <= Duration.zero) {
+      _close(result: false);
+      return;
+    }
+    setState(() => _remaining = next);
+  }
+
+  bool get _canAccept => widget.canAcceptNow?.call() ?? widget.canAccept;
+
+  void _close({bool? result, VoidCallback? then}) {
+    if (_closed) return;
+    _closed = true;
+    _timer?.cancel();
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop(result);
+    }
+    // Always run callback after the dialog is dismissed/closing.
+    then?.call();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canAccept = _canAccept;
+    return PopScope(
+      canPop: true,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && !_closed) {
+          _closed = true;
+          _timer?.cancel();
+          widget.onClose?.call();
+        }
+      },
       child: Scaffold(
         backgroundColor: const Color(0xFF123626),
         body: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    key: const Key('offer-alert-close'),
+                    onPressed: () => _close(result: false, then: widget.onClose),
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    label: const Text('Close', style: TextStyle(color: Colors.white)),
+                  ),
+                ),
                 Row(
                   children: [
                     OfferCountdownRing(
-                      remaining: remaining,
-                      totalSeconds: totalSeconds,
+                      remaining: _remaining,
+                      totalSeconds: widget.totalSeconds,
                     ),
                     const SizedBox(width: 16),
                     Expanded(
@@ -320,7 +445,7 @@ Future<bool?> showOfferForegroundAlert({
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            payoutLabel,
+                            widget.payoutLabel,
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 42,
@@ -333,89 +458,93 @@ Future<bool?> showOfferForegroundAlert({
                     ),
                   ],
                 ),
-                const SizedBox(height: 32),
-                Container(
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Row(
+                const SizedBox(height: 20),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(Icons.storefront, color: Color(0xFF88C9A3)),
-                          SizedBox(width: 10),
+                          const Row(
+                            children: [
+                              Icon(Icons.storefront, color: Color(0xFF88C9A3)),
+                              SizedBox(width: 10),
+                              Text(
+                                'Pickup',
+                                style: TextStyle(
+                                  color: Color(0xFFB6D9C2),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
                           Text(
-                            'Pickup',
-                            style: TextStyle(
-                              color: Color(0xFFB6D9C2),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
+                            widget.merchantName,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            widget.pickupArea,
+                            style: const TextStyle(
+                              color: Color(0xFFD2E7D9),
+                              fontSize: 14,
+                            ),
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 14),
+                            child: Divider(color: Color(0x33FFFFFF), height: 1),
+                          ),
+                          const Row(
+                            children: [
+                              Icon(Icons.location_on_outlined, color: Color(0xFFF0B085)),
+                              SizedBox(width: 10),
+                              Text(
+                                'Drop-off area',
+                                style: TextStyle(
+                                  color: Color(0xFFF0B085),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            widget.dropoffArea,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            widget.distanceLabel,
+                            style: const TextStyle(
+                              color: Color(0xFFD2E7D9),
+                              fontSize: 14,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        merchantName,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      Text(
-                        pickupArea,
-                        style: const TextStyle(
-                          color: Color(0xFFD2E7D9),
-                          fontSize: 14,
-                        ),
-                      ),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 14),
-                        child: Divider(color: Color(0x33FFFFFF), height: 1),
-                      ),
-                      const Row(
-                        children: [
-                          Icon(Icons.location_on_outlined,
-                              color: Color(0xFFF0B085)),
-                          SizedBox(width: 10),
-                          Text(
-                            'Drop-off area',
-                            style: TextStyle(
-                              color: Color(0xFFF0B085),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        dropoffArea,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        distanceLabel,
-                        style: const TextStyle(
-                          color: Color(0xFFD2E7D9),
-                          fontSize: 14,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(height: 16),
                 SizedBox(
                   height: 60,
                   child: FilledButton(
+                    key: const Key('offer-alert-accept'),
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFF7CE0A5),
                       foregroundColor: const Color(0xFF0F3021),
@@ -424,17 +553,11 @@ Future<bool?> showOfferForegroundAlert({
                       ),
                     ),
                     onPressed: canAccept
-                        ? () {
-                            Navigator.of(dialogContext).pop();
-                            onAccept();
-                          }
+                        ? () => _close(result: true, then: widget.onAccept)
                         : null,
                     child: const Text(
                       'Accept delivery',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                      ),
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
                     ),
                   ),
                 ),
@@ -442,6 +565,7 @@ Future<bool?> showOfferForegroundAlert({
                 SizedBox(
                   height: 56,
                   child: OutlinedButton(
+                    key: const Key('offer-alert-decline'),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white,
                       side: const BorderSide(color: Color(0x66FFFFFF)),
@@ -449,10 +573,7 @@ Future<bool?> showOfferForegroundAlert({
                         borderRadius: BorderRadius.circular(16),
                       ),
                     ),
-                    onPressed: () {
-                      Navigator.of(dialogContext).pop();
-                      onDecline();
-                    },
+                    onPressed: () => _close(result: false, then: widget.onDecline),
                     child: const Text('Decline', style: TextStyle(fontSize: 16)),
                   ),
                 ),
@@ -461,8 +582,8 @@ Future<bool?> showOfferForegroundAlert({
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Alerts the device even when the screen is dark or the app was in the background.

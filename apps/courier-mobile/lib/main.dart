@@ -22,6 +22,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_localizations.dart';
+import 'app_realtime.dart';
 import 'app_storage.dart';
 import 'location_service.dart';
 import 'offer_alert.dart';
@@ -531,6 +532,10 @@ class ApiClient {
   final ValueNotifier<ConnectionStateLabel> connectionState =
       ValueNotifier<ConnectionStateLabel>(ConnectionStateLabel.connecting);
   final ValueNotifier<DateTime?> lastLocationSync = ValueNotifier(null);
+  late final CourierRealtimeService realtime = CourierRealtimeService(
+    apiBaseUrl: () => apiBaseUrl,
+    accessToken: () => accessToken,
+  );
   Session? session;
   bool _flushing = false;
   bool offline = false;
@@ -590,6 +595,7 @@ class ApiClient {
     pendingSync.value = (await storage.queue()).length;
     rejectedSync.value = (await storage.rejectedQueue()).length;
     lastLocationSync.value = await storage.readLastLocationSync();
+    if (session != null) realtime.start();
   }
 
   Future<void> startSync() async {
@@ -813,6 +819,7 @@ class ApiClient {
           );
         }
         session = null;
+        realtime.stop();
         await storage.clearSession();
       }
       if (response.statusCode >= 500 &&
@@ -875,6 +882,7 @@ class ApiClient {
       );
       session = Session.fromJson(asMap(result));
       await storage.saveSession(session!.toJson());
+      realtime.start();
       return true;
     } catch (_) {
       return false;
@@ -906,12 +914,14 @@ class ApiClient {
     );
     session = Session.fromJson(asMap(result));
     await storage.saveSession(session!.toJson());
+    realtime.start();
     return session!;
   }
 
   Future<void> signOut() async {
     final current = session;
     session = null;
+    realtime.stop();
     await storage.clearSensitiveData();
     pendingSync.value = 0;
     rejectedSync.value = 0;
@@ -2455,58 +2465,42 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final showParcels = _todayFilter == 'parcels';
     final locationReady = _locationConsent && _location.backgroundEnabled;
     final showChecklist = (online || activeDelivery != null) && !locationReady;
-    return Column(
-      children: [
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 30),
+        children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          padding: EdgeInsets.zero,
           child: _todayFilterBar(),
         ),
         // Slim status + heartbeat for clean offers view
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          padding: const EdgeInsets.fromLTRB(0, 4, 0, 4),
           child: Row(children: [
             Icon(online ? Icons.circle : Icons.circle_outlined, size: 10, color: online ? Colors.green : Colors.grey),
             const SizedBox(width: 6),
-            Expanded(child: Text(online ? 'Online • location heartbeat active' : 'Offline', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+            Expanded(child: Text(online ? 'Online ? location heartbeat active' : 'Offline', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
             if (_location.backgroundEnabled) const Text('GPS on', style: TextStyle(fontSize: 11, color: Color(0xFF6B7468))),
           ]),
         ),
         if (showOffers)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            padding: const EdgeInsets.only(bottom: 6),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(color: const Color(0xFFF6F6F2), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0xFFD8DCD7))),
-              child: Text(offers.isEmpty ? 'No new offers. Staying online keeps your location fresh.' : ' new offer waiting.', style: const TextStyle(fontSize: 12)),
+              child: Text(offers.isEmpty ? 'No new offers. Staying online keeps your location fresh.' : '${offers.length} new offer waiting.', style: const TextStyle(fontSize: 12)),
             ),
           ),
-        if (!(profile?['driverEnabled'] == true || profile?['driver_enabled'] == true))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Card(child: ListTile(
-              leading: const Icon(Icons.local_taxi_outlined),
-              title: const Text('Driver mode (optional)'),
-              subtitle: const Text('Enable to receive driver requests.'),
-              trailing: TextButton(onPressed: busy ? null : () async {
-                try { final updated = asMap(await widget.client.put('/v1/courier/me', {'driverEnabled': true})); if (!mounted) return; setState(() => profile = {...?profile, ...updated}); }
-                catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
-              }, child: const Text('Enable')),
-            )),
-          ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: const EdgeInsets.only(bottom: 8),
           child: _workAreaCard(),
         ),
         if (!showOffers) _onlineHero(online, approved, l10n),
         if (!showOffers && showChecklist) _locationChecklistCard(l10n),
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: _load,
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 30),
-              children: [
-                if (error != null) ...[
+        if (error != null) ...[
                   ErrorBanner(message: error!),
                   const SizedBox(height: 12),
                 ],
@@ -2694,11 +2688,8 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                   else
                     ...parcelRequests.map(_parcelRequestCard),
                 ],
-              ],
-            ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -5706,6 +5697,7 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
   final search = TextEditingController();
   Timer? _searchDebounce;
   Timer? _draftDebounce;
+  StreamSubscription<CourierRealtimeEvent>? _realtime;
   String query = '';
   int offset = 0;
   static const int pageSize = 20;
@@ -5791,11 +5783,89 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
     subject.addListener(_scheduleDraftSave);
     message.addListener(_scheduleDraftSave);
     orderId.addListener(_scheduleDraftSave);
+    _realtime = widget.client.realtime.events.listen((event) {
+      if (!mounted) return;
+      if (event.type == CourierRealtimeEventType.reconnected) {
+        unawaited(_load(openId: detail?['id']?.toString(), reset: true));
+        return;
+      }
+      if (event.type == CourierRealtimeEventType.supportTicketCreated) {
+        final rawTicket = event.data['ticket'];
+        if (rawTicket is Map) {
+          final incoming = Map<String, dynamic>.from(rawTicket);
+          final id = incoming['id']?.toString();
+          if (id != null && !tickets.any((t) => t['id']?.toString() == id)) {
+            setState(() => tickets = [incoming, ...tickets]);
+          }
+        } else {
+          unawaited(_load(openId: detail?['id']?.toString(), reset: true));
+        }
+        return;
+      }
+      final ticketId = event.data['ticketId']?.toString();
+      if (ticketId == null || ticketId.isEmpty) return;
+      if (event.type == CourierRealtimeEventType.supportTicketUpdated ||
+          event.type == CourierRealtimeEventType.supportMessageNew) {
+        final idx = tickets.indexWhere((t) => t['id']?.toString() == ticketId);
+        setState(() {
+          if (idx >= 0) {
+            final updated = Map<String, dynamic>.from(tickets[idx]);
+            if (event.data['status'] is String) {
+              updated['status'] = event.data['status'];
+            }
+            if (event.data['priority'] is String) {
+              updated['priority'] = event.data['priority'];
+            }
+            if (event.data['updatedAt'] is String) {
+              updated['updatedAt'] = event.data['updatedAt'];
+            }
+            if (event.data['lastMessageAt'] is String) {
+              updated['lastMessageAt'] = event.data['lastMessageAt'];
+            }
+            final next = List<Map<String, dynamic>>.from(tickets);
+            next.removeAt(idx);
+            next.insert(0, updated);
+            tickets = next;
+          }
+          if (detail?['id']?.toString() == ticketId) {
+            final nextDetail = Map<String, dynamic>.from(detail!);
+            if (event.data['status'] is String) {
+              nextDetail['status'] = event.data['status'];
+            }
+            if (event.data['priority'] is String) {
+              nextDetail['priority'] = event.data['priority'];
+            }
+            if (event.type == CourierRealtimeEventType.supportMessageNew &&
+                event.data['message'] is Map) {
+              final incoming = Map<String, dynamic>.from(
+                event.data['message'] as Map,
+              );
+              if (incoming['isInternal'] != true) {
+                final existing = asList(nextDetail['messages']).map(asMap).toList();
+                final msgId = incoming['id']?.toString();
+                if (msgId == null ||
+                    !existing.any((m) => m['id']?.toString() == msgId)) {
+                  existing.add(incoming);
+                  nextDetail['messages'] = existing;
+                  unawaited(
+                    widget.client
+                        .post('/v1/support/tickets/$ticketId/read', const {})
+                        .catchError((_) => <String, dynamic>{}),
+                  );
+                }
+              }
+            }
+            detail = nextDetail;
+          }
+        });
+      }
+    });
     _load();
   }
 
   @override
   void dispose() {
+    _realtime?.cancel();
     _searchDebounce?.cancel();
     _draftDebounce?.cancel();
     subject.removeListener(_scheduleDraftSave);
