@@ -253,6 +253,8 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
       if (sourceChecksum !== upload.checksum_sha256.trim()) throw new BadRequestException("The uploaded file checksum does not match its manifest.");
       let contentType = upload.content_type;
       let fileName = upload.file_name;
+      let width: number | null = null;
+      let height: number | null = null;
       if (upload.content_type.startsWith("image/")) {
         const image = inspectRasterImage(file, upload.content_type);
         if (!image) throw new BadRequestException("The media file signature does not match the selected image type.");
@@ -268,6 +270,8 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
         }
         if (optimized.data.length === 0) throw new BadRequestException("Image could not be optimized.");
         file = optimized.data;
+        width = optimized.width;
+        height = optimized.height;
         contentType = "image/webp";
         fileName = this.sanitizeFileName(upload.file_name, "webp");
       } else if (!this.detectContentType(file, upload.content_type)) {
@@ -281,6 +285,8 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
       let mediaType: CloudinaryResourceType | null = null;
       let publicId: string | null = null;
       let version: string | null = null;
+      let thumbnailUrl: string | null = null;
+      let hlsUrl: string | null = null;
       if (this.cloudinary) {
         const uploaded = await this.cloudinary.upload({
           data: file,
@@ -293,15 +299,20 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
         mediaType = uploaded.resourceType;
         publicId = uploaded.publicId;
         version = uploaded.version;
+        width = uploaded.width ?? width;
+        height = uploaded.height ?? height;
+        thumbnailUrl = uploaded.thumbnailUrl ?? null;
+        hlsUrl = uploaded.hlsUrl ?? null;
       } else {
         await this.storage.put(storageKey, file, contentType);
       }
       onPaths(storageKey,chunkKeys,contentType);
       const updated = await query(
         `UPDATE social_media_uploads SET storage_key=$2,status='ready',content_type=$3,size_bytes=$4,file_name=$5,
-             media_url=$6,media_type=$7,cloudinary_public_id=$8,cloudinary_version=$9
+             media_url=$6,media_type=$7,cloudinary_public_id=$8,cloudinary_version=$9,
+             width=$10,height=$11,thumbnail_url=$12,hls_url=$13
          WHERE id=$1 AND status='uploading' RETURNING id`,
-        [uploadId,storageKey,contentType,file.length,fileName,mediaUrl,mediaType,publicId,version]
+        [uploadId,storageKey,contentType,file.length,fileName,mediaUrl,mediaType,publicId,version,width,height,thumbnailUrl,hlsUrl]
       );
       if (!updated.rows[0]) throw new ConflictException("Upload state changed before finalization.");
       await this.audit.record({ actorUserId: userId, action: "social.media_upload_completed", entityType: "social_media_upload", entityId: uploadId, requestId, metadata: { sourceContentType: upload.content_type, contentType, sourceBytes: Number(upload.size_bytes), sizeBytes: file.length } }, client);

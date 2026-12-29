@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Header, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiTags } from "@nestjs/swagger";
-import { Type } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsISO8601, IsLatitude, IsLongitude, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from "class-validator";
 import type { FastifyReply } from "fastify";
 import { requireUser, requestId } from "../../common/auth-context.js";
@@ -11,6 +11,20 @@ import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.j
 import { ParcelService } from "./parcel.service.js";
 import { SocialMediaService } from "../social/social-media.service.js";
 
+function normalizeOptionalPhone(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed;
+}
+
+function normalizeOptionalString(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed;
+}
+
 class CreateParcelDto {
   @IsString() @Length(3, 500) pickupAddressLine!: string;
   @Type(() => Number) @IsLatitude() pickupLatitude!: number;
@@ -18,9 +32,9 @@ class CreateParcelDto {
   @IsString() @Length(3, 500) dropoffAddressLine!: string;
   @Type(() => Number) @IsLatitude() dropoffLatitude!: number;
   @Type(() => Number) @IsLongitude() dropoffLongitude!: number;
-  @IsString() @Length(2, 120) recipientName!: string;
-  @IsString() @Matches(/^\+[1-9]\d{7,14}$/) recipientPhoneE164!: string;
-  @IsString() @Length(3, 500) packageDescription!: string;
+  @IsOptional() @Transform(({ value }) => normalizeOptionalString(value)) @IsString() @Length(1, 120) recipientName?: string;
+  @IsOptional() @Transform(({ value }) => normalizeOptionalPhone(value)) @IsString() @Length(7, 25) recipientPhoneE164?: string;
+  @IsOptional() @Transform(({ value }) => normalizeOptionalString(value)) @IsString() @Length(1, 500) packageDescription?: string;
   @IsOptional() @IsString() @Length(2, 80) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) deliveryTypeSlug?: string;
   @IsOptional() @IsIn(["send_package", "driver_request"]) requestMode?: "send_package" | "driver_request";
   @IsOptional() @IsArray() @ArrayMaxSize(3) @IsUUID(undefined, { each: true }) mediaUploadIds?: string[];
@@ -42,6 +56,7 @@ class ParcelQuoteDto {
 class ListQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
+  @IsOptional() @IsIn(["send_package", "driver_request"]) requestMode?: "send_package" | "driver_request";
 }
 
 class CancelParcelDto {
@@ -84,6 +99,13 @@ export class ParcelController {
   @Get("admin/delivery-types")
   @Roles("admin", "operations")
   adminDeliveryTypes() { return this.parcel.deliveryTypes(true); }
+
+  @Get("admin")
+  @Roles("admin", "operations")
+  @ApiOkResponse({ description: "List parcel and driver requests for operations." })
+  adminList(@Query() query: ListQueryDto) {
+    return this.parcel.adminList(query.limit ?? 50, query.offset ?? 0, query.requestMode);
+  }
 
   @Post("admin/delivery-types")
   @Roles("admin", "operations")

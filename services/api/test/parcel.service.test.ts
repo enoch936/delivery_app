@@ -142,9 +142,13 @@ test("creates a priced, idempotent parcel request and records its first event", 
   assert.deepEqual(response, {
     id: "parcel-1",
     status: "quoted",
+    requestMode: "send_package",
+    requiresDeliveryCode: true,
     deliveryTypeSlug: "parcel",
     imageCount: 0,
     distanceMeters: 3_000,
+    durationSeconds: 600,
+    estimatedDurationMinutes: 10,
     distanceIsRoadNetwork: false,
     distanceProvider: "estimate",
     estimatedPriceMinor: 5_300,
@@ -182,8 +186,11 @@ test("returns a server priced parcel estimate without creating a request", async
   });
 
   assert.deepEqual(quote, {
+    requestMode: "send_package",
     deliveryTypeSlug: "parcel",
     distanceMeters: 3_000,
+    durationSeconds: 600,
+    estimatedDurationMinutes: 10,
     distanceIsRoadNetwork: false,
     distanceProvider: "estimate",
     estimatedPriceMinor: 5_300,
@@ -240,6 +247,7 @@ test("automatic dispatch sends one eligible courier offer transactionally", asyn
       body: "A parcel pickup is available nearby. Accept before the offer expires.",
       data: {
         parcelRequestId: "parcel-auto-1", parcelDispatchOfferId: "offer-1", deliveryTypeSlug: "parcel",
+        requestMode: "send_package",
         attemptNo: 1, expiresAt: "2026-12-15T12:00:00.000Z"
       }
     }
@@ -401,7 +409,7 @@ test("courier can accept a targeted offer after live eligibility checks", async 
     }
     if (sql.includes("SELECT cp.status, cp.service_category_slug")) {
       return { rows: [{
-        status: "approved", service_category_slug: "courier", capacity_units: 2,
+        status: "approved", service_category_slug: "courier", capacity_units: 2, driver_enabled: false,
         is_online: true, accepting_offers: true, active_order_id: null, courier_latitude: 9.01, courier_longitude: 38.765
       }], rowCount: 1 };
     }
@@ -483,4 +491,228 @@ test("locks recipient-code confirmation after five failed attempts", async () =>
     ConflictException
   );
   assert.equal(verified, false);
+});
+
+test("creates a driver_request without recipient or description and binds 18 SQL parameters cleanly", async () => {
+  let insertSql = "";
+  let insertParams: readonly unknown[] | undefined;
+  let storedCodeHash: unknown = "unset";
+  const { parcel } = service(async (sql, values) => {
+    if (sql.includes("FROM pricing_rules")) return { rows: [], rowCount: 0 };
+    if (sql.includes("SELECT request_path, response_status")) return { rows: [], rowCount: 0 };
+    if (sql.includes("INSERT INTO parcel_requests")) {
+      insertSql = sql;
+      insertParams = values;
+      return { rows: [{ id: "drv-1", status: "quoted", created_at: new Date("2026-12-29T10:00:00Z") }], rowCount: 1 };
+    }
+    if (sql.includes("UPDATE parcel_requests SET delivery_code_hash")) {
+      storedCodeHash = values?.[1];
+    }
+    return { rows: [], rowCount: 1 };
+  });
+
+  const response = await parcel.create("user-1", {
+    requestMode: "driver_request",
+    pickupAddressLine: "Bole Medhanialem, Addis Ababa",
+    pickupLatitude: 9.0005,
+    pickupLongitude: 38.786,
+    dropoffAddressLine: "Kazanchis, Addis Ababa",
+    dropoffLatitude: 9.018,
+    dropoffLongitude: 38.765
+  }, "driver-req-key-0001", "req-1");
+
+  const placeholders = [...insertSql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1]));
+  const maxPlaceholder = Math.max(...placeholders);
+  assert.equal(maxPlaceholder, 18);
+  assert.equal(insertParams?.length, 18);
+  assert.equal(insertParams?.[17], "driver_request");
+  assert.equal(storedCodeHash, null);
+  assert.equal((response as { requestMode: string }).requestMode, "driver_request");
+  assert.equal((response as { requiresDeliveryCode: boolean }).requiresDeliveryCode, false);
+});
+
+test("normalizes Ethiopian local phone numbers for send_package and driver_request", async () => {
+  const { normalizeParcelPhoneE164 } = await import("../src/modules/parcel/parcel.service.js");
+  assert.equal(normalizeParcelPhoneE164("0911234567"), "+251911234567");
+  assert.equal(normalizeParcelPhoneE164("07 1123 4567"), "+251711234567");
+  assert.equal(normalizeParcelPhoneE164("911234567"), "+251911234567");
+  assert.equal(normalizeParcelPhoneE164("251911234567"), "+251911234567");
+  assert.equal(normalizeParcelPhoneE164("+251911234567"), "+251911234567");
+  assert.equal(normalizeParcelPhoneE164("12345"), null);
+
+  let storedPhone: unknown;
+  let storedCodeHash: unknown = null;
+  const { parcel } = service(async (sql, values) => {
+    if (sql.includes("FROM pricing_rules")) return { rows: [], rowCount: 0 };
+    if (sql.includes("SELECT request_path, response_status")) return { rows: [], rowCount: 0 };
+    if (sql.includes("INSERT INTO parcel_requests")) {
+      storedPhone = values?.[8];
+      return { rows: [{ id: "drv-phone", status: "quoted", created_at: new Date("2026-12-29T10:00:00Z") }], rowCount: 1 };
+    }
+    if (sql.includes("UPDATE parcel_requests SET delivery_code_hash")) storedCodeHash = values?.[1];
+    return { rows: [], rowCount: 1 };
+  });
+
+  const response = await parcel.create("user-1", {
+    requestMode: "driver_request",
+    pickupAddressLine: "Bole Road",
+    pickupLatitude: 9.01,
+    pickupLongitude: 38.76,
+    dropoffAddressLine: "Piassa Square",
+    dropoffLatitude: 9.03,
+    dropoffLongitude: 38.75,
+    recipientPhoneE164: "09 1122 3344"
+  }, "driver-req-key-0002", null);
+
+  assert.equal(storedPhone, "+251911223344");
+  assert.equal(typeof storedCodeHash, "string");
+  assert.equal((response as { requiresDeliveryCode: boolean }).requiresDeliveryCode, true);
+});
+
+test("rejects send_package missing recipient or description and invalid driver phone", async () => {
+  const { parcel } = service(async () => ({ rows: [], rowCount: 0 }));
+
+  await assert.rejects(
+    parcel.create("user-1", { ...validInput(), recipientName: "" }, "parcel-val-key-0001", null),
+    BadRequestException
+  );
+  await assert.rejects(
+    parcel.create("user-1", { ...validInput(), recipientPhoneE164: "123" }, "parcel-val-key-0002", null),
+    BadRequestException
+  );
+  await assert.rejects(
+    parcel.create("user-1", { ...validInput(), packageDescription: "" }, "parcel-val-key-0003", null),
+    BadRequestException
+  );
+  await assert.rejects(
+    parcel.create("user-1", {
+      requestMode: "driver_request",
+      pickupAddressLine: "Bole Road",
+      pickupLatitude: 9.01,
+      pickupLongitude: 38.76,
+      dropoffAddressLine: "Piassa Square",
+      dropoffLatitude: 9.03,
+      dropoffLongitude: 38.75,
+      recipientPhoneE164: "bad-phone"
+    }, "parcel-val-key-0004", null),
+    BadRequestException
+  );
+});
+
+test("completes a driver_request without delivery code when none was generated", async () => {
+  let updatedToDelivered = false;
+  const driverRow = {
+    id: "drv-complete-1",
+    requester_user_id: "sender-1",
+    request_mode: "driver_request",
+    status: "in_transit",
+    assigned_courier_user_id: "driver-1",
+    delivery_code_hash: null,
+    delivery_attempt_count: 0,
+    pickup_address_line: "Bole",
+    pickup_latitude: 9.01,
+    pickup_longitude: 38.76,
+    dropoff_address_line: "Kazanchis",
+    dropoff_latitude: 9.02,
+    dropoff_longitude: 38.77,
+    recipient_name: null,
+    recipient_phone_e164: null,
+    package_description: null,
+    package_size: "small",
+    declared_value_minor: null,
+    estimated_price_minor: "5300",
+    currency: "ETB",
+    notes: "Pick me up near the bank",
+    scheduled_pickup_at: null,
+    created_at: new Date(),
+    updated_at: new Date(),
+    assigned_at: new Date(),
+    picked_up_at: new Date(),
+    delivered_at: null
+  };
+  const { parcel } = service(async (sql, values) => {
+    if (sql.includes("UPDATE parcel_requests SET status = $2") && values?.[1] === "delivered") {
+      updatedToDelivered = true;
+    }
+    if (sql.includes("SELECT * FROM parcel_requests WHERE id = $1 FOR UPDATE")) {
+      return { rows: [driverRow], rowCount: 1 };
+    }
+    if (sql.includes("SELECT pr.*, u.display_name AS courier_display_name")) {
+      return { rows: [{ ...driverRow, status: "delivered" }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+
+  const detail = await parcel.transitionAsCourier("driver-1", "drv-complete-1", "delivered", undefined, null);
+  assert.equal(updatedToDelivered, true);
+  assert.equal(detail.status, "delivered");
+  assert.equal(detail.requestMode, "driver_request");
+  assert.equal(detail.requiresDeliveryCode, false);
+  assert.equal(detail.deliveryCode, null);
+});
+
+test("allows driver_request cancellation while quoted and filters automatic dispatch by driver_enabled", async () => {
+  let dispatchSql = "";
+  const { parcel } = service(async (sql) => {
+    if (sql.includes("SELECT * FROM parcel_requests WHERE id = $1 FOR UPDATE")) {
+      return {
+        rows: [{
+          id: "drv-quoted-1", requester_user_id: "sender-1", request_mode: "driver_request",
+          status: "quoted", payment_status: "UNPAID", assigned_courier_user_id: null
+        }],
+        rowCount: 1
+      };
+    }
+    if (sql.includes("SELECT pr.* FROM parcel_requests pr")) {
+      dispatchSql = sql;
+      return {
+        rows: [{
+          id: "drv-auto-1", requester_user_id: "sender-1", request_mode: "driver_request",
+          status: "requested", pickup_latitude: 9.01, pickup_longitude: 38.76,
+          delivery_type_slug: "parcel", package_size: "small", dispatch_mode: "automatic", dispatch_attempt_count: 0
+        }],
+        rowCount: 1
+      };
+    }
+    if (sql.includes("SELECT cp.user_id,")) {
+      dispatchSql = sql;
+      return { rows: [], rowCount: 0 };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+
+  const cancelled = await parcel.cancel("sender-1", "drv-quoted-1", "No longer needed", null);
+  assert.equal(cancelled.status, "cancelled");
+
+  await parcel.dispatchPendingParcels(1);
+  assert.match(dispatchSql, /pr\.request_mode <> 'driver_request' OR cp\.driver_enabled = true/);
+});
+
+test("assignParcelToCourier selects cp.driver_enabled and rejects non-driver couriers", async () => {
+  let selectedDriverEnabled = false;
+  const driverParcel = {
+    id: "drv-accept-1", requester_user_id: "sender-1", request_mode: "driver_request",
+    status: "matching", pickup_latitude: 9.01, pickup_longitude: 38.76,
+    delivery_type_slug: "parcel", package_size: "small", dispatch_mode: "open",
+    delivery_code_hash: null
+  };
+  const { parcel } = service(async (sql) => {
+    if (sql.includes("SELECT * FROM parcel_requests WHERE id = $1 FOR UPDATE")) {
+      return { rows: [driverParcel], rowCount: 1 };
+    }
+    if (sql.includes("SELECT cp.status, cp.service_category_slug")) {
+      selectedDriverEnabled = sql.includes("cp.driver_enabled");
+      return {
+        rows: [{
+          status: "approved", service_category_slug: "courier", capacity_units: 2, driver_enabled: false,
+          is_online: true, accepting_offers: true, active_order_id: null, courier_latitude: 9.01, courier_longitude: 38.765
+        }],
+        rowCount: 1
+      };
+    }
+    return { rows: [], rowCount: 0 };
+  });
+
+  await assert.rejects(parcel.accept("courier-1", "drv-accept-1", null), ForbiddenException);
+  assert.equal(selectedDriverEnabled, true);
 });

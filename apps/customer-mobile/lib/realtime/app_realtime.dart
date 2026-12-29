@@ -15,6 +15,7 @@ enum RealtimeEventType {
   postStats,
   socialEvent,
   communityEvent,
+  communityTyping,
   communityResume,
   communityError,
   other,
@@ -154,6 +155,12 @@ class AppRealtimeService {
         }
         return;
       }
+      if (type == 'community.typing') {
+        _events.add(
+          RealtimeEvent(RealtimeEventType.communityTyping, _typingPayload(data)),
+        );
+        return;
+      }
       if (type == 'community.resume') {
         final communityId = data['communityId']?.toString();
         if (communityId != null) {
@@ -165,6 +172,15 @@ class AppRealtimeService {
             final event = asMap(item);
             final seq = (event['seq'] as num?)?.toInt() ?? 0;
             if (seq <= previous) continue;
+            if (_isCommunityTyping(event)) {
+              _events.add(
+                RealtimeEvent(
+                  RealtimeEventType.communityTyping,
+                  _typingPayload(event),
+                ),
+              );
+              continue;
+            }
             _events.add(RealtimeEvent(RealtimeEventType.communityEvent, event));
           }
           _events.add(RealtimeEvent(RealtimeEventType.communityResume, data));
@@ -172,6 +188,12 @@ class AppRealtimeService {
         return;
       }
       if (type == 'community.event') {
+        if (_isCommunityTyping(data)) {
+          _events.add(
+            RealtimeEvent(RealtimeEventType.communityTyping, _typingPayload(data)),
+          );
+          return;
+        }
         final communityId = data['communityId']?.toString();
         final seq = (envelope['seq'] as num?)?.toInt() ??
             (data['seq'] as num?)?.toInt();
@@ -230,7 +252,22 @@ class AppRealtimeService {
     } catch (_) {}
   }
 
+  bool _isCommunityTyping(Map<String, dynamic> data) {
+    final nested = asMap(data['payload']);
+    final eventType = (data['eventType'] ??
+        nested['eventType'] ??
+        data['type'] ??
+        nested['type'])?.toString();
+    return eventType == 'community.typing';
+  }
+
+  Map<String, dynamic> _typingPayload(Map<String, dynamic> data) {
+    final nested = asMap(data['payload']);
+    return {...data, ...nested, 'type': 'community.typing'};
+  }
+
   RealtimeEventType _eventType(String type) => switch (type) {
+    'community.typing' => RealtimeEventType.communityTyping,
     'notification.created' => RealtimeEventType.notificationCreated,
     'offers.changed' => RealtimeEventType.offersChanged,
     'notification.read' => RealtimeEventType.notificationRead,

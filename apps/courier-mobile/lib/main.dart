@@ -1624,8 +1624,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   ) async {
     final id = parcel['id']?.toString();
     if (id == null || id.isEmpty) return;
+    final isDriverRequest = parcel['requestMode']?.toString() == 'driver_request';
+    final requiresCode = !isDriverRequest || parcel['requiresDeliveryCode'] != false;
     String? deliveryCode;
-    if (action == 'delivered') {
+    if (action == 'delivered' && requiresCode) {
       final controller = TextEditingController();
       deliveryCode = await showDialog<String>(
         context: context,
@@ -1668,7 +1670,15 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       await _refreshData();
       if (action == 'delivered' && mounted) {
         HapticFeedback.heavyImpact();
-        await showAppCelebration(context, title: 'Delivered!', message: 'Parcel delivered successfully.', icon: Icons.celebration_rounded, color: const Color(0xFF1F6A45));
+        await showAppCelebration(
+          context,
+          title: isDriverRequest ? 'Trip completed!' : 'Delivered!',
+          message: isDriverRequest
+              ? 'Driver trip completed successfully.'
+              : 'Parcel delivered successfully.',
+          icon: Icons.celebration_rounded,
+          color: const Color(0xFF1F6A45),
+        );
       } else if (mounted) {
         HapticFeedback.lightImpact();
       }
@@ -3388,6 +3398,7 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
         activeDelivery == null &&
         activeParcel == null &&
         !busy;
+    final isDriverRequest = request['requestMode']?.toString() == 'driver_request';
     final price = (request['estimatedPriceMinor'] as num?)?.toDouble();
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -3398,11 +3409,17 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           children: [
             Row(
               children: [
-                const Icon(Icons.inventory_2_outlined),
+                Icon(
+                  isDriverRequest
+                      ? Icons.local_taxi_outlined
+                      : Icons.inventory_2_outlined,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '${request['deliveryTypeLabel'] ?? 'Parcel'} · ${label(request['packageSize']?.toString() ?? 'small')}',
+                    isDriverRequest
+                        ? 'Driver request'
+                        : '${request['deliveryTypeLabel'] ?? 'Parcel'} · ${label(request['packageSize']?.toString() ?? 'small')}',
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -3414,9 +3431,12 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               ],
             ),
             const SizedBox(height: 10),
-            Text(
-              request['packageDescription']?.toString() ?? 'Parcel delivery',
-            ),
+            if (!isDriverRequest)
+              Text(
+                request['packageDescription']?.toString() ?? 'Parcel delivery',
+              )
+            else if ((request['notes']?.toString() ?? '').trim().isNotEmpty)
+              Text(request['notes'].toString().trim()),
             const SizedBox(height: 8),
             _parcelAddressRow(
               Icons.upload_rounded,
@@ -3501,6 +3521,8 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
   }
 
   Widget _activeParcelCard(Map<String, dynamic> parcel) {
+    final isDriverRequest = parcel['requestMode']?.toString() == 'driver_request';
+    final requiresCode = !isDriverRequest || parcel['requiresDeliveryCode'] != false;
     final status = parcel['status']?.toString() ?? 'assigned';
     final pickup = asMap(parcel['pickup']);
     final dropoff = asMap(parcel['dropoff']);
@@ -3512,9 +3534,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       _ => null,
     };
     final actionLabel = switch (nextAction) {
-      'picked_up' => 'Confirm pickup',
-      'in_transit' => 'Start delivery',
-      'delivered' => 'Confirm recipient handoff',
+      'picked_up' => isDriverRequest ? 'Confirm pickup' : 'Confirm pickup',
+      'in_transit' => isDriverRequest ? 'Start trip' : 'Start delivery',
+      'delivered' => isDriverRequest
+          ? (requiresCode ? 'Confirm arrival with code' : 'Complete trip')
+          : 'Confirm recipient handoff',
       _ => null,
     };
     return Card(
@@ -3525,11 +3549,15 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
           children: [
             Row(
               children: [
-                const Icon(Icons.local_shipping_outlined),
+                Icon(
+                  isDriverRequest
+                      ? Icons.local_taxi_outlined
+                      : Icons.local_shipping_outlined,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '${parcel['deliveryTypeLabel'] ?? 'Parcel'} · ${label(status)}',
+                    '${isDriverRequest ? 'Driver request' : (parcel['deliveryTypeLabel'] ?? 'Parcel')} · ${label(status)}',
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -3545,18 +3573,26 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
               Icons.flag_rounded,
               dropoff['addressLine']?.toString() ?? 'Drop-off location',
             ),
-            if (recipient['name'] != null) ...[
+            if (recipient['name'] != null || recipient['phoneE164'] != null) ...[
               const SizedBox(height: 8),
               Text(
-                'Recipient: ${recipient['name']}${recipient['phoneE164'] == null ? '' : ' · ${recipient['phoneE164']}'}',
+                '${isDriverRequest ? 'Contact' : 'Recipient'}: ${[recipient['name'], recipient['phoneE164']].where((v) => v != null && v.toString().isNotEmpty).join(' · ')}',
                 style: const TextStyle(fontSize: 13),
               ),
             ],
-            if ((parcel['packageDescription']?.toString() ?? '')
-                .isNotEmpty) ...[
+            if (!isDriverRequest &&
+                (parcel['packageDescription']?.toString() ?? '')
+                    .isNotEmpty) ...[
               const SizedBox(height: 6),
               Text(
                 'Package: ${parcel['packageDescription']}',
+                style: const TextStyle(fontSize: 13),
+              ),
+            ],
+            if ((parcel['notes']?.toString() ?? '').trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Note: ${parcel['notes']}',
                 style: const TextStyle(fontSize: 13),
               ),
             ],
@@ -3574,9 +3610,11 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
             ],
             if (status == 'in_transit') ...[
               const SizedBox(height: 8),
-              const Text(
-                'Ask the recipient for their six-digit handoff code before confirming delivery.',
-                style: TextStyle(fontSize: 12, color: Color(0xFF6B7468)),
+              Text(
+                requiresCode
+                    ? 'Ask the recipient for their six-digit handoff code before confirming delivery.'
+                    : 'No handoff code is required for this driver request. Complete the trip once you arrive.',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF6B7468)),
               ),
             ],
           ],

@@ -1,6 +1,7 @@
 export type DriverRequestMode = "send_package" | "driver_request";
 
 export type DriverRequestStatus =
+  | "quoted"
   | "requested"
   | "matching"
   | "assigned"
@@ -12,6 +13,7 @@ export type DriverRequestStatus =
   | "failed";
 
 const transitions: Record<DriverRequestStatus, readonly DriverRequestStatus[]> = {
+  quoted: ["requested", "cancelled", "expired"],
   requested: ["matching", "assigned", "cancelled", "expired", "failed"],
   matching: ["assigned", "matching", "cancelled", "expired", "failed"],
   assigned: ["picked_up", "cancelled", "failed"],

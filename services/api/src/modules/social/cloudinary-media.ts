@@ -17,6 +17,18 @@ export interface CloudinaryUploadResult {
   readonly format: string | null;
   readonly bytes: number | null;
   readonly version: string | null;
+  readonly width?: number | null;
+  readonly height?: number | null;
+  readonly thumbnailUrl?: string | null;
+  readonly hlsUrl?: string | null;
+}
+
+export interface CloudinaryMediaVariants {
+  readonly thumbnailUrl: string | null;
+  readonly blurPlaceholderUrl: string | null;
+  readonly cardUrl: string | null;
+  readonly fullUrl: string | null;
+  readonly hlsUrl: string | null;
 }
 
 export interface CloudinaryUploadInput {
@@ -29,8 +41,9 @@ export interface CloudinaryUploadInput {
 
 export interface CloudinaryDeliveryOptions {
   readonly width?: number;
-  readonly quality?: "auto" | number;
+  readonly quality?: "auto" | "auto:low" | number;
   readonly format?: "auto" | "jpg" | "webp";
+  readonly blur?: number;
   readonly startSecond?: number;
   readonly version?: string | number | null;
 }
@@ -93,6 +106,9 @@ export function cloudinaryDeliveryUrl(
   if (options.format !== undefined && options.format !== "auto") {
     transforms[0] = `f_${options.format}`;
   }
+  if (options.blur !== undefined && Number.isInteger(options.blur) && options.blur > 0) {
+    transforms.push(`e_blur:${options.blur}`);
+  }
   if (options.startSecond !== undefined) transforms.push(`so_${options.startSecond}`);
   const rawVersion = options.version === undefined || options.version === null ? "" : String(options.version).trim();
   const versionSegment = /^\d+$/.test(rawVersion) ? `v${rawVersion}/` : "";
@@ -141,6 +157,74 @@ export function cloudinaryVideoThumbnailUrl(
     format: "jpg",
     startSecond: 0
   });
+}
+
+export function cloudinaryVideoHlsUrl(
+  config: CloudinaryConfig,
+  publicId: string,
+  version?: string | number | null
+): string {
+  const rawVersion = version === undefined || version === null ? "" : String(version).trim();
+  const versionSegment = /^\d+$/.test(rawVersion) ? `v${rawVersion}/` : "";
+  const encodedId = publicId.split("/").map(encodeURIComponent).join("/");
+  return `https://res.cloudinary.com/${encodeURIComponent(config.cloudName)}/video/upload/sp_auto/${versionSegment}${encodedId}.m3u8`;
+}
+
+export function deriveCloudinaryMediaVariants(
+  url: string | null | undefined,
+  contentType: string
+): CloudinaryMediaVariants {
+  const normalizedType = contentType.toLowerCase();
+  const isImage = normalizedType.startsWith("image/");
+  const isVideo = normalizedType.startsWith("video/");
+  const fallback: CloudinaryMediaVariants = {
+    thumbnailUrl: isImage ? (url ?? null) : null,
+    blurPlaceholderUrl: null,
+    cardUrl: url ?? null,
+    fullUrl: url ?? null,
+    hlsUrl: null
+  };
+  if (!url || (!isImage && !isVideo)) return fallback;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return fallback;
+  }
+  if (parsed.hostname.toLowerCase() !== "res.cloudinary.com") return fallback;
+  const match = /^\/([^/]+)\/(image|video)\/upload\/(.+)$/.exec(parsed.pathname);
+  if (!match) return fallback;
+  const cloud = match[1]!;
+  const resource = match[2]!;
+  const parts = match[3]!.split("/").filter(Boolean);
+  let idx = 0;
+  if (parts[idx] && (parts[idx]!.includes(",") || /^[a-z]{1,3}_[^/]+$/i.test(parts[idx]!))) {
+    idx += 1;
+  }
+  const versionSegment = parts[idx] && /^v\d+$/.test(parts[idx]!) ? `${parts[idx]!}/` : "";
+  if (versionSegment) idx += 1;
+  const publicIdPath = parts.slice(idx).join("/");
+  if (!publicIdPath) return fallback;
+  const baseNoExt = publicIdPath.replace(/\.[a-z0-9]{2,5}$/i, "");
+  const build = (transform: string, path: string) =>
+    `https://res.cloudinary.com/${cloud}/${resource}/upload/${transform}/${versionSegment}${path}`;
+
+  if (isVideo && resource === "video") {
+    return {
+      thumbnailUrl: build("f_jpg,q_auto,w_720,c_limit,so_0", `${baseNoExt}.jpg`),
+      blurPlaceholderUrl: build("f_jpg,q_auto:low,w_32,c_limit,e_blur:600,so_0", `${baseNoExt}.jpg`),
+      cardUrl: url,
+      fullUrl: url,
+      hlsUrl: build("sp_auto", `${baseNoExt}.m3u8`)
+    };
+  }
+  return {
+    thumbnailUrl: build("f_auto,q_auto,w_480,c_limit", publicIdPath),
+    blurPlaceholderUrl: build("f_auto,q_auto:low,w_32,c_limit,e_blur:600", publicIdPath),
+    cardUrl: build("f_auto,q_auto,w_720,c_limit", publicIdPath),
+    fullUrl: build("f_auto,q_auto,w_1440,c_limit", publicIdPath),
+    hlsUrl: null
+  };
 }
 
 export function cloudinaryResponsiveSrcSet(
@@ -199,13 +283,19 @@ export class CloudinaryMediaClient {
     const returnedPublicId = typeof payload.public_id === "string" ? payload.public_id : null;
     if (!secureUrl || !returnedPublicId) throw new Error("Cloudinary upload response did not include a secure URL and public id.");
     const version = payload.version === undefined || payload.version === null ? null : String(payload.version);
+    const width = typeof payload.width === "number" && Number.isFinite(payload.width) && payload.width > 0 ? Math.round(payload.width) : null;
+    const height = typeof payload.height === "number" && Number.isFinite(payload.height) && payload.height > 0 ? Math.round(payload.height) : null;
     return {
       url: cloudinaryDeliveryUrl(this.config, returnedPublicId, resourceType, version ? { version } : {}),
       publicId: returnedPublicId,
       resourceType,
       format: typeof payload.format === "string" ? payload.format : null,
       bytes: typeof payload.bytes === "number" ? payload.bytes : null,
-      version
+      version,
+      width,
+      height,
+      thumbnailUrl: resourceType === "video" ? cloudinaryVideoThumbnailUrl(this.config, returnedPublicId, 720) : cloudinaryDeliveryUrl(this.config, returnedPublicId, "image", { width: 480, version }),
+      hlsUrl: resourceType === "video" ? cloudinaryVideoHlsUrl(this.config, returnedPublicId, version) : null
     };
   }
 
@@ -237,4 +327,20 @@ export class CloudinaryMediaClient {
   async fetchBytes(url: string): Promise<Buffer> {
     return (await this.fetchAsset(url)).buffer;
   }
+}
+
+
+export async function destroyCloudinaryAssetByUrl(
+  url: string | null | undefined,
+  config: CloudinaryConfig | null = readCloudinaryConfig(),
+  fetchImpl: (input: string, init?: RequestInit) => Promise<Response> = (input, init) => fetch(input, init)
+): Promise<boolean> {
+  if (!url || !config) return false;
+  const imageId = extractCloudinaryPublicId(url, config, "image");
+  const videoId = imageId ? null : extractCloudinaryPublicId(url, config, "video");
+  const publicId = imageId ?? videoId;
+  if (!publicId) return false;
+  const client = new CloudinaryMediaClient(config, fetchImpl);
+  await client.destroy(publicId, imageId ? "image" : "video");
+  return true;
 }

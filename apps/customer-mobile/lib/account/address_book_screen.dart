@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../app_localizations.dart';
 import '../main.dart';
 import 'account_ui.dart';
 import 'address_map_picker.dart';
@@ -345,13 +348,16 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
   }
 
   Future<void> pickLocation() async {
+    final l10n = AppLocalizations.of(context);
     final selected = await Navigator.of(context).push<AddressLocation>(
       MaterialPageRoute(
         builder: (_) => AddressMapPickerScreen(
           client: widget.client,
+          title: l10n.mapPinDeliveryTitle,
+          confirmLabel: l10n.mapConfirmLocation,
           initialLatitude: latitude,
           initialLongitude: longitude,
-          initialAddress: line.text.trim(),
+          initialAddress: line.text.trim().isEmpty ? null : line.text.trim(),
         ),
       ),
     );
@@ -362,6 +368,13 @@ class _AddressFormScreenState extends State<AddressFormScreen> {
       pinnedAddress = selected.addressLine;
       if (line.text.trim().length < 5) line.text = selected.addressLine;
     });
+    unawaited(
+      widget.client.storage.saveDeliveryLocation(
+        selected.addressLine,
+        selected.latitude,
+        selected.longitude,
+      ),
+    );
   }
 
   Future<void> save() async {

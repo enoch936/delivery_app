@@ -9,6 +9,7 @@ export type PushNotification = Readonly<{
   userId: string;
   title: string;
   body: string;
+  notificationType?: string;
   data?: Record<string, unknown>;
 }>;
 
@@ -60,8 +61,9 @@ export class PushService implements OnModuleDestroy {
         title: string;
         body: string;
         data: Record<string, unknown>;
+        notification_type: string;
       }>(
-        `SELECT n.id, n.user_id, n.title, n.body, n.data
+        `SELECT n.id, n.user_id, n.title, n.body, n.data, n.notification_type
          FROM notification_deliveries nd
          JOIN notifications n ON n.id = nd.notification_id
          WHERE nd.channel = 'push' AND nd.status = 'QUEUED'
@@ -75,6 +77,7 @@ export class PushService implements OnModuleDestroy {
           userId: row.user_id,
           title: row.title,
           body: row.body,
+          notificationType: row.notification_type,
           data: row.data
         });
       }
@@ -88,8 +91,8 @@ export class PushService implements OnModuleDestroy {
   async sendNotification(notification: PushNotification): Promise<void> {
     if (!this.messaging) return;
 
-    const result = await this.database.query<{ token: string }>(
-      `SELECT dt.token
+    const result = await this.database.query<{ token: string; notification_type: string }>(
+      `SELECT dt.token, n.notification_type
        FROM device_tokens dt
        LEFT JOIN notification_preferences np ON np.user_id = dt.user_id
        JOIN notifications n ON n.id = $2
@@ -98,7 +101,14 @@ export class PushService implements OnModuleDestroy {
          AND COALESCE(np.push_enabled, true) = true
          AND (n.notification_type NOT LIKE 'offer.%' OR (COALESCE(np.promotions, false) AND COALESCE(np.offer_push_enabled, false)))
          AND (n.notification_type NOT LIKE 'security.%' AND n.notification_type NOT LIKE 'auth.%' OR COALESCE(np.security_alerts, true))
-         AND ((n.notification_type NOT LIKE 'order.%' AND n.notification_type NOT LIKE 'merchant.order.%' AND n.notification_type NOT LIKE 'dispatch.%' AND n.notification_type NOT LIKE 'parcel.%') OR COALESCE(np.order_updates, true))`,
+         AND ((n.notification_type NOT LIKE 'order.%' AND n.notification_type NOT LIKE 'merchant.order.%' AND n.notification_type NOT LIKE 'dispatch.%' AND n.notification_type NOT LIKE 'parcel.%') OR COALESCE(np.order_updates, true))
+         AND (n.notification_type <> 'community.message.new' OR NOT EXISTS (
+           SELECT 1 FROM community_mutes cm
+           WHERE cm.user_id = n.user_id
+             AND cm.community_id = (n.data->>'communityId')::uuid
+             AND cm.muted = true
+             AND cm.scope_key IN ('group', COALESCE(n.data->>'channelId', 'group'))
+         ))`,
       [notification.userId, notification.notificationId]
     );
     if (result.rowCount === 0) {
@@ -111,6 +121,10 @@ export class PushService implements OnModuleDestroy {
       return;
     }
 
+    const notificationType = notification.notificationType ?? result.rows[0]?.notification_type ?? "";
+    const channelId = notificationType.startsWith("community.") || notificationType.startsWith("social.")
+      ? "community_messages"
+      : "courier_offers";
     const tokens = result.rows.map((row) => row.token);
     const data = Object.fromEntries(
       Object.entries(notification.data ?? {}).map(([key, value]) => [key, value == null ? "" : String(value)])
@@ -129,7 +143,7 @@ export class PushService implements OnModuleDestroy {
           // Offer alerts must wake a sleeping phone with sound even when the screen is dark.
           android: {
             priority: "high",
-            notification: { sound: "default", channelId: "courier_offers" }
+            notification: { sound: "default", channelId }
           },
           apns: {
             payload: { aps: { sound: "default", contentAvailable: true } }

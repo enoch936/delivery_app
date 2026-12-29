@@ -3,8 +3,20 @@ import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:z
 import type { FastifyInstance } from "fastify";
 
 const COMPRESSIBLE_TYPE = /\b(?:json|text|javascript|css|svg|xml|html)\b/i;
-const MAX_COMPRESS_BYTES = 262_144;
+const MAX_COMPRESS_BYTES = 524_288;
 const MIN_COMPRESS_BYTES = 1_024;
+
+function matchesIfNoneMatch(headerValue: string | string[] | undefined, etag: string): boolean {
+  if (!headerValue) return false;
+  const raw = Array.isArray(headerValue) ? headerValue.join(",") : headerValue;
+  const trimmed = raw.trim();
+  if (trimmed === "*") return true;
+  const normalized = etag.replace(/^W\//, "");
+  return trimmed
+    .split(",")
+    .map((part) => part.trim())
+    .some((candidate) => candidate === etag || candidate.replace(/^W\//, "") === normalized);
+}
 
 export function registerHttpPerformanceHooks(instance: FastifyInstance): void {
   instance.addHook("onSend", (request, reply, payload, done) => {
@@ -19,7 +31,7 @@ export function registerHttpPerformanceHooks(instance: FastifyInstance): void {
       ) {
         const etag = `W/"${createHash("sha1").update(body).digest("base64url").slice(0, 27)}"`;
         reply.header("ETag", etag);
-        if (request.headers["if-none-match"] === etag) {
+        if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
           reply.code(304);
           return done(null, "");
         }

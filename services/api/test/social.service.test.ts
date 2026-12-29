@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { PoolClient } from "pg";
 import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
+import { plainToInstance } from "class-transformer";
+import { validateSync } from "class-validator";
+import { CommunityDto, CommunityListQuery, DiscoverQuery, ModerateReportDto } from "../src/modules/social/social.controller.js";
 import type { AuditInput } from "../src/common/audit.service.js";
 import type { AuditService } from "../src/common/audit.service.js";
 import type { DatabaseService } from "../src/database/database.service.js";
@@ -267,4 +270,123 @@ test("share records channel and skips self copy-link notification noise", async 
   const result = await service.share("viewer-1", "post-1", undefined, "copy_link", "req-1");
   assert.equal(result.channel, "copy_link");
   assert.equal(notices.length, 0);
+});
+
+test("discover catalog filter limits merchants to the catalog and hides people while keeping organizations", async () => {
+  const statements: Array<{ sql: string; values: readonly unknown[] }> = [];
+  const service = new SocialService(database(async (sql, values = []) => {
+    statements.push({ sql, values });
+    return {
+      rows: sql.includes("FROM business_accounts ba")
+        ? [{ id: "business-1", display_name: "Civic Group", public_description: null, handle: null, bio: null, follower_count: "2", is_following: false, follow_status: null }]
+        : sql.includes("FROM merchants m")
+          ? [{ id: "merchant-1", display_name: "Bole Pharmacy", description: null, logo_url: null, handle: null, bio: null, follower_count: "3", is_following: false, follow_status: null }]
+          : [{ id: "user-1", display_name: "Someone", handle: null, bio: null, avatar_url: null, follower_count: "9", is_following: false, follow_status: null }],
+      rowCount: 1
+    };
+  }), audit([]), notifications());
+
+  const result = await service.discover("viewer-1", "pharma", 15, 0, "pharmacy");
+
+  assert.deepEqual(result.users, []);
+  assert.deepEqual(result.merchants.map((merchant) => merchant.name), ["Bole Pharmacy"]);
+  assert.deepEqual(result.businesses.map((business) => business.name), ["Civic Group"]);
+  const [merchantsQuery] = statements;
+  assert.equal(statements.length, 2);
+  assert.ok(merchantsQuery);
+  assert.deepEqual(merchantsQuery.values, ["viewer-1", "%pharma%", 15, 0, "pharmacy", true]);
+  assert.match(merchantsQuery.sql, /catalog_categories cc[\s\S]*cc\.slug = \$5::text AND cc\.is_active = true/);
+  assert.match(merchantsQuery.sql, /products p ON p\.category_id = pc\.id AND p\.merchant_id = m\.id AND p\.is_available = true AND p\.archived_at IS NULL/);
+});
+
+test("discover returns empty lists for an unknown catalog without error", async () => {
+  const service = new SocialService(database(async () => ({ rows: [], rowCount: 0 })), audit([]), notifications());
+
+  const result = await service.discover("viewer-1", "", 15, 0, "not-a-real-catalog");
+
+  assert.deepEqual(result, { users: [], merchants: [], businesses: [] });
+});
+
+test("discover catalog query validation accepts slugs and rejects malformed values", () => {
+  assert.equal(validateSync(plainToInstance(DiscoverQuery, { catalog: "food-and-drink", q: "cafe" })).length, 0);
+  assert.equal(validateSync(plainToInstance(DiscoverQuery, {})).length, 0);
+  assert.ok(validateSync(plainToInstance(DiscoverQuery, { catalog: "bad catalog" })).length > 0);
+  assert.ok(validateSync(plainToInstance(DiscoverQuery, { catalog: "../etc" })).length > 0);
+});
+
+
+test("community DTO allows optional slug and validates catalog, rules and media", () => {
+  assert.equal(validateSync(plainToInstance(CommunityDto, { name: "Local Group", description: "About", visibility: "public", communityType: "channel", catalog: "food-and-drink", rules: "Be nice" })).length, 0);
+  assert.ok(validateSync(plainToInstance(CommunityDto, { name: "Local Group", description: "About", visibility: "public", catalog: "bad catalog" })).length > 0);
+  assert.ok(validateSync(plainToInstance(CommunityDto, { name: "Local Group", description: "About", visibility: "public", rules: "x".repeat(2001) })).length > 0);
+  assert.equal(validateSync(plainToInstance(CommunityListQuery, { catalog: "food-and-drink", limit: 10, offset: 0, q: "local" })).length, 0);
+  assert.ok(validateSync(plainToInstance(CommunityListQuery, { catalog: "../bad" })).length > 0);
+  assert.equal(validateSync(plainToInstance(ModerateReportDto, { decision: "hide_message", reportType: "community" })).length, 0);
+});
+
+test("createCommunity generates a unique slug from the name and stores catalog and profile fields", async () => {
+  const takenSlugs = new Set(["cafe-lovers"]);
+  const auditEvents: AuditInput[] = [];
+  let insertedValues: readonly unknown[] = [];
+  const service = new SocialService(database(async (sql, values = []) => {
+    if (sql.includes("FROM catalog_categories WHERE slug=$1")) return { rows: [{ slug: "food-and-drink" }], rowCount: 1 };
+    if (sql.startsWith("SELECT 1 FROM social_communities WHERE slug=$1")) {
+      return { rows: takenSlugs.has(String(values?.[0])) ? [{ exists: 1 }] : [], rowCount: takenSlugs.has(String(values?.[0])) ? 1 : 0 };
+    }
+    if (sql.startsWith("INSERT INTO social_communities")) { insertedValues = values; return { rows: [{ id: "c1" }], rowCount: 1 }; }
+    return { rows: [], rowCount: 1 };
+  }), audit(auditEvents), notifications());
+
+  const result = await service.createCommunity("u1", { name: "Cafe Lovers!", description: "Coffee", visibility: "private", communityType: "channel", catalog: "food-and-drink", rules: "Be kind", avatarUrl: "https://cdn.test/a.png" }, "req-1");
+  assert.equal(result.slug, "cafe-lovers-2");
+  assert.equal(result.catalog, "food-and-drink");
+  assert.equal(result.communityType, "channel");
+  assert.equal(result.joinRequiresApproval, true);
+  assert.equal(insertedValues[0], "cafe-lovers-2");
+  assert.equal(insertedValues[8], "channel");
+  assert.equal(insertedValues[9], "food-and-drink");
+  assert.equal(insertedValues[12], "Be kind");
+  assert.equal(auditEvents[0]?.metadata?.catalog, "food-and-drink");
+  assert.equal(auditEvents[0]?.metadata?.communityType, "channel");
+});
+
+test("createCommunity rejects unknown catalog and duplicates explicit slug", async () => {
+  const unknown = new SocialService(database(async (sql) => {
+    if (sql.includes("FROM catalog_categories WHERE slug=$1")) return { rows: [], rowCount: 0 };
+    return { rows: [], rowCount: 0 };
+  }), audit([]), notifications());
+  await assert.rejects(unknown.createCommunity("u1", { name: "Name", slug: "my-group", description: "desc", visibility: "public", catalog: "unknown-catalog" }, null), BadRequestException);
+
+  const duplicate = new SocialService(database(async (sql) => {
+    if (sql.includes("FROM catalog_categories WHERE slug=$1")) return { rows: [{ slug: "food" }], rowCount: 1 };
+    if (sql.startsWith("SELECT 1 FROM social_communities WHERE slug=$1")) return { rows: [{ exists: 1 }], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  }), audit([]), notifications());
+  await assert.rejects(duplicate.createCommunity("u1", { name: "Name", slug: "my-group", description: "desc", visibility: "public" }, null), ConflictException);
+});
+
+test("community discovery filters by catalog and masks private non-members", async () => {
+  let values: readonly unknown[] = [];
+  const service = new SocialService(database(async (sql, v = []) => {
+    if (sql.includes("FROM social_communities c")) {
+      values = v;
+      return { rows: [
+        { id: "c1", slug: "pub", name: "Public", description: "Visible", visibility: "public", community_type: "group", catalog_slug: "fashion", avatar_url: "https://x/a", cover_url: null, rules: null, join_requires_approval: false, owner_user_id: "o1", owner_merchant_id: null, owner_business_account_id: null, member_count: "2", membership_status: null },
+        { id: "c2", slug: "priv", name: "Private", description: "Hidden", visibility: "private", community_type: "channel", catalog_slug: "fashion", avatar_url: "https://x/b", cover_url: "https://x/c", rules: "Rules", join_requires_approval: true, owner_user_id: "o2", owner_merchant_id: null, owner_business_account_id: null, member_count: "7", membership_status: null }
+      ], rowCount: 2 };
+    }
+    return { rows: [], rowCount: 0 };
+  }), audit([]), notifications());
+
+  const result = await service.communities("viewer", "f", 10, 0, false, "fashion");
+  assert.deepEqual(values.slice(0, 6), ["viewer", false, "f", 10, 0, "fashion"]);
+  assert.equal(result.items[0]?.catalog, "fashion");
+  assert.equal(result.items[0]?.privateMasked, false);
+  assert.equal(result.items[1]?.privateMasked, true);
+  assert.equal(result.items[1]?.description, "");
+  assert.equal(result.items[1]?.catalog, null);
+  assert.equal(result.items[1]?.avatarUrl, null);
+  assert.equal(result.items[1]?.memberCount, null);
+  assert.equal(result.items[1]?.name, "Private");
+  assert.equal(result.items[1]?.communityType, "channel");
 });

@@ -6,6 +6,8 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan a merchant pickup code to open its digital menu.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Your location is used to center the map and pin your delivery address accurately.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

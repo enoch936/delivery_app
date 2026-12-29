@@ -8,7 +8,7 @@ import { AuthService } from "../auth/auth.service.js";
 import type { AuthSession } from "../auth/auth.types.js";
 import { SocialEvents, type SocialRealtimeEvent } from "../social/social.events.js";
 import { CommunitiesService, type CommunityRealtimeEvent } from "../communities/communities.service.js";
-import { CommunityEventOrderedQueue } from "./community-subscriptions.js";
+import { CommunityEventOrderedQueue, communityTypingSocketMessage } from "./community-subscriptions.js";
 import { TrackingService } from "../tracking/tracking.service.js";
 
 const REALTIME_PATH = /^\/api\/v1\/social\/ws$/;
@@ -222,6 +222,17 @@ export function startRealtimeGateway(app: NestFastifyApplication): void {
       for (const ordered of room.queue.push(event)) {
         client.send(JSON.stringify({ type: "community.event", data: ordered, seq: ordered.seq }));
       }
+    }
+  }).then(() => undefined).catch(() => undefined);
+
+  void redis.subscribe("community:typing", (payload) => {
+    const message = communityTypingSocketMessage(payload);
+    if (!message) return;
+    const serialized = JSON.stringify(message);
+    for (const [client, state] of clients) {
+      if (state.mode !== "app" || state.closed || client.readyState !== WebSocket.OPEN) continue;
+      if (!state.communityRooms.has(message.data.communityId)) continue;
+      client.send(serialized);
     }
   }).then(() => undefined).catch(() => undefined);
 

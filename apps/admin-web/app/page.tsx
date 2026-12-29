@@ -17,6 +17,7 @@ import {
 } from "./money-section";
 import { OrdersPanel } from "./orders-section";
 import { BookingsSection } from "./bookings-section";
+import { ParcelsSection } from "./parcels-section";
 import { Overview } from "./overview";
 import { CouriersPanel, MerchantsPanel, UsersPanel } from "./people-section";
 import { SocialModeration } from "./social-moderation";
@@ -183,7 +184,7 @@ function Console({ session, onSignedOut }: { session: Session; onSignedOut: () =
       {tab === "overview" && <OverviewTab refreshKey={refreshKey} onError={onError} />}
       {tab === "live" && <LiveOperationsPanel session={session} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "dispatch" && <LiveOperationsPanel session={session} refreshKey={refreshKey} notify={notify} onError={onError} />}
-      {tab === "orders" && <><BookingsSection /><OrdersPanel statusFilter={statusFilter} refreshKey={refreshKey} onError={onError} /></>}
+      {tab === "orders" && <><BookingsSection /><ParcelsSection refreshKey={refreshKey} /><OrdersPanel statusFilter={statusFilter} refreshKey={refreshKey} onError={onError} /></>}
       {tab === "merchants" && <MerchantsPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "couriers" && <CouriersPanel statusFilter={statusFilter} refreshKey={refreshKey} notify={notify} onError={onError} />}
       {tab === "users" && <UsersPanel refreshKey={refreshKey} notify={notify} onError={onError} />}

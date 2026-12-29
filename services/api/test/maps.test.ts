@@ -236,3 +236,306 @@ test("encodeEmptyGlyphStack produces a valid empty MapLibre glyphs protobuf", ()
   assert.equal(buf[31], 9);
   assert.equal(buf.subarray(32, 41).toString("utf8"), "8192-8447");
 });
+
+test("builds a dark map style with dark palette and Amharic labels", () => {
+  const style = buildMapStyle(settings, "dark");
+  assert.equal(style.name, "delivery_app dark");
+  const layers = style.layers as Record<string, unknown>[];
+  const bg = layers.find((layer) => layer.id === "background");
+  assert.equal((bg?.paint as Record<string, unknown>)?.["background-color"], "#121815");
+  const placeLabels = layers.find((layer) => layer.id === "place-labels");
+  assert.equal((placeLabels?.paint as Record<string, unknown>)?.["text-color"], "#e6ece7");
+  assert.deepEqual((placeLabels?.layout as Record<string, unknown>)?.["text-font"], ["Noto Sans Ethiopic Regular"]);
+});
+
+test("MapsService.config exposes standard and dark styles plus search defaults", () => {
+  withEnv({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_self" }, () => {
+    const { service } = createMapsService();
+    const config = service.config();
+    assert.equal(config.styleUrls.standard, "/api/v1/maps/styles/standard/style.json");
+    assert.equal(config.styleUrls.dark, "/api/v1/maps/styles/dark/style.json");
+    assert.equal(config.search.minChars, 2);
+    assert.equal(config.search.defaultLimit, 10);
+    assert.equal(config.search.supportsAutocomplete, true);
+    assert.equal(config.search.supportsProximity, true);
+  });
+});
+
+function createSearchHarness(options: {
+  savedByUser?: Record<string, readonly Record<string, unknown>[]>;
+  merchants?: readonly Record<string, unknown>[];
+  buildings?: readonly Record<string, unknown>[];
+  accessPoints?: readonly Record<string, unknown>[];
+  geocoderResults?: readonly Record<string, unknown>[];
+}) {
+  const redis = createRedisStub();
+  let dbCalls = 0;
+  let geoCalls = 0;
+  let lastGeoQuery: Record<string, unknown> | null = null;
+  const database = {
+    async query(sql: string, params: readonly unknown[] = []) {
+      dbCalls += 1;
+      if (sql.includes("FROM customer_addresses")) {
+        const userId = String(params[0] ?? "");
+        const rows = options.savedByUser?.[userId] ?? [];
+        return { rows, rowCount: rows.length };
+      }
+      if (sql.includes("FROM merchant_locations")) {
+        const rows = options.merchants ?? [];
+        return { rows, rowCount: rows.length };
+      }
+      if (sql.includes("FROM building_footprints")) {
+        const rows = options.buildings ?? [];
+        return { rows, rowCount: rows.length };
+      }
+      if (sql.includes("FROM delivery_access_points")) {
+        const rows = options.accessPoints ?? [];
+        return { rows, rowCount: rows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+  } as unknown as DatabaseService;
+  const geocoding = {
+    async forward(input: Record<string, unknown>) {
+      geoCalls += 1;
+      lastGeoQuery = input;
+      return { provider: "nominatim_self", results: options.geocoderResults ?? [], cached: false };
+    },
+    async reverse() {
+      return {
+        provider: "nominatim_self",
+        cached: false,
+        result: {
+          latitude: 9.01,
+          longitude: 38.76,
+          formattedAddress: "Africa Avenue, Bole, Addis Ababa",
+          primaryText: "Africa Avenue",
+          secondaryText: "Bole, Addis Ababa",
+          confidence: 0.7,
+          source: "nominatim_self",
+          category: "highway",
+          type: "primary",
+          boundingBox: null
+        }
+      };
+    }
+  } as unknown as GeocodingService;
+  return {
+    service: new MapsService(database, redis, geocoding),
+    redis,
+    stats: () => ({ dbCalls, geoCalls, lastGeoQuery })
+  };
+}
+
+test("MapsService.search skips queries shorter than 2 characters", async () => {
+  await withEnv({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_self" }, async () => {
+    const { service, stats } = createSearchHarness({
+      merchants: [{ id: "m1", merchant_id: "m1", name: "Bole Cafe", merchant_name: "Bole Cafe", address_line: "Bole", latitude: 9.0, longitude: 38.78 }]
+    });
+    const res = await service.search("B", 10);
+    assert.equal(res.results.length, 0);
+    assert.equal(res.count, 0);
+    assert.equal(stats().dbCalls, 0);
+    assert.equal(stats().geoCalls, 0);
+    assert.ok(res.durationMs >= 0);
+  });
+});
+
+test("MapsService.search ranks saved addresses, merchants, buildings/access points, then geocoder results", async () => {
+  await withEnv({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_self", LAUNCH_COUNTRY_CODE: "ET" }, async () => {
+    const { service, stats } = createSearchHarness({
+      savedByUser: {
+        "user-1": [
+          {
+            id: "addr-1",
+            label: "Bole Home",
+            address_type: "home",
+            address_line: "Near Bole Medhanialem",
+            landmark: "Edna Mall",
+            latitude: 9.0005,
+            longitude: 38.786
+          }
+        ]
+      },
+      merchants: [
+        {
+          id: "ml-1",
+          merchant_id: "m-1",
+          name: "Bole Branch",
+          merchant_name: "Bole Coffee",
+          address_line: "Cameroon Street, Bole",
+          latitude: 9.001,
+          longitude: 38.787
+        }
+      ],
+      accessPoints: [
+        {
+          id: "ap-1",
+          label: "Bole Gate A",
+          entrance_type: "gate",
+          access_instructions: "Main security gate",
+          latitude: 9.002,
+          longitude: 38.788
+        }
+      ],
+      buildings: [
+        {
+          id: "b-1",
+          name: "Bole Plaza",
+          building_type: "commercial",
+          latitude: 9.003,
+          longitude: 38.789
+        }
+      ],
+      geocoderResults: [
+        {
+          latitude: 9.004,
+          longitude: 38.79,
+          formattedAddress: "Bole International Airport, Addis Ababa, Ethiopia",
+          primaryText: "Bole International Airport",
+          secondaryText: "Addis Ababa",
+          confidence: 0.9,
+          source: "nominatim_self",
+          category: "aeroway",
+          type: "aerodrome",
+          boundingBox: [8.97, 8.99, 38.78, 38.82]
+        }
+      ]
+    });
+
+    const proximity = { latitude: 9.0, longitude: 38.785 };
+    const full = await service.search("Bole", 10, undefined, { userId: "user-1", proximity, mode: "full" });
+    assert.deepEqual(
+      full.results.map((item) => item.type),
+      ["saved_address", "merchant", "access_point", "building", "place"]
+    );
+    assert.equal(full.results[0]?.primaryText, "Bole Home");
+    assert.ok(typeof full.results[0]?.distanceMeters === "number");
+    assert.equal(full.results[4]?.boundingBox?.[0], 8.97);
+    assert.equal(stats().geoCalls, 1);
+    assert.deepEqual(stats().lastGeoQuery?.proximity, proximity);
+    assert.equal(stats().lastGeoQuery?.countryCode, "ET");
+
+    const autocomplete = await service.search("Bole", 10, undefined, { userId: "user-1", proximity, mode: "autocomplete" });
+    assert.equal(autocomplete.mode, "autocomplete");
+    assert.equal("boundingBox" in autocomplete.results[4]!, false);
+  });
+});
+
+test("MapsService.search skips external geocoder when local DB fills the limit", async () => {
+  await withEnv({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_self" }, async () => {
+    const merchants = Array.from({ length: 10 }, (_, index) => ({
+      id: `ml-${index}`,
+      merchant_id: `m-${index}`,
+      name: `Bole Shop ${index}`,
+      merchant_name: `Bole Shop ${index}`,
+      address_line: "Bole, Addis Ababa",
+      latitude: 9.0 + index * 0.001,
+      longitude: 38.78 + index * 0.001
+    }));
+    const { service, stats } = createSearchHarness({ merchants });
+    const res = await service.search("Bole", 10, undefined, { proximity: { latitude: 9.0, longitude: 38.78 } });
+    assert.equal(res.results.length, 10);
+    assert.equal(res.provider, "local");
+    assert.equal(stats().geoCalls, 0);
+  });
+});
+
+test("MapsService.search caches shared results in Redis without leaking private saved addresses", async () => {
+  await withEnv({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_self" }, async () => {
+    const { service, stats } = createSearchHarness({
+      savedByUser: {
+        "user-a": [
+          {
+            id: "addr-a",
+            label: "Kazanchis Secret Home",
+            address_type: "home",
+            address_line: "Kazanchis",
+            landmark: null,
+            latitude: 9.018,
+            longitude: 38.765
+          }
+        ]
+      },
+      merchants: [
+        {
+          id: "ml-k1",
+          merchant_id: "m-k1",
+          name: "Kazanchis Bakery",
+          merchant_name: "Kazanchis Bakery",
+          address_line: "Kazanchis",
+          latitude: 9.017,
+          longitude: 38.764
+        }
+      ],
+      geocoderResults: []
+    });
+
+    const first = await service.search("Kazanchis", 10, undefined, { userId: "user-a" });
+    assert.equal(first.cached, false);
+    assert.equal(first.results.some((r) => r.primaryText === "Kazanchis Secret Home"), true);
+    const geoAfterFirst = stats().geoCalls;
+
+    const second = await service.search("Kazanchis", 10, undefined, { userId: "user-b" });
+    assert.equal(second.cached, true);
+    assert.equal(second.results.some((r) => r.primaryText === "Kazanchis Secret Home"), false);
+    assert.equal(second.results.some((r) => r.primaryText === "Kazanchis Bakery"), true);
+    assert.equal(stats().geoCalls, geoAfterFirst);
+  });
+});
+
+test("MapsService.search supports Amharic queries and typo tolerance", async () => {
+  await withEnv({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_self" }, async () => {
+    const { service } = createSearchHarness({
+      savedByUser: {
+        "user-1": [
+          {
+            id: "addr-am",
+            label: "ቦሌ መድኃኔዓለም",
+            address_type: "home",
+            address_line: "አዲስ አበባ",
+            landmark: null,
+            latitude: 9.0002,
+            longitude: 38.786
+          },
+          {
+            id: "addr-en",
+            label: "Bole Medhanialem",
+            address_type: "work",
+            address_line: "Addis Ababa",
+            landmark: null,
+            latitude: 9.0003,
+            longitude: 38.787
+          }
+        ]
+      }
+    });
+
+    const am = await service.search("ቦሌ", 10, undefined, { userId: "user-1" });
+    assert.equal(am.results[0]?.primaryText, "ቦሌ መድኃኔዓለም");
+
+    const typo = await service.search("bole medhanilem", 10, undefined, { userId: "user-1" });
+    assert.equal(typo.results[0]?.primaryText, "Bole Medhanialem");
+  });
+});
+
+test("MapsService.reverse enriches results with nearby local landmark", async () => {
+  await withEnv({ NODE_ENV: "test", GEOCODING_PROVIDER: "nominatim_self" }, async () => {
+    const { service } = createSearchHarness({
+      accessPoints: [
+        {
+          id: "ap-near",
+          label: "Edna Mall Main Gate",
+          entrance_type: "mall",
+          access_instructions: "North gate",
+          latitude: 9.0101,
+          longitude: 38.7601
+        }
+      ]
+    });
+    const res = await service.reverse(9.01, 38.76);
+    assert.equal(res.landmark, "Edna Mall Main Gate");
+    assert.equal(res.result?.landmark, "Edna Mall Main Gate");
+    assert.ok(res.durationMs >= 0);
+  });
+});

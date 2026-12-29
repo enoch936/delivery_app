@@ -7,7 +7,9 @@ export const GROUP_CAPABILITIES = [
   "pin_messages",
   "manage_channels",
   "manage_settings",
-  "manage_permissions"
+  "manage_permissions",
+  "manage_roles",
+  "manage_invites"
 ] as const;
 
 export const CHANNEL_CAPABILITIES = [
@@ -15,7 +17,8 @@ export const CHANNEL_CAPABILITIES = [
   "boost_channel",
   "delete_messages",
   "pin_messages",
-  "manage_admins"
+  "manage_admins",
+  "send_messages"
 ] as const;
 
 export type GroupCapability = (typeof GROUP_CAPABILITIES)[number];

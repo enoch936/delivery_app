@@ -1,4 +1,38 @@
-export type MapStyleName = "standard";
+export type MapStyleName = "standard" | "dark";
+
+export type MapSearchMode = "full" | "autocomplete";
+
+export type MapSearchItemType =
+  | "saved_address"
+  | "merchant"
+  | "building"
+  | "access_point"
+  | "place";
+
+export type MapSearchItem = Readonly<{
+  id: string;
+  primaryText: string;
+  secondaryText: string;
+  formattedAddress: string;
+  latitude: number;
+  longitude: number;
+  type: MapSearchItemType;
+  category: string | null;
+  source: string;
+  distanceMeters: number | null;
+  confidence: number;
+  boundingBox?: readonly [number, number, number, number] | null;
+}>;
+
+export type MapSearchResponse = Readonly<{
+  results: MapSearchItem[];
+  provider: string;
+  geocodingProvider: string;
+  cached: boolean;
+  mode: MapSearchMode;
+  count: number;
+  durationMs: number;
+}>;
 
 export type MapRuntimeSettings = Readonly<{
   tilesUrlTemplate: string | undefined;

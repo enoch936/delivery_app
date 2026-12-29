@@ -214,4 +214,47 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('post actions fit a 360px feed in light and dark themes', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final brightness in [Brightness.light, Brightness.dark]) {
+      final post = _post('responsive-post')
+        ..['editedAt'] = '2026-12-29T10:30:00.000Z';
+      final client = await _makeClient([post]);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            useMaterial3: true,
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFFE8613D),
+              brightness: brightness,
+            ),
+          ),
+          home: Scaffold(body: SocialScreen(client: client)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final key in [
+        'social-like-responsive-post',
+        'social-comment-responsive-post',
+        'social-repost-responsive-post',
+        'social-save-responsive-post',
+      ]) {
+        expect(
+          tester.getSize(find.byKey(ValueKey(key))).height,
+          greaterThanOrEqualTo(48),
+        );
+      }
+      expect(find.textContaining('Edited'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
 }

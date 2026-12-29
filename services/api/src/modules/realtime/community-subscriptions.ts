@@ -38,3 +38,26 @@ export class CommunityEventOrderedQueue {
 export function communityRoomKey(communityId: string, channelId: string | null): string {
   return `${communityId}:${channelId ?? "group"}`;
 }
+
+export type CommunityTypingPayload = Readonly<{
+  communityId: string;
+  channelId: string | null;
+  actorUserId: string;
+}>;
+
+export function parseCommunityTypingPayload(payload: unknown): CommunityTypingPayload | null {
+  if (!payload || typeof payload !== "object") return null;
+  const value = payload as Record<string, unknown>;
+  if (typeof value.communityId !== "string" || typeof value.actorUserId !== "string") return null;
+  if (value.channelId !== null && value.channelId !== undefined && typeof value.channelId !== "string") return null;
+  return {
+    communityId: value.communityId,
+    channelId: typeof value.channelId === "string" ? value.channelId : null,
+    actorUserId: value.actorUserId
+  };
+}
+
+export function communityTypingSocketMessage(payload: unknown): { type: "community.typing"; data: CommunityTypingPayload } | null {
+  const data = parseCommunityTypingPayload(payload);
+  return data ? { type: "community.typing", data } : null;
+}

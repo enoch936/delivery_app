@@ -44,6 +44,8 @@ const RESTRICTED_TERMS = [
   "controlled substance", "illegal drug", "hazardous waste"
 ];
 
+export type ParcelRequestMode = "send_package" | "driver_request";
+
 export type ParcelCreateInput = Readonly<{
   pickupAddressLine: string;
   pickupLatitude: number;
@@ -51,16 +53,34 @@ export type ParcelCreateInput = Readonly<{
   dropoffAddressLine: string;
   dropoffLatitude: number;
   dropoffLongitude: number;
-  recipientName: string;
-  recipientPhoneE164: string;
-  packageDescription: string;
-  deliveryTypeSlug?: string;
-  mediaUploadIds?: readonly string[];
-  packageSize?: string;
-  declaredValueMinor?: number | null;
-  notes?: string | null;
-  scheduledPickupAt?: string | null;
+  recipientName?: string | null | undefined;
+  recipientPhoneE164?: string | null | undefined;
+  packageDescription?: string | null | undefined;
+  deliveryTypeSlug?: string | undefined;
+  requestMode?: ParcelRequestMode | undefined;
+  mediaUploadIds?: readonly string[] | undefined;
+  packageSize?: string | undefined;
+  declaredValueMinor?: number | null | undefined;
+  notes?: string | null | undefined;
+  scheduledPickupAt?: string | null | undefined;
 }>;
+
+/**
+ * Normalizes Ethiopian local phone numbers (`09...`, `07...`, `9...`, `7...`, `251...`)
+ * and international E.164 strings into canonical E.164 format (`+251...`).
+ * Returns `null` when the input is not a valid phone number.
+ */
+export function normalizeParcelPhoneE164(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/[\s().-]/g, "");
+  if (!cleaned) return null;
+  if (/^\+[1-9]\d{7,14}$/.test(cleaned)) return cleaned;
+  if (/^00[1-9]\d{7,14}$/.test(cleaned)) return `+${cleaned.slice(2)}`;
+  if (/^0[79]\d{8}$/.test(cleaned)) return `+251${cleaned.slice(1)}`;
+  if (/^[79]\d{8}$/.test(cleaned)) return `+251${cleaned}`;
+  if (/^251[79]\d{8}$/.test(cleaned)) return `+${cleaned}`;
+  return null;
+}
 
 type ParcelRow = {
   id: string;
@@ -214,6 +234,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
            WHERE pr.id = $1 AND cp.status = 'approved'
              AND ca.is_online = true AND ca.accepting_offers = true AND ca.active_order_id IS NULL
              AND ca.last_location IS NOT NULL
+             AND (pr.request_mode <> 'driver_request' OR cp.driver_enabled = true)
              AND (cp.service_category_slug IS NULL OR cp.service_category_slug = 'courier' OR cp.service_category_slug = pr.delivery_type_slug)
              AND cp.capacity_units >= CASE pr.package_size WHEN 'xs' THEN 1 WHEN 'small' THEN 1 WHEN 'medium' THEN 2 WHEN 'large' THEN 3 ELSE 4 END
              AND ST_DWithin(
@@ -290,15 +311,19 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         if (parcel.status !== 'matching') {
           await this.recordStatusEvent(client, parcel.id, parcel.status, 'matching', null, { dispatch: 'offer_sent', attemptNo });
         }
+        const isDriverRequest = parcel.request_mode === "driver_request";
         await this.notifications.create({
           userId: candidate.user_id,
           type: 'parcel.offer_received',
-          title: 'New parcel delivery offer',
-          body: `A ${parcel.delivery_type_slug ?? 'parcel'} pickup is available nearby. Accept before the offer expires.`,
+          title: isDriverRequest ? 'New driver request' : 'New parcel delivery offer',
+          body: isDriverRequest
+            ? 'A customer nearby requested a driver. Accept before the offer expires.'
+            : `A ${parcel.delivery_type_slug ?? 'parcel'} pickup is available nearby. Accept before the offer expires.`,
           data: {
             parcelRequestId: parcel.id,
             parcelDispatchOfferId: offerRow.id,
             deliveryTypeSlug: parcel.delivery_type_slug ?? 'parcel',
+            requestMode: parcel.request_mode ?? 'send_package',
             attemptNo,
             expiresAt: offerRow.expires_at.toISOString()
           }
@@ -393,16 +418,24 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
   }
 
   async create(userId: string, input: ParcelCreateInput, idempotencyKey: string, requestId: string | null) {
-    this.validateCreateInput(input);
+    const requestMode: ParcelRequestMode = input.requestMode === "driver_request" ? "driver_request" : "send_package";
+    const isDriverRequest = requestMode === "driver_request";
+    const normalizedPhone = normalizeParcelPhoneE164(input.recipientPhoneE164);
+    const trimmedName = input.recipientName?.trim() || null;
+    const trimmedDescription = input.packageDescription?.trim() || null;
+    this.validateCreateInput(input, requestMode, normalizedPhone);
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) {
-      throw new BadRequestException("A valid Idempotency-Key header is required.");
+      throw new BadRequestException("Could not verify your request. Please try again.");
     }
-    const size = (input.packageSize ?? "small").toLowerCase();
-    if (!Object.hasOwn(REQUIRED_CAPACITY, size)) throw new BadRequestException("Invalid package size.");
+    const size = isDriverRequest ? "small" : (input.packageSize ?? "small").toLowerCase();
+    if (!Object.hasOwn(REQUIRED_CAPACITY, size)) throw new BadRequestException("Choose a valid package size.");
     const deliveryTypeSlug = input.deliveryTypeSlug ?? "parcel";
     const deliveryType = await this.database.query<{ slug: string }>("SELECT slug FROM courier_delivery_types WHERE slug = $1 AND is_active = true", [deliveryTypeSlug]);
     if (!deliveryType.rows[0]) throw new BadRequestException("Choose an active courier service type.");
-    if (input.mediaUploadIds && (input.mediaUploadIds.length > 3 || new Set(input.mediaUploadIds).size !== input.mediaUploadIds.length)) throw new BadRequestException("Attach up to three unique package photos.");
+    const mediaUploadIds = isDriverRequest ? [] : (input.mediaUploadIds ?? []);
+    if (mediaUploadIds.length > 3 || new Set(mediaUploadIds).size !== mediaUploadIds.length) {
+      throw new BadRequestException("Attach up to three unique package photos.");
+    }
     const scheduled = input.scheduledPickupAt ? new Date(input.scheduledPickupAt) : null;
     if (scheduled) {
       const earliest = Date.now() + 5 * 60_000;
@@ -412,6 +445,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    const requiresDeliveryCode = !isDriverRequest || normalizedPhone !== null;
     const price = await this.quote(input.pickupLatitude, input.pickupLongitude, input.dropoffLatitude, input.dropoffLongitude, deliveryTypeSlug);
     return this.database.withTransaction(async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`parcel:${userId}:${idempotencyKey}`]);
@@ -422,9 +456,9 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       const prior = existing.rows[0];
       if (prior) {
         if (prior.request_path !== "/v1/parcel-requests") {
-          throw new ConflictException("This idempotency key was already used for a different request.");
+          throw new ConflictException("This request key was already used for a different action. Please try again.");
         }
-        if (prior.response_status === 0) throw new ConflictException("A request with this idempotency key is still being processed.");
+        if (prior.response_status === 0) throw new ConflictException("Your request is already being processed. Please wait a moment.");
         return prior.response_body;
       }
 
@@ -432,23 +466,29 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         `INSERT INTO parcel_requests (
            requester_user_id, status, pickup_address_line, pickup_latitude, pickup_longitude,
            dropoff_address_line, dropoff_latitude, dropoff_longitude, recipient_name, recipient_phone_e164,
-           package_description, package_size, delivery_type_slug, declared_value_minor, estimated_price_minor, currency, notes, scheduled_pickup_at
-         ) VALUES ($1,'quoted',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+           package_description, package_size, delivery_type_slug, declared_value_minor, estimated_price_minor, currency, notes, scheduled_pickup_at, request_mode
+         ) VALUES ($1,'quoted',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
          RETURNING id, status, created_at`,
         [
           userId, input.pickupAddressLine.trim(), input.pickupLatitude, input.pickupLongitude,
           input.dropoffAddressLine.trim(), input.dropoffLatitude, input.dropoffLongitude,
-          input.recipientName.trim(), input.recipientPhoneE164.trim(), input.packageDescription.trim(),
+          trimmedName, normalizedPhone, trimmedDescription,
           size, deliveryTypeSlug, input.declaredValueMinor ?? null, price.estimatedPriceMinor, price.currency,
-          input.notes?.trim() || null, scheduled, ((input as any).requestMode === "driver_request" ? "driver_request" : "send_package")
+          input.notes?.trim() || null, scheduled, requestMode
         ]
       );
       const row = result.rows[0];
       if (!row) throw new Error("Parcel request creation failed.");
-      const attachedMedia = await this.media.attachToParcel(client, userId, row.id, input.mediaUploadIds ?? []);
-      const deliveryCodeHash = this.hashCode(this.deliveryCodeForParcel(row.id));
+      const attachedMedia = isDriverRequest
+        ? []
+        : await this.media.attachToParcel(client, userId, row.id, mediaUploadIds);
+      const deliveryCodeHash = requiresDeliveryCode
+        ? this.hashCode(this.deliveryCodeForParcel(row.id))
+        : null;
       await client.query("UPDATE parcel_requests SET delivery_code_hash = $2 WHERE id = $1", [row.id, deliveryCodeHash]);
       await this.recordStatusEvent(client, row.id, null, "quoted", userId, {
+        requestMode,
+        requiresDeliveryCode,
         distanceMeters: price.distanceMeters,
         estimatedPriceMinor: price.estimatedPriceMinor,
         currency: price.currency
@@ -459,14 +499,26 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         entityType: "parcel_request",
         entityId: row.id,
         requestId,
-        metadata: { packageSize: size, deliveryTypeSlug, imageCount: attachedMedia.length, estimatedPriceMinor: price.estimatedPriceMinor, currency: price.currency }
+        metadata: {
+          requestMode,
+          requiresDeliveryCode,
+          packageSize: size,
+          deliveryTypeSlug,
+          imageCount: attachedMedia.length,
+          estimatedPriceMinor: price.estimatedPriceMinor,
+          currency: price.currency
+        }
       }, client);
       const response = {
         id: row.id,
         status: row.status,
+        requestMode,
+        requiresDeliveryCode,
         deliveryTypeSlug,
         imageCount: attachedMedia.length,
         distanceMeters: price.distanceMeters,
+        durationSeconds: price.durationSeconds,
+        estimatedDurationMinutes: price.estimatedDurationMinutes,
         distanceIsRoadNetwork: price.distanceIsRoadNetwork,
         distanceProvider: price.distanceIsRoadNetwork ? "valhalla" as const : "estimate" as const,
         estimatedPriceMinor: price.estimatedPriceMinor,
@@ -487,7 +539,8 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     pickupLongitude: number;
     dropoffLatitude: number;
     dropoffLongitude: number;
-    deliveryTypeSlug?: string;
+    deliveryTypeSlug?: string | undefined;
+    requestMode?: ParcelRequestMode | undefined;
   }>) {
     this.validateCoordinates({
       pickupLatitude: input.pickupLatitude,
@@ -495,6 +548,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       dropoffLatitude: input.dropoffLatitude,
       dropoffLongitude: input.dropoffLongitude
     });
+    const requestMode: ParcelRequestMode = input.requestMode === "driver_request" ? "driver_request" : "send_package";
     const deliveryTypeSlug = input.deliveryTypeSlug ?? "parcel";
     const deliveryType = await this.database.query<{ slug: string }>(
       "SELECT slug FROM courier_delivery_types WHERE slug = $1 AND is_active = true",
@@ -509,12 +563,59 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       deliveryTypeSlug
     );
     return {
+      requestMode,
       deliveryTypeSlug,
       distanceMeters: price.distanceMeters,
+      durationSeconds: price.durationSeconds,
+      estimatedDurationMinutes: price.estimatedDurationMinutes,
       distanceIsRoadNetwork: price.distanceIsRoadNetwork,
       distanceProvider: price.distanceIsRoadNetwork ? "valhalla" as const : "estimate" as const,
       estimatedPriceMinor: price.estimatedPriceMinor,
       currency: price.currency
+    };
+  }
+
+  async adminList(limit: number, offset: number, requestMode?: ParcelRequestMode) {
+    const modeFilter = requestMode ?? null;
+    const [result, count] = await Promise.all([
+      this.database.query<ParcelRow>(
+        `SELECT pr.*, u.display_name AS courier_display_name, cdt.display_name AS delivery_type_name
+         FROM parcel_requests pr
+         LEFT JOIN users u ON u.id = pr.assigned_courier_user_id
+         LEFT JOIN courier_delivery_types cdt ON cdt.slug = pr.delivery_type_slug
+         WHERE ($3::text IS NULL OR pr.request_mode = $3)
+         ORDER BY pr.created_at DESC
+         LIMIT $1 OFFSET $2`,
+        [Math.min(limit, 100), Math.max(offset, 0), modeFilter]
+      ),
+      this.database.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM parcel_requests WHERE ($1::text IS NULL OR request_mode = $1)`,
+        [modeFilter]
+      )
+    ]);
+    return {
+      items: result.rows.map((row) => ({
+        id: row.id,
+        status: row.status,
+        requestMode: row.request_mode === "driver_request" ? "driver_request" : "send_package",
+        requiresDeliveryCode: Boolean(row.delivery_code_hash),
+        paymentStatus: row.payment_status ?? "UNPAID",
+        deliveryTypeSlug: row.delivery_type_slug,
+        deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
+        packageSize: row.package_size,
+        packageDescription: row.package_description,
+        pickupAddressLine: row.pickup_address_line,
+        dropoffAddressLine: row.dropoff_address_line,
+        recipientName: row.recipient_name,
+        recipientPhoneE164: row.recipient_phone_e164,
+        estimatedPriceMinor: row.estimated_price_minor === null ? null : Number(row.estimated_price_minor),
+        currency: row.currency,
+        courierName: row.courier_display_name ?? null,
+        notes: row.notes,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString()
+      })),
+      total: Number(count.rows[0]?.n ?? "0")
     };
   }
 
@@ -534,6 +635,8 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       items: result.rows.map((row) => ({
         id: row.id,
         status: row.status,
+        requestMode: row.request_mode === "driver_request" ? "driver_request" : "send_package",
+        requiresDeliveryCode: Boolean(row.delivery_code_hash),
         deliveryTypeSlug: row.delivery_type_slug,
         deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
         packageSize: row.package_size,
@@ -592,12 +695,15 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       items: result.rows.map((row) => ({
         id: row.id,
         status: row.status,
+        requestMode: row.request_mode === "driver_request" ? "driver_request" : "send_package",
+        requiresDeliveryCode: Boolean(row.delivery_code_hash),
         deliveryTypeSlug: row.delivery_type_slug,
         deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
         pickupAddressLine: row.pickup_address_line,
         dropoffAddressLine: row.dropoff_address_line,
         packageDescription: row.package_description,
         packageSize: row.package_size,
+        notes: row.notes,
         declaredValueMinor: row.declared_value_minor === null ? null : Number(row.declared_value_minor),
         estimatedPriceMinor: row.estimated_price_minor === null ? null : Number(row.estimated_price_minor),
         currency: row.currency,
@@ -636,7 +742,10 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     ]);
     return {
       items: items.rows.map((row) => ({
-        id: row.id, status: row.status, deliveryTypeSlug: row.delivery_type_slug,
+        id: row.id, status: row.status,
+        requestMode: row.request_mode === "driver_request" ? "driver_request" : "send_package",
+        requiresDeliveryCode: Boolean(row.delivery_code_hash),
+        deliveryTypeSlug: row.delivery_type_slug,
         deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
         packageDescription: row.package_description, packageSize: row.package_size,
         quotedFeeMinor: row.estimated_price_minor === null ? null : Number(row.estimated_price_minor),
@@ -776,10 +885,10 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException("This parcel request has no pinned pickup location.");
     }
     const courierResult = await client.query<{
-      status: string; service_category_slug: string | null; capacity_units: number; is_online: boolean;
+      status: string; service_category_slug: string | null; capacity_units: number; driver_enabled: boolean | null; is_online: boolean;
       accepting_offers: boolean; active_order_id: string | null; courier_latitude: number | null; courier_longitude: number | null;
     }>(
-      `SELECT cp.status, cp.service_category_slug, cp.capacity_units, ca.is_online, ca.accepting_offers, ca.active_order_id,
+      `SELECT cp.status, cp.service_category_slug, cp.capacity_units, cp.driver_enabled, ca.is_online, ca.accepting_offers, ca.active_order_id,
               ST_Y(ca.last_location::geometry) AS courier_latitude,
               ST_X(ca.last_location::geometry) AS courier_longitude
        FROM courier_profiles cp
@@ -790,7 +899,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     );
     const courier = courierResult.rows[0];
     if (!courier || courier.status !== "approved") throw new ForbiddenException("An approved courier account is required.");
-    if (parcel.request_mode === "driver_request" && !(courier as any).driver_enabled) {
+    if (parcel.request_mode === "driver_request" && courier.driver_enabled !== true) {
       throw new ForbiddenException("Enable driver mode to accept driver requests.");
     }
     if (!courierCanServe(courier.service_category_slug, parcel.delivery_type_slug ?? "parcel")) {
@@ -897,7 +1006,9 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       } catch {
         throw new ConflictException("This parcel cannot take that action in its current status.");
       }
-      if (action === "delivered") {
+      const isDriverRequest = parcel.request_mode === "driver_request";
+      const requiresCode = !isDriverRequest || Boolean(parcel.delivery_code_hash);
+      if (action === "delivered" && requiresCode) {
         if (parcel.delivery_attempt_count >= 5) {
           throw new ConflictException("Recipient code attempts are locked. Contact support to verify this handoff.");
         }
@@ -918,7 +1029,10 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
          WHERE id = $1`,
         [id, nextStatus, courierUserId]
       );
-      await this.recordStatusEvent(client, id, parcel.status, nextStatus, courierUserId, {});
+      await this.recordStatusEvent(client, id, parcel.status, nextStatus, courierUserId, {
+        requestMode: parcel.request_mode ?? "send_package",
+        codeVerified: action === "delivered" && requiresCode
+      });
       if (action === "delivered") {
         await client.query(
           "UPDATE courier_availability SET accepting_offers = is_online AND active_order_id IS NULL, updated_at = now() WHERE courier_user_id = $1",
@@ -928,17 +1042,21 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         await this.notifications.create({
           userId: parcel.requester_user_id,
           type: "parcel.delivered",
-          title: "Parcel delivered",
-          body: "Your recipient confirmed the parcel delivery.",
-          data: { parcelRequestId: id, status: "delivered" }
+          title: isDriverRequest ? "Trip completed" : "Parcel delivered",
+          body: isDriverRequest ? "Your driver completed the trip." : "Your recipient confirmed the parcel delivery.",
+          data: { parcelRequestId: id, status: "delivered", requestMode: parcel.request_mode ?? "send_package" }
         }, client);
       } else {
         await this.notifications.create({
           userId: parcel.requester_user_id,
           type: `parcel.${nextStatus}`,
-          title: nextStatus === "picked_up" ? "Parcel picked up" : "Parcel in transit",
-          body: nextStatus === "picked_up" ? "The courier collected your parcel." : "Your parcel is on its way to the recipient.",
-          data: { parcelRequestId: id, status: nextStatus }
+          title: isDriverRequest
+            ? (nextStatus === "picked_up" ? "Driver arrived & picked up" : "Trip in progress")
+            : (nextStatus === "picked_up" ? "Parcel picked up" : "Parcel in transit"),
+          body: isDriverRequest
+            ? (nextStatus === "picked_up" ? "Your driver has started the pickup." : "You are on the way to your destination.")
+            : (nextStatus === "picked_up" ? "The courier collected your parcel." : "Your parcel is on its way to the recipient."),
+          data: { parcelRequestId: id, status: nextStatus, requestMode: parcel.request_mode ?? "send_package" }
         }, client);
       }
       await this.audit.record({
@@ -972,9 +1090,13 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     );
     const activeStatuses = ["assigned", "picked_up", "in_transit"];
     const media = await this.media.listParcelMedia(userId, id);
+    const requestMode: ParcelRequestMode = row.request_mode === "driver_request" ? "driver_request" : "send_package";
+    const requiresDeliveryCode = requestMode !== "driver_request" || Boolean(row.delivery_code_hash);
     return {
       id: row.id,
       status: row.status,
+      requestMode,
+      requiresDeliveryCode,
       deliveryTypeSlug: row.delivery_type_slug,
       deliveryTypeLabel: row.delivery_type_name ?? row.delivery_type_slug,
       pickup: {
@@ -987,9 +1109,9 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         latitude: row.dropoff_latitude === null ? null : Number(row.dropoff_latitude),
         longitude: row.dropoff_longitude === null ? null : Number(row.dropoff_longitude)
       },
-      recipient: row.recipient_name ? {
-        name: row.recipient_name,
-        phoneE164: row.recipient_phone_e164
+      recipient: row.recipient_name || row.recipient_phone_e164 ? {
+        name: row.recipient_name ?? null,
+        phoneE164: row.recipient_phone_e164 ?? null
       } : null,
       packageDescription: row.package_description,
       packageSize: row.package_size,
@@ -1003,7 +1125,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
         userId: row.assigned_courier_user_id,
         displayName: row.courier_display_name ?? null
       } : null,
-      deliveryCode: isRequester && activeStatuses.includes(row.status)
+      deliveryCode: isRequester && requiresDeliveryCode && activeStatuses.includes(row.status)
         ? this.deliveryCodeForParcel(row.id)
         : null,
       timeline: events.rows.map((event) => ({
@@ -1128,6 +1250,7 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       { latitude: pickupLatitude, longitude: pickupLongitude },
       { latitude: dropoffLatitude, longitude: dropoffLongitude }
     );
+    let durationSeconds = Math.max(300, Math.round((distanceMeters / 1000 / 25) * 3600));
     let distanceIsRoadNetwork = false;
     try {
       const route = await this.maps.route({
@@ -1142,6 +1265,11 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
       if (route.distanceMeters > 0) {
         distanceMeters = route.distanceMeters;
         distanceIsRoadNetwork = route.provider === "valhalla";
+      }
+      if (route.durationSeconds > 0) {
+        durationSeconds = route.durationSeconds;
+      } else if (distanceMeters > 0) {
+        durationSeconds = Math.max(300, Math.round((distanceMeters / 1000 / 25) * 3600));
       }
     } catch {
       // Keep a clearly marked straight-line estimate when routing is unavailable.
@@ -1172,6 +1300,8 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     });
     return {
       distanceMeters: Math.round(distanceMeters),
+      durationSeconds: Math.round(durationSeconds),
+      estimatedDurationMinutes: Math.max(1, Math.round(durationSeconds / 60)),
       estimatedPriceMinor: Number(price.grandTotalMinor),
       currency: price.currency,
       distanceIsRoadNetwork
@@ -1203,21 +1333,44 @@ export class ParcelService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private validateCreateInput(input: ParcelCreateInput): void {
+  private validateCreateInput(
+    input: ParcelCreateInput,
+    requestMode: ParcelRequestMode,
+    normalizedPhone: string | null
+  ): void {
     this.validateCoordinates(input);
     if (input.pickupAddressLine.trim().length < 3 || input.dropoffAddressLine.trim().length < 3) {
       throw new BadRequestException("Add a readable address for both pinned locations.");
     }
-    if (input.recipientName.trim().length < 2 || !/^\+[1-9]\d{7,14}$/.test(input.recipientPhoneE164.trim())) {
-      throw new BadRequestException("Enter the recipient's name and a valid international phone number.");
-    }
-    const description = input.packageDescription.trim();
-    if (description.length < 3 || description.length > 500) {
-      throw new BadRequestException("Describe the parcel in 3 to 500 characters.");
-    }
-    const normalized = description.toLowerCase();
-    if (RESTRICTED_TERMS.some((term) => normalized.includes(term))) {
-      throw new BadRequestException("This item is restricted from the parcel network.");
+    const isDriverRequest = requestMode === "driver_request";
+    const recipientName = input.recipientName?.trim() ?? "";
+    const rawPhone = input.recipientPhoneE164?.trim() ?? "";
+    const description = input.packageDescription?.trim() ?? "";
+
+    if (isDriverRequest) {
+      if (rawPhone.length > 0 && !normalizedPhone) {
+        throw new BadRequestException("Enter a valid phone number, such as 0911234567 or +251911234567.");
+      }
+      if (recipientName.length > 120) {
+        throw new BadRequestException("Contact name must be 120 characters or fewer.");
+      }
+      if (description.length > 500) {
+        throw new BadRequestException("Description must be 500 characters or fewer.");
+      }
+    } else {
+      if (recipientName.length < 2) {
+        throw new BadRequestException("Enter the recipient's name so the courier knows who to hand the package to.");
+      }
+      if (!normalizedPhone) {
+        throw new BadRequestException("Enter a valid recipient phone number, such as 0911234567 or +251911234567.");
+      }
+      if (description.length < 3 || description.length > 500) {
+        throw new BadRequestException("Describe the parcel in 3 to 500 characters.");
+      }
+      const normalized = description.toLowerCase();
+      if (RESTRICTED_TERMS.some((term) => normalized.includes(term))) {
+        throw new BadRequestException("This item is restricted from the parcel network.");
+      }
     }
     if (input.declaredValueMinor !== undefined && input.declaredValueMinor !== null &&
         (!Number.isInteger(input.declaredValueMinor) || input.declaredValueMinor < 0 || input.declaredValueMinor > 100_000_000)) {

@@ -8,6 +8,7 @@ import { NotificationsService } from "../notifications/notifications.service.js"
 import type { CommunitiesService } from "../communities/communities.service.js";
 import { SocialEvents, type SocialRealtimeEvent } from "./social.events.js";
 import { hasMerchantPermission } from "../merchant/merchant.permissions.js";
+import { deriveCloudinaryMediaVariants, destroyCloudinaryAssetByUrl } from "./cloudinary-media.js";
 
 type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
 type SocialFeedResult = Readonly<{ items: readonly Record<string, unknown>[]; nextCursor: string | null }>;
@@ -21,6 +22,10 @@ type ConversationTarget = Readonly<{ userId?: string | null; merchantId?: string
 
 const asQuery = (executor: Pick<PoolClient, "query">): Query => executor.query.bind(executor) as Query;
 const clean = (value: string | null | undefined) => value?.trim() || null;
+const normalizeCatalogSlug = (value: string | null | undefined) => {
+  const slug = clean(value);
+  return slug && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ? slug : null;
+};
 const uniqueIds = (values: readonly string[] | undefined) => [...new Set(values ?? [])];
 const READ_CACHE_TTL_SECONDS = 15;
 
@@ -128,14 +133,18 @@ export class SocialService {
     };
   }
 
-  async discover(userId: string, q: string | undefined, limit: number, offset: number) {
+  async discover(userId: string, q: string | undefined, limit: number, offset: number, catalog?: string | undefined) {
     const search = clean(q);
     if (search && search.length > 120) throw new BadRequestException("Search must be at most 120 characters.");
     const pattern = search ? `%${search.replace(/[\\%_]/g, "\\$&")}%` : "%";
     const take = Math.min(Math.max(limit, 1), 30);
     const skip = Math.max(offset, 0);
-    const [users, merchants, businesses] = await Promise.all([
-      this.database.query<{ id: string; display_name: string | null; handle: string | null; bio: string | null; avatar_url: string | null; follower_count: string; is_following: boolean; follow_status: string | null }>(
+    const catalogRequested = clean(catalog) !== null;
+    const catalogSlug = normalizeCatalogSlug(catalog);
+    type UserRow = { id: string; display_name: string | null; handle: string | null; bio: string | null; avatar_url: string | null; follower_count: string; is_following: boolean; follow_status: string | null };
+    const usersQuery: Promise<{ rows: UserRow[] }> = catalogRequested
+      ? Promise.resolve({ rows: [] })
+      : this.database.query<UserRow>(
         `SELECT u.id,u.display_name,sp.handle,sp.bio,COALESCE(sp.avatar_url,u.avatar_url) AS avatar_url,
            (SELECT count(*)::text FROM social_follows f WHERE f.following_user_id=u.id AND f.status='accepted') AS follower_count,
            EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id=$1 AND f.following_user_id=u.id AND f.status='accepted') AS is_following,
@@ -145,7 +154,9 @@ export class SocialService {
            AND (u.display_name ILIKE $2 OR sp.handle ILIKE $2 OR sp.bio ILIKE $2)
            AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR (b.blocker_user_id=u.id AND b.blocked_user_id=$1))
          ORDER BY follower_count DESC,u.display_name NULLS LAST LIMIT $3 OFFSET $4`, [userId,pattern,take,skip]
-      ),
+      );
+    const [users, merchants, businesses] = await Promise.all([
+      usersQuery,
       this.database.query<{ id: string; display_name: string; description: string | null; logo_url: string | null; handle: string | null; bio: string | null; follower_count: string; is_following: boolean; follow_status: string | null }>(
         `SELECT m.id,m.display_name,m.description,m.logo_url,sp.handle,sp.bio,
            (SELECT count(*)::text FROM social_entity_follows f WHERE f.merchant_id=m.id AND f.status='accepted') AS follower_count,
@@ -153,8 +164,13 @@ export class SocialService {
            (SELECT f.status FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.merchant_id=m.id) AS follow_status
          FROM merchants m LEFT JOIN social_merchant_profiles sp ON sp.merchant_id=m.id
          WHERE m.status='active' AND m.storefront_enabled=true AND COALESCE(sp.visibility,'public')='public'
+           AND (NOT $6::boolean OR EXISTS (
+             SELECT 1 FROM product_categories pc
+             JOIN catalog_categories cc ON cc.id = pc.catalog_category_id AND cc.slug = $5::text AND cc.is_active = true
+             JOIN products p ON p.category_id = pc.id AND p.merchant_id = m.id AND p.is_available = true AND p.archived_at IS NULL
+           ))
            AND (m.display_name ILIKE $2 OR m.description ILIKE $2 OR sp.handle ILIKE $2 OR sp.bio ILIKE $2)
-         ORDER BY follower_count DESC,m.display_name LIMIT $3 OFFSET $4`, [userId,pattern,take,skip]
+         ORDER BY follower_count DESC,m.display_name LIMIT $3 OFFSET $4`, [userId,pattern,take,skip,catalogSlug,catalogRequested]
       ),
       this.database.query<{ id: string; display_name: string; public_description: string | null; handle: string | null; bio: string | null; follower_count: string; is_following: boolean; follow_status: string | null }>(
         `SELECT ba.id,ba.display_name,ba.public_description,sp.handle,sp.bio,
@@ -819,7 +835,7 @@ export class SocialService {
          EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS viewer_liked,
          EXISTS (SELECT 1 FROM social_post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1) AS viewer_bookmarked,
          EXISTS (SELECT 1 FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.author_user_id=$1 AND rp.author_merchant_id IS NULL AND rp.author_business_account_id IS NULL AND rp.is_hidden=false) AS viewer_reposted,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url',COALESCE(mu.media_url,'/v1/social/media/'||mu.id),'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url',COALESCE(mu.media_url,'/v1/social/media/'||mu.id),'sizeBytes',mu.size_bytes,'width',mu.width,'height',mu.height,'thumbnailUrl',mu.thumbnail_url,'hlsUrl',mu.hls_url) ORDER BY pm.sort_order)
                    FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
          op.id AS original_id, op.body AS original_body, op.created_at AS original_created_at,
          op.author_user_id AS original_author_user_id, COALESCE(op.author_merchant_id,op.author_business_account_id,op.author_user_id) AS original_author_entity_id,
@@ -827,7 +843,7 @@ export class SocialService {
          CASE WHEN op.author_merchant_id IS NOT NULL THEN om.logo_url WHEN op.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(osp.avatar_url,ou.avatar_url) END AS original_author_avatar_url,
          COALESCE(omp.handle,obp.handle,osp.handle) AS original_handle,
          CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS original_author_type,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url',COALESCE(omu.media_url,'/v1/social/media/'||omu.id),'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url',COALESCE(omu.media_url,'/v1/social/media/'||omu.id),'sizeBytes',omu.size_bytes,'width',omu.width,'height',omu.height,'thumbnailUrl',omu.thumbnail_url,'hlsUrl',omu.hls_url) ORDER BY opm.sort_order)
                    FROM social_post_media opm JOIN social_media_uploads omu ON omu.id=opm.upload_id WHERE opm.post_id=op.id),'[]'::jsonb) AS original_media
        FROM social_posts p JOIN users u ON u.id=p.author_user_id
        LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
@@ -888,6 +904,12 @@ export class SocialService {
   }
 
   async publicMerchantStorefrontFeed(merchantId: string, limit: number, offset: number, cursorValue?: string) {
+    const version = await this.feedVersion();
+    const cacheKey = `social:public-merchant:v${version}:${cacheKeyPart({ merchantId, limit, offset, cursor: cursorValue ?? null })}`;
+    if (this.redis) {
+      const cached = await this.redis.getJson<SocialFeedResult>(cacheKey);
+      if (cached !== null) return cached;
+    }
     const cursor = decodeKeysetCursor(cursorValue);
     const params: unknown[] = [merchantId];
     let cursorFilter = "";
@@ -905,7 +927,7 @@ export class SocialService {
          (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
          (SELECT count(*)::text FROM social_post_comments c WHERE c.post_id=p.id AND c.deleted_at IS NULL AND c.is_hidden=false) AS comment_count,
          (SELECT count(DISTINCT s.user_id)::text FROM social_post_shares s WHERE s.post_id=p.id) AS share_count,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'contentType',u.content_type,'url','/v1/social/public/media/'||u.id) ORDER BY pm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'contentType',u.content_type,'url','/v1/social/public/media/'||u.id,'width',u.width,'height',u.height,'thumbnailUrl',u.thumbnail_url,'hlsUrl',u.hls_url) ORDER BY pm.sort_order)
            FROM social_post_media pm JOIN social_media_uploads u ON u.id=pm.upload_id AND u.status='attached' WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
          p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,pr.merchant_id AS product_merchant_id,
          COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id=pr.id ORDER BY pi.is_primary DESC,pi.sort_order,pi.created_at LIMIT 1),pr.image_url) AS product_image_url,
@@ -919,7 +941,7 @@ export class SocialService {
       params
     );
     const lastRow = result.rows[result.rows.length - 1];
-    return { items: result.rows.map((row) => ({
+    const value: SocialFeedResult = { items: result.rows.map((row) => ({
       id: row.id,
       body: row.body,
       createdAt: (row.created_at as Date).toISOString(),
@@ -930,10 +952,12 @@ export class SocialService {
       likeCount: Number(row.like_count ?? 0),
       commentCount: Number(row.comment_count ?? 0),
       shareCount: Number(row.share_count ?? 0),
-      media: row.media ?? [],
+      media: enrichMediaList(row.media),
       product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor), currency: row.currency, merchantId: row.product_merchant_id, merchantName: row.merchant_name } : null,
       promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, imageUrl: row.cover_image_url, merchantName: row.merchant_name } : null
     })), nextCursor: lastRow ? encodeKeysetCursor(lastRow) : null };
+    if (this.redis) void this.redis.setJson(cacheKey, value, READ_CACHE_TTL_SECONDS);
+    return value;
   }
 
   async userProfileFeed(viewerId: string, authorUserId: string, limit: number, offset: number, cursor?: string) {
@@ -1065,7 +1089,7 @@ export class SocialService {
          EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS viewer_liked,
          EXISTS (SELECT 1 FROM social_post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1) AS viewer_bookmarked,
          EXISTS (SELECT 1 FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.author_user_id=$1 AND rp.author_merchant_id IS NULL AND rp.author_business_account_id IS NULL AND rp.is_hidden=false) AS viewer_reposted,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url',COALESCE(mu.media_url,'/v1/social/media/'||mu.id),'sizeBytes',mu.size_bytes) ORDER BY pm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url',COALESCE(mu.media_url,'/v1/social/media/'||mu.id),'sizeBytes',mu.size_bytes,'width',mu.width,'height',mu.height,'thumbnailUrl',mu.thumbnail_url,'hlsUrl',mu.hls_url) ORDER BY pm.sort_order)
                    FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
          op.id AS original_id, op.body AS original_body, op.created_at AS original_created_at,
          op.author_user_id AS original_author_user_id, COALESCE(op.author_merchant_id,op.author_business_account_id,op.author_user_id) AS original_author_entity_id,
@@ -1073,7 +1097,7 @@ export class SocialService {
          CASE WHEN op.author_merchant_id IS NOT NULL THEN om.logo_url WHEN op.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(osp.avatar_url,ou.avatar_url) END AS original_author_avatar_url,
          COALESCE(omp.handle,obp.handle,osp.handle) AS original_handle,
          CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS original_author_type,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url',COALESCE(omu.media_url,'/v1/social/media/'||omu.id),'sizeBytes',omu.size_bytes) ORDER BY opm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url',COALESCE(omu.media_url,'/v1/social/media/'||omu.id),'sizeBytes',omu.size_bytes,'width',omu.width,'height',omu.height,'thumbnailUrl',omu.thumbnail_url,'hlsUrl',omu.hls_url) ORDER BY opm.sort_order)
                    FROM social_post_media opm JOIN social_media_uploads omu ON omu.id=opm.upload_id WHERE opm.post_id=op.id),'[]'::jsonb) AS original_media
        FROM social_posts p JOIN users u ON u.id=p.author_user_id
        LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
@@ -1122,11 +1146,11 @@ export class SocialService {
       body: row.body, visibility: row.visibility,
       createdAt, editedAt: toIso(row.edited_at),
       likeCount: Number(row.like_count ?? 0), commentCount: Number(row.comment_count ?? 0), shareCount: Number(row.share_count ?? 0), repostCount: Number(row.repost_count ?? 0),
-      viewerLiked: Boolean(row.viewer_liked), viewerBookmarked: Boolean(row.viewer_bookmarked), viewerReposted: Boolean(row.viewer_reposted), media: row.media ?? [],
+      viewerLiked: Boolean(row.viewer_liked), viewerBookmarked: Boolean(row.viewer_bookmarked), viewerReposted: Boolean(row.viewer_reposted), media: enrichMediaList(row.media),
       product: row.product_id ? { id: row.product_id, name: row.product_name, imageUrl: row.product_image_url, priceMinor: Number(row.product_price_minor ?? 0), currency: row.currency, merchantId: row.merchant_id, merchantName: row.merchant_name } : null,
       promotion: row.promotion_id ? { id: row.promotion_id, name: row.promotion_name, code: row.promotion_code, imageUrl: row.merchant_cover_image_url, merchantName: row.merchant_name } : null,
       community: row.community_id ? { id: row.community_id, name: row.community_name } : null,
-      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: toIso(row.original_created_at), authorUserId: row.original_author_user_id, authorEntityId: row.original_author_entity_id, authorAvatarUrl: row.original_author_avatar_url, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: row.original_media ?? [] } : null
+      repostOf: row.original_id ? { id: row.original_id, body: row.original_body, createdAt: toIso(row.original_created_at), authorUserId: row.original_author_user_id, authorEntityId: row.original_author_entity_id, authorAvatarUrl: row.original_author_avatar_url, authorName: row.original_author_name, authorHandle: row.original_handle, authorType: row.original_author_type, media: enrichMediaList(row.original_media) } : null
     };
   }
 
@@ -1309,36 +1333,129 @@ export class SocialService {
 
   async listReports(limit: number, offset: number, status: "open" | "resolved" | "dismissed" = "open") {
     const lim = Math.min(Math.max(limit, 1), 100); const off = Math.max(offset, 0);
-    const result = await this.database.query<{ id: string; post_id: string; reported_user_id: string; reporter_user_id: string; reason: string; details: string | null; status: string; created_at: Date; post_body: string | null }>(
-      `SELECT r.id,r.post_id,r.reported_user_id,r.reporter_user_id,r.reason,r.details,r.status,r.created_at,p.body AS post_body
+    const post = await this.database.query<{ id: string; post_id: string; reported_user_id: string; reporter_user_id: string; reason: string; details: string | null; status: string; created_at: Date; reviewed_at: Date | null; review_note: string | null; post_body: string | null }>(
+      `SELECT r.id,r.post_id,r.reported_user_id,r.reporter_user_id,r.reason,r.details,r.status,r.created_at,r.reviewed_at,r.review_note,p.body AS post_body
        FROM social_reports r LEFT JOIN social_posts p ON p.id=r.post_id WHERE r.status=$1 ORDER BY r.created_at ASC LIMIT $2 OFFSET $3`, [status, lim, off]
     );
-    return { items: result.rows.map((row) => ({ id: row.id, postId: row.post_id, reportedUserId: row.reported_user_id, reporterUserId: row.reporter_user_id, reason: row.reason, details: row.details, status: row.status, postBody: row.post_body, createdAt: row.created_at.toISOString() })) };
+    const community = await this.database.query<{ id: string; community_id: string; community_name: string | null; reporter_user_id: string; reported_user_id: string | null; kind: string; message_id: string | null; message_body: string | null; reason: string; details: string | null; status: string; created_at: Date; reviewed_at: Date | null; review_note: string | null }>(
+      `SELECT r.id,r.community_id,c.name AS community_name,r.reporter_user_id,r.reported_user_id,r.kind,r.message_id,m.body AS message_body,r.reason,r.details,r.status,r.created_at,r.reviewed_at,r.review_note
+       FROM community_reports r
+       LEFT JOIN social_communities c ON c.id=r.community_id
+       LEFT JOIN community_messages m ON m.id=r.message_id
+       WHERE r.status=$1 ORDER BY r.created_at ASC LIMIT $2 OFFSET $3`, [status, lim, off]
+    );
+    const postTotal = await this.database.query<{ c: string }>("SELECT count(*)::text AS c FROM social_reports WHERE status=$1", [status]);
+    const communityTotal = await this.database.query<{ c: string }>("SELECT count(*)::text AS c FROM community_reports WHERE status=$1", [status]);
+    const items = [
+      ...post.rows.map((row) => ({
+        id: row.id,
+        reportType: "post" as const,
+        kind: "post",
+        communityId: null as string | null,
+        communityName: null as string | null,
+        messageId: null as string | null,
+        messageBody: null as string | null,
+        postId: row.post_id,
+        reportedUserId: row.reported_user_id,
+        reporterUserId: row.reporter_user_id,
+        reason: row.reason,
+        details: row.details,
+        status: row.status,
+        reviewNote: row.review_note,
+        postBody: row.post_body,
+        createdAt: row.created_at.toISOString(),
+        reviewedAt: row.reviewed_at?.toISOString() ?? null
+      })),
+      ...community.rows.map((row) => ({
+        id: row.id,
+        reportType: "community" as const,
+        kind: row.kind,
+        communityId: row.community_id,
+        communityName: row.community_name,
+        messageId: row.message_id,
+        messageBody: row.message_body ? row.message_body.slice(0, 300) : null,
+        postId: null as string | null,
+        reportedUserId: row.reported_user_id,
+        reporterUserId: row.reporter_user_id,
+        reason: row.reason,
+        details: row.details,
+        status: row.status,
+        reviewNote: row.review_note,
+        postBody: null as string | null,
+        createdAt: row.created_at.toISOString(),
+        reviewedAt: row.reviewed_at?.toISOString() ?? null
+      }))
+    ].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, lim);
+    return { items, total: Number(postTotal.rows[0]?.c ?? 0) + Number(communityTotal.rows[0]?.c ?? 0) };
   }
 
-  async moderateReport(moderatorId: string, reportId: string, decision: "hide_post" | "dismiss", note: string | undefined, requestId: string | null) {
+  async moderateReport(moderatorId: string, reportId: string, decision: "hide_post" | "dismiss" | "dismissed" | "resolve" | "resolved" | "hide_message" | "remove_member", note: string | undefined, requestId: string | null, reportType?: "post" | "community") {
     const normalizedNote = clean(note);
     if (normalizedNote && normalizedNote.length > 500) throw new BadRequestException("Moderation notes must be at most 500 characters.");
-    await this.database.withTransaction(async (client) => {
+    const normalizedDecision = decision === "dismissed" ? "dismiss" : decision === "resolved" ? "resolve" : decision;
+    const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
-      const reportResult = await query<{ id: string; post_id: string; status: string }>("SELECT id,post_id,status FROM social_reports WHERE id=$1 FOR UPDATE", [reportId]);
-      const report = reportResult.rows[0];
+      let targetType = reportType ?? null;
+      let postReport: { id: string; post_id: string; status: string } | null = null;
+      let communityReport: { id: string; community_id: string; kind: string; message_id: string | null; reported_user_id: string | null; status: string } | null = null;
+      if (targetType !== "community") {
+        const found = await query<{ id: string; post_id: string; status: string }>("SELECT id,post_id,status FROM social_reports WHERE id=$1 FOR UPDATE", [reportId]);
+        postReport = found.rows[0] ?? null;
+        if (postReport) targetType = "post";
+      }
+      if (!postReport && targetType !== "post") {
+        const found = await query<{ id: string; community_id: string; kind: string; message_id: string | null; reported_user_id: string | null; status: string }>(
+          "SELECT id,community_id,kind,message_id,reported_user_id,status FROM community_reports WHERE id=$1 FOR UPDATE",
+          [reportId]
+        );
+        communityReport = found.rows[0] ?? null;
+        if (communityReport) targetType = "community";
+      }
+      if (targetType === "post") {
+        const report = postReport;
+        if (!report) throw new NotFoundException("Report not found.");
+        if (report.status !== "open") throw new ConflictException("This report has already been reviewed.");
+        if (normalizedDecision !== "hide_post" && normalizedDecision !== "dismiss") throw new BadRequestException("Unsupported moderation action for post reports.");
+        if (normalizedDecision === "hide_post") {
+          const hidden = await query("UPDATE social_posts SET is_hidden=true,hidden_reason=$2,updated_at=now() WHERE id=$1 RETURNING id", [report.post_id, normalizedNote ?? "Removed by moderation"]);
+          if (!hidden.rows[0]) throw new NotFoundException("Reported post not found.");
+          await query("UPDATE social_post_comments SET is_hidden=true,updated_at=now() WHERE post_id=$1", [report.post_id]);
+        }
+        const status = normalizedDecision === "hide_post" ? "resolved" : "dismissed";
+        await query("UPDATE social_reports SET status=$2,reviewed_by=$3,review_note=$4,reviewed_at=now(),updated_at=now() WHERE id=$1", [report.id, status, moderatorId, normalizedNote]);
+        await this.audit.record({ actorUserId: moderatorId, action: normalizedDecision === "hide_post" ? "social.report_post_hidden" : "social.report_dismissed", entityType: "social_report", entityId: report.id, requestId, metadata: { postId: report.post_id, decision: normalizedDecision, note: normalizedNote } }, client);
+        return { id: reportId, status, hiddenPost: normalizedDecision === "hide_post" };
+      }
+
+      const report = communityReport;
       if (!report) throw new NotFoundException("Report not found.");
       if (report.status !== "open") throw new ConflictException("This report has already been reviewed.");
-      if (decision === "hide_post") {
-        const hidden = await query("UPDATE social_posts SET is_hidden=true,hidden_reason=$2,updated_at=now() WHERE id=$1 RETURNING id", [report.post_id, normalizedNote ?? "Removed by moderation"]);
-        if (!hidden.rows[0]) throw new NotFoundException("Reported post not found.");
+      if (normalizedDecision === "hide_message") {
+        if (!report.message_id) throw new BadRequestException("This report has no message to hide.");
+        const hidden = await query("UPDATE community_messages SET deleted_at=now() WHERE id=$1 RETURNING id", [report.message_id]);
+        if (!hidden.rows[0]) throw new NotFoundException("Reported message not found.");
+      } else if (normalizedDecision === "remove_member") {
+        if (!report.reported_user_id) throw new BadRequestException("This report has no member to remove.");
+        await query("DELETE FROM social_community_members WHERE community_id=$1 AND user_id=$2", [report.community_id, report.reported_user_id]);
+        await query("DELETE FROM community_permission_grants WHERE community_id=$1 AND user_id=$2", [report.community_id, report.reported_user_id]);
+        await query("DELETE FROM community_mutes WHERE community_id=$1 AND user_id=$2", [report.community_id, report.reported_user_id]);
+        await query("DELETE FROM community_unread WHERE community_id=$1 AND user_id=$2", [report.community_id, report.reported_user_id]);
+      } else if (normalizedDecision !== "dismiss" && normalizedDecision !== "resolve") {
+        throw new BadRequestException("Unsupported moderation action for community reports.");
       }
-      await query("UPDATE social_post_comments SET is_hidden=true,updated_at=now() WHERE post_id=$1 AND $2::text='hide_post'", [report.post_id, decision]);
-      await query("UPDATE social_reports SET status=$2,reviewed_by=$3,review_note=$4,reviewed_at=now(),updated_at=now() WHERE id=$1", [report.id, decision === "hide_post" ? "resolved" : "dismissed", moderatorId, normalizedNote]);
-      await this.audit.record({ actorUserId: moderatorId, action: decision === "hide_post" ? "social.report_post_hidden" : "social.report_dismissed", entityType: "social_report", entityId: report.id, requestId, metadata: { postId: report.post_id, decision, note: normalizedNote } }, client);
+      const status = normalizedDecision === "dismiss" ? "dismissed" : "resolved";
+      await query("UPDATE community_reports SET status=$2,reviewed_by=$3,review_note=$4,reviewed_at=now(),updated_at=now() WHERE id=$1", [report.id, status, moderatorId, normalizedNote]);
+      await this.audit.record({ actorUserId: moderatorId, action: "social.community_report_moderated", entityType: "community_report", entityId: report.id, requestId, metadata: { communityId: report.community_id, decision: normalizedDecision, note: normalizedNote, messageId: report.message_id, reportedUserId: report.reported_user_id } }, client);
+      return { id: reportId, status, reportType: "community" as const, hiddenPost: false };
     });
-    return { id: reportId, status: decision === "hide_post" ? "resolved" : "dismissed" };
+    if (result.hiddenPost) await this.invalidateFeedCache();
+    return result.reportType === "community" ? { id: result.id, status: result.status, reportType: result.reportType } : { id: result.id, status: result.status };
   }
 
   async trending(userId: string, limit: number) {
     const lim = Math.min(Math.max(limit, 1), 50);
-    const cacheKey = `social:trending:${cacheKeyPart({ userId, lim })}`;
+    const version = await this.feedVersion();
+    const cacheKey = `social:trending:v${version}:${cacheKeyPart({ userId, lim })}`;
     const cached = this.redis ? await this.redis.getJson<{ items: readonly unknown[] }>(cacheKey) : null;
     if (cached !== null) return cached;
     const result = await this.database.query<{ id: string; display_name: string; merchant_id: string; merchant_name: string; base_price_minor: string; currency: string; category_slug: string | null; engagement: number }>(
@@ -1378,52 +1495,147 @@ export class SocialService {
     return value;
   }
 
+  private slugifyCommunityName(value: string) {
+    const slug = value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-").slice(0, 60);
+    return slug.length >= 3 ? slug : "community";
+  }
+
+  private validateCommunityCatalogSlug(raw: string | null | undefined) {
+    const catalog = clean(raw)?.toLowerCase();
+    if (!catalog) return null;
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(catalog)) throw new BadRequestException("Choose a valid catalog.");
+    return catalog;
+  }
+
+  private async resolveCommunityCatalog(input: Readonly<{ catalog?: string | null; merchantId?: string | null; businessAccountId?: string | null }>, executor: Query) {
+    const requested = this.validateCommunityCatalogSlug(input.catalog);
+    if (requested) {
+      const found = await executor<{ slug: string }>("SELECT slug FROM catalog_categories WHERE slug=$1 AND is_active=true", [requested]);
+      if (!found.rows[0]) throw new BadRequestException("Catalog not found.");
+      return found.rows[0].slug;
+    }
+    if (input.merchantId) {
+      const byMerchant = await executor<{ slug: string }>(
+        `SELECT sc.slug FROM merchant_service_categories msc
+         JOIN service_categories sc ON sc.id=msc.service_category_id AND sc.is_active=true
+         WHERE msc.merchant_id=$1 ORDER BY sc.sort_order ASC, sc.slug ASC LIMIT 1`, [input.merchantId]
+      );
+      if (byMerchant.rows[0]?.slug) return byMerchant.rows[0].slug;
+    }
+    if (input.businessAccountId) {
+      const byBusiness = await executor<{ slug: string }>(
+        `SELECT cc.slug
+         FROM business_accounts ba
+         JOIN catalog_categories cc ON cc.is_active=true AND (cc.slug=ba.business_kind OR ba.business_kind = ANY(cc.business_kinds))
+         WHERE ba.id=$1 ORDER BY cc.sort_order ASC, cc.slug ASC LIMIT 1`, [input.businessAccountId]
+      );
+      if (byBusiness.rows[0]?.slug) return byBusiness.rows[0].slug;
+    }
+    const fallback = await executor<{ slug: string }>("SELECT slug FROM catalog_categories WHERE is_active=true ORDER BY sort_order ASC, slug ASC LIMIT 1");
+    return fallback.rows[0]?.slug ?? null;
+  }
+
   async createCommunity(userId: string, input: Readonly<{
-    name: string; slug: string; description: string; visibility: "public" | "private";
+    name: string; slug?: string | null; description: string; visibility: "public" | "private";
+    communityType?: "group" | "channel" | null; catalog?: string | null; rules?: string | null;
+    joinRequiresApproval?: boolean | null; avatarUrl?: string | null; coverUrl?: string | null;
     merchantId?: string | null; businessAccountId?: string | null;
   }>, requestId: string | null) {
-    const name = input.name.trim(); const slug = input.slug.trim().toLowerCase(); const description = input.description.trim();
+    const name = input.name.trim();
+    const description = input.description.trim();
+    const rules = clean(input.rules);
+    const avatarUrl = clean(input.avatarUrl);
+    const coverUrl = clean(input.coverUrl);
+    const communityType = input.communityType === "channel" ? "channel" : "group";
     if (name.length < 2 || name.length > 80 || description.length < 1 || description.length > 1200) throw new BadRequestException("Community name or description is outside the allowed length.");
-    if (!/^[a-z0-9][a-z0-9-]{2,59}$/.test(slug)) throw new BadRequestException("Community URL must use 3–60 lowercase letters, numbers, and hyphens.");
+    if (rules && rules.length > 2000) throw new BadRequestException("Community rules must be at most 2,000 characters.");
+    if (avatarUrl && (!this.isSafePublicUrl(avatarUrl) || avatarUrl.length > 2048)) throw new BadRequestException("Avatar URL is invalid.");
+    if (coverUrl && (!this.isSafePublicUrl(coverUrl) || coverUrl.length > 2048)) throw new BadRequestException("Cover URL is invalid.");
     if (Number(Boolean(input.merchantId)) + Number(Boolean(input.businessAccountId)) > 1) throw new BadRequestException("Choose one community owner.");
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
       if (input.merchantId) await this.requireMerchantManager(userId, input.merchantId, query);
       if (input.businessAccountId) await this.requireBusinessAdministrator(userId, input.businessAccountId, query);
+      const catalog = await this.resolveCommunityCatalog(input, query);
+      const explicit = clean(input.slug)?.toLowerCase() ?? null;
+      let slug = explicit;
+      if (slug) {
+        if (!/^[a-z0-9][a-z0-9-]{2,59}$/.test(slug)) throw new BadRequestException("Community URL must use 3–60 lowercase letters, numbers, and hyphens.");
+        const taken = await query("SELECT 1 FROM social_communities WHERE slug=$1", [slug]);
+        if (taken.rows[0]) throw new ConflictException("That community URL is already in use.");
+      } else {
+        const base = this.slugifyCommunityName(name);
+        slug = base;
+        let n = 2;
+        while ((await query("SELECT 1 FROM social_communities WHERE slug=$1", [slug])).rows[0]) {
+          const suffix = `-${n++}`;
+          slug = `${base.slice(0, Math.max(3, 60 - suffix.length))}${suffix}`;
+        }
+      }
+      const joinRequiresApproval = input.joinRequiresApproval ?? (input.visibility === "private");
       const inserted = await query<{ id: string }>(
-        `INSERT INTO social_communities (slug,name,description,visibility,join_requires_approval,owner_user_id,owner_merchant_id,owner_business_account_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [slug,name,description,input.visibility,input.visibility === "private",userId,input.merchantId ?? null,input.businessAccountId ?? null]
+        `INSERT INTO social_communities (slug,name,description,visibility,join_requires_approval,owner_user_id,owner_merchant_id,owner_business_account_id,community_type,catalog_slug,avatar_url,cover_url,rules)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+        [slug,name,description,input.visibility,joinRequiresApproval,userId,input.merchantId ?? null,input.businessAccountId ?? null,communityType,catalog,avatarUrl,coverUrl,rules]
       );
       const id = inserted.rows[0]?.id;
       if (!id) throw new Error("Community could not be created.");
       await query("INSERT INTO social_community_members (community_id,user_id,member_role,status,responded_at) VALUES ($1,$2,'owner','active',now())", [id,userId]);
-      await this.audit.record({ actorUserId: userId, action: "social.community_created", entityType: "social_community", entityId: id, requestId, metadata: { slug, visibility: input.visibility, merchantId: input.merchantId ?? null, businessAccountId: input.businessAccountId ?? null } }, client);
-      return { id, slug, name, description, visibility: input.visibility };
+      await this.audit.record({ actorUserId: userId, action: "social.community_created", entityType: "social_community", entityId: id, requestId, metadata: { slug, visibility: input.visibility, communityType, catalog, merchantId: input.merchantId ?? null, businessAccountId: input.businessAccountId ?? null } }, client);
+      return { id, slug, name, description, visibility: input.visibility, communityType, catalog, rules, joinRequiresApproval, avatarUrl, coverUrl };
     });
     return result;
   }
 
-  async communities(userId: string, q: string | undefined, limit: number, offset: number, mine = false) {
+  async communities(userId: string, q: string | undefined, limit: number, offset: number, mine = false, catalog?: string) {
     const search = clean(q);
-    const result = await this.database.query<{ id: string; slug: string; name: string; description: string; visibility: string; owner_user_id: string; owner_merchant_id: string | null; owner_business_account_id: string | null; member_count: string; membership_status: string | null }>(
-      `SELECT c.id,c.slug,c.name,c.description,c.visibility,c.owner_user_id,c.owner_merchant_id,c.owner_business_account_id,
+    const catalogSlug = this.validateCommunityCatalogSlug(catalog);
+    if (catalog && !catalogSlug) throw new BadRequestException("Choose a valid catalog.");
+    const result = await this.database.query<{ id: string; slug: string; name: string; description: string; visibility: string; community_type: string; catalog_slug: string | null; avatar_url: string | null; cover_url: string | null; rules: string | null; join_requires_approval: boolean; owner_user_id: string; owner_merchant_id: string | null; owner_business_account_id: string | null; member_count: string; membership_status: string | null }>(
+      `SELECT c.id,c.slug,c.name,c.description,c.visibility,c.community_type,c.catalog_slug,c.avatar_url,c.cover_url,c.rules,c.join_requires_approval,c.owner_user_id,c.owner_merchant_id,c.owner_business_account_id,
          (SELECT count(*)::text FROM social_community_members cm WHERE cm.community_id=c.id AND cm.status='active') AS member_count,
          mine.status AS membership_status FROM social_communities c
        LEFT JOIN social_community_members mine ON mine.community_id=c.id AND mine.user_id=$1
-       WHERE ($2::boolean=false AND c.visibility='public' OR $2::boolean=true AND (mine.user_id IS NOT NULL OR c.owner_user_id=$1))
+       WHERE ($2::boolean=false OR (mine.status='active' OR c.owner_user_id=$1))
          AND ($3::text IS NULL OR c.name ILIKE '%'||$3||'%' OR c.description ILIKE '%'||$3||'%')
-       ORDER BY CASE WHEN mine.status='active' THEN 0 ELSE 1 END,c.created_at DESC LIMIT $4 OFFSET $5`,
-      [userId,mine,search,Math.min(Math.max(limit,1),50),Math.max(offset,0)]
+         AND ($6::text IS NULL OR c.catalog_slug=$6)
+       ORDER BY CASE WHEN mine.status='active' OR c.owner_user_id=$1 THEN 0 ELSE 1 END,c.created_at DESC LIMIT $4 OFFSET $5`,
+      [userId,mine,search,Math.min(Math.max(limit,1),50),Math.max(offset,0),catalogSlug]
     );
-    return { items: result.rows.map((row) => ({ id: row.id, slug: row.slug, name: row.name, description: row.description, visibility: row.visibility, ownerUserId: row.owner_user_id, ownerMerchantId: row.owner_merchant_id, ownerBusinessAccountId: row.owner_business_account_id, memberCount: Number(row.member_count), membershipStatus: row.membership_status })) };
+    return { items: result.rows.map((row) => {
+      const membershipStatus = row.membership_status;
+      const isMember = membershipStatus === "active" || row.owner_user_id === userId;
+      const masked = !mine && row.visibility === "private" && !isMember;
+      return {
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        description: masked ? "" : row.description,
+        visibility: row.visibility,
+        communityType: row.community_type,
+        catalog: masked ? null : row.catalog_slug,
+        avatarUrl: masked ? null : row.avatar_url,
+        coverUrl: masked ? null : row.cover_url,
+        rules: masked ? null : row.rules,
+        joinRequiresApproval: masked ? null : row.join_requires_approval,
+        ownerUserId: masked ? null : row.owner_user_id,
+        ownerMerchantId: masked ? null : row.owner_merchant_id,
+        ownerBusinessAccountId: masked ? null : row.owner_business_account_id,
+        memberCount: masked ? null : Number(row.member_count),
+        membershipStatus,
+        privateMasked: masked
+      };
+    }) };
   }
 
   async joinCommunity(userId: string, communityId: string) {
     const result = await this.database.withTransaction(async (client) => {
       const query = asQuery(client);
-      const community = await query<{ visibility: string; join_requires_approval: boolean }>("SELECT visibility,join_requires_approval FROM social_communities WHERE id=$1 FOR SHARE", [communityId]);
+      const community = await query<{ visibility: string; join_requires_approval: boolean; owner_user_id: string }>("SELECT visibility,join_requires_approval,owner_user_id FROM social_communities WHERE id=$1 FOR SHARE", [communityId]);
       const row = community.rows[0];
       if (!row) throw new NotFoundException("Community not found.");
+      const banned = await query("SELECT 1 FROM community_bans WHERE community_id=$1 AND user_id=$2", [communityId, userId]);
+      if (banned.rows[0]) throw new ForbiddenException("You are banned from this community.");
       const desired = row.visibility === "public" && !row.join_requires_approval ? "active" : "pending";
       await query(
         `INSERT INTO social_community_members (community_id,user_id,status,responded_at) VALUES ($1,$2,$3,CASE WHEN $3='active' THEN now() ELSE NULL END)
@@ -1432,6 +1644,20 @@ export class SocialService {
       );
       const current = await query<{ status: string }>("SELECT status FROM social_community_members WHERE community_id=$1 AND user_id=$2", [communityId,userId]);
       const status = current.rows[0]?.status ?? desired;
+      if (status === "pending") {
+        const approvers = await query<{ user_id: string }>(
+          `SELECT DISTINCT user_id FROM (
+             SELECT owner_user_id AS user_id FROM social_communities WHERE id=$1
+             UNION
+             SELECT cpg.user_id FROM community_permission_grants cpg
+             WHERE cpg.community_id=$1 AND cpg.scope_type='group' AND cpg.capability='approve_requests'
+           ) approvers WHERE user_id IS NOT NULL AND user_id<>$2`,
+          [communityId, userId]
+        );
+        for (const approver of approvers.rows) {
+          await this.notifyUser(approver.user_id, "community.join_requested", "Join request", "Someone requested to join your community.", { communityId, requesterUserId: userId }, client);
+        }
+      }
       return { status, changed: status === desired };
     });
     if (result.changed || result.status === "pending" || result.status === "active") {
@@ -1442,14 +1668,28 @@ export class SocialService {
   }
 
   async leaveCommunity(userId: string, communityId: string) {
-    const result = await this.database.query<{ user_id: string }>(
-      "DELETE FROM social_community_members WHERE community_id=$1 AND user_id=$2 AND member_role<>'owner' RETURNING user_id",
-      [communityId, userId]
-    );
-    if (result.rows[0]) {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const community = await query<{ owner_user_id: string }>("SELECT owner_user_id FROM social_communities WHERE id=$1", [communityId]);
+      const row = community.rows[0];
+      if (!row) throw new NotFoundException("Community not found.");
+      const member = await query<{ member_role: string }>("SELECT member_role FROM social_community_members WHERE community_id=$1 AND user_id=$2", [communityId, userId]);
+      if (row.owner_user_id === userId || member.rows[0]?.member_role === "owner") throw new ConflictException("Transfer ownership before leaving the community.");
+      const deleted = await query<{ user_id: string }>(
+        "DELETE FROM social_community_members WHERE community_id=$1 AND user_id=$2 AND member_role<>'owner' RETURNING user_id",
+        [communityId, userId]
+      );
+      if (deleted.rows[0]) {
+        await query("DELETE FROM community_permission_grants WHERE community_id=$1 AND user_id=$2", [communityId, userId]);
+        await query("DELETE FROM community_mutes WHERE community_id=$1 AND user_id=$2", [communityId, userId]);
+        await query("DELETE FROM community_unread WHERE community_id=$1 AND user_id=$2", [communityId, userId]);
+      }
+      return { left: Boolean(deleted.rows[0]) };
+    });
+    if (result.left) {
       this.publishRealtime({ type: "community.join.changed", communityId, actorUserId: userId, memberUserId: userId, status: "left" });
     }
-    return { left: Boolean(result.rows[0]) };
+    return result;
   }
 
   async communityRequests(userId: string, communityId: string, limit: number, offset: number) {
@@ -1474,6 +1714,84 @@ export class SocialService {
     await this.notifyUser(memberUserId, `social.community_${decision}`, decision === "accept" ? "Community request accepted" : "Community request declined", decision === "accept" ? "Your request to join was accepted." : "Your request to join was declined.", { communityId });
     this.publishRealtime({ type: "community.join.changed", communityId, actorUserId: userId, memberUserId, status: decision === "accept" ? "active" : "declined" });
     return { status: decision === "accept" ? "active" : "declined" };
+  }
+
+  async transferOwnership(userId: string, communityId: string, targetUserId: string, requestId: string | null) {
+    if (userId === targetUserId) throw new BadRequestException("Choose a different member.");
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      const community = await query<{ owner_user_id: string }>("SELECT owner_user_id FROM social_communities WHERE id=$1 FOR UPDATE", [communityId]);
+      const row = community.rows[0];
+      if (!row) throw new NotFoundException("Community not found.");
+      if (row.owner_user_id !== userId) throw new ForbiddenException("Only the community owner can transfer ownership.");
+      const banned = await query("SELECT 1 FROM community_bans WHERE community_id=$1 AND user_id=$2", [communityId, targetUserId]);
+      if (banned.rows[0]) throw new ConflictException("This member is banned from the community.");
+      const target = await query<{ status: string }>("SELECT status FROM social_community_members WHERE community_id=$1 AND user_id=$2 FOR UPDATE", [communityId, targetUserId]);
+      if (target.rows[0]?.status !== "active") throw new ConflictException("Ownership can only be transferred to an active member.");
+      await query("UPDATE social_communities SET owner_user_id=$2, updated_at=now() WHERE id=$1", [communityId, targetUserId]);
+      await query("UPDATE social_community_members SET member_role='admin' WHERE community_id=$1 AND user_id=$2", [communityId, userId]);
+      await query(
+        `INSERT INTO social_community_members (community_id,user_id,member_role,status,responded_at)
+         VALUES ($1,$2,'owner','active',now())
+         ON CONFLICT (community_id,user_id) DO UPDATE SET member_role='owner', status='active', responded_at=COALESCE(social_community_members.responded_at, now())`,
+        [communityId, targetUserId]
+      );
+      await query("UPDATE community_channels SET owner_user_id=$3 WHERE community_id=$1 AND owner_user_id=$2", [communityId, userId, targetUserId]);
+      await query(
+        `INSERT INTO community_permission_grants (community_id,user_id,scope_type,capability,granted_by_user_id)
+         SELECT $1,$2,'group',cap,$2 FROM (VALUES ('edit_info'),('add_members'),('remove_members'),('approve_requests'),('delete_messages'),('pin_messages'),('manage_channels'),('manage_settings'),('manage_permissions')) AS caps(cap)
+         ON CONFLICT DO NOTHING`,
+        [communityId, targetUserId]
+      );
+      await this.audit.record({ actorUserId: userId, action: "social.community_ownership_transferred", entityType: "social_community", entityId: communityId, requestId, metadata: { fromUserId: userId, toUserId: targetUserId } }, client);
+      await this.notifyUser(targetUserId, "social.community_owner_transferred", "Community ownership transferred", "You are now the owner of this community.", { communityId, fromUserId: userId }, client);
+      return { ownerUserId: targetUserId };
+    });
+    this.publishRealtime({ type: "community.join.changed", communityId, actorUserId: userId, memberUserId: targetUserId, status: "active" });
+    return result;
+  }
+
+  async updateCommunityProfile(userId: string, communityId: string, input: Readonly<{
+    name?: string; description?: string; rules?: string | null; visibility?: "public" | "private";
+    joinRequiresApproval?: boolean | null; communityType?: "group" | "channel"; catalog?: string | null;
+    avatarUrl?: string | null; coverUrl?: string | null;
+  }>, requestId: string | null) {
+    const result = await this.database.withTransaction(async (client) => {
+      const query = asQuery(client);
+      await this.requireCommunityManager(userId, communityId);
+      const current = await query<{ name: string; description: string; rules: string | null; visibility: string; join_requires_approval: boolean; community_type: string; catalog_slug: string | null; avatar_url: string | null; cover_url: string | null }>(
+        "SELECT name,description,rules,visibility,join_requires_approval,community_type,catalog_slug,avatar_url,cover_url FROM social_communities WHERE id=$1 FOR UPDATE",
+        [communityId]
+      );
+      const row = current.rows[0];
+      if (!row) throw new NotFoundException("Community not found.");
+      const name = input.name !== undefined ? input.name.trim() : row.name;
+      const description = input.description !== undefined ? input.description.trim() : row.description;
+      const rules = input.rules !== undefined ? clean(input.rules) : row.rules;
+      const visibility = input.visibility ?? (row.visibility === "private" ? "private" : "public");
+      const joinRequiresApproval = input.joinRequiresApproval ?? row.join_requires_approval;
+      const communityType = input.communityType ?? (row.community_type === "channel" ? "channel" : "group");
+      let catalog = row.catalog_slug;
+      if (input.catalog !== undefined) {
+        catalog = await this.resolveCommunityCatalog({ catalog: input.catalog }, query);
+      }
+      const avatarUrl = input.avatarUrl !== undefined ? clean(input.avatarUrl) : row.avatar_url;
+      const coverUrl = input.coverUrl !== undefined ? clean(input.coverUrl) : row.cover_url;
+      if (name.length < 2 || name.length > 80 || description.length < 1 || description.length > 1200) throw new BadRequestException("Community name or description is outside the allowed length.");
+      if (rules && rules.length > 2000) throw new BadRequestException("Community rules must be at most 2,000 characters.");
+      if (avatarUrl && (!this.isSafePublicUrl(avatarUrl) || avatarUrl.length > 2048)) throw new BadRequestException("Avatar URL is invalid.");
+      if (coverUrl && (!this.isSafePublicUrl(coverUrl) || coverUrl.length > 2048)) throw new BadRequestException("Cover URL is invalid.");
+      await query(
+        `UPDATE social_communities SET name=$2,description=$3,rules=$4,visibility=$5,join_requires_approval=$6,community_type=$7,catalog_slug=$8,avatar_url=$9,cover_url=$10,updated_at=now() WHERE id=$1`,
+        [communityId, name, description, rules, visibility, joinRequiresApproval, communityType, catalog, avatarUrl, coverUrl]
+      );
+      await this.audit.record({ actorUserId: userId, action: "social.community_updated", entityType: "social_community", entityId: communityId, requestId, metadata: { name, visibility, communityType, catalog } }, client);
+      return { id: communityId, name, description, rules, visibility, joinRequiresApproval, communityType, catalog, avatarUrl, coverUrl, oldAvatarUrl: row.avatar_url, oldCoverUrl: row.cover_url };
+    });
+    await this.deleteReplacedCommunityMedia(result.oldAvatarUrl, result.avatarUrl);
+    await this.deleteReplacedCommunityMedia(result.oldCoverUrl, result.coverUrl);
+    const { oldAvatarUrl: _a, oldCoverUrl: _c, ...payload } = result;
+    return payload;
   }
 
   async createConversation(userId: string, target: ConversationTarget, body: string, requestId: string | null) {
@@ -1779,6 +2097,17 @@ export class SocialService {
     } catch { return false; }
   }
 
+  private async deleteReplacedCommunityMedia(previous: string | null | undefined, next: string | null | undefined) {
+    const oldUrl = clean(previous);
+    const nextUrl = clean(next);
+    if (!oldUrl || oldUrl === nextUrl) return;
+    try {
+      await destroyCloudinaryAssetByUrl(oldUrl);
+    } catch {
+      return;
+    }
+  }
+
   private async lockPair(client: PoolClient, firstUserId: string, secondUserId: string) {
     const pair = [firstUserId,secondUserId].sort().join(":");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`social-pair:${pair}`]);
@@ -1787,4 +2116,34 @@ export class SocialService {
 
 function cacheKeyPart(value: unknown): string {
   return encodeURIComponent(JSON.stringify(value ?? null));
+}
+
+function enrichMediaList(raw: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((entry) => {
+    const item = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+    const contentType = typeof item.contentType === "string" ? item.contentType : "";
+    const url = typeof item.url === "string" ? item.url : null;
+    const derived = deriveCloudinaryMediaVariants(url, contentType);
+    const mediaType = contentType.startsWith("image/")
+      ? "image"
+      : contentType.startsWith("video/")
+        ? "video"
+        : contentType.startsWith("audio/")
+          ? "audio"
+          : "file";
+    const width = typeof item.width === "number" && Number.isFinite(item.width) && item.width > 0 ? item.width : null;
+    const height = typeof item.height === "number" && Number.isFinite(item.height) && item.height > 0 ? item.height : null;
+    return {
+      ...item,
+      mediaType,
+      width,
+      height,
+      thumbnailUrl: typeof item.thumbnailUrl === "string" && item.thumbnailUrl ? item.thumbnailUrl : derived.thumbnailUrl,
+      blurPlaceholderUrl: derived.blurPlaceholderUrl,
+      cardUrl: derived.cardUrl ?? url,
+      fullUrl: derived.fullUrl ?? url,
+      hlsUrl: typeof item.hlsUrl === "string" && item.hlsUrl ? item.hlsUrl : derived.hlsUrl
+    };
+  });
 }

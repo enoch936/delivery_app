@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from "class-validator";
 import type { FastifyReply } from "fastify";
 import { RateLimit, RateLimitGuard } from "../../common/rate-limit.guard.js";
 import { requireUser, requestId } from "../../common/auth-context.js";
@@ -38,9 +38,10 @@ class ReportPostDto {
   @IsIn(["spam", "harassment", "hate", "misinformation", "unsafe", "other"]) reason!: string;
   @IsOptional() @IsString() @Length(0, 500) details?: string;
 }
-class ModerateReportDto {
-  @IsIn(["hide_post", "dismiss"]) decision!: "hide_post" | "dismiss";
+export class ModerateReportDto {
+  @IsOptional() @IsIn(["hide_post", "dismiss", "dismissed", "resolve", "resolved", "hide_message", "remove_member"]) decision?: "hide_post" | "dismiss" | "dismissed" | "resolve" | "resolved" | "hide_message" | "remove_member";
   @IsOptional() @IsString() @Length(0, 500) note?: string;
+  @IsOptional() @IsIn(["post", "community"]) reportType?: "post" | "community";
 }
 class FollowDecisionDto { @IsIn(["accept", "decline"]) decision!: "accept" | "decline"; }
 class PageQuery {
@@ -51,8 +52,14 @@ class PageQuery {
   @IsOptional() @IsBoolean() mine?: boolean;
   @IsOptional() @IsString() @Length(1, 120) q?: string;
 }
-class DiscoverQuery extends PageQuery {
+export class DiscoverQuery extends PageQuery {
   @IsOptional() @IsString() @Length(0, 120) declare q?: string;
+  @IsOptional() @IsString() @Length(1, 120) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+  catalog?: string;
+}
+export class CommunityListQuery extends PageQuery {
+  @IsOptional() @IsString() @Length(1, 120) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+  catalog?: string;
 }
 class CommentDto {
   @IsOptional() @IsString() @Length(0, 2000) body?: string | null;
@@ -65,14 +72,32 @@ class ShareDto {
   @IsOptional() @IsString() @Length(0, 500) caption?: string;
   @IsOptional() @IsIn(["in_app","copy_link","external"]) channel?: "in_app" | "copy_link" | "external";
 }
-class CommunityDto {
+export class CommunityDto {
   @IsString() @Length(2, 80) name!: string;
-  @IsString() @Length(3, 60) slug!: string;
+  @IsOptional() @IsString() @Matches(/^[a-z0-9][a-z0-9-]{2,59}$/) slug?: string;
   @IsString() @Length(1, 1200) description!: string;
   @IsIn(["public", "private"]) visibility!: "public" | "private";
+  @IsOptional() @IsIn(["group", "channel"]) communityType?: "group" | "channel";
+  @IsOptional() @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) catalog?: string;
+  @IsOptional() @IsString() @Length(0, 2000) rules?: string;
+  @IsOptional() @IsBoolean() joinRequiresApproval?: boolean;
+  @IsOptional() @IsString() @Length(1, 2048) avatarUrl?: string;
+  @IsOptional() @IsString() @Length(1, 2048) coverUrl?: string;
   @IsOptional() @IsUUID() merchantId?: string | null;
   @IsOptional() @IsUUID() businessAccountId?: string | null;
 }
+class UpdateCommunityDto {
+  @IsOptional() @IsString() @Length(2, 80) name?: string;
+  @IsOptional() @IsString() @Length(1, 1200) description?: string;
+  @IsOptional() @IsIn(["public", "private"]) visibility?: "public" | "private";
+  @IsOptional() @IsIn(["group", "channel"]) communityType?: "group" | "channel";
+  @IsOptional() @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) catalog?: string;
+  @IsOptional() @IsString() @Length(0, 2000) rules?: string;
+  @IsOptional() @IsBoolean() joinRequiresApproval?: boolean;
+  @IsOptional() @IsString() @Length(1, 2048) avatarUrl?: string | null;
+  @IsOptional() @IsString() @Length(1, 2048) coverUrl?: string | null;
+}
+class TransferCommunityDto { @IsUUID() targetUserId!: string; }
 class MessageStartDto {
   @IsOptional() @IsUUID() userId?: string | null;
   @IsOptional() @IsUUID() merchantId?: string | null;
@@ -133,8 +158,9 @@ export class SocialController {
   actors(@Req() request: AuthenticatedRequest) { return this.social.managedActors(requireUser(request).id); }
 
   @Get("discover")
+  @Header("Cache-Control", "private, max-age=15, stale-while-revalidate=60")
   discover(@Req() request: AuthenticatedRequest, @Query() query: DiscoverQuery) {
-    return this.social.discover(requireUser(request).id,query.q,query.limit ?? 15,query.offset ?? 0);
+    return this.social.discover(requireUser(request).id,query.q,query.limit ?? 15,query.offset ?? 0,query.catalog);
   }
 
   @Post("follow/:userId")
@@ -292,11 +318,13 @@ export class SocialController {
   }
 
   @Get("feed")
+  @Header("Cache-Control", "private, max-age=15, stale-while-revalidate=60")
   feed(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
     return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0,undefined,undefined,false,undefined,query.cursor);
   }
 
   @Get("posts/:postId")
+  @Header("Cache-Control", "private, max-age=15, stale-while-revalidate=60")
   post(@Req() request: AuthenticatedRequest, @Param("postId", ParseUUIDPipe) id: string) {
     return this.social.getPost(requireUser(request).id, id);
   }
@@ -335,6 +363,7 @@ export class SocialController {
   }
 
   @Get("trending")
+  @Header("Cache-Control", "private, max-age=15, stale-while-revalidate=60")
   trending(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) { return this.social.trending(requireUser(request).id,query.limit ?? 20); }
 
   @Post("posts/:postId/like")
@@ -397,30 +426,42 @@ export class SocialController {
   }
 
   @Get("admin/reports")
-  @Roles("admin")
+  @Roles("admin", "support", "operations")
   listReports(@Query() query: PageQuery) { return this.social.listReports(query.limit ?? 20,query.offset ?? 0,query.status ?? "open"); }
 
   @Patch("admin/reports/:reportId")
-  @Roles("admin")
+  @Roles("admin", "support", "operations")
   @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "social-moderate" })
   moderateReport(@Req() request: AuthenticatedRequest, @Param("reportId", ParseUUIDPipe) id: string, @Body() body: ModerateReportDto) {
-    return this.social.moderateReport(requireUser(request).id,id,body.decision,body.note,requestId(request));
+    return this.social.moderateReport(requireUser(request).id,id,body.decision ?? "dismiss",body.note,requestId(request),body.reportType);
   }
 
   @Get("communities")
-  communities(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
-    return this.social.communities(requireUser(request).id,query.q,query.limit ?? 30,query.offset ?? 0,false);
+  @Header("Cache-Control", "private, max-age=15, stale-while-revalidate=60")
+  communities(@Req() request: AuthenticatedRequest, @Query() query: CommunityListQuery) {
+    return this.social.communities(requireUser(request).id,query.q,query.limit ?? 30,query.offset ?? 0,false,query.catalog);
   }
 
   @Get("communities/mine")
-  myCommunities(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
-    return this.social.communities(requireUser(request).id,query.q,query.limit ?? 30,query.offset ?? 0,true);
+  myCommunities(@Req() request: AuthenticatedRequest, @Query() query: CommunityListQuery) {
+    return this.social.communities(requireUser(request).id,query.q,query.limit ?? 30,query.offset ?? 0,true,query.catalog);
   }
 
   @Post("communities")
-  @RateLimit({ points: 5, durationSeconds: 3600, keyPrefix: "social-community-create" })
+  @RateLimit({ points: 20, durationSeconds: 3600, keyPrefix: "social-community-create" })
   createCommunity(@Req() request: AuthenticatedRequest, @Body() body: CommunityDto) {
     return this.social.createCommunity(requireUser(request).id,body,requestId(request));
+  }
+
+  @Patch("communities/:communityId")
+  updateCommunity(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) id: string, @Body() body: UpdateCommunityDto) {
+    return this.social.updateCommunityProfile(requireUser(request).id,id,body,requestId(request));
+  }
+
+  @Post("communities/:communityId/transfer")
+  @RateLimit({ points: 20, durationSeconds: 3600, keyPrefix: "social-community-transfer" })
+  transferCommunity(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) id: string, @Body() body: TransferCommunityDto) {
+    return this.social.transferOwnership(requireUser(request).id,id,body.targetUserId,requestId(request));
   }
 
   @Post("communities/:communityId/join")

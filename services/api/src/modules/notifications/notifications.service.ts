@@ -87,6 +87,41 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     return notification;
   }
 
+  async createCommunityMessageNotification(input: Readonly<{
+    userId: string;
+    type: string;
+    title: string;
+    body: string;
+    communityId: string;
+    scopeKey: string;
+    isMention: boolean;
+    data?: Record<string, unknown>;
+  }>): Promise<{ id: string } | null> {
+    const scopeKey = input.scopeKey || "group";
+    if (!input.isMention) {
+      const muted = await this.database.query<{ scope_key: string }>(
+        `SELECT scope_key FROM community_mutes
+         WHERE community_id=$1 AND user_id=$2 AND muted=true AND scope_key IN ('group',$3)
+         LIMIT 1`,
+        [input.communityId, input.userId, scopeKey]
+      );
+      if (muted.rows[0]) return null;
+    }
+    const data: Record<string, unknown> = {
+      communityId: input.communityId,
+      scopeKey,
+      ...(input.data ?? {})
+    };
+    if (data.channelId === undefined) data.channelId = scopeKey === "group" ? null : scopeKey;
+    return this.create({
+      userId: input.userId,
+      type: input.type,
+      title: input.title,
+      body: input.body,
+      data
+    });
+  }
+
   async realtimeSnapshot(userId: string, roles: readonly string[]) {
     const result = await this.database.query<{ category: string; count: string }>(
        `SELECT CASE

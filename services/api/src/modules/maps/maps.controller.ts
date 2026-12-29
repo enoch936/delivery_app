@@ -76,11 +76,17 @@ class SearchDto {
   @IsString() @Length(1, 200) q!: string;
   @IsOptional() @IsString() @Length(2, 2) countryCode?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(20) limit?: number;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-90) @Max(90) latitude?: number;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-180) @Max(180) longitude?: number;
+  @IsOptional() @IsString() @Length(3, 64) proximity?: string;
+  @IsOptional() @IsIn(["full", "autocomplete"]) mode?: "full" | "autocomplete";
+  @IsOptional() @IsString() @Length(2, 8) language?: string;
 }
 
 class ReverseDto {
   @Type(() => Number) @IsNumber() @Min(-90) @Max(90) latitude!: number;
   @Type(() => Number) @IsNumber() @Min(-180) @Max(180) longitude!: number;
+  @IsOptional() @IsString() @Length(2, 8) language?: string;
 }
 
 class NearbyDto {
@@ -229,17 +235,32 @@ export class MapsController {
   @Get("search")
   @UseGuards(SessionGuard, RateLimitGuard)
   @ApiBearerAuth()
-  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "map-search" })
-  search(@Query() query: SearchDto) {
-    return this.maps.search(query.q, query.limit ?? 5, query.countryCode);
+  @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "map-search" })
+  async search(
+    @Req() request: AuthenticatedRequest,
+    @Query() query: SearchDto,
+    @Res({ passthrough: true }) response: FastifyReply
+  ) {
+    const user = requireUser(request);
+    const proximity = parseProximity(query.latitude, query.longitude, query.proximity);
+    const result = await this.maps.search(query.q, query.limit ?? 10, query.countryCode, {
+      userId: user.id,
+      proximity,
+      mode: query.mode ?? "full",
+      ...(query.language ? { language: query.language } : {})
+    });
+    response.header("Server-Timing", `search;dur=${result.durationMs}`);
+    return result;
   }
 
   @Get("reverse")
   @UseGuards(SessionGuard, RateLimitGuard)
   @ApiBearerAuth()
-  @RateLimit({ points: 30, durationSeconds: 60, keyPrefix: "map-reverse" })
-  reverse(@Query() query: ReverseDto) {
-    return this.maps.reverse(query.latitude, query.longitude);
+  @RateLimit({ points: 60, durationSeconds: 60, keyPrefix: "map-reverse" })
+  async reverse(@Query() query: ReverseDto, @Res({ passthrough: true }) response: FastifyReply) {
+    const result = await this.maps.reverse(query.latitude, query.longitude, query.language);
+    response.header("Server-Timing", `reverse;dur=${result.durationMs}`);
+    return result;
   }
 
   @Post("route")
@@ -343,6 +364,25 @@ export class DeliveryMapsController {
 
 function toPoint(point: CoordinateDto): GeoPoint {
   return { latitude: point.latitude, longitude: point.longitude };
+}
+
+function parseProximity(latitude?: number, longitude?: number, raw?: string): GeoPoint | null {
+  if (typeof latitude === "number" && typeof longitude === "number") {
+    return { latitude, longitude };
+  }
+  if (typeof latitude === "number" || typeof longitude === "number") {
+    throw new BadRequestException("Both latitude and longitude are required for proximity bias.");
+  }
+  if (!raw) return null;
+  const parts = raw.split(",").map((part) => Number(part.trim()));
+  if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+    throw new BadRequestException("proximity must be formatted as latitude,longitude.");
+  }
+  const [lat, lng] = parts as [number, number];
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    throw new BadRequestException("proximity coordinates are out of range.");
+  }
+  return { latitude: lat, longitude: lng };
 }
 
 function encodeVarint(value: number): Buffer {

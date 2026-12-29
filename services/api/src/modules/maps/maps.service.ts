@@ -13,7 +13,7 @@ import { RedisService } from "../../redis/redis.service.js";
 import { estimateDistanceMeters, estimateDurationSeconds, haversineMeters } from "../../geo/distance.js";
 import { GeocodingService } from "../geocoding/geocoding.service.js";
 import { buildMapStyle } from "./map-style.service.js";
-import { mapProfileFromVehicleType, type DeliveryRouteOptions, type GeoPoint, type MapStyleName, type RouteProfile, type RouteResult } from "./maps.types.js";
+import { mapProfileFromVehicleType, type DeliveryRouteOptions, type GeoPoint, type MapSearchItem, type MapSearchItemType, type MapSearchMode, type MapSearchResponse, type MapStyleName, type RouteProfile, type RouteResult } from "./maps.types.js";
 import { decodePolyline } from "./polyline.js";
 
 type Viewer = Readonly<{ userId: string; roles: readonly string[] }>;
@@ -64,9 +64,21 @@ export class MapsService {
     const routingMode = config.mapsProvider === "disabled" ? "disabled" : roadRouting ? "valhalla" : "estimate";
     return {
       defaultStyle: config.mapDefaultStyle,
-      styles: [{ id: "standard", label: "Standard" }],
+      styles: [
+        { id: "standard", label: "Standard" },
+        { id: "dark", label: "Dark" }
+      ],
       styleUrls: {
-        standard: "/api/v1/maps/styles/standard/style.json"
+        standard: "/api/v1/maps/styles/standard/style.json",
+        dark: "/api/v1/maps/styles/dark/style.json"
+      },
+      search: {
+        minChars: 2,
+        defaultLimit: 10,
+        maxLimit: 20,
+        supportsAutocomplete: true,
+        supportsProximity: true,
+        countryCode: config.launchCountryCode
       },
       tiles: {
         url: tileTemplate,
@@ -104,7 +116,7 @@ export class MapsService {
   }
 
   style(name: string) {
-    if (name !== "standard" && name !== "satellite" && name !== "hybrid") {
+    if (name !== "standard" && name !== "dark" && name !== "satellite" && name !== "hybrid") {
       throw new NotFoundException("Unknown map style.");
     }
     const config = readRuntimeConfig();
@@ -114,8 +126,8 @@ export class MapsService {
     if (!config.mapGlyphsUrl) {
       throw new ServiceUnavailableException("Map glyphs are not configured.");
     }
-    // Keep old mobile app URLs working while serving the single standard style.
-    return readStyle("standard");
+    // Keep old mobile app URLs working while serving standard and dark vector styles.
+    return readStyle(name === "dark" ? "dark" : "standard");
   }
 
   async route(input: Readonly<{
@@ -368,12 +380,479 @@ export class MapsService {
     };
   }
 
-  async search(query: string, limit: number, countryCode?: string) {
-    return this.geocoding.forward({ q: query, limit, ...(countryCode ? { countryCode } : {}) });
+  async search(
+    query: string,
+    limit = 10,
+    countryCode?: string,
+    options: Readonly<{
+      userId?: string | null;
+      proximity?: GeoPoint | null;
+      mode?: MapSearchMode;
+      language?: string;
+    }> = {}
+  ): Promise<MapSearchResponse> {
+    const startedAt = performance.now();
+    const config = readRuntimeConfig();
+    const mode: MapSearchMode = options.mode === "autocomplete" ? "autocomplete" : "full";
+    const clampedLimit = Math.max(1, Math.min(20, Math.round(limit)));
+    const q = query.trim();
+    if (q.length < 2) {
+      return {
+        results: [],
+        provider: config.geocodingProvider,
+        geocodingProvider: config.geocodingProvider,
+        cached: false,
+        mode,
+        count: 0,
+        durationMs: roundMs(performance.now() - startedAt)
+      };
+    }
+
+    const country = (countryCode ?? config.launchCountryCode).toUpperCase();
+    const proximity = options.proximity ?? null;
+    const normalizedQuery = normalizeSearchText(q);
+    const proxGrid = proximity
+      ? `${proximity.latitude.toFixed(3)}:${proximity.longitude.toFixed(3)}`
+      : "none";
+    const sharedCacheKey = `maps:search:v2:${mode}:${country}:${proxGrid}:${clampedLimit}:${(options.language ?? "am").toLowerCase()}:${createHash("sha256").update(normalizedQuery).digest("hex")}`;
+
+    // Always query user-private saved addresses directly (never stored in shared Redis cache).
+    const savedPromise = options.userId
+      ? this.searchSavedAddresses(options.userId, q, proximity)
+      : Promise.resolve<MapSearchItem[]>([]);
+
+    const cachedShared = await this.redis.getJson<{ results: MapSearchItem[]; provider: string }>(sharedCacheKey);
+    let sharedResults: MapSearchItem[];
+    let provider: string;
+    let cached = false;
+
+    if (cachedShared) {
+      sharedResults = cachedShared.results;
+      provider = cachedShared.provider;
+      cached = true;
+    } else {
+      const localShared = await this.searchLocalPlaces(q, clampedLimit, proximity);
+      const enoughLocal = localShared.length >= clampedLimit
+        || (mode === "autocomplete" && localShared.filter((item) => item.confidence >= 0.65).length >= Math.min(clampedLimit, 5));
+
+      let geocoderItems: MapSearchItem[] = [];
+      let geocoderProvider: string = config.geocodingProvider;
+      if (!enoughLocal && config.geocodingProvider !== "none") {
+        const remaining = Math.max(3, clampedLimit - localShared.length);
+        const geo = await this.geocoding.forward({
+          q,
+          limit: remaining,
+          countryCode: country,
+          ...(proximity ? { proximity } : {}),
+          ...(options.language ? { language: options.language } : {})
+        });
+        geocoderProvider = geo.provider;
+        geocoderItems = geo.results.map((item, index) => {
+          const distanceMeters = proximity
+            ? Math.round(haversineMeters(proximity, { latitude: item.latitude, longitude: item.longitude }))
+            : null;
+          const parts = item.formattedAddress.split(",").map((part) => part.trim()).filter(Boolean);
+          const primaryText = (item.primaryText ?? parts[0] ?? item.formattedAddress).trim();
+          const secondaryText = (item.secondaryText ?? parts.slice(1, 3).join(", ")).trim();
+          return {
+            id: `geo:${item.source}:${item.latitude.toFixed(5)}:${item.longitude.toFixed(5)}:${index}`,
+            primaryText,
+            secondaryText,
+            formattedAddress: item.formattedAddress,
+            latitude: item.latitude,
+            longitude: item.longitude,
+            type: "place" as const,
+            category: item.category ?? item.type ?? null,
+            source: item.source,
+            distanceMeters,
+            confidence: scoreTextAndDistance(primaryText, item.formattedAddress, q, distanceMeters, item.confidence),
+            ...(mode === "full" ? { boundingBox: item.boundingBox } : {})
+          };
+        });
+      }
+
+      sharedResults = dedupeAndRankPlaces([...localShared, ...geocoderItems], q, proximity, clampedLimit, mode);
+      provider = sharedResults.length === 0
+        ? (config.geocodingProvider === "none" ? "none" : geocoderProvider)
+        : localShared.length > 0 && geocoderItems.length > 0
+          ? `local+${geocoderProvider}`
+          : localShared.length > 0
+            ? "local"
+            : geocoderProvider;
+
+      // Cache frequent public/shared queries in Redis for 60 seconds.
+      await this.redis.setJson(sharedCacheKey, { results: sharedResults, provider }, 60);
+    }
+
+    const savedItems = await savedPromise;
+    const merged = dedupeAndRankPlaces([...savedItems, ...sharedResults], q, proximity, clampedLimit, mode);
+    const durationMs = roundMs(performance.now() - startedAt);
+    this.logger.debug(`maps.search q_len=${q.length} mode=${mode} cached=${cached} results=${merged.length} provider=${provider} duration_ms=${durationMs}`);
+    return {
+      results: merged,
+      provider: merged.some((item) => item.type === "saved_address") && provider === "none" ? "local" : provider,
+      geocodingProvider: config.geocodingProvider,
+      cached,
+      mode,
+      count: merged.length,
+      durationMs
+    };
   }
 
-  async reverse(latitude: number, longitude: number) {
-    return this.geocoding.reverse({ latitude, longitude });
+  async reverse(latitude: number, longitude: number, language?: string) {
+    const startedAt = performance.now();
+    const [geo, landmark] = await Promise.all([
+      this.geocoding.reverse({ latitude, longitude, ...(language ? { language } : {}) }),
+      this.findNearestLandmark(latitude, longitude)
+    ]);
+    const enriched = geo.result
+      ? {
+          ...geo.result,
+          landmark: landmark ?? geo.result.landmark ?? null
+        }
+      : landmark
+        ? {
+            latitude,
+            longitude,
+            formattedAddress: landmark,
+            primaryText: landmark,
+            secondaryText: `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`,
+            landmark,
+            confidence: 0.4,
+            source: "local",
+            category: "landmark",
+            type: "landmark",
+            boundingBox: null
+          }
+        : null;
+    return {
+      result: enriched,
+      landmark: landmark ?? geo.result?.landmark ?? null,
+      provider: geo.provider,
+      cached: geo.cached,
+      durationMs: roundMs(performance.now() - startedAt)
+    };
+  }
+
+  private async searchSavedAddresses(userId: string, q: string, proximity: GeoPoint | null): Promise<MapSearchItem[]> {
+    try {
+      const result = await this.database.query<{
+        id: string;
+        label: string;
+        address_type: string | null;
+        address_line: string;
+        landmark: string | null;
+        latitude: number | null;
+        longitude: number | null;
+      }>(
+        `SELECT id, label, address_type, address_line, landmark,
+                ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude
+         FROM customer_addresses
+         WHERE user_id = $1 AND location IS NOT NULL
+         ORDER BY is_default DESC, updated_at DESC
+         LIMIT 20`,
+        [userId]
+      );
+      const items: MapSearchItem[] = [];
+      for (const row of result.rows) {
+        const lat = Number(row.latitude);
+        const lng = Number(row.longitude);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const primary = (row.label || "Saved address").trim();
+        const secondary = [row.address_line, row.landmark].filter((v): v is string => Boolean(v && v.trim())).join(" · ");
+        const matchScore = fuzzyMatchScore(q, `${primary} ${secondary}`);
+        if (matchScore < 0.25) continue;
+        const distanceMeters = proximity ? Math.round(haversineMeters(proximity, { latitude: lat, longitude: lng })) : null;
+        items.push({
+          id: `saved:${row.id}`,
+          primaryText: primary,
+          secondaryText: row.address_line ?? "",
+          formattedAddress: secondary ? `${primary}, ${secondary}` : primary,
+          latitude: lat,
+          longitude: lng,
+          type: "saved_address",
+          category: row.address_type ?? "saved_address",
+          source: "saved_address",
+          distanceMeters,
+          confidence: matchScore
+        });
+      }
+      return items;
+    } catch (error) {
+      this.logger.warn(`Saved address search failed: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  }
+
+  private async searchLocalPlaces(q: string, limit: number, proximity: GeoPoint | null): Promise<MapSearchItem[]> {
+    const like = `%${escapeLike(q)}%`;
+    const fetchLimit = Math.min(20, Math.max(limit, 10));
+    const hasProx = proximity !== null;
+    const lng = proximity?.longitude ?? 38.7578;
+    const lat = proximity?.latitude ?? 9.0192;
+
+    const queryMerchants = async (): Promise<MapSearchItem[]> => {
+      const sql = hasProx
+        ? `SELECT ml.id, ml.merchant_id,
+                  COALESCE(NULLIF(trim(ml.name), ''), m.display_name) AS name,
+                  m.display_name AS merchant_name,
+                  ml.address_line,
+                  ST_Y(ml.location::geometry) AS latitude,
+                  ST_X(ml.location::geometry) AS longitude,
+                  ST_Distance(ml.location::geography, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography) AS distance_meters
+           FROM merchant_locations ml
+           JOIN merchants m ON m.id = ml.merchant_id
+           WHERE m.status = 'active' AND ml.is_active = true AND ml.location IS NOT NULL
+             AND (
+               m.display_name ILIKE $1
+               OR ml.name ILIKE $1
+               OR ml.address_line ILIKE $1
+               OR m.tags::text ILIKE $1
+               OR similarity(m.display_name, $4) >= 0.22
+               OR similarity(COALESCE(ml.name, ''), $4) >= 0.22
+               OR similarity(COALESCE(ml.address_line, ''), $4) >= 0.22
+             )
+           ORDER BY GREATEST(
+             similarity(m.display_name, $4),
+             similarity(COALESCE(ml.name, ''), $4),
+             CASE WHEN m.display_name ILIKE $1 OR ml.name ILIKE $1 THEN 0.7 ELSE 0 END
+           ) DESC, distance_meters ASC
+           LIMIT $5`
+        : `SELECT ml.id, ml.merchant_id,
+                  COALESCE(NULLIF(trim(ml.name), ''), m.display_name) AS name,
+                  m.display_name AS merchant_name,
+                  ml.address_line,
+                  ST_Y(ml.location::geometry) AS latitude,
+                  ST_X(ml.location::geometry) AS longitude,
+                  NULL::double precision AS distance_meters
+           FROM merchant_locations ml
+           JOIN merchants m ON m.id = ml.merchant_id
+           WHERE m.status = 'active' AND ml.is_active = true AND ml.location IS NOT NULL
+             AND (
+               m.display_name ILIKE $1
+               OR ml.name ILIKE $1
+               OR ml.address_line ILIKE $1
+               OR m.tags::text ILIKE $1
+               OR similarity(m.display_name, $2) >= 0.22
+               OR similarity(COALESCE(ml.name, ''), $2) >= 0.22
+               OR similarity(COALESCE(ml.address_line, ''), $2) >= 0.22
+             )
+           ORDER BY GREATEST(
+             similarity(m.display_name, $2),
+             similarity(COALESCE(ml.name, ''), $2),
+             CASE WHEN m.display_name ILIKE $1 OR ml.name ILIKE $1 THEN 0.7 ELSE 0 END
+           ) DESC
+           LIMIT $3`;
+      const rows = await this.queryWithTrgmFallback<{
+        id: string;
+        merchant_id: string;
+        name: string;
+        merchant_name: string | null;
+        address_line: string | null;
+        latitude: number;
+        longitude: number;
+        distance_meters: number | null;
+      }>(
+        sql,
+        hasProx ? [like, lng, lat, q, fetchLimit] : [like, q, fetchLimit],
+        hasProx
+          ? `SELECT ml.id, ml.merchant_id,
+                    COALESCE(NULLIF(trim(ml.name), ''), m.display_name) AS name,
+                    m.display_name AS merchant_name,
+                    ml.address_line,
+                    ST_Y(ml.location::geometry) AS latitude,
+                    ST_X(ml.location::geometry) AS longitude,
+                    ST_Distance(ml.location::geography, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography) AS distance_meters
+             FROM merchant_locations ml
+             JOIN merchants m ON m.id = ml.merchant_id
+             WHERE m.status = 'active' AND ml.is_active = true AND ml.location IS NOT NULL
+               AND (m.display_name ILIKE $1 OR ml.name ILIKE $1 OR ml.address_line ILIKE $1 OR m.tags::text ILIKE $1)
+             ORDER BY distance_meters ASC
+             LIMIT $4`
+          : `SELECT ml.id, ml.merchant_id,
+                    COALESCE(NULLIF(trim(ml.name), ''), m.display_name) AS name,
+                    m.display_name AS merchant_name,
+                    ml.address_line,
+                    ST_Y(ml.location::geometry) AS latitude,
+                    ST_X(ml.location::geometry) AS longitude,
+                    NULL::double precision AS distance_meters
+             FROM merchant_locations ml
+             JOIN merchants m ON m.id = ml.merchant_id
+             WHERE m.status = 'active' AND ml.is_active = true AND ml.location IS NOT NULL
+               AND (m.display_name ILIKE $1 OR ml.name ILIKE $1 OR ml.address_line ILIKE $1 OR m.tags::text ILIKE $1)
+             LIMIT $2`,
+        hasProx ? [like, lng, lat, fetchLimit] : [like, fetchLimit]
+      );
+      return rows
+        .map((row): MapSearchItem | null => {
+          const rLat = Number(row.latitude);
+          const rLng = Number(row.longitude);
+          if (!Number.isFinite(rLat) || !Number.isFinite(rLng)) return null;
+          const primary = (row.merchant_name?.trim() || row.name?.trim() || "Merchant").trim();
+          const secondary = [
+            row.name && row.name.trim() !== primary ? row.name.trim() : undefined,
+            row.address_line?.trim()
+          ].filter((part): part is string => Boolean(part)).join(", ");
+          const dist = proximity ? Math.round(haversineMeters(proximity, { latitude: rLat, longitude: rLng })) : null;
+          const formatted = secondary ? `${primary}, ${secondary}` : primary;
+          return {
+            id: `merchant:${row.id}`,
+            primaryText: primary,
+            secondaryText: secondary,
+            formattedAddress: formatted,
+            latitude: rLat,
+            longitude: rLng,
+            type: "merchant",
+            category: "merchant",
+            source: "merchant_db",
+            distanceMeters: dist,
+            confidence: scoreTextAndDistance(primary, formatted, q, dist, 0.85)
+          };
+        })
+        .filter((item): item is MapSearchItem => item !== null);
+    };
+
+    const queryBuildings = async (): Promise<MapSearchItem[]> => {
+      const rows = await this.queryWithTrgmFallback<{
+        id: string;
+        name: string;
+        building_type: string | null;
+        latitude: number;
+        longitude: number;
+      }>(
+        `SELECT b.id, b.name, b.building_type,
+                ST_Y(ST_Centroid(b.geometry)::geometry) AS latitude,
+                ST_X(ST_Centroid(b.geometry)::geometry) AS longitude
+         FROM building_footprints b
+         WHERE b.name IS NOT NULL AND b.name <> ''
+           AND (b.name ILIKE $1 OR similarity(b.name, $2) >= 0.28)
+         ORDER BY similarity(b.name, $2) DESC
+         LIMIT $3`,
+        [like, q, Math.min(8, fetchLimit)],
+        `SELECT b.id, b.name, b.building_type,
+                ST_Y(ST_Centroid(b.geometry)::geometry) AS latitude,
+                ST_X(ST_Centroid(b.geometry)::geometry) AS longitude
+         FROM building_footprints b
+         WHERE b.name IS NOT NULL AND b.name <> '' AND b.name ILIKE $1
+         LIMIT $2`,
+        [like, Math.min(8, fetchLimit)]
+      );
+      return rows
+        .map((row): MapSearchItem | null => {
+          const rLat = Number(row.latitude);
+          const rLng = Number(row.longitude);
+          if (!Number.isFinite(rLat) || !Number.isFinite(rLng)) return null;
+          const dist = proximity ? Math.round(haversineMeters(proximity, { latitude: rLat, longitude: rLng })) : null;
+          const secondary = row.building_type ? row.building_type.replaceAll("_", " ") : "Building";
+          return {
+            id: `building:${row.id}`,
+            primaryText: row.name.trim(),
+            secondaryText: secondary,
+            formattedAddress: `${row.name.trim()}, ${secondary}`,
+            latitude: rLat,
+            longitude: rLng,
+            type: "building",
+            category: row.building_type ?? "building",
+            source: "building_db",
+            distanceMeters: dist,
+            confidence: scoreTextAndDistance(row.name, secondary, q, dist, 0.7)
+          };
+        })
+        .filter((item): item is MapSearchItem => item !== null);
+    };
+
+    const queryAccessPoints = async (): Promise<MapSearchItem[]> => {
+      const rows = await this.queryWithTrgmFallback<{
+        id: string;
+        label: string;
+        entrance_type: string | null;
+        access_instructions: string | null;
+        latitude: number;
+        longitude: number;
+      }>(
+        `SELECT ap.id, ap.label, ap.entrance_type, ap.access_instructions,
+                ST_Y(ap.location::geometry) AS latitude,
+                ST_X(ap.location::geometry) AS longitude
+         FROM delivery_access_points ap
+         WHERE ap.verification_status <> 'rejected'
+           AND (ap.label ILIKE $1 OR ap.access_instructions ILIKE $1 OR similarity(ap.label, $2) >= 0.28)
+         ORDER BY similarity(ap.label, $2) DESC
+         LIMIT $3`,
+        [like, q, Math.min(8, fetchLimit)],
+        `SELECT ap.id, ap.label, ap.entrance_type, ap.access_instructions,
+                ST_Y(ap.location::geometry) AS latitude,
+                ST_X(ap.location::geometry) AS longitude
+         FROM delivery_access_points ap
+         WHERE ap.verification_status <> 'rejected'
+           AND (ap.label ILIKE $1 OR ap.access_instructions ILIKE $1)
+         LIMIT $2`,
+        [like, Math.min(8, fetchLimit)]
+      );
+      return rows
+        .map((row): MapSearchItem | null => {
+          const rLat = Number(row.latitude);
+          const rLng = Number(row.longitude);
+          if (!Number.isFinite(rLat) || !Number.isFinite(rLng)) return null;
+          const dist = proximity ? Math.round(haversineMeters(proximity, { latitude: rLat, longitude: rLng })) : null;
+          const secondary = row.access_instructions?.trim() || (row.entrance_type ? `${row.entrance_type} entrance` : "Landmark");
+          return {
+            id: `access:${row.id}`,
+            primaryText: row.label.trim(),
+            secondaryText: secondary,
+            formattedAddress: `${row.label.trim()}, ${secondary}`,
+            latitude: rLat,
+            longitude: rLng,
+            type: "access_point",
+            category: row.entrance_type ?? "access_point",
+            source: "access_point_db",
+            distanceMeters: dist,
+            confidence: scoreTextAndDistance(row.label, secondary, q, dist, 0.72)
+          };
+        })
+        .filter((item): item is MapSearchItem => item !== null);
+    };
+
+    const settled = await Promise.allSettled([queryMerchants(), queryAccessPoints(), queryBuildings()]);
+    const combined: MapSearchItem[] = [];
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled") combined.push(...outcome.value);
+      else this.logger.warn(`Local map search source failed: ${String(outcome.reason)}`);
+    }
+    return combined;
+  }
+
+  private async queryWithTrgmFallback<T extends object>(
+    primarySql: string,
+    primaryParams: readonly unknown[],
+    fallbackSql: string,
+    fallbackParams: readonly unknown[]
+  ): Promise<readonly T[]> {
+    try {
+      const result = await this.database.query<T>(primarySql, [...primaryParams]);
+      return result.rows;
+    } catch {
+      const result = await this.database.query<T>(fallbackSql, [...fallbackParams]);
+      return result.rows;
+    }
+  }
+
+  private async findNearestLandmark(latitude: number, longitude: number): Promise<string | null> {
+    try {
+      const nearby = await this.nearby({
+        latitude,
+        longitude,
+        radiusMeters: 150,
+        limit: 3,
+        kinds: ["access_point", "merchant", "building"]
+      });
+      for (const row of nearby.results) {
+        const label = (row.name ?? row.label)?.toString().trim();
+        if (label) return label;
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   async deliveryRoute(orderId: string, viewer: Viewer, options: DeliveryRouteOptions = {}) {
@@ -639,4 +1118,143 @@ function parseTrip(trip: Trip) {
     geometry: { type: "LineString" as const, coordinates },
     legs
   };
+}
+
+const SEARCH_TYPE_PRIORITY: Record<MapSearchItemType, number> = {
+  saved_address: 4,
+  merchant: 3,
+  access_point: 2,
+  building: 2,
+  place: 1
+};
+
+function roundMs(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function escapeLike(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+}
+
+function normalizeSearchText(value: string): string {
+  return value.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function bigramDice(a: string, b: string): number {
+  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
+  const bigrams = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i += 1) {
+    const gram = a.slice(i, i + 2);
+    bigrams.set(gram, (bigrams.get(gram) ?? 0) + 1);
+  }
+  let matches = 0;
+  for (let i = 0; i < b.length - 1; i += 1) {
+    const gram = b.slice(i, i + 2);
+    const count = bigrams.get(gram) ?? 0;
+    if (count > 0) {
+      matches += 1;
+      bigrams.set(gram, count - 1);
+    }
+  }
+  return (2 * matches) / (a.length + b.length - 2);
+}
+
+function fuzzyMatchScore(rawQuery: string, rawTarget: string): number {
+  const q = normalizeSearchText(rawQuery);
+  const t = normalizeSearchText(rawTarget);
+  if (!q || !t) return 0;
+  if (t === q) return 1;
+  if (t.startsWith(q)) return 0.94;
+  if (t.includes(` ${q}`)) return 0.88;
+  if (t.includes(q)) return 0.8;
+  const tokens = t.split(/[\s,·/-]+/).filter(Boolean);
+  let best = bigramDice(q, t);
+  for (const token of tokens) {
+    if (token.startsWith(q)) best = Math.max(best, 0.86);
+    else best = Math.max(best, bigramDice(q, token));
+  }
+  const qTokens = q.split(/[\s,·/-]+/).filter(Boolean);
+  if (qTokens.length > 1) {
+    const tokenHits = qTokens.map((qt) => {
+      let bestToken = 0;
+      for (const tt of tokens) {
+        if (tt.startsWith(qt)) bestToken = Math.max(bestToken, 0.95);
+        else if (tt.includes(qt)) bestToken = Math.max(bestToken, 0.82);
+        else bestToken = Math.max(bestToken, bigramDice(qt, tt));
+      }
+      return bestToken;
+    });
+    const avg = tokenHits.reduce((sum, score) => sum + score, 0) / tokenHits.length;
+    best = Math.max(best, avg);
+  }
+  return Math.min(1, Math.max(0, best));
+}
+
+function scoreTextAndDistance(
+  primary: string,
+  full: string,
+  query: string,
+  distanceMeters: number | null,
+  basePrior: number
+): number {
+  const textScore = Math.max(fuzzyMatchScore(query, primary), fuzzyMatchScore(query, full) * 0.92);
+  const proximityBoost = distanceMeters === null
+    ? 0
+    : Math.max(0, 1 - distanceMeters / 25_000) * 0.15;
+  return Math.min(1, Math.max(0, textScore * 0.72 + basePrior * 0.13 + proximityBoost));
+}
+
+function dedupeAndRankPlaces(
+  items: readonly MapSearchItem[],
+  query: string,
+  proximity: GeoPoint | null,
+  limit: number,
+  mode: MapSearchMode
+): MapSearchItem[] {
+  const ranked = [...items].sort((left, right) => {
+    const priorityDiff = SEARCH_TYPE_PRIORITY[right.type] - SEARCH_TYPE_PRIORITY[left.type];
+    if (priorityDiff !== 0) return priorityDiff;
+    const scoreDiff = right.confidence - left.confidence;
+    if (Math.abs(scoreDiff) > 0.05) return scoreDiff;
+    if (left.distanceMeters !== null && right.distanceMeters !== null && left.distanceMeters !== right.distanceMeters) {
+      return left.distanceMeters - right.distanceMeters;
+    }
+    return normalizeSearchText(left.primaryText).localeCompare(normalizeSearchText(right.primaryText));
+  });
+
+  const kept: MapSearchItem[] = [];
+  for (const item of ranked) {
+    const normPrimary = normalizeSearchText(item.primaryText);
+    const duplicate = kept.some((existing) => {
+      if (existing.id === item.id) return true;
+      if (normalizeSearchText(existing.primaryText) !== normPrimary) return false;
+      return haversineMeters(
+        { latitude: existing.latitude, longitude: existing.longitude },
+        { latitude: item.latitude, longitude: item.longitude }
+      ) < 40;
+    });
+    if (duplicate) continue;
+    const distanceMeters = item.distanceMeters !== null
+      ? item.distanceMeters
+      : proximity
+        ? Math.round(haversineMeters(proximity, { latitude: item.latitude, longitude: item.longitude }))
+        : null;
+    const base: MapSearchItem = {
+      id: item.id,
+      primaryText: item.primaryText,
+      secondaryText: item.secondaryText,
+      formattedAddress: item.formattedAddress,
+      latitude: item.latitude,
+      longitude: item.longitude,
+      type: item.type,
+      category: item.category,
+      source: item.source,
+      distanceMeters,
+      confidence: item.confidence > 0 ? Math.round(item.confidence * 1000) / 1000 : Math.round(fuzzyMatchScore(query, item.primaryText) * 1000) / 1000,
+      ...(mode === "full" && item.boundingBox !== undefined ? { boundingBox: item.boundingBox } : {})
+    };
+    kept.push(base);
+    if (kept.length >= limit) break;
+  }
+  return kept;
 }

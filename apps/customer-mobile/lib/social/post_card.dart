@@ -694,220 +694,272 @@ class _SocialPostCardState extends State<_SocialPostCard>
     final followingAuthor = authorState['isFollowing'] == true;
     final requestedAuthor = authorState['followStatus'] == 'pending';
     final date = DateTime.tryParse(post['createdAt']?.toString() ?? '');
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: Theme.of(context).colorScheme.outlineVariant
-              .withValues(alpha: .55),
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Material(
-              color: Colors.transparent,
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: _SocialAvatar(
-                  client: client,
-                  url: post['authorAvatarUrl']?.toString(),
-                  name: authorName,
-                  radius: 20,
-                ),
-                title: Text(
-                  authorName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontWeight: FontWeight.w800),
-                ),
-                subtitle: Text(
-                  '${post['authorType'] == 'merchant'
-                      ? 'Merchant'
-                      : post['authorType'] == 'business'
-                      ? 'Organization'
-                      : '@${post['authorHandle'] ?? 'member'}'} · ${date == null ? 'Recently' : '${date.toLocal().month}/${date.toLocal().day}'}',
-                ),
-                onTap: _openAuthorProfile,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!own && authorId != currentUserId)
-                      TextButton(
-                        onPressed: _toggleAuthorFollow,
-                        child: Text(
-                          requestedAuthor
-                              ? 'Requested'
-                              : followingAuthor
-                              ? 'Following'
-                              : 'Follow',
-                        ),
+    final authorType = post['authorType']?.toString();
+    final authorHandle = post['authorHandle']?.toString().trim();
+    final authorMeta = [
+      if (authorType == 'merchant') 'Merchant',
+      if (authorType == 'business') 'Organization',
+      if (authorHandle != null && authorHandle.isNotEmpty) '@$authorHandle',
+      date == null
+          ? 'Recently'
+          : '${date.toLocal().month}/${date.toLocal().day}',
+      if (post['editedAt'] != null) 'Edited',
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpace.x2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: AppSpace.x4,
+              ),
+              leading: _SocialAvatar(
+                client: client,
+                url: post['authorAvatarUrl']?.toString(),
+                name: authorName,
+                radius: 20,
+              ),
+              title: Text(
+                authorName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTextStyles.sectionTitle(context),
+              ),
+              subtitle: Text(
+                authorMeta,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTextStyles.metadata(context).copyWith(fontSize: 12),
+              ),
+              onTap: _openAuthorProfile,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!own && authorId != currentUserId)
+                    TextButton(
+                      onPressed: _toggleAuthorFollow,
+                      child: Text(
+                        requestedAuthor
+                            ? 'Requested'
+                            : followingAuthor
+                            ? 'Following'
+                            : 'Follow',
                       ),
-                    PopupMenuButton<String>(
-                      onSelected: (value) async {
-                        try {
-                          if (value == 'delete') {
-                            await _delete(context);
-                          } else if (value == 'edit') {
-                            await _editPost(context);
-                          } else if (value == 'visibility') {
-                            await _togglePostVisibility();
-                          } else if (value == 'copy') {
-                            await _copyPostLink();
-                          } else if (value == 'report') {
-                            await _report(context);
-                          } else if (value == 'block') {
-                            final authorUserId = post['authorUserId']
-                                ?.toString();
-                            if (authorUserId != null) {
-                              await client.post(
-                                '/v1/social/blocks/$authorUserId',
-                              );
-                              onNotice(
-                                'Account blocked. Their posts and messages are hidden.',
-                              );
-                              await onChanged();
-                            }
-                          } else if (value == 'message') {
-                            await onMessage({
-                              'id': post['authorEntityId'],
-                              'type': post['authorType'],
-                              'name': authorName,
-                            });
+                    ),
+                  PopupMenuButton<String>(
+                    onSelected: (value) async {
+                      try {
+                        if (value == 'delete') {
+                          await _delete(context);
+                        } else if (value == 'edit') {
+                          await _editPost(context);
+                        } else if (value == 'visibility') {
+                          await _togglePostVisibility();
+                        } else if (value == 'copy') {
+                          await _copyPostLink();
+                        } else if (value == 'report') {
+                          await _report(context);
+                        } else if (value == 'block') {
+                          final authorUserId = post['authorUserId']?.toString();
+                          if (authorUserId != null) {
+                            await client.post(
+                              '/v1/social/blocks/$authorUserId',
+                            );
+                            onNotice(
+                              'Account blocked. Their posts and messages are hidden.',
+                            );
+                            await onChanged();
                           }
-                        } catch (cause) {
-                          onNotice(cause.toString());
+                        } else if (value == 'message') {
+                          await onMessage({
+                            'id': post['authorEntityId'],
+                            'type': post['authorType'],
+                            'name': authorName,
+                          });
                         }
-                      },
-                      itemBuilder: (_) => [
-                        if (!own)
-                          const PopupMenuItem(
-                            value: 'message',
-                            child: Text('Message author'),
+                      } catch (cause) {
+                        onNotice(cause.toString());
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (!own)
+                        const PopupMenuItem(
+                          value: 'message',
+                          child: Text('Message author'),
+                        ),
+                      if (own)
+                        const PopupMenuItem(
+                          value: 'delete',
+                          child: Text('Delete post'),
+                        ),
+                      if (own)
+                        const PopupMenuItem(
+                          value: 'edit',
+                          child: Text('Edit post'),
+                        ),
+                      if (personalPost)
+                        PopupMenuItem(
+                          value: 'visibility',
+                          child: Text(
+                            post['visibility'] == 'private'
+                                ? 'Make public'
+                                : 'Make private',
                           ),
-                        if (own)
-                          const PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Delete post'),
+                        ),
+                      if (own)
+                        const PopupMenuItem(
+                          value: 'copy',
+                          child: Text('Copy link'),
+                        ),
+                      if (!own)
+                        const PopupMenuItem(
+                          value: 'report',
+                          child: Text('Report'),
+                        ),
+                      if (!own)
+                        const PopupMenuItem(
+                          value: 'block',
+                          child: Text('Block account'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if ((post['body']?.toString() ?? '').isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpace.x4,
+                0,
+                AppSpace.x4,
+                AppSpace.x3,
+              ),
+              child: Text(
+                post['body'].toString(),
+                style: TextStyle(fontSize: 15, height: 1.4),
+              ),
+            ),
+          if (media.isNotEmpty)
+            Hero(
+              tag: 'social-post-${post['id']}',
+              child: _SocialMediaCollage(client: client, media: media),
+            ),
+          if (asMap(post['repostOf']).isNotEmpty)
+            _RepostPreview(
+              client: client,
+              original: asMap(post['repostOf']),
+              onTap: () => _openComments(context),
+              onAuthorTap: () => _openAccountProfile({
+                'id':
+                    asMap(post['repostOf'])['authorEntityId'] ??
+                    asMap(post['repostOf'])['authorUserId'],
+                'type': asMap(post['repostOf'])['authorType'] ?? 'user',
+                'name': asMap(post['repostOf'])['authorName'],
+                'avatarUrl': asMap(post['repostOf'])['authorAvatarUrl'],
+              }),
+            ),
+          if (product.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpace.x4,
+                AppSpace.x2,
+                AppSpace.x4,
+                0,
+              ),
+              child: Material(
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(AppRadius.control),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AppRadius.control),
+                  onTap: () => _openMerchant(
+                    context,
+                    product['merchantId']?.toString(),
+                    initialProductId: product['id']?.toString(),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpace.x3,
+                      vertical: AppSpace.x2,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.shopping_bag_outlined,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: AppSpace.x2),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                product['name']?.toString() ??
+                                    'Featured product',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.body(context)
+                                    .copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                '${product['merchantName'] ?? 'Merchant'} · ${money(product['priceMinor'] as num?, product['currency']?.toString())}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.metadata(context),
+                              ),
+                            ],
                           ),
-                        if (own)
-                          const PopupMenuItem(
-                            value: 'edit',
-                            child: Text('Edit post'),
-                          ),
-                        if (personalPost)
-                          PopupMenuItem(
-                            value: 'visibility',
-                            child: Text(
-                              post['visibility'] == 'private'
-                                  ? 'Make public'
-                                  : 'Make private',
-                            ),
-                          ),
-                        if (own)
-                          const PopupMenuItem(
-                            value: 'copy',
-                            child: Text('Copy link'),
-                          ),
-                        if (!own)
-                          const PopupMenuItem(
-                            value: 'report',
-                            child: Text('Report'),
-                          ),
-                        if (!own)
-                          const PopupMenuItem(
-                            value: 'block',
-                            child: Text('Block account'),
-                          ),
+                        ),
+                        const SizedBox(width: AppSpace.x2),
+                        Icon(
+                          Icons.arrow_forward_rounded,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
                       ],
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
-            if ((post['body']?.toString() ?? '').isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: Text(
-                  post['body'].toString(),
-                  style: TextStyle(fontSize: 15, height: 1.4),
-                ),
+          if (promotion.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpace.x4,
+                AppSpace.x2,
+                AppSpace.x4,
+                0,
               ),
-            if (media.isNotEmpty)
-              Hero(
-                tag: 'social-post-${post['id']}',
-                child: _SocialMediaCollage(client: client, media: media),
-              ),
-            if (asMap(post['repostOf']).isNotEmpty)
-              _RepostPreview(
-                client: client,
-                original: asMap(post['repostOf']),
-                onTap: () => _openComments(context),
-                onAuthorTap: () => _openAccountProfile({
-                  'id':
-                      asMap(post['repostOf'])['authorEntityId'] ??
-                      asMap(post['repostOf'])['authorUserId'],
-                  'type': asMap(post['repostOf'])['authorType'] ?? 'user',
-                  'name': asMap(post['repostOf'])['authorName'],
-                  'avatarUrl': asMap(post['repostOf'])['authorAvatarUrl'],
-                }),
-              ),
-            if (product.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceLow(context),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: ListTile(
-                    leading: Icon(Icons.shopping_bag_outlined),
-                    title: Text(
-                      product['name']?.toString() ?? 'Featured product',
-                      style: TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                    subtitle: Text(
-                      '${product['merchantName'] ?? 'Merchant'} · ${money(product['priceMinor'] as num?, product['currency']?.toString())}',
-                    ),
-                    trailing: Icon(Icons.arrow_forward_rounded),
-                    onTap: () => _openMerchant(
-                      context,
-                      product['merchantId']?.toString(),
-                      initialProductId: product['id']?.toString(),
-                    ),
-                  ),
-                ),
-              ),
-            if (promotion.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
+              child: Material(
+                color: Theme.of(context).colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(AppRadius.control),
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpace.x3),
                   child: Row(
                     children: [
                       Icon(
                         Icons.sell_outlined,
-                        color: AppColors.primary(context),
+                        color: Theme.of(context).colorScheme.primary,
                       ),
-                      SizedBox(width: 10),
+                      const SizedBox(width: AppSpace.x2),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               promotion['name']?.toString() ?? 'Special offer',
-                              style: TextStyle(fontWeight: FontWeight.w800),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyles.body(context)
+                                  .copyWith(fontWeight: FontWeight.w700),
                             ),
                             Text(
                               '${promotion['merchantName'] ?? ''}${promotion['code'] == null ? '' : ' · code ${promotion['code']}'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyles.metadata(context),
                             ),
                           ],
                         ),
@@ -916,89 +968,84 @@ class _SocialPostCardState extends State<_SocialPostCard>
                   ),
                 ),
               ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-              child: Row(
-                children: [
-                  Text(
-                    '${post['likeCount'] ?? 0} likes ? ${post['commentCount'] ?? 0} comments ? ${post['shareCount'] ?? 0} shares ? ${post['repostCount'] ?? 0} reposts',
-                    style: TextStyle(
-                      color: AppColors.muted(context),
-                      fontSize: 12,
+            ),
+          const Padding(
+            padding: EdgeInsets.only(top: AppSpace.x2),
+            child: Divider(height: 1),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: TextButton.icon(
+                  key: ValueKey('social-like-${post['id']}'),
+                  onPressed: _toggleLike,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    tapTargetSize: MaterialTapTargetSize.padded,
+                  ),
+                  icon: AnimatedBuilder(
+                    animation: _likePulseController,
+                    builder: (context, child) => Transform.scale(
+                      scale: reduceMotionOf(context) ? 1 : _likePulse.value,
+                      child: child,
+                    ),
+                    child: Icon(
+                      post['viewerLiked'] == true
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      color: post['viewerLiked'] == true
+                          ? AppColors.primary(context)
+                          : null,
                     ),
                   ),
-                  const Spacer(),
-                  if (post['editedAt'] != null)
-                    Text(
-                      'Edited',
-                      style: TextStyle(
-                        color: AppColors.muted(context),
-                        fontSize: 11,
-                      ),
-                    ),
-                ],
+                  label: Text('${post['likeCount'] ?? 0}'),
+                ),
               ),
-            ),
-            const Divider(height: 1),
-            Row(
-              children: [
-                Expanded(
-                  child: TextButton.icon(
-                    key: ValueKey('social-like-${post['id']}'),
-                    onPressed: _toggleLike,
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                      tapTargetSize: MaterialTapTargetSize.padded,
-                    ),
-                    icon: AnimatedBuilder(
-                      animation: _likePulseController,
-                      builder: (context, child) => Transform.scale(
-                        scale: reduceMotionOf(context) ? 1 : _likePulse.value,
-                        child: child,
-                      ),
-                      child: Icon(
-                        post['viewerLiked'] == true
-                            ? Icons.favorite_rounded
-                            : Icons.favorite_border_rounded,
-                        color: post['viewerLiked'] == true
-                            ? AppColors.primary(context)
-                            : null,
-                      ),
-                    ),
-                    label: Text('${post['likeCount'] ?? 0}'),
+              Expanded(
+                child: TextButton.icon(
+                  key: ValueKey('social-comment-${post['id']}'),
+                  onPressed: () => _openComments(context),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    tapTargetSize: MaterialTapTargetSize.padded,
                   ),
+                  icon: Icon(Icons.mode_comment_outlined),
+                  label: Text('${post['commentCount'] ?? 0}'),
                 ),
-                Expanded(
-                  child: TextButton.icon(
-                    onPressed: () => _openComments(context),
-                    icon: Icon(Icons.mode_comment_outlined),
-                    label: Text('${post['commentCount'] ?? 0}'),
+              ),
+              Expanded(
+                child: TextButton.icon(
+                  key: ValueKey('social-repost-${post['id']}'),
+                  onPressed: busyShare ? null : _share,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    tapTargetSize: MaterialTapTargetSize.padded,
                   ),
-                ),
-                Expanded(
-                  child: TextButton.icon(
-                    onPressed: busyShare ? null : _share,
-                    icon: Icon(
-                      post['viewerReposted'] == true
-                          ? Icons.repeat_on_rounded
-                          : Icons.repeat_rounded,
-                    ),
-                    label: Text('${post['shareCount'] ?? 0}'),
-                  ),
-                ),
-                IconButton(
-                  tooltip: post['viewerBookmarked'] == true ? 'Saved' : 'Save',
-                  onPressed: busyBookmark ? null : _toggleBookmark,
                   icon: Icon(
-                    post['viewerBookmarked'] == true
-                        ? Icons.bookmark_rounded
-                        : Icons.bookmark_border_rounded,
+                    post['viewerReposted'] == true
+                        ? Icons.repeat_on_rounded
+                        : Icons.repeat_rounded,
                   ),
+                  label: Text('${post['repostCount'] ?? 0}'),
                 ),
-              ],
-            ),
-          ],
-        ),
+              ),
+              IconButton(
+                key: ValueKey('social-save-${post['id']}'),
+                tooltip: post['viewerBookmarked'] == true ? 'Saved' : 'Save',
+                onPressed: busyBookmark ? null : _toggleBookmark,
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                ),
+                icon: Icon(
+                  post['viewerBookmarked'] == true
+                      ? Icons.bookmark_rounded
+                      : Icons.bookmark_border_rounded,
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

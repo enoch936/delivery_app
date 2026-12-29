@@ -28,7 +28,33 @@ const COLORS = {
   operator: "#c7b9ff"
 } as const;
 
+const DARK_COLORS = {
+  surface: "#121815",
+  land: "#19211d",
+  park: "#1d2d23",
+  water: "#163042",
+  building: "#242d28",
+  buildingEdge: "#344039",
+  motorway: "#9c7432",
+  primary: "#4a5950",
+  minor: "#2a342e",
+  casing: "#0c110e",
+  label: "#e6ece7",
+  labelHalo: "#121815",
+  poiLabel: "#b8c6bc",
+  boundary: "#5e6a62",
+  route: "#b6f34a",
+  routeCasing: "#0f2012",
+  routeCompleted: "#5d6b60",
+  routeAlternative: "#5d87ab",
+  courier: "#b6f34a",
+  merchant: "#f2a65a",
+  customer: "#6ec1e4",
+  operator: "#c7b9ff"
+} as const;
+
 export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName): Record<string, unknown> {
+  const palette = name === "dark" ? DARK_COLORS : { ...COLORS, poiLabel: "#4c5a50" };
   const sources: Record<string, unknown> = {
     base: {
       type: "vector",
@@ -49,9 +75,9 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
     "delivery-route-alternative": { type: "geojson", data: EMPTY_COLLECTION }
   };
   const layers: Record<string, unknown>[] = [];
-  layers.push({ id: "background", type: "background", paint: { "background-color": COLORS.surface } });
+  layers.push({ id: "background", type: "background", paint: { "background-color": palette.surface } });
 
-  if (name === "standard") {
+  if (name === "standard" || name === "dark") {
     layers.push(
       {
         id: "landuse",
@@ -63,12 +89,12 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
             "match",
             ["get", "class"],
             ["park", "grass", "forest", "wood", "meadow", "recreation_ground", "garden"],
-            COLORS.park,
+            palette.park,
             ["residential", "commercial", "industrial"],
-            COLORS.land,
+            palette.land,
             "rgba(0,0,0,0)"
           ],
-          "fill-opacity": 0.8
+          "fill-opacity": 0.85
         }
       },
       {
@@ -76,14 +102,14 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
         type: "fill",
         source: "base",
         "source-layer": "water",
-        paint: { "fill-color": COLORS.water, "fill-opacity": 0.95 }
+        paint: { "fill-color": palette.water, "fill-opacity": 0.95 }
       },
       {
         id: "waterway",
         type: "line",
         source: "base",
         "source-layer": "waterway",
-        paint: { "line-color": COLORS.water, "line-width": ["interpolate", ["linear"], ["zoom"], 8, 0.5, 16, 2.5] }
+        paint: { "line-color": palette.water, "line-width": ["interpolate", ["linear"], ["zoom"], 8, 0.5, 16, 2.5] }
       }
     );
   }
@@ -97,7 +123,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       minzoom: 6,
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": COLORS.casing,
+        "line-color": palette.casing,
         "line-width": ["interpolate", ["linear"], ["zoom"], 6, 0.6, 12, 2.4, 18, 9]
       }
     },
@@ -110,7 +136,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       filter: ["match", ["get", "class"], ["motorway", "trunk"], true, false],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": COLORS.motorway,
+        "line-color": palette.motorway,
         "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.8, 12, 2.6, 18, 10]
       }
     },
@@ -123,7 +149,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       filter: ["match", ["get", "class"], ["primary", "secondary", "tertiary"], true, false],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": COLORS.primary,
+        "line-color": palette.primary,
         "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.6, 12, 2, 18, 8]
       }
     },
@@ -136,7 +162,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       filter: ["match", ["get", "class"], ["minor", "residential", "unclassified", "service", "living_street"], true, false],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": COLORS.minor,
+        "line-color": palette.minor,
         "line-width": ["interpolate", ["linear"], ["zoom"], 12, 0.5, 18, 5]
       }
     },
@@ -147,7 +173,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       "source-layer": "transportation",
       minzoom: 8,
       filter: ["==", ["get", "class"], "rail"],
-      paint: { "line-color": "#9a9a90", "line-width": 1, "line-dasharray": [3, 2] }
+      paint: { "line-color": name === "dark" ? "#556158" : "#9a9a90", "line-width": 1, "line-dasharray": [3, 2] }
     }
   );
 
@@ -158,8 +184,8 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
     "source-layer": settings.buildingsSourceLayer,
     minzoom: 13,
     paint: {
-      "fill-color": COLORS.building,
-      "fill-opacity": 0.82
+      "fill-color": palette.building,
+      "fill-opacity": 0.85
     }
   });
   layers.push({
@@ -168,7 +194,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
     source: "base",
     "source-layer": settings.buildingsSourceLayer,
     minzoom: 15,
-    paint: { "line-color": COLORS.buildingEdge, "line-width": 0.6 }
+    paint: { "line-color": palette.buildingEdge, "line-width": 0.6 }
   });
 
   layers.push(
@@ -179,7 +205,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
       "source-layer": "boundary",
       minzoom: 4,
       filter: ["<=", ["get", "admin_level"], 6],
-      paint: { "line-color": COLORS.boundary, "line-dasharray": [2, 2], "line-width": 1 }
+      paint: { "line-color": palette.boundary, "line-dasharray": [2, 2], "line-width": 1 }
     },
     {
       id: "road-labels",
@@ -195,8 +221,8 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
         "symbol-spacing": 380
       },
       paint: {
-        "text-color": COLORS.label,
-        "text-halo-color": COLORS.labelHalo,
+        "text-color": palette.label,
+        "text-halo-color": palette.labelHalo,
         "text-halo-width": 1.4
       }
     },
@@ -214,8 +240,8 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
         "text-anchor": "center"
       },
       paint: {
-        "text-color": COLORS.label,
-        "text-halo-color": COLORS.labelHalo,
+        "text-color": palette.label,
+        "text-halo-color": palette.labelHalo,
         "text-halo-width": 1.5
       }
     },
@@ -234,8 +260,8 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
         "text-max-width": 7
       },
       paint: {
-        "text-color": "#4c5a50",
-        "text-halo-color": COLORS.labelHalo,
+        "text-color": palette.poiLabel,
+        "text-halo-color": palette.labelHalo,
         "text-halo-width": 1.2
       }
     }
@@ -257,7 +283,7 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
     });
   }
 
-  layers.push(...routeLayers(), ...participantLayers());
+  layers.push(...routeLayers(palette), ...participantLayers(palette));
 
   return {
     version: 8,
@@ -269,35 +295,35 @@ export function buildMapStyle(settings: MapRuntimeSettings, name: MapStyleName):
   };
 }
 
-function routeLayers(): Record<string, unknown>[] {
+function routeLayers(palette: { route: string; routeCasing: string; routeCompleted: string; routeAlternative: string } = COLORS): Record<string, unknown>[] {
   return [
     {
       id: "delivery-route-alternative",
       type: "line",
       source: "delivery-route-alternative",
       layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": COLORS.routeAlternative, "line-width": 4, "line-opacity": 0.55, "line-dasharray": [2, 2] }
+      paint: { "line-color": palette.routeAlternative, "line-width": 4, "line-opacity": 0.55, "line-dasharray": [2, 2] }
     },
     {
       id: "delivery-route-completed",
       type: "line",
       source: "delivery-route-completed",
       layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": COLORS.routeCompleted, "line-width": 4, "line-opacity": 0.7 }
+      paint: { "line-color": palette.routeCompleted, "line-width": 4, "line-opacity": 0.7 }
     },
     {
       id: "delivery-route-casing",
       type: "line",
       source: "delivery-route",
       layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": COLORS.routeCasing, "line-width": 10, "line-opacity": 0.65 }
+      paint: { "line-color": palette.routeCasing, "line-width": 10, "line-opacity": 0.65 }
     },
     {
       id: "delivery-route",
       type: "line",
       source: "delivery-route",
       layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": COLORS.route, "line-width": 6, "line-opacity": 0.96 }
+      paint: { "line-color": palette.route, "line-width": 6, "line-opacity": 0.96 }
     },
     {
       id: "delivery-route-arrows",
@@ -314,12 +340,12 @@ function routeLayers(): Record<string, unknown>[] {
         "text-ignore-placement": true,
         "text-font": ["Noto Sans Ethiopic Regular"]
       },
-      paint: { "text-color": COLORS.routeCasing, "text-halo-color": COLORS.route, "text-halo-width": 1 }
+      paint: { "text-color": palette.routeCasing, "text-halo-color": palette.route, "text-halo-width": 1 }
     }
   ];
 }
 
-function participantLayers(): Record<string, unknown>[] {
+function participantLayers(palette: { route: string; courier: string; merchant: string; customer: string; operator: string; label: string; labelHalo: string } = COLORS): Record<string, unknown>[] {
   return [
     {
       id: "participant-clusters",
@@ -331,7 +357,7 @@ function participantLayers(): Record<string, unknown>[] {
         "circle-opacity": 0.86,
         "circle-radius": ["step", ["get", "point_count"], 16, 10, 22, 50, 28, 200, 34],
         "circle-stroke-width": 2,
-        "circle-stroke-color": COLORS.route
+        "circle-stroke-color": palette.route
       }
     },
     {
@@ -356,13 +382,13 @@ function participantLayers(): Record<string, unknown>[] {
           "match",
           ["get", "kind"],
           "courier",
-          COLORS.courier,
+          palette.courier,
           "merchant",
-          COLORS.merchant,
+          palette.merchant,
           "customer",
-          COLORS.customer,
+          palette.customer,
           "operator",
-          COLORS.operator,
+          palette.operator,
           "#d6d1c3"
         ],
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 6, 4, 14, 8],
@@ -386,8 +412,8 @@ function participantLayers(): Record<string, unknown>[] {
         "text-max-width": 8
       },
       paint: {
-        "text-color": "#1b241d",
-        "text-halo-color": "#ffffff",
+        "text-color": palette.label,
+        "text-halo-color": palette.labelHalo,
         "text-halo-width": 1.3
       }
     }
