@@ -143,6 +143,15 @@ class MemoryDiscoveryRepository implements DiscoveryRepository {
     if (!input.query.toLowerCase().includes("teff")) return [];
     return [{ type: "product", label: "Teff flour 1 kg", subtitle: "Harvest Grocery", categorySlug: "grocery", targetId: product.id }];
   }
+  async browseProducts(input: Readonly<{ query: string | null; categorySlug: string | null; sort: string; limit: number; offset: number }>): Promise<{ items: readonly SearchProductRecord[]; total: number }> {
+    let items: SearchProductRecord[] = [searchProduct];
+    if (input.query && !searchProduct.displayName.toLowerCase().includes(input.query.toLowerCase())) items = [];
+    if (input.categorySlug && input.categorySlug !== "grocery") items = [];
+    if (input.sort === "price_desc") items = [...items].sort((a, b) => b.basePriceMinor - a.basePriceMinor);
+    if (input.sort === "price_asc") items = [...items].sort((a, b) => a.basePriceMinor - b.basePriceMinor);
+    const total = items.length;
+    return { items: items.slice(input.offset, input.offset + input.limit), total };
+  }
   async search(input: SearchInput): Promise<SearchResultRecord> {
     if (!input.query.toLowerCase().includes("teff")) {
       return { query: input.query, items: [], total: 0, merchants: [], products: [], services: [], suggestions: [] };
@@ -215,6 +224,17 @@ test("loads a published storefront by stable ID without launch-city scoping", as
   assert.equal(storefront.slug, "harvest-grocery");
   assert.equal(storefront.ownerDisplayName, "Owner");
   assert.equal(storefront.isVerified, true);
+});
+
+test("browses products across businesses with optional category and sort", async () => {
+  const service = new DiscoveryService(new MemoryDiscoveryRepository(), config);
+  const page = await service.browseProducts({ category: "grocery", sort: "price_asc", limit: 20, offset: 0 });
+  assert.equal(page.total, 1);
+  assert.equal(page.items[0]?.displayName, "Teff flour 1 kg");
+  assert.equal(page.items[0]?.merchant.displayName, "Harvest Grocery");
+
+  const empty = await service.browseProducts({ category: "pharmacy", limit: 20, offset: 0 });
+  assert.equal(empty.total, 0);
 });
 
 test("returns empty search results for blank queries", async () => {

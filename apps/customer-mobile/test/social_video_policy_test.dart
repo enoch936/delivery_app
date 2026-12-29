@@ -35,7 +35,7 @@ void main() {
     expect(background.preload, isTrue);
   });
 
-  test('social video loops only short clips and defaults to muted', () {
+  test('social video loops only short clips and maps mute state to volume', () {
     expect(SocialVideoPolicy.shouldLoop(const Duration(seconds: 15)), isTrue);
     expect(SocialVideoPolicy.shouldLoop(const Duration(seconds: 45)), isFalse);
     expect(SocialVideoPolicy.volumeFor(muted: true), 0);

@@ -160,9 +160,9 @@ void main() {
   group('EtagCache and PerfMonitor', () {
     test('stores and retrieves conditional ETag entries', () async {
       final cache = EtagCache(backend: InMemoryLocalCacheBackend());
-      await cache.put('/v1/social/feed?limit=30', 'W/"abc"', '{"items":[]}');
-      expect(cache.ifNoneMatchFor('/v1/social/feed?limit=30'), 'W/"abc"');
-      expect(cache.get('/v1/social/feed?limit=30')?.bodyJson, '{"items":[]}');
+      await cache.put('/v1/social/feed?limit=20', 'W/"abc"', '{"items":[]}');
+      expect(cache.ifNoneMatchFor('/v1/social/feed?limit=20'), 'W/"abc"');
+      expect(cache.get('/v1/social/feed?limit=20')?.bodyJson, '{"items":[]}');
     });
 
     test('PerfMonitor tracks cache hits and first content summary', () {

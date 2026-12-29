@@ -1,5 +1,54 @@
 part of '../main.dart';
 
+/// Raw `width / height` ratio from server media metadata without card clamping,
+/// so a single image or video keeps its real proportions before playback starts.
+double? rawMediaAspectRatio(Map<String, dynamic>? media) {
+  if (media == null) return null;
+  final rawW = media['width'];
+  final rawH = media['height'];
+  final w = rawW is num ? rawW.toDouble() : double.tryParse('$rawW');
+  final h = rawH is num ? rawH.toDouble() : double.tryParse('$rawH');
+  if (w != null &&
+      h != null &&
+      w > 0 &&
+      h > 0 &&
+      w.isFinite &&
+      h.isFinite &&
+      (w / h).isFinite &&
+      (w / h) > 0) {
+    return w / h;
+  }
+  final rawRatio = media['aspectRatio'];
+  final parsedRatio = rawRatio is num
+      ? rawRatio.toDouble()
+      : double.tryParse('${rawRatio ?? ''}');
+  if (parsedRatio != null && parsedRatio > 0 && parsedRatio.isFinite) {
+    return parsedRatio;
+  }
+  return null;
+}
+
+/// Frame size for a single feed photo/video: full [cardWidth], real [aspectRatio],
+/// never taller than [maxHeightFraction] of [screenHeight]. Pixels inside the
+/// frame are drawn with `BoxFit.contain` so narrow media is never cropped.
+Size socialSingleMediaBoxSize({
+  required double cardWidth,
+  required double screenHeight,
+  required double aspectRatio,
+  double maxHeightFraction = 0.75,
+}) {
+  final ratio = (aspectRatio.isFinite && aspectRatio > 0)
+      ? aspectRatio
+      : (4 / 5);
+  final width = cardWidth.isFinite && cardWidth > 0 ? cardWidth : 0.0;
+  final screenH = screenHeight.isFinite && screenHeight > 0
+      ? screenHeight
+      : width;
+  final maxHeight = screenH * maxHeightFraction;
+  final height = min(maxHeight, width / ratio);
+  return Size(width, height > 0 ? height : maxHeight);
+}
+
 class _SocialGridVideoThumb extends StatelessWidget {
   const _SocialGridVideoThumb({
     required this.client,
@@ -183,12 +232,10 @@ class _SocialMediaCollage extends StatelessWidget {
     }
 
     if (items.length == 1) {
-      final ratio = cardAspectRatioFromMedia(asMap(items.first)) ?? (4 / 5);
-      return AspectRatio(
-        aspectRatio: ratio,
-        child: Row(
-          children: [tile(0, height: 420, radius: BorderRadius.circular(14))],
-        ),
+      return _SingleSocialMedia(
+        client: client,
+        item: asMap(items.first),
+        onOpen: () => open(0),
       );
     }
     if (items.length == 2) {
@@ -239,17 +286,138 @@ class _SocialMediaCollage extends StatelessWidget {
   }
 }
 
+class _SingleSocialMedia extends StatefulWidget {
+  const _SingleSocialMedia({
+    required this.client,
+    required this.item,
+    required this.onOpen,
+  });
+
+  final ApiClient client;
+  final Map<String, dynamic> item;
+  final VoidCallback onOpen;
+
+  @override
+  State<_SingleSocialMedia> createState() => _SingleSocialMediaState();
+}
+
+class _SingleSocialMediaState extends State<_SingleSocialMedia> {
+  double? _controllerRatio;
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final client = widget.client;
+    final isVideo = isVideoMedia(item);
+    final posterBlur = blurPlaceholderUrlFromMedia(item);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final screenW = MediaQuery.sizeOf(context).width;
+        final cardWidth =
+            constraints.maxWidth.isFinite && constraints.maxWidth > 0
+            ? constraints.maxWidth
+            : (screenW - 32) > 0
+            ? screenW - 32
+            : 0.0;
+        final serverRatio = rawMediaAspectRatio(item) ?? (4 / 5);
+        final ratio = (isVideo ? _controllerRatio : null) ?? serverRatio;
+        final box = socialSingleMediaBoxSize(
+          cardWidth: cardWidth,
+          screenHeight: MediaQuery.sizeOf(context).height,
+          aspectRatio: ratio,
+        );
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: SizedBox(
+            key: const ValueKey('social-single-media-box'),
+            width: box.width,
+            height: box.height,
+            child: isVideo
+                ? Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Positioned.fill(
+                        child: _VisibleSocialVideo(
+                          client: client,
+                          path: item['url']?.toString() ?? '',
+                          posterUrl: item['thumbnailUrl']?.toString(),
+                          hlsUrl: item['hlsUrl']?.toString(),
+                          blurPlaceholderUrl: posterBlur,
+                          contain: true,
+                          showProgress: true,
+                          onAspectRatioChanged: (value) {
+                            if (!mounted) return;
+                            if ((_controllerRatio ?? 0) != value) {
+                              setState(() => _controllerRatio = value);
+                            }
+                          },
+                        ),
+                      ),
+                      Positioned(
+                        left: 8,
+                        top: 8,
+                        child: Tooltip(
+                          message: 'Open full screen',
+                          child: Material(
+                            color: AppColors.scrim(context, opacity: 0.67),
+                            shape: const CircleBorder(),
+                            child: InkWell(
+                              key: const ValueKey(
+                                'social-single-video-fullscreen',
+                              ),
+                              customBorder: const CircleBorder(),
+                              onTap: widget.onOpen,
+                              child: const Padding(
+                                padding: EdgeInsets.all(8),
+                                child: Icon(
+                                  Icons.fullscreen_rounded,
+                                  color: Colors.white,
+                                  size: 22,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : GestureDetector(
+                    onTap: widget.onOpen,
+                    child: ColoredBox(
+                      color: AppColors.surfaceLow(context),
+                      child: _SocialImage(
+                        client: client,
+                        path:
+                            cardImageUrlFromMedia(item) ??
+                            item['url']?.toString() ??
+                            '',
+                        height: box.height,
+                        fit: BoxFit.contain,
+                        placeholderUrl: posterBlur,
+                        defaultTargetWidth: 1080,
+                      ),
+                    ),
+                  ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _SocialImage extends StatelessWidget {
   const _SocialImage({
     required this.client,
     required this.path,
     this.height,
+    this.fit,
     this.placeholderUrl,
     this.defaultTargetWidth,
   });
   final ApiClient client;
   final String path;
   final double? height;
+  final BoxFit? fit;
   final String? placeholderUrl;
   final int? defaultTargetWidth;
 
@@ -271,7 +439,7 @@ class _SocialImage extends StatelessWidget {
       url: resolved,
       width: double.infinity,
       height: height,
-      fit: height == null ? BoxFit.contain : BoxFit.cover,
+      fit: fit ?? (height == null ? BoxFit.contain : BoxFit.cover),
       defaultTargetWidth: defaultTargetWidth ?? (height == null ? 1440 : 720),
       placeholderUrl: placeholderUrl,
       useBlurPlaceholder: placeholderUrl != null,
@@ -595,12 +763,18 @@ class _VisibleSocialVideo extends StatefulWidget {
     this.posterUrl,
     this.hlsUrl,
     this.blurPlaceholderUrl,
+    this.contain = false,
+    this.showProgress = true,
+    this.onAspectRatioChanged,
   });
   final ApiClient client;
   final String path;
   final String? posterUrl;
   final String? hlsUrl;
   final String? blurPlaceholderUrl;
+  final bool contain;
+  final bool showProgress;
+  final ValueChanged<double>? onAspectRatioChanged;
 
   @override
   State<_VisibleSocialVideo> createState() => _VisibleSocialVideoState();
@@ -654,7 +828,9 @@ class _VisibleSocialVideoState extends State<_VisibleSocialVideo>
         active: active,
         preload: preload,
         interactive: true,
-        showProgress: false,
+        showProgress: widget.showProgress,
+        contain: widget.contain,
+        onAspectRatioChanged: widget.onAspectRatioChanged,
       ),
     );
   }
@@ -671,6 +847,8 @@ class _SocialVideo extends StatefulWidget {
     this.preload = true,
     this.interactive = true,
     this.showProgress = true,
+    this.contain = false,
+    this.onAspectRatioChanged,
   });
   final ApiClient client;
   final String path;
@@ -682,6 +860,11 @@ class _SocialVideo extends StatefulWidget {
   final bool interactive;
   final bool showProgress;
 
+  /// Draws inside the parent's box at the video's real ratio with `contain`
+  /// sizing, over a dim blurred thumbnail backdrop (never crops the frame).
+  final bool contain;
+  final ValueChanged<double>? onAspectRatioChanged;
+
   @override
   State<_SocialVideo> createState() => _SocialVideoState();
 }
@@ -690,12 +873,13 @@ class _SocialVideoState extends State<_SocialVideo>
     with WidgetsBindingObserver {
   VideoPlayerController? controller;
   String? error;
-  bool muted = true;
+  bool muted = false;
   bool _appForeground = true;
   bool _initializing = false;
   bool _userActivated = false;
   bool _fromCache = false;
   bool _reportedFirstFrame = false;
+  double? _lastReportedRatio;
   static int _nextPoolSeq = 0;
   static final Map<String, _SocialVideoState> _poolOwners =
       <String, _SocialVideoState>{};
@@ -713,6 +897,7 @@ class _SocialVideoState extends State<_SocialVideo>
     if (evicted != null) {
       _SocialVideoPlaybackCoordinator.instance.release(this);
       evicted.removeListener(_markFirstFrameIfReady);
+      evicted.removeListener(_notifyAspectRatio);
       final source = selectVideoSource(
         url: _resolvedPath,
         hlsUrl: widget.hlsUrl,
@@ -748,11 +933,12 @@ class _SocialVideoState extends State<_SocialVideo>
     if (oldWidget.path != widget.path || oldWidget.hlsUrl != widget.hlsUrl) {
       _disposeController();
       error = null;
-      muted = true;
+      muted = false;
       _initializing = false;
       _userActivated = false;
       _reportedFirstFrame = false;
       _fromCache = false;
+      _lastReportedRatio = null;
       _maybeInit();
       return;
     }
@@ -837,6 +1023,10 @@ class _SocialVideoState extends State<_SocialVideo>
       _syncPlayback();
       _markFirstFrameIfReady();
       next.addListener(_markFirstFrameIfReady);
+      if (widget.onAspectRatioChanged != null) {
+        next.addListener(_notifyAspectRatio);
+        _notifyAspectRatio();
+      }
     } catch (cause) {
       if (!mounted) return;
       setState(() {
@@ -855,6 +1045,21 @@ class _SocialVideoState extends State<_SocialVideo>
     }
     _reportedFirstFrame = true;
     PerfMonitor.instance.recordFirstVideoFrame(fromCache: _fromCache);
+  }
+
+  void _notifyAspectRatio() {
+    if (widget.onAspectRatioChanged == null) return;
+    final player = controller;
+    if (player == null || !player.value.isInitialized) return;
+    final size = player.value.size;
+    if (size.width <= 0 || size.height <= 0) return;
+    final ratio = size.width / size.height;
+    final last = _lastReportedRatio;
+    if (last != null && (ratio - last).abs() < 0.0005) return;
+    _lastReportedRatio = ratio;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onAspectRatioChanged?.call(ratio);
+    });
   }
 
   void _syncPlayback() {
@@ -883,10 +1088,12 @@ class _SocialVideoState extends State<_SocialVideo>
   void _disposeController() {
     final player = controller;
     controller = null;
+    _lastReportedRatio = null;
     _poolOwners.remove(_poolId);
     if (player != null) {
       _SocialVideoPlaybackCoordinator.instance.release(this);
       player.removeListener(_markFirstFrameIfReady);
+      player.removeListener(_notifyAspectRatio);
       final source = selectVideoSource(
         url: _resolvedPath,
         hlsUrl: widget.hlsUrl,
@@ -913,7 +1120,73 @@ class _SocialVideoState extends State<_SocialVideo>
     super.dispose();
   }
 
+  Widget _videoBackdrop() {
+    final poster = _posterUrl;
+    return ColoredBox(
+      color: const Color(0xFF141414),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (poster != null)
+            Positioned.fill(
+              child: ClipRect(
+                child: CachedAppImage(
+                  url: poster,
+                  fit: BoxFit.cover,
+                  defaultTargetWidth: 64,
+                  memCacheWidth: 48,
+                  useBlurPlaceholder: false,
+                  showRetry: false,
+                  fallback: const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          // Softens and dims the upscaled thumbnail into a blurred backdrop so
+          // side gaps never look like plain bars.
+          Positioned.fill(
+            child: ColoredBox(color: Colors.black.withValues(alpha: 0.45)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _containPoster({required bool showPlay}) {
+    final poster = _posterUrl;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(child: _videoBackdrop()),
+        if (poster != null)
+          Positioned.fill(
+            child: CachedAppImage(
+              url: poster,
+              fit: BoxFit.contain,
+              defaultTargetWidth: 1080,
+              placeholderUrl: widget.blurPlaceholderUrl,
+              useBlurPlaceholder: widget.blurPlaceholderUrl != null,
+              showRetry: false,
+              fallback: const SizedBox.shrink(),
+            ),
+          ),
+        const Positioned.fill(child: ColoredBox(color: Colors.black26)),
+        if (showPlay)
+          Center(
+            child: CircleAvatar(
+              backgroundColor: AppColors.scrim(context, opacity: 0.67),
+              child: Icon(
+                Icons.play_arrow_rounded,
+                color: Colors.white,
+                size: 34,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _poster({bool showPlay = true}) {
+    if (widget.contain) return _containPoster(showPlay: showPlay);
     final poster = _posterUrl;
     return AspectRatio(
       aspectRatio: 16 / 9,
@@ -963,6 +1236,7 @@ class _SocialVideoState extends State<_SocialVideo>
           _maybeInit();
         },
         child: Stack(
+          fit: widget.contain ? StackFit.expand : StackFit.loose,
           children: [
             _poster(showPlay: false),
             const Positioned.fill(
@@ -995,6 +1269,86 @@ class _SocialVideoState extends State<_SocialVideo>
     final aspect = player.value.aspectRatio > 0
         ? player.value.aspectRatio
         : (16 / 9);
+    if (widget.contain) {
+      Widget contained = Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(child: _videoBackdrop()),
+          Center(
+            child: AspectRatio(aspectRatio: aspect, child: VideoPlayer(player)),
+          ),
+          if (!player.value.isPlaying && widget.interactive)
+            Center(
+              child: IgnorePointer(
+                child: CircleAvatar(
+                  backgroundColor: AppColors.scrim(context, opacity: 0.67),
+                  child: Icon(
+                    Icons.play_arrow_rounded,
+                    color: Colors.white,
+                    size: 34,
+                  ),
+                ),
+              ),
+            ),
+          if (widget.interactive) ...[
+            Positioned(
+              right: 12,
+              top: 12,
+              child: GestureDetector(
+                onTap: () async {
+                  final nextMuted = !muted;
+                  await player.setVolume(
+                    SocialVideoPolicy.volumeFor(muted: nextMuted),
+                  );
+                  if (mounted) setState(() => muted = nextMuted);
+                },
+                child: CircleAvatar(
+                  backgroundColor: AppColors.scrim(context, opacity: 0.67),
+                  child: Icon(
+                    muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+            if (widget.showProgress)
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 8,
+                child: VideoProgressIndicator(
+                  player,
+                  allowScrubbing: true,
+                  colors: VideoProgressColors(
+                    playedColor: AppColors.primary(context),
+                    bufferedColor: Colors.white54,
+                    backgroundColor: Colors.black26,
+                  ),
+                ),
+              ),
+          ],
+        ],
+      );
+      if (widget.interactive) {
+        contained = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            if (player.value.isPlaying) {
+              unawaited(player.pause());
+              setState(() {});
+            } else {
+              setState(() => _userActivated = true);
+              _SocialVideoPlaybackCoordinator.instance.claim(this);
+              unawaited(player.play());
+              _markFirstFrameIfReady();
+              setState(() {});
+            }
+          },
+          child: contained,
+        );
+      }
+      return contained;
+    }
     Widget content = AspectRatio(
       aspectRatio: aspect,
       child: Stack(

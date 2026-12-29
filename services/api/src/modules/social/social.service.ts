@@ -1863,17 +1863,34 @@ export class SocialService {
     return { items: result.rows.map((row) => ({ id: row.id, status: row.status, createdByMe: actor.userId === userId && row.created_by_user_id === userId, lastMessageAt: row.last_message_at?.toISOString() ?? null, createdAt: row.created_at.toISOString(), latestMessage: row.latest_body, counterpartName: row.counterpart_name, counterpartType: row.counterpart_type })) };
   }
 
-  async messages(userId: string, conversationId: string, actor: Actor, limit: number, offset: number) {
+  async messages(userId: string, conversationId: string, actor: Actor, limit: number, offset: number, cursorValue?: string) {
     await this.assertConversationParticipant(userId, conversationId, actor);
+    const cursor = decodeKeysetCursor(cursorValue);
+    const off = cursor ? 0 : Math.max(offset, 0);
+    const lim = Math.min(Math.max(limit, 1), 50);
+    const params: unknown[] = [conversationId, lim, off];
+    let cursorFilter = "";
+    if (cursor) {
+      const timeParam = params.length + 1;
+      const idParam = params.length + 2;
+      params.push(cursor.createdAt, cursor.id);
+      cursorFilter = ` AND (m.created_at < $${timeParam}::timestamptz OR (m.created_at = $${timeParam}::timestamptz AND m.id < $${idParam}::uuid))`;
+    }
+    const limitParam = cursor ? 2 : 2;
+    const offsetParam = cursor ? 0 : 3;
     const result = await this.database.query<{ id: string; sender_user_id: string; sender_merchant_id: string | null; sender_business_account_id: string | null; body: string; created_at: Date; sender_name: string | null }>(
       `SELECT m.id,m.sender_user_id,m.sender_merchant_id,m.sender_business_account_id,m.body,m.created_at,
          COALESCE(sm.display_name,sb.display_name,u.display_name) AS sender_name
        FROM social_messages m LEFT JOIN merchants sm ON sm.id=m.sender_merchant_id LEFT JOIN business_accounts sb ON sb.id=m.sender_business_account_id
-       JOIN users u ON u.id=m.sender_user_id WHERE m.conversation_id=$1 ORDER BY m.created_at DESC,m.id DESC LIMIT $2 OFFSET $3`,
-      [conversationId,Math.min(Math.max(limit,1),100),Math.max(offset,0)]
+       JOIN users u ON u.id=m.sender_user_id WHERE m.conversation_id=$1${cursorFilter} ORDER BY m.created_at DESC,m.id DESC LIMIT $2${cursor ? "" : " OFFSET $3"}`,
+      cursor ? [conversationId, lim, cursor.createdAt, cursor.id] : [conversationId, lim, off]
     );
     await this.markConversationRead(userId,conversationId,actor);
-    return { items: result.rows.map((row) => ({ id: row.id, senderUserId: row.sender_user_id, senderMerchantId: row.sender_merchant_id, senderBusinessAccountId: row.sender_business_account_id, senderName: row.sender_name, body: row.body, createdAt: row.created_at.toISOString() })).reverse() };
+    const rows = result.rows;
+    const items = rows.map((row) => ({ id: row.id, senderUserId: row.sender_user_id, senderMerchantId: row.sender_merchant_id, senderBusinessAccountId: row.sender_business_account_id, senderName: row.sender_name, body: row.body, createdAt: row.created_at.toISOString() })).reverse();
+    const oldest = rows[rows.length - 1];
+    const nextCursor = rows.length >= lim && oldest ? encodeKeysetCursor(oldest) : null;
+    return { items, nextCursor };
   }
 
   async sendMessage(userId: string, conversationId: string, body: string, senderActor: Actor, requestId: string | null) {

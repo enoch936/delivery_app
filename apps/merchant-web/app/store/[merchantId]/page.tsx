@@ -120,12 +120,12 @@ async function fetchJson<T>(path: string, signal: AbortSignal): Promise<T> {
 async function fetchCatalog(merchantId: string, signal: AbortSignal): Promise<StoreCatalog> {
   const encoded = encodeURIComponent(merchantId);
   const route = isUuid(merchantId) ? `/v1/storefronts/id/${encoded}` : `/v1/storefronts/${encoded}`;
-  const first = await fetchJson<StoreCatalog>(`${route}/products?limit=50&offset=0`, signal);
+  const first = await fetchJson<StoreCatalog>(`${route}/products?limit=20&offset=0`, signal);
   if (first.items.length >= first.total) return first;
   const items = [...first.items];
   while (items.length < first.total) {
     const page = await fetchJson<StoreCatalog>(
-      `${route}/products?limit=50&offset=${items.length}`,
+      `${route}/products?limit=20&offset=${items.length}`,
       signal
     );
     if (page.items.length === 0) break;

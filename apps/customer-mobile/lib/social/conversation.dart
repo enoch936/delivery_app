@@ -1,5 +1,7 @@
 part of '../main.dart';
 
+const _socialMessagesPageSize = SocialApiLimits.messagesPageSize;
+
 class _SocialConversationScreen extends StatefulWidget {
   const _SocialConversationScreen({
     required this.client,
@@ -15,9 +17,13 @@ class _SocialConversationScreen extends StatefulWidget {
 
 class _SocialConversationScreenState extends State<_SocialConversationScreen> {
   final input = TextEditingController();
+  final _scrollController = ScrollController();
   List<Map<String, dynamic>> messages = [];
   bool loading = true;
+  bool loadingOlder = false;
   bool sending = false;
+  String? loadError;
+  String? nextCursor;
   String status = 'pending';
   String get id => widget.conversation['id']?.toString() ?? '';
 
@@ -25,30 +31,101 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
   void initState() {
     super.initState();
     status = widget.conversation['status']?.toString() ?? 'pending';
+    _scrollController.addListener(_onScroll);
     unawaited(_load());
   }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     input.dispose();
     super.dispose();
   }
 
+  void _onScroll() {
+    if (_scrollController.hasClients && _scrollController.position.pixels <= 72) {
+      unawaited(_loadOlder());
+    }
+  }
+
+  String _friendlyError(Object cause) {
+    final text = cause.toString().toLowerCase();
+    if (text.contains('400') || text.contains('bad request') || text.contains('validation') || text.contains('limit')) {
+      return 'Could not load messages. Please try again.';
+    }
+    if (text.contains('socket') || text.contains('timeout') || text.contains('network') || text.contains('failed host lookup')) {
+      return 'No connection. Check your network and try again.';
+    }
+    return 'Something went wrong. Please try again.';
+  }
+
   Future<void> _load() async {
+    setState(() {
+      loading = true;
+      loadError = null;
+    });
     try {
       final result = asMap(
         await widget.client.get(
-          '/v1/social/conversations/$id/messages?limit=100',
+          '/v1/social/conversations/$id/messages?limit=$_socialMessagesPageSize',
         ),
       );
-      if (mounted) setState(() => messages = asList(result['items']));
+      if (!mounted) return;
+      setState(() {
+        messages = asList(result['items']);
+        nextCursor = result['nextCursor']?.toString();
+        loading = false;
+        loadError = null;
+      });
     } catch (cause) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(cause.toString())));
-      }
-    } finally {
-      if (mounted) setState(() => loading = false);
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        loadError = _friendlyError(cause);
+      });
+    }
+  }
+
+  Future<void> _loadOlder() async {
+    if (loading || loadingOlder || loadError != null) return;
+    final cursor = nextCursor;
+    if (cursor == null || cursor.isEmpty) return;
+    setState(() => loadingOlder = true);
+    final beforeMax = _scrollController.hasClients ? _scrollController.position.maxScrollExtent : 0.0;
+    final beforePixels = _scrollController.hasClients ? _scrollController.position.pixels : 0.0;
+    try {
+      final result = asMap(
+        await widget.client.get(
+          '/v1/social/conversations/$id/messages?limit=$_socialMessagesPageSize&cursor=${Uri.encodeQueryComponent(cursor)}',
+        ),
+      );
+      final older = asList(result['items']);
+      if (!mounted) return;
+      setState(() {
+        final existing = messages.map((m) => m['id']?.toString()).toSet();
+        final merged = <Map<String, dynamic>>[
+          ...older.where((m) => !existing.contains(m['id']?.toString())),
+          ...messages,
+        ];
+        messages = merged;
+        nextCursor = result['nextCursor']?.toString();
+        loadingOlder = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_scrollController.hasClients) return;
+        final afterMax = _scrollController.position.maxScrollExtent;
+        final delta = afterMax - beforeMax;
+        final target = (beforePixels + (delta > 0 ? delta : 0)).clamp(
+          _scrollController.position.minScrollExtent,
+          _scrollController.position.maxScrollExtent,
+        );
+        _scrollController.jumpTo(target);
+      });
+    } catch (cause) {
+      if (!mounted) return;
+      setState(() => loadingOlder = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_friendlyError(cause))));
     }
   }
 
@@ -125,13 +202,34 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
         Expanded(
           child: loading
               ? ConnectingLoader(message: 'Loading messages…', onRetry: _load)
+              : loadError != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(loadError!, textAlign: TextAlign.center),
+                        const SizedBox(height: 12),
+                        FilledButton.tonal(onPressed: _load, child: const Text('Retry')),
+                      ],
+                    ),
+                  ),
+                )
               : messages.isEmpty
               ? Center(child: Text('Start the conversation.'))
               : ListView.builder(
+                  controller: _scrollController,
                   padding: const EdgeInsets.all(12),
-                  itemCount: messages.length,
+                  itemCount: messages.length + (loadingOlder ? 1 : 0),
                   itemBuilder: (_, index) {
-                    final message = messages[index];
+                    if (loadingOlder && index == 0) {
+                      return const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+                      );
+                    }
+                    final message = messages[loadingOlder ? index - 1 : index];
                     final mine =
                         message['senderUserId']?.toString() ==
                         widget.client.session?.user['id']?.toString();

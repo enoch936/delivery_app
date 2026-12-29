@@ -2885,24 +2885,36 @@ class _ParcelPhotoPreview extends StatefulWidget {
 }
 
 class _ParcelPhotoPreviewState extends State<_ParcelPhotoPreview> {
+  late final Future<Uint8List> bytes = widget.client.getBytes(widget.path);
+
   @override
-  Widget build(BuildContext context) {
-    final resolved = resolveMediaUrl(widget.path) ?? widget.path;
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: CachedAppImage(
-          url: resolved,
+  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
+    future: bytes,
+    builder: (context, snapshot) {
+      if (!snapshot.hasData) {
+        return const SizedBox(
           width: 96,
-          height: 96,
-          memCacheWidth: 240,
-          fit: BoxFit.cover,
-          httpHeaders: widget.client.mediaHeadersForUrl(resolved),
-          fallback: const Icon(Icons.broken_image_outlined),
-          useBlurPlaceholder: false,
+          child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        );
+      }
+      if (snapshot.hasError) {
+        return const SizedBox(
+          width: 96,
+          child: Icon(Icons.broken_image_outlined),
+        );
+      }
+      return Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.memory(
+            snapshot.data!,
+            width: 96,
+            height: 96,
+            fit: BoxFit.cover,
+          ),
         ),
-      ),
-    );
-  }
+      );
+    },
+  );
 }

@@ -239,7 +239,7 @@ void main() {
     expect(client.requests, contains('/v1/catalog-categories'));
     expect(
       client.requests,
-      contains('/v1/social/discover?limit=15&q='),
+      contains('/v1/social/discover?limit=20&q='),
     );
     expect(find.text('People'), findsOneWidget);
     expect(find.text('Merchants'), findsOneWidget);
@@ -252,7 +252,7 @@ void main() {
 
     expect(
       client.requests,
-      contains('/v1/social/discover?limit=15&q=&catalog=pharmacy'),
+      contains('/v1/social/discover?limit=20&q=&catalog=pharmacy'),
     );
     expect(find.text('People'), findsNothing);
     expect(find.text('pharma-one'), findsOneWidget);
@@ -267,7 +267,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       client.requests,
-      contains('/v1/social/discover?limit=15&q=pharma&catalog=pharmacy'),
+      contains('/v1/social/discover?limit=20&q=pharma&catalog=pharmacy'),
     );
 
     await tester.tap(
@@ -277,7 +277,7 @@ void main() {
     expect(client.storage.discoverCatalog, isNull);
     expect(
       client.requests,
-      contains('/v1/social/discover?limit=15&q=pharma'),
+      contains('/v1/social/discover?limit=20&q=pharma'),
     );
   });
 
@@ -301,7 +301,7 @@ void main() {
     expect(client.storage.discoverCatalog, 'pharmacy');
     expect(
       client.requests,
-      contains('/v1/social/discover?limit=15&q=&catalog=pharmacy'),
+      contains('/v1/social/discover?limit=20&q=&catalog=pharmacy'),
     );
 
     client.catalogs.removeWhere((row) => row['slug'] == 'pharmacy');
@@ -311,7 +311,7 @@ void main() {
     expect(client.storage.discoverCatalog, isNull);
     expect(
       client.requests,
-      contains('/v1/social/discover?limit=15&q='),
+      contains('/v1/social/discover?limit=20&q='),
     );
   });
 

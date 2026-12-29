@@ -77,6 +77,7 @@ part 'social/community_form_sheet.dart';
 part 'social/community_page.dart';
 part 'social/community_management_sheet.dart';
 part 'social/onboarding_screen.dart';
+part 'social/social_api_limits.dart';
 part 'realtime/app_realtime.dart';
 
 /// Booking-first businesses (hotels, guest houses, pensions) use the booking

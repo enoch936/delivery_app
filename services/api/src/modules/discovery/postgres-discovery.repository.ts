@@ -4,6 +4,8 @@ import type { BusinessKind } from "@delivery-app/domain";
 import { readRuntimeConfig } from "../../config/runtime-config.js";
 import { haversineMeters } from "../../geo/distance.js";
 import type {
+  BrowseProductsInput,
+  BrowseProductsResult,
   CategoryAttributeDefinitionRecord,
   DiscoveryBannerRecord,
   DiscoveryHomeRecord,
@@ -404,6 +406,96 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
       items,
       total: Number(count.rows[0]?.count ?? "0"),
       categories: nest(null)
+    };
+  }
+
+  async browseProducts(input: BrowseProductsInput): Promise<BrowseProductsResult> {
+    const params: unknown[] = [input.citySlug];
+    const filters = [
+      publicMerchantEligibility("m"),
+      "p.is_available = true",
+      "p.archived_at IS NULL",
+      "(i.quantity_available IS NULL OR i.quantity_available > 0)"
+    ];
+
+    if (input.query) {
+      params.push(`%${escapeLike(input.query)}%`);
+      const index = params.length;
+      filters.push(`(p.display_name ILIKE $${index} OR p.description ILIKE $${index} OR p.sku ILIKE $${index} OR COALESCE(p.brand, '') ILIKE $${index} OR m.display_name ILIKE $${index})`);
+    }
+    if (input.categorySlug) {
+      params.push(input.categorySlug);
+      const index = params.length;
+      filters.push(`(
+        EXISTS (
+          SELECT 1
+            FROM product_categories pc
+            JOIN catalog_categories cc ON cc.id = pc.catalog_category_id
+           WHERE pc.id = p.category_id AND cc.slug = $${index} AND cc.is_active = true
+        )
+        OR EXISTS (
+          SELECT 1
+            FROM merchant_service_categories msc
+            JOIN service_categories sc ON sc.id = msc.service_category_id
+           WHERE msc.merchant_id = m.id AND sc.slug = $${index} AND sc.is_active = true
+        )
+      )`);
+    }
+    if (input.businessKind) {
+      params.push(input.businessKind);
+      filters.push(`m.business_kind = $${params.length}`);
+    }
+    if (input.latitude !== null && input.longitude !== null) {
+      params.push(input.longitude, input.latitude);
+      const lngIndex = params.length - 1;
+      const latIndex = params.length;
+      filters.push(`discovery_location_available(ml.location, ml.service_zone_id, m.delivery_radius_km, $${latIndex}, $${lngIndex})`);
+    }
+    filters.push(`NOT EXISTS (
+      SELECT 1 FROM merchant_closures mc
+      WHERE mc.merchant_id = m.id AND now() >= mc.starts_at AND now() < mc.ends_at
+        AND (mc.location_id IS NULL OR mc.location_id = ml.id)
+    )`);
+
+    const from = `FROM products p
+      JOIN merchants m ON m.id = p.merchant_id
+      JOIN LATERAL (
+        SELECT ml.* FROM merchant_locations ml
+        JOIN cities c ON c.id = ml.city_id
+        WHERE ml.merchant_id = m.id AND ml.is_active = true AND c.slug = $1 AND c.is_active = true
+        ORDER BY ${this.branchOrder(input.latitude, input.longitude)} LIMIT 1
+      ) ml ON true
+      LEFT JOIN inventory i ON i.product_id = p.id
+      WHERE ${filters.join(" AND ")}`;
+
+    const count = await this.getPool().query<{ count: string }>(`SELECT count(*)::text AS count ${from}`, params);
+
+    const orderBy = (() => {
+      if (input.sort === "price_asc") return "p.base_price_minor ASC, p.display_name ASC";
+      if (input.sort === "price_desc") return "p.base_price_minor DESC, p.display_name ASC";
+      if (input.sort === "name") return "p.display_name ASC, m.display_name ASC";
+      if (input.sort === "distance" && input.latitude !== null && input.longitude !== null) {
+        return `ST_Distance(ml.location::geography, ST_SetSRID(ST_MakePoint(${input.longitude}, ${input.latitude}), 4326)::geography) ASC, p.display_name ASC`;
+      }
+      return "m.rating DESC NULLS LAST, p.display_name ASC";
+    })();
+
+    const limitIndex = params.push(input.limit);
+    const offsetIndex = params.push(input.offset);
+    const result = await this.getPool().query<SearchProductRow>(
+      `SELECT p.id, p.merchant_id, p.sku, p.display_name, p.description, p.image_url, p.base_price_minor, p.currency, p.is_available, i.quantity_available,
+              catalog_stock_state(p.is_available, i.quantity_available) AS stock_state,
+              m.slug AS merchant_slug, m.display_name AS merchant_name, m.logo_url AS merchant_logo_url,
+              m.cover_image_url AS merchant_cover_image_url, m.rating AS merchant_rating
+       ${from}
+       ORDER BY ${orderBy}
+       LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
+      params
+    );
+
+    return {
+      items: result.rows.map(mapSearchProduct),
+      total: Number(count.rows[0]?.count ?? "0")
     };
   }
 

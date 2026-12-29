@@ -67,9 +67,9 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
     try {
       const me = await api<{ userId?: string }>(`/v1/social/profile/me`);
       const [followersResult, followingResult] = await Promise.all([
-        api<{ items?: FollowRequest[] }>(`${root}/followers?limit=100`),
+        api<{ items?: FollowRequest[] }>(`${root}/followers?limit=50`),
         me.userId
-          ? api<{ items?: Array<{ id?: string; displayName?: string; handle?: string; type?: string; name?: string }> }>(`/v1/social/profiles/${encodeURIComponent(me.userId)}/following?limit=100`)
+          ? api<{ items?: Array<{ id?: string; displayName?: string; handle?: string; type?: string; name?: string }> }>(`/v1/social/profiles/${encodeURIComponent(me.userId)}/following?limit=50`)
           : Promise.resolve({ items: [] as Array<{ id?: string; displayName?: string; handle?: string; type?: string; name?: string }> })
       ]);
       setFollowersList(Array.isArray(followersResult.items) ? followersResult.items : []);
@@ -136,7 +136,7 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
       void load();
       const conversationId = String(event.data.conversationId ?? "");
       if (conversationId && selectedConversation?.id === conversationId) {
-        void api<{ items: Message[] }>(`${root}/conversations/${conversationId}/messages?limit=100`)
+        void api<{ items: Message[] }>(`${root}/conversations/${conversationId}/messages?limit=50`)
           .then((result) => setMessages(result.items ?? []))
           .catch(() => undefined);
       }
@@ -261,7 +261,7 @@ export function SocialStudio({ merchantId, merchantName, coverImageUrl, notify, 
   async function openConversation(item: Conversation) {
     setSelectedConversation(item); setMessages([]);
     try {
-      const result = await api<{ items: Message[] }>(`${root}/conversations/${item.id}/messages?limit=100`);
+      const result = await api<{ items: Message[] }>(`${root}/conversations/${item.id}/messages?limit=50`);
       setMessages(result.items ?? []);
     } catch (cause) { notify(cause instanceof Error ? cause.message : "Could not load messages."); }
   }

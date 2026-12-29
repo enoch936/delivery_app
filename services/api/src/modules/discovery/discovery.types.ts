@@ -317,6 +317,23 @@ export type SearchSuggestionResultRecord = Readonly<{
   recent: readonly string[];
 }>;
 
+export type BrowseProductsInput = Readonly<{
+  citySlug: string;
+  query: string | null;
+  categorySlug: string | null;
+  businessKind: BusinessKind | null;
+  limit: number;
+  offset: number;
+  sort: "recommended" | "price_asc" | "price_desc" | "distance" | "name";
+  latitude: number | null;
+  longitude: number | null;
+}>;
+
+export type BrowseProductsResult = Readonly<{
+  items: readonly SearchProductRecord[];
+  total: number;
+}>;
+
 export interface DiscoveryRepository {
   listActiveServiceCategories(): Promise<readonly ServiceCategoryRecord[]>;
   listCatalogCategories(businessKind?: BusinessKind | null): Promise<readonly ServiceCategoryRecord[]>;
@@ -325,6 +342,7 @@ export interface DiscoveryRepository {
   getMerchantByStorefrontSlug(storefrontSlug: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null>;
   getStorefrontById(merchantId: string, latitude: number | null, longitude: number | null): Promise<MerchantDetailRecord | null>;
   listProducts(input: Readonly<{ merchantId: string; query: string | null; categorySlug: string | null; limit: number; offset: number }>): Promise<MerchantCatalogRecord>;
+  browseProducts(input: BrowseProductsInput): Promise<BrowseProductsResult>;
   search(input: SearchInput): Promise<SearchResultRecord>;
   searchSuggestions(input: Readonly<{ citySlug: string; query: string; limit: number; latitude: number | null; longitude: number | null }>): Promise<readonly SearchSuggestionRecord[]>;
   getHome(input: Readonly<{ citySlug: string; userId: string | null; latitude: number | null; longitude: number | null }>): Promise<DiscoveryHomeRecord>;

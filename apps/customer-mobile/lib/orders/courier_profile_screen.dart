@@ -169,10 +169,10 @@ class _IdentityCard extends StatelessWidget {
                           ),
                         ),
                       )
-                    : CachedAppImage(
-                        url: _assetUrl(avatarUrl),
+                    : Image.network(
+                        _assetUrl(avatarUrl),
                         fit: BoxFit.cover,
-                        fallback: Container(
+                        errorBuilder: (_, _, _) => Container(
                           color: theme.colorScheme.primaryContainer,
                           alignment: Alignment.center,
                           child: Text(
@@ -182,7 +182,6 @@ class _IdentityCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        useBlurPlaceholder: false,
                       ),
               ),
             ),

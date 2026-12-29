@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 const _oxActiveStatuses = {
   'PENDING_CONFIRMATION',
@@ -2455,14 +2455,12 @@ class _OxCourierCard extends StatelessWidget {
                         );
                         if (resolved == null) return fallback;
                         return ClipOval(
-                          child: CachedAppImage(
-                            url: resolved,
+                          child: Image.network(
+                            resolved,
                             width: 52,
                             height: 52,
-                            memCacheWidth: 160,
                             fit: BoxFit.cover,
-                            fallback: fallback,
-                            useBlurPlaceholder: false,
+                            errorBuilder: (_, _, _) => fallback,
                           ),
                         );
                       })(),
@@ -3516,14 +3514,12 @@ class _OxReviewAvatar extends StatelessWidget {
       child: resolved == null
           ? fallback
           : ClipOval(
-              child: CachedAppImage(
-                url: resolved,
+              child: Image.network(
+                resolved,
                 width: radius * 2,
                 height: radius * 2,
-                memCacheWidth: bucketDecodeWidth(radius * 2, 3, maxWidth: 360),
                 fit: BoxFit.cover,
-                fallback: fallback,
-                useBlurPlaceholder: false,
+                errorBuilder: (_, _, _) => fallback,
               ),
             ),
     );
@@ -3933,8 +3929,6 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   String? get _currentUserId =>
       asMap(widget.client.session?.user)['id']?.toString();
 
-  String? _peerLastReadAt;
-
   @override
   void initState() {
     super.initState();
@@ -3946,35 +3940,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       }
       if (event.type == RealtimeEventType.messageNew &&
           event.data['conversationId']?.toString() == _conversationId) {
-        final rawMessage = event.data['message'];
-        if (rawMessage is Map) {
-          final incoming = Map<String, dynamic>.from(rawMessage);
-          final incomingId = incoming['id']?.toString();
-          if (incomingId != null &&
-              _messages.any((m) => m['id']?.toString() == incomingId)) {
-            return;
-          }
-          if (mounted) {
-            setState(() {
-              _messages.add(incoming);
-              _error = null;
-            });
-            _scrollToLatest();
-          }
-          if (incoming['senderUserId']?.toString() != _currentUserId &&
-              _conversationId != null) {
-            unawaited(widget.client.post('/v1/conversations/$_conversationId/read'));
-          }
-          return;
-        }
         unawaited(_loadMessages(silent: true));
-        return;
-      }
-      if (event.type == RealtimeEventType.messageRead &&
-          event.data['conversationId']?.toString() == _conversationId &&
-          event.data['userId']?.toString() != _currentUserId) {
-        final readAt = event.data['readAt']?.toString();
-        if (readAt != null && mounted) setState(() => _peerLastReadAt = readAt);
       }
     });
     _open();
@@ -4017,7 +3983,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     if (id == null) return;
     try {
       final result = asMap(
-        await widget.client.get('/v1/conversations/$id/messages?limit=100'),
+        await widget.client.get('/v1/conversations/$id/messages?limit=50'),
       );
       final items = asList(result['items']);
       if (!mounted) return;
@@ -4057,32 +4023,10 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     setState(() => _sending = true);
     _input.clear();
     try {
-      final sent = asMap(
-        await widget.client.post('/v1/conversations/$id/messages', {
-          'body': body,
-        }),
-      );
-      final sentId = sent['id']?.toString();
-      if (sentId != null && sentId.isNotEmpty) {
-        if (mounted &&
-            !_messages.any((m) => m['id']?.toString() == sentId)) {
-          setState(() {
-            _messages.add({
-              'id': sentId,
-              'senderUserId': _currentUserId,
-              'body': body,
-              'attachments': const <dynamic>[],
-              'createdAt':
-                  sent['createdAt']?.toString() ??
-                  DateTime.now().toIso8601String(),
-            });
-            _error = null;
-          });
-          _scrollToLatest();
-        }
-      } else {
-        await _loadMessages(silent: true);
-      }
+      await widget.client.post('/v1/conversations/$id/messages', {
+        'body': body,
+      });
+      await _loadMessages(silent: true);
     } catch (cause) {
       _input.text = body;
       if (mounted) setState(() => _error = cause.toString());
@@ -4171,14 +4115,6 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                   ),
                 ),
               ),
-              if (_peerLastReadAt != null)
-                Text(
-                  'Seen',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.primary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
             ],
           ),
           if (entries.isNotEmpty) ...[
@@ -4717,5 +4653,6 @@ class _OxChatBubble extends StatelessWidget {
     );
   }
 }
+
 
 

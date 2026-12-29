@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../account/address_book_screen.dart';
 import '../design/floating_bars.dart';
@@ -240,6 +241,17 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   bool loading = true;
   bool loadingList = false;
   bool searching = false;
+  String viewMode = 'business'; // business | product
+  String? selectedProductCategory;
+  String productSort = 'recommended';
+  List<Map<String, dynamic>> productCategories = [];
+  List<Map<String, dynamic>> products = [];
+  bool loadingProducts = false;
+  bool loadingMoreProducts = false;
+  String? productError;
+  int productTotal = 0;
+  static const _viewModePrefKey = 'discovery.viewMode';
+  static const _productCategoryPrefKey = 'discovery.productCategory';
   String? error;
   String? searchError;
   int _searchGeneration = 0;
@@ -296,7 +308,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     _longitude = widget.client.storage.selectedLongitude;
     _sharedData.hydrateFromDisk();
     _hydrateFromCache();
-    _bootstrap();
+    unawaited(_restoreViewPrefs().then((_) {
+      if (!mounted) return;
+      _bootstrap();
+      unawaited(_loadProductCategories());
+      if (viewMode == 'product') unawaited(_loadProducts());
+    }));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_loadCommunityPicks());
     });
@@ -433,6 +450,27 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     _browseFilter.dispose();
     _debounce?.cancel();
     super.dispose();
+  }
+
+  Future<void> _restoreViewPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    final mode = prefs.getString(_viewModePrefKey);
+    final cat = prefs.getString(_productCategoryPrefKey);
+    if (!mounted) return;
+    setState(() {
+      if (mode == 'business' || mode == 'product') viewMode = mode!;
+      selectedProductCategory = (cat == null || cat.isEmpty) ? null : cat;
+    });
+  }
+
+  Future<void> _persistViewPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_viewModePrefKey, viewMode);
+    if (selectedProductCategory == null || selectedProductCategory!.isEmpty) {
+      await prefs.remove(_productCategoryPrefKey);
+    } else {
+      await prefs.setString(_productCategoryPrefKey, selectedProductCategory!);
+    }
   }
 
   Future<void> _bootstrap({bool refreshDiscovery = false}) async {
@@ -573,14 +611,19 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
   Future<void> _refresh() async {
     if (searchController.text.trim().isNotEmpty) {
-      await Future.wait([
-        _runSearch(searchController.text.trim()),
-        _loadCommunityPicks(),
-      ]);
+      if (viewMode == 'product') {
+        await Future.wait([_loadProducts(), _loadCommunityPicks()]);
+      } else {
+        await Future.wait([
+          _runSearch(searchController.text.trim()),
+          _loadCommunityPicks(),
+        ]);
+      }
       return;
     }
     await Future.wait([
       _bootstrap(refreshDiscovery: true),
+      if (viewMode == 'product') _loadProducts() else Future<void>.value(),
       _loadCommunityPicks(),
     ]);
   }
@@ -638,6 +681,79 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         'q=${Uri.encodeQueryComponent(searchController.text.trim())}',
     ];
     return query.join('&');
+  }
+
+  Future<void> _loadProductCategories() async {
+    try {
+      final result = asMap(await widget.client.get('/v1/catalog-categories'));
+      final items = asList(result['items']);
+      if (!mounted) return;
+      setState(() {
+        productCategories = items
+            .where((item) => ((item['merchantCount'] as num?)?.toInt() ?? 0) > 0 || true)
+            .toList();
+      });
+    } catch (_) {
+      // Keep existing categories; browse still works.
+    }
+  }
+
+  String _productQuery({bool includeLocation = true}) {
+    final params = <String>[
+      'sort=$productSort',
+      'limit=30',
+      if (selectedProductCategory != null)
+        'category=${Uri.encodeQueryComponent(selectedProductCategory!)}',
+      if (selectedBusinessKind != null)
+        'businessKind=${Uri.encodeQueryComponent(selectedBusinessKind!)}',
+      if (includeLocation) 'lat=$latitude',
+      if (includeLocation) 'lng=$longitude',
+    ];
+    final q = searchController.text.trim();
+    if (q.isNotEmpty && viewMode == 'product') {
+      params.add('q=${Uri.encodeQueryComponent(q)}');
+    }
+    return params.join('&');
+  }
+
+  Future<void> _loadProducts({bool append = false}) async {
+    if (loadingProducts || loadingMoreProducts) return;
+    final generation = ++_listGeneration;
+    setState(() {
+      if (append) {
+        loadingMoreProducts = true;
+      } else {
+        loadingProducts = true;
+        productError = null;
+        if (products.isEmpty) productTotal = 0;
+      }
+    });
+    try {
+      final offset = append ? products.length : 0;
+      final path = '/v1/discovery/products?${_productQuery()}&offset=$offset';
+      final payload = asMap(await widget.client.get(path));
+      if (!mounted || generation != _listGeneration) return;
+      final next = asList(payload['items']);
+      setState(() {
+        if (append) {
+          products = [...products, ...next];
+        } else {
+          products = next;
+        }
+        productTotal = (payload['total'] as num?)?.toInt() ?? products.length;
+      });
+    } catch (cause) {
+      if (mounted && generation == _listGeneration) {
+        setState(() => productError = cause.toString());
+      }
+    } finally {
+      if (mounted && generation == _listGeneration) {
+        setState(() {
+          loadingProducts = false;
+          loadingMoreProducts = false;
+        });
+      }
+    }
   }
 
   Future<void> _loadMerchants({
@@ -723,11 +839,24 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         suggestions = [];
         searchError = null;
       });
+      if (viewMode == 'product') {
+        unawaited(_loadProducts());
+      }
       return;
     }
     _debounce = Timer(const Duration(milliseconds: 300), () {
-      unawaited(_loadSuggestions(term));
-      unawaited(_runSearch(term));
+      if (viewMode == 'product') {
+        setState(() {
+          searching = false;
+          searchResult = <String, dynamic>{};
+          suggestions = [];
+          searchError = null;
+        });
+        unawaited(_loadProducts());
+      } else {
+        unawaited(_loadSuggestions(term));
+        unawaited(_runSearch(term));
+      }
     });
   }
 
@@ -823,7 +952,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             .catchError((_) => null),
       );
     }
-    await _runSearch(term);
+    if (viewMode == 'product') {
+      await _loadProducts();
+    } else {
+      await _runSearch(term);
+    }
   }
 
   Future<void> _clearRecent() async {
@@ -1259,10 +1392,20 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                             _locationHeader(),
                             _offlineBanner(),
                             SizedBox(height: 12),
+                            _viewModeSwitch(),
+                            SizedBox(height: 12),
                             _searchBar(),
-                            if (citywideMode && !searching) ...[
+                            if (citywideMode && !searching && viewMode == 'business') ...[
                               SizedBox(height: 10),
                               _citywideBanner(),
+                            ],
+                            if (viewMode == 'business' && !searching) ...[
+                              SizedBox(height: 10),
+                              _businessCategoryChips(),
+                            ],
+                            if (viewMode == 'product' && !searching) ...[
+                              SizedBox(height: 10),
+                              _productCategoryChips(),
                             ],
                           ],
                         ),
@@ -1270,7 +1413,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     ),
                   ),
                 ),
-                if (showPinnedFilters)
+                if (showPinnedFilters && viewMode == 'business')
                   SliverPersistentHeader(
                     pinned: true,
                     delegate: _PinnedBrowseFilterDelegate(
@@ -1301,37 +1444,45 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                     child: _searchBody(),
                                   ),
                                 )
-                              : KeyedSubtree(
-                                  key: const ValueKey('discover-body'),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      if (recentSearches.isNotEmpty) ...[
-                                        _recentSearches(),
-                                        SizedBox(height: 12),
-                                      ],
-                                      if (loading &&
-                                          home.isEmpty &&
-                                          merchants.isEmpty)
-                                        _homeSkeleton()
-                                      else if (error != null &&
-                                          home.isEmpty &&
-                                          merchants.isEmpty)
-                                        _errorState()
-                                      else ...[
-                                        if (nearbyView)
-                                          _nearbyIntro()
-                                        else if (recentlyOrdered
-                                            .isNotEmpty) ...[
-                                          _recentOrderRail(),
-                                          SizedBox(height: 12),
+                              : viewMode == 'product'
+                                  ? KeyedSubtree(
+                                      key: const ValueKey('product-body'),
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(top: 8),
+                                        child: _productBrowseBody(),
+                                      ),
+                                    )
+                                  : KeyedSubtree(
+                                      key: const ValueKey('discover-body'),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          if (recentSearches.isNotEmpty) ...[
+                                            _recentSearches(),
+                                            SizedBox(height: 12),
+                                          ],
+                                          if (loading &&
+                                              home.isEmpty &&
+                                              merchants.isEmpty)
+                                            _homeSkeleton()
+                                          else if (error != null &&
+                                              home.isEmpty &&
+                                              merchants.isEmpty)
+                                            _errorState()
+                                          else ...[
+                                            if (nearbyView)
+                                              _nearbyIntro()
+                                            else if (recentlyOrdered
+                                                .isNotEmpty) ...[
+                                              _recentOrderRail(),
+                                              SizedBox(height: 12),
+                                            ],
+                                            _merchantBrowseContent(),
+                                          ],
                                         ],
-                                        _merchantBrowseContent(),
-                                      ],
-                                    ],
-                                  ),
-                                ),
+                                      ),
+                                    ),
                         ),
                       ),
                     ),
@@ -1510,6 +1661,371 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     return 'Good evening';
   }
 
+  Widget _viewModeSwitch() {
+    final theme = Theme.of(context);
+    return Semantics(
+      label: 'Discover view mode',
+      child: SegmentedButton<String>(
+        key: const ValueKey('discovery-view-mode'),
+        segments: const [
+          ButtonSegment<String>(
+            value: 'business',
+            label: Text('By Business'),
+            icon: Icon(Icons.storefront_outlined),
+          ),
+          ButtonSegment<String>(
+            value: 'product',
+            label: Text('By Product'),
+            icon: Icon(Icons.shopping_bag_outlined),
+          ),
+        ],
+        selected: {viewMode},
+        showSelectedIcon: false,
+        onSelectionChanged: (selection) {
+          final next = selection.first;
+          if (next == viewMode) return;
+          setState(() {
+            viewMode = next;
+            searching = false;
+            searchError = null;
+            if (viewMode == 'product') {
+              searchResult = <String, dynamic>{};
+            }
+          });
+          unawaited(_persistViewPrefs());
+          if (viewMode == 'product') {
+            if (productCategories.isEmpty) unawaited(_loadProductCategories());
+            unawaited(_loadProducts());
+          } else {
+            unawaited(_loadMerchants());
+          }
+        },
+        style: ButtonStyle(
+          visualDensity: VisualDensity.comfortable,
+          tapTargetSize: MaterialTapTargetSize.padded,
+          side: WidgetStatePropertyAll(
+            BorderSide(color: theme.colorScheme.outlineVariant),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _categoryChipRow({
+    required List<Map<String, dynamic>> items,
+    required String? selected,
+    required ValueChanged<String?> onSelected,
+    required String keyPrefix,
+  }) {
+    final chips = <Map<String, dynamic>>[
+      {'slug': null, 'displayName': 'All'},
+      ...items,
+    ];
+    return SizedBox(
+      height: 42,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: chips.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final item = chips[index];
+          final slug = item['slug']?.toString();
+          final label = item['displayName']?.toString() ?? 'Category';
+          final isSelected = selected == slug || (slug == null && selected == null);
+          return ChoiceChip(
+            key: ValueKey('$keyPrefix-${slug ?? "all"}'),
+            label: Text(label),
+            selected: isSelected,
+            showCheckmark: false,
+            onSelected: (_) => onSelected(slug),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _businessCategoryChips() {
+    final cats = categories
+        .where((c) => (c['slug']?.toString().isNotEmpty ?? false))
+        .where((c) => ((c['merchantCount'] as num?)?.toInt() ?? 1) > 0)
+        .toList();
+    if (cats.isEmpty) return const SizedBox.shrink();
+    return _categoryChipRow(
+      items: cats,
+      selected: selectedCategory,
+      keyPrefix: 'business-cat',
+      onSelected: (slug) {
+        setState(() => selectedCategory = slug);
+        unawaited(_loadMerchants());
+      },
+    );
+  }
+
+  Widget _productCategoryChips() {
+    final cats = productCategories
+        .where((c) => (c['slug']?.toString().isNotEmpty ?? false))
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _categoryChipRow(
+          items: cats,
+          selected: selectedProductCategory,
+          keyPrefix: 'product-cat',
+          onSelected: (slug) {
+            setState(() => selectedProductCategory = slug);
+            unawaited(_persistViewPrefs());
+            unawaited(_loadProducts());
+          },
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Text('Sort by', style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(width: 8),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final option in const [
+                      ('recommended', 'Recommended'),
+                      ('price_asc', 'Price: low'),
+                      ('price_desc', 'Price: high'),
+                      ('distance', 'Nearest'),
+                      ('name', 'Name'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          key: ValueKey('product-sort-${option.$1}'),
+                          label: Text(option.$2),
+                          selected: productSort == option.$1,
+                          showCheckmark: false,
+                          onSelected: (_) {
+                            setState(() => productSort = option.$1);
+                            unawaited(_loadProducts());
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _productBrowseBody() {
+    if (loadingProducts && products.isEmpty) {
+      return _productGridSkeleton();
+    }
+    if (productError != null && products.isEmpty) {
+      return Column(
+        key: const ValueKey('products-error'),
+        children: [
+          const SizedBox(height: 24),
+          Icon(Icons.error_outline_rounded, size: 40, color: AppColors.error(context)),
+          const SizedBox(height: 12),
+          Text('Could not load products', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Text(productError!, textAlign: TextAlign.center, style: AppTextStyles.metadata(context)),
+          const SizedBox(height: 12),
+          FilledButton.icon(onPressed: () => _loadProducts(), icon: const Icon(Icons.refresh_rounded), label: const Text('Retry')),
+        ],
+      );
+    }
+    if (products.isEmpty) {
+      return Column(
+        key: const ValueKey('products-empty'),
+        children: [
+          const SizedBox(height: 24),
+          Icon(Icons.shopping_bag_outlined, size: 44, color: AppColors.muted(context)),
+          const SizedBox(height: 12),
+          Text('No products found', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Text(
+            searchController.text.trim().isNotEmpty ? 'Try a different name or category.' : 'Products from businesses will appear here.',
+            textAlign: TextAlign.center,
+            style: AppTextStyles.metadata(context),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton(onPressed: () => _loadProducts(), child: const Text('Refresh')),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Products',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+              ),
+            ),
+            Text(
+              '$productTotal items',
+              style: AppTextStyles.metadata(context),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        _productGrid(products),
+        if (products.length < productTotal) ...[
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            key: const ValueKey('products-load-more'),
+            onPressed: loadingMoreProducts ? null : () => _loadProducts(append: true),
+            icon: loadingMoreProducts
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.expand_more_rounded),
+            label: Text(loadingMoreProducts ? 'Loading...' : 'Load more products'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _productGrid(List<Map<String, dynamic>> items) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 900 ? 4 : (constraints.maxWidth >= 560 ? 3 : 2);
+        final width = (constraints.maxWidth - ((columns - 1) * 10)) / columns;
+        return Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            for (final item in items)
+              SizedBox(width: width, child: _productCard(asMap(item))),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _productCard(Map<String, dynamic> product) {
+    final merchant = asMap(product['merchant']);
+    final imageUrl = product['imageUrl']?.toString();
+    final name = product['displayName']?.toString() ?? 'Product';
+    final price = (product['basePriceMinor'] as num?)?.toInt();
+    final currency = product['currency']?.toString() ?? 'ETB';
+    final merchantName = merchant['displayName']?.toString() ?? 'Business';
+    final productId = product['id']?.toString() ?? '';
+    final merchantId = (product['merchantId'] ?? merchant['id'])?.toString();
+    return Card(
+      key: ValueKey('product-$productId'),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: merchantId == null || merchantId.isEmpty
+            ? null
+            : () => _openMerchant(merchantId, initialProductId: productId),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: imageUrl == null || imageUrl.isEmpty
+                  ? Container(
+                      color: AppColors.surfaceLow(context),
+                      child: Icon(Icons.shopping_bag_outlined, color: AppColors.muted(context), size: 34),
+                    )
+                  : AppNetworkImage(
+                      url: imageUrl,
+                      fit: BoxFit.cover,
+                      fallback: Container(
+                        color: AppColors.surfaceLow(context),
+                        child: Icon(Icons.shopping_bag_outlined, color: AppColors.muted(context), size: 34),
+                      ),
+                    ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, height: 1.25),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    merchantName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.metadata(context),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    price == null ? '' : money(price, currency),
+                    style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary(context)),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 40,
+                    child: FilledButton.tonalIcon(
+                      key: ValueKey('product-add-$productId'),
+                      onPressed: merchantId == null || merchantId.isEmpty
+                          ? null
+                          : () => _openMerchant(merchantId, initialProductId: productId),
+                      icon: const Icon(Icons.add_shopping_cart_rounded, size: 18),
+                      label: const Text('Add to cart'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _productGridSkeleton() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 900 ? 4 : (constraints.maxWidth >= 560 ? 3 : 2);
+        final width = (constraints.maxWidth - ((columns - 1) * 10)) / columns;
+        return Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: List.generate(6, (index) {
+            return SizedBox(
+              width: width,
+              child: Card(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AspectRatio(aspectRatio: 1, child: Container(color: AppColors.surfaceHigh(context))),
+                    Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(height: 10, width: width * 0.7, color: AppColors.surfaceHigh(context)),
+                          const SizedBox(height: 8),
+                          Container(height: 10, width: width * 0.45, color: AppColors.surfaceHigh(context)),
+                          const SizedBox(height: 12),
+                          Container(height: 36, width: double.infinity, color: AppColors.surfaceHigh(context)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        );
+      },
+    );
+  }
+
   Widget _searchBar() {
     final filtersActive =
         selectedCategory != null ||
@@ -1524,7 +2040,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       onSubmitted: _commitSearch,
       onTapOutside: (_) => FocusScope.of(context).unfocus(),
       decoration: InputDecoration(
-        hintText: 'Search businesses, food, products...',
+        hintText: viewMode == 'product'
+            ? 'Search products by name...'
+            : 'Search businesses by name...',
         prefixIcon: Icon(Icons.search_rounded),
         suffixIcon: Row(
           mainAxisSize: MainAxisSize.min,

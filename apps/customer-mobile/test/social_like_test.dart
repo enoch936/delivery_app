@@ -19,7 +19,7 @@ class _SocialLikeApiClient extends ApiClient {
 
   @override
   Future<dynamic> get(String path) async {
-    if (path == '/v1/social/feed?limit=30') {
+    if (path == '/v1/social/feed?limit=20') {
       feedLoads++;
       return {'items': feedItems};
     }

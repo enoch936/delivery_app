@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
+﻿import { Body, Controller, Delete, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from "class-validator";
@@ -44,7 +44,7 @@ export class ModerateReportDto {
   @IsOptional() @IsIn(["post", "community"]) reportType?: "post" | "community";
 }
 class FollowDecisionDto { @IsIn(["accept", "decline"]) decision!: "accept" | "decline"; }
-class PageQuery {
+export class PageQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
   @IsOptional() @IsString() @Length(1, 512) cursor?: string;
@@ -493,7 +493,7 @@ export class SocialController {
 
   @Get("conversations/:conversationId/messages")
   messages(@Req() request: AuthenticatedRequest, @Param("conversationId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
-    return this.social.messages(requireUser(request).id,id,{ userId: requireUser(request).id },query.limit ?? 50,query.offset ?? 0);
+    return this.social.messages(requireUser(request).id,id,{ userId: requireUser(request).id },query.limit ?? 50,query.offset ?? 0,query.cursor);
   }
 
   @Post("conversations/:conversationId/messages")
@@ -514,7 +514,7 @@ export class SocialController {
 
   @Get("merchants/:merchantId/conversations/:conversationId/messages")
   merchantMessages(@Req() request: AuthenticatedRequest, @Param("merchantId", ParseUUIDPipe) merchantId: string, @Param("conversationId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
-    return this.social.messages(requireUser(request).id,id,{ merchantId },query.limit ?? 50,query.offset ?? 0);
+    return this.social.messages(requireUser(request).id,id,{ merchantId },query.limit ?? 50,query.offset ?? 0,query.cursor);
   }
 
   @Post("merchants/:merchantId/conversations/:conversationId/messages")
@@ -534,7 +534,7 @@ export class SocialController {
 
   @Get("businesses/:businessAccountId/conversations/:conversationId/messages")
   businessMessages(@Req() request: AuthenticatedRequest, @Param("businessAccountId", ParseUUIDPipe) businessAccountId: string, @Param("conversationId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
-    return this.social.messages(requireUser(request).id,id,{ businessAccountId },query.limit ?? 50,query.offset ?? 0);
+    return this.social.messages(requireUser(request).id,id,{ businessAccountId },query.limit ?? 50,query.offset ?? 0,query.cursor);
   }
 
   @Post("businesses/:businessAccountId/conversations/:conversationId/messages")
@@ -630,3 +630,4 @@ export class PublicSocialController {
     return new StreamableFile(file.body);
   }
 }
+

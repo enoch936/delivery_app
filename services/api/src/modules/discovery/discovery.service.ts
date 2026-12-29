@@ -6,6 +6,7 @@ import { RedisService } from "../../redis/redis.service.js";
 import {
   DISCOVERY_REPOSITORY,
   RUNTIME_CONFIG,
+  type BrowseProductsResult,
   type DiscoveryHomeRecord,
   type DiscoveryRepository,
   type MerchantDetailRecord,
@@ -162,6 +163,35 @@ export class DiscoveryService {
     return this.cached(
       `discovery:products:${cacheKeyPart(params)}`,
       () => this.repository.listProducts(params)
+    );
+  }
+
+  async browseProducts(input: Readonly<{
+    q?: string | undefined;
+    category?: string | undefined;
+    businessKind?: string | undefined;
+    limit?: number | undefined;
+    offset?: number | undefined;
+    sort?: string | undefined;
+    latitude?: number | undefined;
+    longitude?: number | undefined;
+  }>): Promise<BrowseProductsResult> {
+    validateLocation(input.latitude, input.longitude);
+    const sort = parseProductSort(input.sort);
+    const params = {
+      citySlug: this.config.launchCitySlug,
+      query: normalizeQuery(input.q),
+      categorySlug: normalizeSlug(input.category),
+      businessKind: parseBusinessKind(input.businessKind),
+      limit: clampLimit(input.limit),
+      offset: clampOffset(input.offset),
+      sort,
+      latitude: parseCoordinate(input.latitude, 90),
+      longitude: parseCoordinate(input.longitude, 180)
+    } as const;
+    return this.cached(
+      `discovery:browse-products:${cacheKeyPart(params)}`,
+      () => this.repository.browseProducts(params)
     );
   }
 
@@ -344,6 +374,14 @@ function normalizeStorefrontSlug(value: string): string {
 
 function parseSort(value: string | undefined): MerchantSort {
   return SORTS.includes(value as MerchantSort) ? (value as MerchantSort) : "recommended";
+}
+
+const PRODUCT_SORTS = ["recommended", "price_asc", "price_desc", "distance", "name"] as const;
+
+function parseProductSort(value: string | undefined): (typeof PRODUCT_SORTS)[number] {
+  return PRODUCT_SORTS.includes(value as (typeof PRODUCT_SORTS)[number])
+    ? (value as (typeof PRODUCT_SORTS)[number])
+    : "recommended";
 }
 
 function parseCoordinate(value: number | undefined, limit: number): number | null {

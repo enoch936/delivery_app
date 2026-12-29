@@ -1,5 +1,137 @@
 part of '../main.dart';
 
+/// Expanded post bodies survive feed recycling so scrolling away and back does
+/// not collapse a post the reader opened. Keyed by post id and bounded.
+final Set<String> _socialExpandedBodyIds = <String>{};
+const int _socialExpandedBodyLimit = 256;
+
+void _rememberSocialBodyExpanded(String postId, bool expanded) {
+  if (postId.isEmpty) return;
+  _socialExpandedBodyIds.remove(postId);
+  if (expanded) {
+    _socialExpandedBodyIds.add(postId);
+    while (_socialExpandedBodyIds.length > _socialExpandedBodyLimit) {
+      _socialExpandedBodyIds.remove(_socialExpandedBodyIds.first);
+    }
+  }
+}
+
+class _SocialPostBody extends StatefulWidget {
+  const _SocialPostBody({required this.postId, required this.body});
+
+  final String postId;
+  final String body;
+
+  @override
+  State<_SocialPostBody> createState() => _SocialPostBodyState();
+}
+
+class _SocialPostBodyState extends State<_SocialPostBody> {
+  late bool _expanded = _socialExpandedBodyIds.contains(widget.postId);
+
+  @override
+  void didUpdateWidget(covariant _SocialPostBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.postId != widget.postId) {
+      _expanded = _socialExpandedBodyIds.contains(widget.postId);
+    }
+  }
+
+  void _toggle() {
+    final next = !_expanded;
+    setState(() => _expanded = next);
+    _rememberSocialBodyExpanded(widget.postId, next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bodyStyle = DefaultTextStyle.of(context).style
+        .merge(const TextStyle(fontSize: 15, height: 1.4));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.x4,
+        0,
+        AppSpace.x4,
+        AppSpace.x3,
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final textDirection =
+              Directionality.maybeOf(context) ?? TextDirection.ltr;
+          final textScaler = MediaQuery.textScalerOf(context);
+          final locale = Localizations.maybeLocaleOf(context);
+          var overflows = false;
+          if (constraints.maxWidth.isFinite && constraints.maxWidth > 0) {
+            final painter = TextPainter(
+              text: TextSpan(text: widget.body, style: bodyStyle),
+              maxLines: 4,
+              ellipsis: '…',
+              textAlign: TextAlign.start,
+              textDirection: textDirection,
+              textScaler: textScaler,
+              locale: locale,
+            )..layout(maxWidth: constraints.maxWidth);
+            overflows = painter.didExceedMaxLines;
+            painter.dispose();
+          }
+          final expanded = _expanded;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedSize(
+                duration: reduceMotionOf(context)
+                    ? Duration.zero
+                    : AppMotion.fast,
+                curve: AppMotion.curve,
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Text(
+                    widget.body,
+                    key: ValueKey('social-post-body-${widget.postId}'),
+                    style: bodyStyle,
+                    maxLines: expanded ? null : 4,
+                    overflow: expanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    textAlign: TextAlign.start,
+                    textDirection: textDirection,
+                  ),
+                ),
+              ),
+              if (overflows || expanded)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: GestureDetector(
+                    key: ValueKey('social-more-${widget.postId}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _toggle,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        expanded ? 'Less' : 'More',
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.2,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.muted(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _SocialPostViewerScreen extends StatefulWidget {
   const _SocialPostViewerScreen({
     required this.client,
@@ -258,10 +390,19 @@ class _SocialPostCardState extends State<_SocialPostCard>
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _SocialCommentsSheet(
-        client: client,
-        postId: post['id'].toString(),
-        realtime: widget.realtime,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => DraggableScrollableSheet(
+        initialChildSize: 0.85,
+        minChildSize: 0.5,
+        maxChildSize: 1,
+        expand: false,
+        builder: (context, scrollController) => _SocialCommentsSheet(
+          client: client,
+          postId: post['id'].toString(),
+          realtime: widget.realtime,
+          dragScrollController: scrollController,
+        ),
       ),
     );
     await onChanged();
@@ -831,17 +972,9 @@ class _SocialPostCardState extends State<_SocialPostCard>
             ),
           ),
           if ((post['body']?.toString() ?? '').isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpace.x4,
-                0,
-                AppSpace.x4,
-                AppSpace.x3,
-              ),
-              child: Text(
-                post['body'].toString(),
-                style: TextStyle(fontSize: 15, height: 1.4),
-              ),
+            _SocialPostBody(
+              postId: post['id']?.toString() ?? '',
+              body: post['body'].toString(),
             ),
           if (media.isNotEmpty)
             Hero(

@@ -109,6 +109,28 @@ class RecentSearchDto {
 
 class ProductListQuery extends MerchantListQuery {}
 
+const PRODUCT_SORTS = ["recommended", "price_asc", "price_desc", "distance", "name"] as const;
+
+class BrowseProductsQuery extends PaginationQuery implements LocationQuery {
+  @IsOptional() @IsString()
+  q?: string;
+
+  @IsOptional() @IsString()
+  category?: string;
+
+  @IsOptional() @IsIn([...BUSINESS_KINDS])
+  businessKind?: (typeof BUSINESS_KINDS)[number];
+
+  @IsOptional() @IsIn(PRODUCT_SORTS)
+  sort?: (typeof PRODUCT_SORTS)[number];
+
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-90) @Max(90)
+  lat?: number;
+
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-180) @Max(180)
+  lng?: number;
+}
+
 @ApiTags("discovery")
 @UseGuards(RateLimitGuard)
 @Controller("v1")
@@ -196,6 +218,24 @@ export class DiscoveryController {
   async storefrontProductsById(@Param("merchantId", ParseUUIDPipe) merchantId: string, @Query() query: ProductListQuery) {
     const merchant = await this.discoveryService.getStorefrontById(merchantId, query.lat, query.lng);
     return this.discoveryService.listProducts(merchant.id, { q: query.q, category: query.category, limit: query.limit, offset: query.offset });
+  }
+
+  @RateLimit({ points: 120, durationSeconds: 60 })
+  @Get("discovery/products")
+  @UseGuards(OptionalSessionGuard)
+  @ApiOkResponse({ description: "Browse products across businesses in the launch city." })
+  browseProducts(@Req() request: AuthenticatedRequest, @Query() query: BrowseProductsQuery) {
+    void request;
+    return this.discoveryService.browseProducts({
+      q: query.q,
+      category: query.category,
+      businessKind: query.businessKind,
+      limit: query.limit,
+      offset: query.offset,
+      sort: query.sort,
+      latitude: query.lat,
+      longitude: query.lng
+    });
   }
 
   @RateLimit({ points: 90, durationSeconds: 60 })

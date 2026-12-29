@@ -1,4 +1,4 @@
-part of '../main.dart';
+﻿part of '../main.dart';
 
 enum _SocialSection { feed, discover, communities, inbox }
 
@@ -1125,8 +1125,8 @@ class _SocialScreenState extends State<SocialScreen> {
     }
 
     final feedPath = communityId == null
-        ? '/v1/social/feed?limit=30'
-        : '/v1/social/communities/$communityId/posts?limit=30';
+        ? '/v1/social/feed?limit=${SocialApiLimits.pageSize}'
+        : '/v1/social/communities/$communityId/posts?limit=${SocialApiLimits.pageSize}';
 
     Future<void> loadFeed() async {
       try {
@@ -1178,7 +1178,7 @@ class _SocialScreenState extends State<SocialScreen> {
         () async {
           try {
             final result = asMap(
-              await widget.client.get('/v1/social/trending?limit=12'),
+              await widget.client.get('/v1/social/trending?limit=${SocialApiLimits.pageSize}'),
             );
             if (!mounted) return;
             setState(() => trending = asList(result['items']));
@@ -1189,7 +1189,7 @@ class _SocialScreenState extends State<SocialScreen> {
         () async {
           try {
             final result = asMap(
-              await widget.client.get('/v1/social/conversations?limit=30'),
+              await widget.client.get('/v1/social/conversations?limit=${SocialApiLimits.maxPageSize}'),
             );
             if (!mounted) return;
             setState(() => conversations = asList(result['items']));
@@ -1209,7 +1209,7 @@ class _SocialScreenState extends State<SocialScreen> {
         () async {
           try {
             final result = asMap(
-              await widget.client.get('/v1/social/follow-requests?limit=20'),
+              await widget.client.get('/v1/social/follow-requests?limit=${SocialApiLimits.pageSize}'),
             );
             if (!mounted) return;
             setState(() => followRequests = asList(result['items']));
@@ -1274,10 +1274,10 @@ class _SocialScreenState extends State<SocialScreen> {
           return;
         }
         path =
-            '/v1/social/feed?limit=30&cursor=${Uri.encodeQueryComponent(cursor)}';
+            '/v1/social/feed?limit=${SocialApiLimits.pageSize}&cursor=${Uri.encodeQueryComponent(cursor)}';
       } else {
         path =
-            '/v1/social/communities/$communityId/posts?limit=30&offset=${posts.length}';
+            '/v1/social/communities/$communityId/posts?limit=${SocialApiLimits.pageSize}&offset=${posts.length}';
       }
       final result = asMap(await widget.client.get(path));
       if (!mounted || selectedCommunityId != communityId) return;
@@ -1431,7 +1431,7 @@ class _SocialScreenState extends State<SocialScreen> {
           ? ''
           : '&catalog=${Uri.encodeQueryComponent(catalog)}';
       final result = await widget.client.get(
-        '/v1/social/discover?limit=15&q=$query$catalogPart',
+        '/v1/social/discover?limit=${SocialApiLimits.pageSize}&q=$query$catalogPart',
       );
       if (!mounted || generation != _discoverGeneration) return;
       final data = asMap(result);
@@ -1484,7 +1484,7 @@ class _SocialScreenState extends State<SocialScreen> {
   Future<void> _refreshConversations() async {
     try {
       final result = asMap(
-        await widget.client.get('/v1/social/conversations?limit=30'),
+        await widget.client.get('/v1/social/conversations?limit=${SocialApiLimits.maxPageSize}'),
       );
       if (!mounted) return;
       setState(() => conversations = asList(result['items']));
@@ -1758,7 +1758,7 @@ class _SocialScreenState extends State<SocialScreen> {
     bool append = false,
   }) async {
     final start = append ? (offset ?? _communityListState.value.offset) : 0;
-    const limit = 20;
+    const limit = SocialApiLimits.pageSize;
     final previous = _communityListState.value;
     _communityListState.value = _CommunityListState(
       items: append ? previous.items : const [],
@@ -1955,7 +1955,7 @@ class _SocialScreenState extends State<SocialScreen> {
     try {
       final result = asMap(
         await widget.client.get(
-          '/v1/social/communities/$communityId/requests?limit=50',
+          '/v1/social/communities/$communityId/requests?limit=${SocialApiLimits.maxPageSize}',
         ),
       );
       if (!mounted) return;
@@ -3361,3 +3361,7 @@ class _SocialScreenState extends State<SocialScreen> {
     );
   }
 }
+
+
+
+
