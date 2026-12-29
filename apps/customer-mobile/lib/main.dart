@@ -35,7 +35,27 @@ import 'account/support_screen.dart';
 import 'account/notifications_screen.dart';
 import 'app_localizations.dart';
 import 'app_storage.dart';
+export 'performance/cache_policy.dart';
+export 'performance/cached_image.dart';
+export 'performance/etag_cache.dart';
+export 'performance/feed_cache.dart';
+export 'performance/feed_cache_io.dart';
+export 'performance/media_urls.dart';
+export 'performance/perf_monitor.dart';
+export 'performance/video_cache.dart';
+export 'performance/video_cache_index.dart';
+
 import 'discovery/discovery_screen.dart';
+import 'performance/cache_policy.dart';
+import 'performance/cached_image.dart';
+import 'performance/etag_cache.dart';
+import 'performance/feed_cache.dart';
+import 'performance/feed_cache_io.dart';
+import 'performance/media_urls.dart';
+import 'performance/perf_monitor.dart';
+import 'performance/video_cache.dart';
+import 'maps/map_models.dart';
+import 'maps/map_style_cache.dart';
 import 'menu/qr_menu_code.dart';
 import 'menu/qr_scan_screen.dart';
 import 'push_service.dart';
@@ -43,6 +63,10 @@ import 'push_service.dart';
 part 'orders/courier_profile_screen.dart';
 part 'orders/order_experience.dart';
 part 'social/social_screen.dart';
+part 'social/discover_catalog_selector.dart';
+part 'social/community_chat_widget.dart';
+part 'social/community_form_sheet.dart';
+part 'social/community_page.dart';
 part 'social/community_management_sheet.dart';
 part 'social/onboarding_screen.dart';
 part 'realtime/app_realtime.dart';
@@ -77,11 +101,72 @@ String? resolveMediaUrl(String? value) {
 
 final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
+/// Shared post-launch media services (also used by social/discovery widgets).
+final VideoPrefetchQueue appVideoPrefetchQueue = VideoPrefetchQueue();
+final BoundedPlayerPool<VideoPlayerController> appVideoPlayerPool =
+    BoundedPlayerPool<VideoPlayerController>(
+  maxPlayers: 3,
+  dispose: (controller) {
+    try {
+      controller.pause();
+    } catch (_) {}
+    try {
+      controller.dispose();
+    } catch (_) {}
+  },
+);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  PerfMonitor.instance.markAppStart();
+
+  // Only the minimum work needed for the first frame runs before `runApp`:
+  // open prefs, preload the small disk list/ETag mirrors into memory, restore session.
+  PersistentLocalCacheBackend? listBackend;
+  PersistentLocalCacheBackend? etagBackend;
+  try {
+    final results = await Future.wait<PersistentLocalCacheBackend>([
+      PersistentLocalCacheBackend.open(
+        folderName: 'delivery_list_cache',
+        maxFiles: 90,
+        maxTotalBytes: 10 * 1024 * 1024,
+      ),
+      PersistentLocalCacheBackend.open(
+        folderName: 'delivery_etag_cache',
+        maxFiles: 48,
+        maxTotalBytes: 5 * 1024 * 1024,
+      ),
+    ]);
+    listBackend = results[0];
+    etagBackend = results[1];
+  } catch (error) {
+    debugPrint('[PERF] disk cache preload skipped: $error');
+  }
+  if (listBackend != null) setSharedListCacheBackend(listBackend);
+  final etagCache = EtagCache(
+    backend: etagBackend ?? sharedListCacheBackend,
+  );
+  setSharedEtagCache(etagCache);
+
   final storage = await AppStorage.open();
   final client = ApiClient(storage);
-  await client.restoreSession();
+  appMediaUrlResolver = resolveMediaUrl;
+  appMediaHeadersResolver = client.mediaHeadersForUrl;
+
+  final capturedListBackend = listBackend;
+  storage.onAccountDataCleared = () async {
+    try {
+      await Future.wait<void>([
+        if (capturedListBackend != null) capturedListBackend.clearAll(),
+        etagCache.clear(),
+        clearAllAppImageCaches(),
+        VideoDiskCache.instance.clear(),
+      ]);
+      appVideoPrefetchQueue.clear();
+    } catch (_) {}
+  };
+
+  await client.restoreSession(deferCartMerge: true);
   final push = PushService(
     app: 'customer',
     post: client.post,
@@ -90,9 +175,29 @@ Future<void> main() async {
     messengerKey: scaffoldMessengerKey,
   );
   runApp(DeliveryApp(client: client, storage: storage, push: push));
-  unawaited(client.warmUp());
-  unawaited(client.startSync());
-  unawaited(push.initialize());
+
+  // Defer non-essential startup work until after the first frame is on screen so
+  // the first feed request and cached render never compete with health checks,
+  // sync loops, Firebase push setup, cart merge or websocket handshakes.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 350), () {
+        unawaited(client.warmUp());
+      }),
+    );
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 900), () {
+        unawaited(client.startSync());
+        if (client.session != null) unawaited(client.mergeGuestCart());
+      }),
+    );
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 1400), () {
+        unawaited(push.initialize());
+        unawaited(VideoDiskCache.instance.init());
+      }),
+    );
+  });
 }
 
 class DeliveryApp extends StatefulWidget {
@@ -116,6 +221,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
   late final AppLinks _appLinks;
   StreamSubscription<Uri>? _appLinkSubscription;
   String? _openingMenuQrCode;
+  String? _openingCommunityToken;
   Locale? _locale;
   ThemeMode _themeMode = ThemeMode.light;
 
@@ -124,7 +230,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
     super.initState();
     _appLinks = AppLinks();
     _appLinkSubscription = _appLinks.uriLinkStream.listen(
-      (uri) => unawaited(_openMenuLink(uri)),
+      (uri) => unawaited(_openAppLink(uri)),
       onError: (Object _) {},
     );
     unawaited(_openInitialAppLink());
@@ -140,12 +246,38 @@ class _DeliveryAppState extends State<DeliveryApp> {
     super.dispose();
   }
 
-  Future<void> _openMenuLink(Uri uri) async {
+  Future<void> _openAppLink(Uri uri) async {
     const storefrontHost = 'delivery-merchant-azure.vercel.app';
-    if (uri.scheme != 'https' || uri.host.toLowerCase() != storefrontHost) {
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
+    final segments = uri.pathSegments;
+
+    if (scheme == 'deliveryapp' && host == 'community' && segments.isNotEmpty) {
+      final token = segments.first;
+      if (token.isNotEmpty && _openingCommunityToken != token) {
+        _openingCommunityToken = token;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_resolveAndOpenCommunityInvite(token));
+        });
+      }
       return;
     }
-    final segments = uri.pathSegments;
+
+    if (scheme == 'https' &&
+        host == storefrontHost &&
+        segments.length == 2 &&
+        segments[0] == 'c') {
+      final token = segments[1];
+      if (token.isNotEmpty && _openingCommunityToken != token) {
+        _openingCommunityToken = token;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_resolveAndOpenCommunityInvite(token));
+        });
+      }
+      return;
+    }
+
+    if (scheme != 'https' || host != storefrontHost) return;
     if (segments.length != 3 || segments[0] != 'menu' || segments[1] != 'qr') {
       return;
     }
@@ -160,7 +292,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
   Future<void> _openInitialAppLink() async {
     try {
       final initialLink = await _appLinks.getInitialLink();
-      if (initialLink != null) await _openMenuLink(initialLink);
+      if (initialLink != null) await _openAppLink(initialLink);
     } catch (_) {
       // A malformed or unavailable initial URL should leave the app on Home.
     }
@@ -207,6 +339,48 @@ class _DeliveryAppState extends State<DeliveryApp> {
       );
     } finally {
       _openingMenuQrCode = null;
+    }
+  }
+
+  Future<void> _resolveAndOpenCommunityInvite(String token) async {
+    final l10n = AppLocalizations.of(context);
+    try {
+      if (widget.client.session == null) {
+        scaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(content: Text(l10n.communitySignInForInvite)),
+        );
+        return;
+      }
+      final resolved = asMap(
+        await widget.client
+            .get('/v1/communities/invites/${Uri.encodeComponent(token)}'),
+      );
+      final communityId = resolved['communityId']?.toString() ?? '';
+      if (communityId.isEmpty) {
+        throw StateError(l10n.communityInviteInvalid);
+      }
+      final navigator = _navigatorKey.currentState;
+      if (!mounted || navigator == null) return;
+      await navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => CommunityPage(
+            client: widget.client,
+            communityId: communityId,
+          ),
+        ),
+      );
+    } catch (cause) {
+      scaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(
+            cause is StateError
+                ? cause.message.replaceFirst('StateError: ', '')
+                : l10n.communityInviteFailed,
+          ),
+        ),
+      );
+    } finally {
+      _openingCommunityToken = null;
     }
   }
 
@@ -513,7 +687,9 @@ class _DeliveryAppState extends State<DeliveryApp> {
                 ),
                 child: ScaffoldMessenger(
                   key: scaffoldMessengerKey,
-                  child: child ?? const SizedBox.shrink(),
+                  child: PerfMonitor.instance.overlayVisible
+                      ? PerfDebugOverlay(child: child ?? const SizedBox.shrink())
+                      : (child ?? const SizedBox.shrink()),
                 ),
               );
             },
@@ -673,9 +849,10 @@ class ApiException implements Exception {
 enum ConnectionStateLabel { connecting, connected, disconnected }
 
 class ApiClient {
-  ApiClient(this.storage);
+  ApiClient(this.storage, {http.Client? httpClient})
+      : _http = httpClient ?? http.Client();
 
-  final http.Client _http = http.Client();
+  final http.Client _http;
   final AppStorage storage;
   final ValueNotifier<int> pendingSync = ValueNotifier(0);
   final ValueNotifier<ConnectionStateLabel> connectionState =
@@ -690,12 +867,15 @@ class ApiClient {
 
   Future<void> warmUp() async {
     if (_warmedUp) return;
-    connectionState.value = ConnectionStateLabel.connecting;
+    if (connectionState.value != ConnectionStateLabel.connected) {
+      connectionState.value = ConnectionStateLabel.connecting;
+    }
     for (var attempt = 0; attempt < 3; attempt++) {
+      if (_warmedUp) return;
       try {
         final response = await _http
             .get(Uri.parse('$apiBaseUrl/health/live'))
-            .timeout(const Duration(seconds: 10));
+            .timeout(const Duration(seconds: 8));
         if (response.statusCode >= 200 && response.statusCode < 300) {
           _warmedUp = true;
           offline = false;
@@ -707,10 +887,38 @@ class ApiClient {
         await Future<void>.delayed(Duration(milliseconds: 500 << attempt));
       }
     }
-    connectionState.value = ConnectionStateLabel.disconnected;
+    if (!_warmedUp) connectionState.value = ConnectionStateLabel.disconnected;
   }
 
   Future<dynamic> get(String path) => _send('GET', path);
+
+  /// GET with explicit timeout, attempt budget and conditional (`ETag`) control.
+  /// Kept separate from [get] so subclasses overriding `get(String)` are unaffected.
+  Future<dynamic> getWithOptions(
+    String path, {
+    Duration? timeout,
+    int? maxAttempts,
+    bool cacheResponse = true,
+    bool conditional = true,
+  }) =>
+      _send(
+        'GET',
+        path,
+        timeout: timeout,
+        maxAttemptsOverride: maxAttempts,
+        cacheResponse: cacheResponse,
+        conditional: conditional,
+      );
+
+  /// Headers required to fetch media hosted by our API (`/v1/social/media/...`).
+  Map<String, String>? mediaHeadersForUrl(String resolvedUrl) {
+    return defaultApiImageHeaders(
+      resolvedUrl,
+      apiBase: apiBaseUrl,
+      deviceId: storage.ensureDeviceId,
+      accessToken: () => session?.accessToken,
+    );
+  }
 
   Future<dynamic> post(
     String path, [
@@ -763,7 +971,7 @@ class ApiClient {
 
   String? get accessToken => session?.accessToken;
 
-  Future<void> restoreSession() async {
+  Future<void> restoreSession({bool deferCartMerge = false}) async {
     final json = await storage.readSession();
     if (json != null) {
       try {
@@ -774,7 +982,7 @@ class ApiClient {
       }
     }
     pendingSync.value = storage.queue().length;
-    if (session != null) unawaited(mergeGuestCart());
+    if (session != null && !deferCartMerge) unawaited(mergeGuestCart());
   }
 
   /// Folds the pre-sign-in device cart into the account cart. Best effort:
@@ -961,10 +1169,20 @@ class ApiClient {
     bool auth = true,
     bool retry = true,
     bool cacheResponse = true,
+    bool conditional = true,
+    Duration? timeout,
+    int? maxAttemptsOverride,
   }) async {
     final requestBody = _normalizeRequestBody(body);
     final cacheAccountId = session?.user['id']?.toString();
-    final maxAttempts = method == 'GET' ? 3 : 1;
+    final maxAttempts = maxAttemptsOverride ?? (method == 'GET' ? 3 : 1);
+    final effectiveTimeout = timeout ?? const Duration(seconds: 20);
+    final etagEligible = method == 'GET' &&
+        cacheResponse &&
+        conditional &&
+        path.startsWith('/v1/') &&
+        !path.contains('/auth/');
+    final storedEtag = etagEligible ? sharedEtagCache.get(path) : null;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       await _verifyCertPinIfConfigured();
@@ -972,16 +1190,45 @@ class ApiClient {
       final requestHeaders = <String, String>{'x-device-id': storage.ensureDeviceId(), ...?headers};
       if (auth && session != null) requestHeaders['authorization'] = 'Bearer ${session!.accessToken}';
       if (requestBody != null) requestHeaders['content-type'] = 'application/json';
+      if (storedEtag != null) requestHeaders['if-none-match'] = storedEtag.etag;
       final encodedBody = requestBody == null ? null : jsonEncode(requestBody);
       late http.Response response;
       switch (method) {
-        case 'GET': response = await _http.get(uri, headers: requestHeaders).timeout(const Duration(seconds: 20));
-        case 'POST': response = await _http.post(uri, headers: requestHeaders, body: encodedBody).timeout(const Duration(seconds: 20));
-        case 'PATCH': response = await _http.patch(uri, headers: requestHeaders, body: encodedBody).timeout(const Duration(seconds: 20));
-        case 'PUT': response = await _http.put(uri, headers: requestHeaders, body: encodedBody).timeout(const Duration(seconds: 20));
-        case 'DELETE': response = await _http.delete(uri, headers: requestHeaders, body: encodedBody).timeout(const Duration(seconds: 20));
-        default: response = await _http.get(uri, headers: requestHeaders).timeout(const Duration(seconds: 20));
+        case 'GET': response = await _http.get(uri, headers: requestHeaders).timeout(effectiveTimeout);
+        case 'POST': response = await _http.post(uri, headers: requestHeaders, body: encodedBody).timeout(effectiveTimeout);
+        case 'PATCH': response = await _http.patch(uri, headers: requestHeaders, body: encodedBody).timeout(effectiveTimeout);
+        case 'PUT': response = await _http.put(uri, headers: requestHeaders, body: encodedBody).timeout(effectiveTimeout);
+        case 'DELETE': response = await _http.delete(uri, headers: requestHeaders, body: encodedBody).timeout(effectiveTimeout);
+        default: response = await _http.get(uri, headers: requestHeaders).timeout(effectiveTimeout);
       }
+
+      if (response.statusCode == 304 &&
+          etagEligible &&
+          cacheAccountId == session?.user['id']?.toString()) {
+        final entry = sharedEtagCache.get(path);
+        if (entry != null) {
+          offline = false;
+          _warmedUp = true;
+          connectionState.value = ConnectionStateLabel.connected;
+          PerfMonitor.instance.recordEtag304();
+          return jsonDecode(entry.bodyJson);
+        }
+        // Stale ETag without a stored body: fetch unconditionally once.
+        unawaited(sharedEtagCache.remove(path));
+        return await _send(
+          method,
+          path,
+          body: body,
+          headers: headers,
+          auth: auth,
+          retry: retry,
+          cacheResponse: cacheResponse,
+          conditional: false,
+          timeout: timeout,
+          maxAttemptsOverride: maxAttemptsOverride,
+        );
+      }
+
       final text = response.body;
       dynamic decoded;
       if (text.isNotEmpty) {
@@ -993,6 +1240,7 @@ class ApiClient {
       }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         offline = false;
+        _warmedUp = true;
         connectionState.value = ConnectionStateLabel.connected;
         if (cacheResponse &&
             method == 'GET' &&
@@ -1000,6 +1248,11 @@ class ApiClient {
             !path.contains('/auth/') &&
             cacheAccountId == session?.user['id']?.toString()) {
           unawaited(storage.cacheResponse(path, decoded));
+          final etag = response.headers['etag'];
+          if (conditional && etag != null && etag.isNotEmpty && text.isNotEmpty) {
+            unawaited(sharedEtagCache.put(path, etag, text));
+            PerfMonitor.instance.recordEtag200();
+          }
         }
         return decoded;
       }
@@ -1012,11 +1265,13 @@ class ApiClient {
             headers: headers,
             retry: false,
             cacheResponse: cacheResponse,
+            timeout: timeout,
+            maxAttemptsOverride: maxAttemptsOverride,
           );
         }
         session = null;
         await storage.clearSession();
-        await storage.clearApiCache();
+        await storage.clearDiscoveryData();
         pendingSync.value = storage.queue().length;
       }
       if (response.statusCode >= 500 &&
@@ -1031,7 +1286,7 @@ class ApiClient {
       );
     } on http.ClientException catch (error) {
       if (attempt < maxAttempts - 1) {
-        connectionState.value = ConnectionStateLabel.connecting;
+        if (offline) connectionState.value = ConnectionStateLabel.connecting;
         await Future<void>.delayed(Duration(milliseconds: 600 << attempt));
         continue;
       }
@@ -1043,7 +1298,7 @@ class ApiClient {
       );
     } on TimeoutException {
       if (attempt < maxAttempts - 1) {
-        connectionState.value = ConnectionStateLabel.connecting;
+        if (offline) connectionState.value = ConnectionStateLabel.connecting;
         await Future<void>.delayed(Duration(milliseconds: 600 << attempt));
         continue;
       }
@@ -1673,11 +1928,19 @@ class _CustomerHomeState extends State<CustomerHome> {
       GlobalKey<_SocialScreenState>();
   StreamSubscription<RealtimeEvent>? _realtimeSub;
 
+  Timer? _realtimeStartTimer;
+
   @override
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: 0);
-    widget.client.realtime.start();
+    // Connect websockets after first frame so the handshake never competes with
+    // initial render and feed requests.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _realtimeStartTimer = Timer(const Duration(milliseconds: 700), () {
+        if (mounted) widget.client.realtime.start();
+      });
+    });
     _realtimeSub = widget.client.realtime.events.listen((event) {
       if (event.type != RealtimeEventType.socialEvent) return;
       final type = event.data['type']?.toString();
@@ -1692,7 +1955,7 @@ class _CustomerHomeState extends State<CustomerHome> {
             widget.client.session?.user['avatarUrl']?.toString(),
           );
           if (previous != null) {
-            PaintingBinding.instance.imageCache.evict(NetworkImage(previous));
+            unawaited(evictCachedAppImage(previous));
           }
           widget.client.session?.user['avatarUrl'] = event.data['avatarUrl'];
           if (mounted) setState(() {});
@@ -1706,6 +1969,7 @@ class _CustomerHomeState extends State<CustomerHome> {
 
   @override
   void dispose() {
+    _realtimeStartTimer?.cancel();
     _realtimeSub?.cancel();
     widget.client.disposeRealtime();
     _discoveryData.dispose();
@@ -1868,12 +2132,14 @@ class _CustomerHomeState extends State<CustomerHome> {
               );
               if (resolved == null) return fallback;
               return ClipOval(
-                child: Image.network(
-                  resolved,
+                child: CachedAppImage(
+                  url: resolved,
                   width: 34,
                   height: 34,
+                  memCacheWidth: 96,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => fallback,
+                  fallback: fallback,
+                  useBlurPlaceholder: false,
                 ),
               );
             })(),
@@ -2238,6 +2504,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
   }
 
   void _changeLocation() async {
+    final l10n = AppLocalizations.of(context);
     final locations = [
       'Bole, Addis Ababa',
       'Kazanchis, Addis Ababa',
@@ -2252,46 +2519,79 @@ class _ExploreScreenState extends State<ExploreScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) {
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Select Delivery Location',
-                style: Theme.of(context).textTheme.titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 12),
-              ...locations.map(
-                (loc) => ListTile(
-                  leading: Icon(
-                    Icons.location_on_outlined,
-                    color: loc == currentLocation
-                        ? const Color(0xFFE8613D)
-                        : null,
-                  ),
-                  title: Text(
-                    loc,
-                    style: TextStyle(
-                      fontWeight: loc == currentLocation
-                          ? FontWeight.w800
-                          : FontWeight.w500,
-                    ),
-                  ),
-                  trailing: loc == currentLocation
-                      ? const Icon(Icons.check, color: Color(0xFFE8613D))
-                      : null,
-                  onTap: () => Navigator.pop(context, loc),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Select Delivery Location',
+                  style: Theme.of(sheetContext).textTheme.titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w800),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 48),
+                  ),
+                  onPressed: () => Navigator.pop(sheetContext, '__open_map__'),
+                  icon: const Icon(Icons.map_outlined),
+                  label: Text(l10n.mapPickOnMap),
+                ),
+                const SizedBox(height: 10),
+                ...locations.map(
+                  (loc) => ListTile(
+                    minTileHeight: 48,
+                    leading: Icon(
+                      Icons.location_on_outlined,
+                      color: loc == currentLocation
+                          ? const Color(0xFFE8613D)
+                          : null,
+                    ),
+                    title: Text(
+                      loc,
+                      style: TextStyle(
+                        fontWeight: loc == currentLocation
+                            ? FontWeight.w800
+                            : FontWeight.w500,
+                      ),
+                    ),
+                    trailing: loc == currentLocation
+                        ? const Icon(Icons.check, color: Color(0xFFE8613D))
+                        : null,
+                    onTap: () => Navigator.pop(sheetContext, loc),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
     );
+    if (selected == '__open_map__' && mounted) {
+      final picked = await Navigator.of(context).push<AddressLocation>(
+        MaterialPageRoute<AddressLocation>(
+          builder: (_) => AddressMapPickerScreen(
+            client: widget.client,
+            title: l10n.mapPinDeliveryTitle,
+            confirmLabel: l10n.mapConfirmLocation,
+          ),
+        ),
+      );
+      if (picked != null && mounted) {
+        await widget.client.storage.saveDeliveryLocation(
+          picked.addressLine,
+          picked.latitude,
+          picked.longitude,
+        );
+        setState(() => currentLocation = picked.addressLine);
+        _load();
+      }
+      return;
+    }
     if (selected != null && selected != currentLocation) {
       await widget.client.storage.setSelectedLocation(selected);
       setState(() => currentLocation = selected);
@@ -4995,21 +5295,22 @@ class _MerchantScreenState extends State<MerchantScreen>
                             ),
                           if (ownerAvatar != null && ownerAvatar.isNotEmpty)
                             ClipOval(
-                              child: Image.network(
-                                resolveMediaUrl(ownerAvatar) ?? ownerAvatar,
+                              child: CachedAppImage(
+                                url: resolveMediaUrl(ownerAvatar) ?? ownerAvatar,
                                 width: 30,
                                 height: 30,
+                                memCacheWidth: 96,
                                 fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) =>
-                                    const CircleAvatar(
-                                      radius: 15,
-                                      backgroundColor: Color(0xFFE7E2D7),
-                                      child: Icon(
-                                        Icons.person,
-                                        size: 16,
-                                        color: Color(0xFF6B7468),
-                                      ),
-                                    ),
+                                fallback: const CircleAvatar(
+                                  radius: 15,
+                                  backgroundColor: Color(0xFFE7E2D7),
+                                  child: Icon(
+                                    Icons.person,
+                                    size: 16,
+                                    color: Color(0xFF6B7468),
+                                  ),
+                                ),
+                                useBlurPlaceholder: false,
                               ),
                             ),
                           if (owner.isNotEmpty ||
@@ -5146,26 +5447,17 @@ class _MerchantScreenState extends State<MerchantScreen>
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(14),
                                     child: product['imageUrl'] != null
-                                        ? Image.network(
-                                            resolveMediaUrl(product['imageUrl'].toString()) ??
-                                                product['imageUrl'].toString(),
+                                        ? CachedAppImage(
+                                            url: product['imageUrl'].toString(),
                                             fit: BoxFit.cover,
-                                            errorBuilder:
-                                                (
-                                                  context,
-                                                  error,
-                                                  stack,
-                                                ) => Container(
-                                                  width: 72,
-                                                  color: const Color(
-                                                    0xFFF0EAD9,
-                                                  ),
-                                                  child: const Icon(
-                                                    Icons.local_mall_rounded,
-                                                    color: Color(0xFFE8613D),
-                                                    size: 26,
-                                                  ),
-                                                ),
+                                            defaultTargetWidth: 240,
+                                            fallback: Container(
+                                              width: 72,
+                                              color: const Color(0xFFF0EAD9),
+                                              child: const Icon(
+                                                Icons.local_mall_rounded,
+                                              ),
+                                            ),
                                           )
                                         : Container(
                                             width: 72,
@@ -6438,15 +6730,20 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   }
 
   Future<void> _pickCheckoutLocation() async {
+    final l10n = AppLocalizations.of(context);
     final selected = await Navigator.of(context).push<AddressLocation>(
       MaterialPageRoute<AddressLocation>(
         builder: (_) => AddressMapPickerScreen(
           client: widget.client,
+          title: l10n.mapPinDeliveryTitle,
+          confirmLabel: l10n.mapConfirmLocation,
           initialLatitude: _newAddressLatitude,
           initialLongitude: _newAddressLongitude,
           initialAddress: addressController.text.trim().isEmpty
               ? null
               : addressController.text.trim(),
+          savedAddresses: addresses,
+          enforceServiceZone: true,
         ),
       ),
     );
@@ -6460,6 +6757,13 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       }
       error = null;
     });
+    unawaited(
+      widget.client.storage.saveDeliveryLocation(
+        selected.addressLine,
+        selected.latitude,
+        selected.longitude,
+      ),
+    );
   }
 
   Future<void> _quoteOrder() async {
@@ -8953,21 +9257,22 @@ class AppNetworkImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final value = resolveMediaUrl(url);
     if (value == null) return fallback;
-    return Image.network(
-      value,
+    final targetWidth =
+        cacheWidth != null && cacheWidth! > 720 ? 1440 : 720;
+    return CachedAppImage(
+      url: value,
+      fallback: fallback,
       fit: fit,
       cacheWidth: cacheWidth,
-      gaplessPlayback: true,
+      defaultTargetWidth: targetWidth,
       filterQuality: FilterQuality.low,
-      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-        if (wasSynchronouslyLoaded || frame != null) return child;
-        return fallback;
-      },
-      errorBuilder: (_, _, _) => fallback,
+      useBlurPlaceholder: false,
     );
   }
 }
 
+/// Small connectivity banner: hidden while online, compact amber/red strip when
+/// reconnecting or offline so cached content stays visible and browsable.
 class ConnectionStatusBadge extends StatelessWidget {
   const ConnectionStatusBadge({super.key, required this.client});
 
@@ -8978,28 +9283,41 @@ class ConnectionStatusBadge extends StatelessWidget {
     return ValueListenableBuilder<ConnectionStateLabel>(
       valueListenable: client.connectionState,
       builder: (context, state, _) {
-        final color = switch (state) {
-          ConnectionStateLabel.connecting => const Color(0xFFF4A63A),
-          ConnectionStateLabel.connected => const Color(0xFF2E7D52),
-          ConnectionStateLabel.disconnected => const Color(0xFFC62828),
-        };
-        final label = switch (state) {
-          ConnectionStateLabel.connecting => 'Connecting…',
-          ConnectionStateLabel.connected => 'Connected',
-          ConnectionStateLabel.disconnected => 'Offline — reconnecting',
-        };
+        final showConnecting =
+            state == ConnectionStateLabel.connecting && client.offline;
+        if (state == ConnectionStateLabel.connected && !showConnecting) {
+          return const SizedBox.shrink();
+        }
+        final disconnected = state == ConnectionStateLabel.disconnected;
+        final color = disconnected
+            ? const Color(0xFFB3261E)
+            : const Color(0xFFC98A1E);
+        final label = disconnected
+            ? 'Offline — showing saved content'
+            : 'Reconnecting…';
         return Container(
           width: double.infinity,
           color: color,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-          child: Text(
-            label,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-            ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                disconnected ? Icons.wifi_off_rounded : Icons.sync_rounded,
+                size: 12,
+                color: Colors.white,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
           ),
         );
       },

@@ -396,18 +396,45 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
   Future<void> _openAttachment(Map<String, dynamic> attachment) async {
     final id = attachment['id']?.toString();
     if (id == null) return;
+    final contentType = attachment['contentType']?.toString() ?? '';
+    final name = attachment['fileName']?.toString() ?? 'Attachment';
+    final path = '/v1/support/attachments/$id';
+    final url = resolveMediaUrl(path) ?? '${apiBaseUrl.replaceAll(RegExp(r'/+$'), '')}$path';
+    if (contentType.startsWith('image/')) {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => Dialog(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AppBar(
+                title: Text(name),
+                automaticallyImplyLeading: false,
+                actions: [IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close))],
+              ),
+              Flexible(
+                child: InteractiveViewer(
+                  child: CachedAppImage(
+                    url: url,
+                    fit: BoxFit.contain,
+                    defaultTargetWidth: 1440,
+                    httpHeaders: widget.client.mediaHeadersForUrl(url),
+                    fallback: const SizedBox(height: 160, child: Center(child: Icon(Icons.broken_image_outlined))),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
     showDialog<void>(context: context, barrierDismissible: false, builder: (_) => const Center(child: CircularProgressIndicator()));
     try {
-      final bytes = await widget.client.getBytes('/v1/support/attachments/$id');
+      final bytes = await widget.client.getBytes(path);
       if (!mounted) return;
       Navigator.of(context).pop();
-      final contentType = attachment['contentType']?.toString() ?? '';
-      final name = attachment['fileName']?.toString() ?? 'Attachment';
-      if (contentType.startsWith('image/')) {
-        await showDialog<void>(context: context, builder: (_) => Dialog(child: Column(mainAxisSize: MainAxisSize.min, children: [AppBar(title: Text(name), automaticallyImplyLeading: false, actions: [IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close))]), Flexible(child: InteractiveViewer(child: Image.memory(bytes, fit: BoxFit.contain)))])));
-      } else {
-        showAccountMessage(context, 'Downloaded $name (${bytes.length} bytes).');
-      }
+      showAccountMessage(context, 'Downloaded $name (${bytes.length} bytes).');
     } catch (cause) {
       if (mounted) { Navigator.of(context).pop(); showAccountMessage(context, cause.toString()); }
     }

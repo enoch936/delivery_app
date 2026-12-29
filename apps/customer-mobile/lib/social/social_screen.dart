@@ -616,6 +616,176 @@ class _SocialAvatarState extends State<_SocialAvatar> {
   }
 }
 
+class _DiscoverCatalogsState {
+  const _DiscoverCatalogsState({
+    this.catalogs = const [],
+    this.loading = true,
+    this.error,
+  });
+
+  final List<DiscoverCatalogOption> catalogs;
+  final bool loading;
+  final String? error;
+}
+
+class _DiscoverResultsState {
+  const _DiscoverResultsState({
+    this.data = const {},
+    this.loading = false,
+    this.error,
+  });
+
+  final Map<String, dynamic> data;
+  final bool loading;
+  final String? error;
+}
+
+class _CommunityListState {
+  const _CommunityListState({
+    this.items = const [],
+    this.loading = true,
+    this.error,
+    this.offset = 0,
+    this.hasMore = false,
+    this.loadingMore = false,
+  });
+
+  final List<Map<String, dynamic>> items;
+  final bool loading;
+  final String? error;
+  final int offset;
+  final bool hasMore;
+  final bool loadingMore;
+}
+
+class _CommunityCatalogSelector extends StatelessWidget {
+  const _CommunityCatalogSelector({
+    required this.catalogs,
+    required this.selectedCatalog,
+    required this.loading,
+    required this.error,
+    required this.onSelect,
+    required this.onRetry,
+  });
+
+  final List<DiscoverCatalogOption> catalogs;
+  final ValueNotifier<String?> selectedCatalog;
+  final bool loading;
+  final String? error;
+  final ValueChanged<String?> onSelect;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    if (loading) {
+      return Semantics(
+        label: l10n.communityCatalogLoading,
+        liveRegion: true,
+        child: SizedBox(
+          height: 56,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.zero,
+            itemCount: 3,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (_, index) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: SkeletonBox(
+                width: 96 + index * 16,
+                height: 48,
+                borderRadius: 24,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (error != null) {
+      return Row(
+        children: [
+          Expanded(
+            child: Text(
+              l10n.communityCatalogError,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+          TextButton.icon(
+            key: const ValueKey('community-catalog-retry'),
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh_rounded),
+            label: Text(l10n.communityRetry),
+          ),
+        ],
+      );
+    }
+    return ValueListenableBuilder<String?>(
+      valueListenable: selectedCatalog,
+      builder: (context, selected, _) => SizedBox(
+        height: 56,
+        child: ListView.separated(
+          key: const ValueKey('community-catalog-list'),
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.zero,
+          itemCount: catalogs.length + 1,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return _chip(
+                key: const ValueKey('community-catalog-chip-all'),
+                context: context,
+                slug: null,
+                label: l10n.discoverCatalogAll,
+                semanticsLabel: l10n.discoverCatalogAll,
+                icon: Icons.apps_rounded,
+                selected: selected == null,
+              );
+            }
+            final option = catalogs[index - 1];
+            return _chip(
+              key: ValueKey('community-catalog-chip-${option.slug}'),
+              context: context,
+              slug: option.slug,
+              label: option.displayName,
+              semanticsLabel: l10n.communityCatalogSemantics(option.displayName),
+              icon: discoveryCategoryIcon(option.slug),
+              selected: selected == option.slug,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _chip({
+    required Key key,
+    required BuildContext context,
+    required String? slug,
+    required String label,
+    required String semanticsLabel,
+    required IconData icon,
+    required bool selected,
+  }) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: semanticsLabel,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: ChoiceChip(
+          key: key,
+          avatar: Icon(icon, size: 18),
+          label: Text(label),
+          selected: selected,
+          showCheckmark: false,
+          visualDensity: VisualDensity.standard,
+          onSelected: (_) => onSelect(slug),
+        ),
+      ),
+    );
+  }
+}
+
 class _SocialScreenState extends State<SocialScreen> {
   _SocialSection section = _SocialSection.feed;
   List<Map<String, dynamic>> posts = [];
@@ -625,17 +795,39 @@ class _SocialScreenState extends State<SocialScreen> {
   List<Map<String, dynamic>> conversations = [];
   List<Map<String, dynamic>> followRequests = [];
   Map<String, dynamic> actors = {};
-  Map<String, dynamic> discovery = {};
+  final ValueNotifier<String?> _selectedCatalog = ValueNotifier<String?>(null);
+  final ValueNotifier<_DiscoverCatalogsState> _catalogState =
+      ValueNotifier(const _DiscoverCatalogsState());
+  final ValueNotifier<_DiscoverResultsState> _discoverState =
+      ValueNotifier(const _DiscoverResultsState());
+  final ValueNotifier<String?> _communityCatalog = ValueNotifier<String?>(null);
+  final ValueNotifier<_DiscoverCatalogsState> _communityCatalogState =
+      ValueNotifier(const _DiscoverCatalogsState());
+  final ValueNotifier<_CommunityListState> _communityListState =
+      ValueNotifier(const _CommunityListState());
+  final TextEditingController _communitySearchController =
+      TextEditingController();
+  Timer? _communitySearchDebounce;
+  int _discoverGeneration = 0;
+  int _catalogGeneration = 0;
+  int _communityCatalogGeneration = 0;
   Map<String, dynamic> discoveryHome = {};
   List<Map<String, dynamic>> nearbyBusinesses = [];
   late final DiscoverySharedData _sharedData;
   late final _SocialFollowStore _followStore;
   late final bool _ownsSharedData;
+  late final LocalFeedCache _listCache;
   bool loading = true;
-  bool searching = false;
   bool homeScrolled = false;
   String? error;
   String? selectedCommunityId;
+  String? _postsCommunityId;
+  String? feedNextCursor;
+  bool hasMorePosts = true;
+  bool loadingMorePosts = false;
+  bool _feedRefreshFailed = false;
+  bool _recordedFirstContent = false;
+  Timer? _realtimeConnectTimer;
   final searchController = TextEditingController();
   final PageController _forYouRailController = PageController(
     viewportFraction: .82,
@@ -649,6 +841,31 @@ class _SocialScreenState extends State<SocialScreen> {
   Future<void> refreshPosts() => _load(refreshDiscovery: true);
   String? get composeCommunityId => selectedCommunityId;
 
+  String get _feedScope {
+    final id = widget.client.session?.user['id']?.toString();
+    return (id == null || id.isEmpty) ? 'anon' : id;
+  }
+
+  String _feedCacheNameFor([String? communityId]) {
+    final id = communityId?.trim();
+    if (id == null || id.isEmpty) return 'posts.global';
+    return 'posts.community.$id';
+  }
+
+  void _noteFirstContent(bool fromCache) {
+    if (_recordedFirstContent) return;
+    _recordedFirstContent = true;
+    PerfMonitor.instance.recordFirstContent(fromCache: fromCache, source: 'social-feed');
+  }
+
+  void _noteFeedRefresh(bool fromCache) {
+    if (!_recordedFirstContent) {
+      _noteFirstContent(fromCache);
+      return;
+    }
+    PerfMonitor.instance.recordFeedRefresh(servedFromCache: fromCache);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -659,8 +876,24 @@ class _SocialScreenState extends State<SocialScreen> {
     _followStore = _SocialFollowStore.forClient(widget.client);
     _followStore.addListener(_onFollowStoreChanged);
     selectedCommunityId = widget.initialCommunityId;
+    _postsCommunityId = selectedCommunityId;
     if (widget.openInbox) section = _SocialSection.inbox;
-    _realtime = _SocialRealtime(widget.client)..connect();
+    _selectedCatalog.value = widget.client.storage.discoverCatalog;
+    _communityCatalog.value = widget.client.storage.communityCatalog;
+    _listCache = LocalFeedCache(
+      backend: sharedListCacheBackend,
+      scopeId: _feedScope,
+    );
+    _hydrateFromDisk();
+    if (posts.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _noteFirstContent(true);
+      });
+    }
+    unawaited(_loadCatalogs());
+    unawaited(_loadCommunityCatalogs());
+    unawaited(_loadCommunities(reset: true));
+    _realtime = _SocialRealtime(widget.client);
     _realtimeSub = _realtime!.stream.listen((event) {
       if (event.type == RealtimeEventType.socialEvent) {
         unawaited(_handleRealtime(event.data));
@@ -669,13 +902,60 @@ class _SocialScreenState extends State<SocialScreen> {
       if (event.type == RealtimeEventType.communityEvent ||
           event.type == RealtimeEventType.communityResume) {
         unawaited(_load());
+        unawaited(_loadCommunities(reset: true));
       }
+    });
+    _realtimeConnectTimer = Timer(const Duration(milliseconds: 700), () {
+      if (!mounted) return;
+      try {
+        _realtime?.connect();
+      } catch (_) {}
     });
     unawaited(_load());
   }
 
+  void _hydrateFromDisk() {
+    try {
+      final postSnap = _listCache.readSnapshot(_feedCacheNameFor(selectedCommunityId));
+      if (postSnap != null && postSnap.items.isNotEmpty) {
+        posts = postSnap.items;
+        feedNextCursor = postSnap.nextCursor;
+        hasMorePosts = postSnap.nextCursor != null || postSnap.items.length >= 25;
+        loading = false;
+      }
+      trending = asMapList(_listCache.readValue('trending'));
+      conversations = asMapList(_listCache.readValue('conversations'));
+      followRequests = asMapList(_listCache.readValue('followRequests'));
+      final actorsRaw = _listCache.readValue('actors');
+      if (actorsRaw is Map) actors = Map<String, dynamic>.from(actorsRaw);
+      final home = _listCache.readValue('discovery.home');
+      if (home is Map) discoveryHome = Map<String, dynamic>.from(home);
+      final nearby = _listCache.readValue('discovery.nearby');
+      nearbyBusinesses = asMapList(nearby);
+      final comm = _listCache.readValue('social.communities.default');
+      if (comm is Map) {
+        final items = asMapList(comm['items']);
+        if (items.isNotEmpty && _communityListState.value.items.isEmpty) {
+          _communityListState.value = _CommunityListState(
+            items: items,
+            loading: false,
+            error: null,
+            offset: (comm['offset'] as num?)?.toInt() ?? items.length,
+            hasMore: comm['hasMore'] == true,
+            loadingMore: false,
+          );
+        }
+      }
+      final discoverRaw = _listCache.readValue('social.discover.default');
+      if (discoverRaw is Map && _discoverState.value.data.isEmpty) {
+        _discoverState.value = _DiscoverResultsState(data: Map<String, dynamic>.from(discoverRaw));
+      }
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
+    _realtimeConnectTimer?.cancel();
     _realtimeSub?.cancel();
     _realtime?.dispose();
     _sharedData.removeListener(_onDiscoveryDataChanged);
@@ -683,7 +963,15 @@ class _SocialScreenState extends State<SocialScreen> {
     if (_ownsSharedData) _sharedData.dispose();
     _forYouRailController.dispose();
     _nearbyRailController.dispose();
+    _communitySearchDebounce?.cancel();
     searchController.dispose();
+    _communitySearchController.dispose();
+    _selectedCatalog.dispose();
+    _catalogState.dispose();
+    _discoverState.dispose();
+    _communityCatalog.dispose();
+    _communityCatalogState.dispose();
+    _communityListState.dispose();
     super.dispose();
   }
 
@@ -709,12 +997,8 @@ class _SocialScreenState extends State<SocialScreen> {
                   widget.client.session?.user['userId'])
               ?.toString();
       if (userId != null && userId == myId) {
-        final previous = resolveMediaUrl(
-          widget.client.session?.user['avatarUrl']?.toString(),
-        );
-        if (previous != null) {
-          PaintingBinding.instance.imageCache.evict(NetworkImage(previous));
-        }
+        final previous = resolveMediaUrl(widget.client.session?.user['avatarUrl']?.toString());
+        await evictCachedAppImage(previous);
         widget.client.session?.user['avatarUrl'] = nextAvatar;
       }
       await widget.client.storage.clearApiCache();
@@ -803,81 +1087,319 @@ class _SocialScreenState extends State<SocialScreen> {
     bool first = false,
     bool refreshDiscovery = false,
   }) async {
+    final communityId = selectedCommunityId;
+    final switchedCommunity = _postsCommunityId != communityId;
+    _postsCommunityId = communityId;
     if (mounted) {
       setState(() {
-        loading = first || posts.isEmpty;
-        error = null;
+        loading = posts.isEmpty;
+        error = posts.isEmpty ? null : error;
+        if (switchedCommunity) {
+          posts = [];
+          feedNextCursor = null;
+          hasMorePosts = true;
+          loadingMorePosts = false;
+          loading = true;
+          error = null;
+        }
       });
     }
+
+    final feedPath = communityId == null
+        ? '/v1/social/feed?limit=30'
+        : '/v1/social/communities/$communityId/posts?limit=30';
+
+    Future<void> loadFeed() async {
+      try {
+        final result = asMap(await widget.client.get(feedPath));
+        if (!mounted || selectedCommunityId != communityId) return;
+        final fresh = asList(result['items']);
+        final nextCursor = result['nextCursor']?.toString();
+        final merged = switchedCommunity || posts.isEmpty
+            ? <Map<String, dynamic>>[for (final item in fresh) Map<String, dynamic>.from(item)]
+            : mergeFeedItemsInPlace(posts, fresh, maxItems: 120);
+        setState(() {
+          posts = merged;
+          feedNextCursor = (nextCursor != null && nextCursor.isNotEmpty) ? nextCursor : null;
+          hasMorePosts = communityId == null
+              ? (feedNextCursor != null || fresh.length >= 30)
+              : fresh.length >= 30;
+          loading = false;
+          _feedRefreshFailed = false;
+          error = posts.isEmpty ? error : null;
+        });
+        widget.client.realtime.seedPostStats([...posts, ...trending]);
+        _noteFeedRefresh(false);
+        unawaited(_listCache.saveSnapshot(
+          _feedCacheNameFor(communityId),
+          items: posts,
+          nextCursor: feedNextCursor,
+        ));
+        unawaited(_prefetchUpcomingPostMedia());
+      } catch (cause) {
+        if (!mounted || selectedCommunityId != communityId) return;
+        final hasCache = posts.isNotEmpty;
+        setState(() {
+          loading = false;
+          _feedRefreshFailed = true;
+          if (!hasCache) error = cause.toString();
+        });
+        if (hasCache) _noteFeedRefresh(true);
+      }
+    }
+
+    Future<void> loadSecondary() async {
+      final futures = <Future<void>>[
+        () async {
+          try {
+            final result = asMap(await widget.client.get('/v1/social/trending?limit=12'));
+            if (!mounted) return;
+            setState(() => trending = asList(result['items']));
+            widget.client.realtime.seedPostStats([...posts, ...trending]);
+            unawaited(_listCache.saveValue('trending', trending));
+          } catch (_) {}
+        }(),
+        () async {
+          try {
+            final result = asMap(await widget.client.get('/v1/social/conversations?limit=30'));
+            if (!mounted) return;
+            setState(() => conversations = asList(result['items']));
+            unawaited(_listCache.saveValue('conversations', conversations));
+          } catch (_) {}
+        }(),
+        () async {
+          try {
+            final result = asMap(await widget.client.get('/v1/social/actors/me'));
+            if (!mounted) return;
+            setState(() => actors = asMap(result));
+            unawaited(_listCache.saveValue('actors', actors));
+          } catch (_) {}
+        }(),
+        () async {
+          try {
+            final result = asMap(await widget.client.get('/v1/social/follow-requests?limit=20'));
+            if (!mounted) return;
+            setState(() => followRequests = asList(result['items']));
+            unawaited(_listCache.saveValue('followRequests', followRequests));
+          } catch (_) {}
+        }(),
+        () async {
+          try {
+            final home = await _sharedData.loadHome(_sharedData.homePath, refresh: refreshDiscovery || first);
+            if (!mounted) return;
+            setState(() => discoveryHome = asMap(home));
+            unawaited(_listCache.saveValue('discovery.home', discoveryHome));
+          } catch (_) {}
+        }(),
+        () async {
+          try {
+            final nearby = await _sharedData.loadNearby(_sharedData.nearbyPath, refresh: refreshDiscovery || first);
+            if (!mounted) return;
+            setState(() => nearbyBusinesses = asList(nearby['items']));
+            unawaited(_listCache.saveValue('discovery.nearby', nearbyBusinesses));
+          } catch (_) {}
+        }(),
+        if (communityId != null)
+          () async {
+            try {
+              final details = asMap(await widget.client.get('/v1/communities/$communityId'));
+              if (!mounted || selectedCommunityId != communityId) return;
+              setState(() => communityDetails = details);
+            } catch (_) {}
+          }(),
+        if (section == _SocialSection.discover) _searchPeople(),
+      ];
+      await Future.wait(futures);
+    }
+
+    await loadFeed();
+    if (!mounted) return;
+    unawaited(loadSecondary());
+  }
+
+  Future<void> _loadMorePosts() async {
+    if (loadingMorePosts || !hasMorePosts || posts.isEmpty || loading) return;
+    final communityId = selectedCommunityId;
+    setState(() => loadingMorePosts = true);
     try {
-      final communityPath = selectedCommunityId == null
-          ? '/v1/social/feed?limit=30'
-          : '/v1/social/communities/$selectedCommunityId/posts?limit=30';
-      final results = await Future.wait<dynamic>([
-        widget.client.get(communityPath),
-        widget.client.get('/v1/social/trending?limit=12'),
-        widget.client.get('/v1/social/communities?limit=30'),
-        widget.client.get('/v1/social/conversations?limit=30'),
-        widget.client.get('/v1/social/actors/me'),
-        widget.client.get('/v1/social/follow-requests?limit=20'),
-        _sharedData
-            .loadHome(_sharedData.homePath, refresh: refreshDiscovery)
-            .catchError((_) => <String, dynamic>{}),
-        _sharedData
-            .loadNearby(_sharedData.nearbyPath, refresh: refreshDiscovery)
-            .catchError((_) => <String, dynamic>{}),
-        selectedCommunityId == null
-            ? Future<Map<String, dynamic>>.value(const {})
-            : widget.client
-                .get('/v1/communities/$selectedCommunityId')
-                .then(asMap)
-                .catchError((_) => <String, dynamic>{}),
-      ]);
-      if (!mounted) return;
+      String path;
+      if (communityId == null) {
+        final cursor = feedNextCursor;
+        if (cursor == null || cursor.isEmpty) {
+          // No cursor means server returned no next page token; stop paging.
+          if (mounted) setState(() => hasMorePosts = false);
+          return;
+        }
+        path = '/v1/social/feed?limit=30&cursor=${Uri.encodeQueryComponent(cursor)}';
+      } else {
+        path = '/v1/social/communities/$communityId/posts?limit=30&offset=${posts.length}';
+      }
+      final result = asMap(await widget.client.get(path));
+      if (!mounted || selectedCommunityId != communityId) return;
+      final page = asList(result['items']);
+      final nextCursor = result['nextCursor']?.toString();
       setState(() {
-        posts = asList(asMap(results[0])['items']);
-        trending = asList(asMap(results[1])['items']);
-        communities = asList(asMap(results[2])['items']);
-        conversations = asList(asMap(results[3])['items']);
-        actors = asMap(results[4]);
-        followRequests = asList(asMap(results[5])['items']);
-        discoveryHome = asMap(results[6]);
-        nearbyBusinesses = asList(asMap(results[7])['items']);
-        communityDetails = asMap(results[8]);
+        posts = appendFeedPage(posts, page, maxItems: 180);
+        feedNextCursor = (nextCursor != null && nextCursor.isNotEmpty) ? nextCursor : feedNextCursor;
+        hasMorePosts = communityId == null
+            ? ((nextCursor != null && nextCursor.isNotEmpty) && page.isNotEmpty)
+            : page.length >= 30;
+        loadingMorePosts = false;
       });
-      widget.client.realtime.seedPostStats([...posts, ...trending]);
-      if (section == _SocialSection.discover) await _searchPeople();
-    } catch (cause) {
-      if (mounted) setState(() => error = cause.toString());
-    } finally {
-      if (mounted) setState(() => loading = false);
+      widget.client.realtime.seedPostStats(posts);
+      unawaited(_listCache.saveSnapshot(_feedCacheNameFor(communityId), items: posts, nextCursor: feedNextCursor));
+      unawaited(_prefetchUpcomingPostMedia());
+    } catch (_) {
+      if (mounted) setState(() => loadingMorePosts = false);
     }
   }
 
+  Future<void> _prefetchUpcomingPostMedia() async {
+    if (!mounted || posts.isEmpty) return;
+    final imageUrls = <String?>[];
+    for (final post in posts.take(8)) {
+      final media = asList(asMap(post)['media']);
+      if (media.isEmpty) continue;
+      final first = asMap(media.first);
+      imageUrls.add(cardImageUrlFromMedia(first) ?? first['thumbnailUrl']?.toString() ?? first['url']?.toString());
+    }
+    final width = MediaQuery.maybeSizeOf(context)?.width ?? 360;
+    precacheUpcomingImages(context, imageUrls, logicalWidth: width - 32, maxItems: 4, defaultTargetWidth: 720);
+    for (final post in posts.take(4)) {
+      final media = asList(asMap(post)['media']);
+      for (final raw in media.take(1)) {
+        final item = asMap(raw);
+        if (!isVideoMedia(item)) continue;
+        final source = selectVideoSource(
+          url: item['url']?.toString() ?? '',
+          hlsUrl: item['hlsUrl']?.toString(),
+        );
+        if (!source.isHls && source.url.isNotEmpty) {
+          final resolved = resolveMediaUrl(source.url) ?? source.url;
+          appVideoPrefetchQueue.enqueue(resolved, headers: widget.client.mediaHeadersForUrl(resolved));
+        }
+      }
+    }
+  }
+
+  Future<void> _loadCatalogs() async {
+    final generation = ++_catalogGeneration;
+    _catalogState.value = _DiscoverCatalogsState(
+      catalogs: _catalogState.value.catalogs,
+      loading: true,
+    );
+    try {
+      final result = asMap(await widget.client.get('/v1/catalog-categories'));
+      if (!mounted || generation != _catalogGeneration) return;
+      final catalogs = <DiscoverCatalogOption>[];
+      final slugs = <String>{};
+      for (final raw in asList(result['items'])) {
+        final row = asMap(raw);
+        final slug = row['slug']?.toString().trim() ?? '';
+        final merchantCount = (row['merchantCount'] as num?)?.toInt() ?? 0;
+        if (slug.isEmpty || merchantCount <= 0 || !slugs.add(slug)) continue;
+        final name = row['displayName']?.toString().trim() ?? '';
+        catalogs.add(
+          DiscoverCatalogOption(
+            slug: slug,
+            displayName: name.isEmpty ? slug : name,
+          ),
+        );
+      }
+      _catalogState.value = _DiscoverCatalogsState(
+        catalogs: catalogs,
+        loading: false,
+      );
+      await _syncStoredCatalog(catalogs);
+    } catch (cause) {
+      if (!mounted || generation != _catalogGeneration) return;
+      _catalogState.value = _DiscoverCatalogsState(
+        catalogs: _catalogState.value.catalogs,
+        loading: false,
+        error: cause.toString(),
+      );
+    }
+  }
+
+  Future<void> _syncStoredCatalog(List<DiscoverCatalogOption> catalogs) async {
+    final stored = _selectedCatalog.value;
+    if (stored == null || catalogs.any((option) => option.slug == stored)) return;
+    _selectedCatalog.value = null;
+    await widget.client.storage.setDiscoverCatalog(null);
+    unawaited(_searchPeople());
+  }
+
+  Future<void> _selectCatalog(String? slug) async {
+    final next = toggleDiscoveryCategory(_selectedCatalog.value, slug);
+    if (next == _selectedCatalog.value) return;
+    _selectedCatalog.value = next;
+    await widget.client.storage.setDiscoverCatalog(next);
+    await _searchPeople();
+  }
+
+  Future<void> _clearDiscoverFilters() async {
+    searchController.clear();
+    if (_selectedCatalog.value != null) {
+      _selectedCatalog.value = null;
+      await widget.client.storage.setDiscoverCatalog(null);
+    }
+    await _searchPeople();
+  }
+
+  Future<void> _refreshDiscover() async {
+    await Future.wait([_loadCatalogs(), _searchPeople()]);
+  }
+
   Future<void> _searchPeople() async {
-    setState(() {
-      searching = true;
-      error = null;
-    });
+    final generation = ++_discoverGeneration;
+    _discoverState.value = _DiscoverResultsState(
+      data: _discoverState.value.data,
+      loading: _discoverState.value.data.isEmpty,
+    );
     try {
       final query = Uri.encodeQueryComponent(searchController.text.trim());
+      final catalog = _selectedCatalog.value;
+      final catalogPart = catalog == null
+          ? ''
+          : '&catalog=${Uri.encodeQueryComponent(catalog)}';
       final result = await widget.client.get(
-        '/v1/social/discover?limit=15&q=$query',
+        '/v1/social/discover?limit=15&q=$query$catalogPart',
       );
-      if (mounted) setState(() => discovery = asMap(result));
+      if (!mounted || generation != _discoverGeneration) return;
+      final data = asMap(result);
+      _discoverState.value = _DiscoverResultsState(data: data);
+      final q = searchController.text.trim();
+      if (q.isEmpty && catalog == null) {
+        unawaited(_listCache.saveValue('social.discover.default', data));
+      }
     } catch (cause) {
-      if (mounted) setState(() => error = cause.toString());
-    } finally {
-      if (mounted) setState(() => searching = false);
+      if (!mounted || generation != _discoverGeneration) return;
+      _discoverState.value = _DiscoverResultsState(
+        data: _discoverState.value.data,
+        error: cause.toString(),
+      );
     }
   }
 
   Future<void> _selectSection(int index) async {
     final next = _SocialSection.values[index];
     setState(() => section = next);
-    if (next == _SocialSection.discover) await _searchPeople();
-    if (next == _SocialSection.inbox || next == _SocialSection.communities) {
-      await _load();
+    if (next == _SocialSection.discover) {
+      if (_discoverState.value.data.isEmpty && !(_discoverState.value.loading)) {
+        await _searchPeople();
+      }
+      return;
+    }
+    if (next == _SocialSection.communities) {
+      if (_communityListState.value.items.isEmpty && !_communityListState.value.loading) {
+        await _refreshCommunities();
+      } else {
+        unawaited(_loadCommunities(reset: false));
+      }
+      return;
+    }
+    if (next == _SocialSection.inbox) {
+      unawaited(_refreshConversations());
     }
   }
 
@@ -887,6 +1409,15 @@ class _SocialScreenState extends State<SocialScreen> {
 
   Future<void> openPeopleSearch() async {
     await _selectSection(_SocialSection.discover.index);
+  }
+
+  Future<void> _refreshConversations() async {
+    try {
+      final result = asMap(await widget.client.get('/v1/social/conversations?limit=30'));
+      if (!mounted) return;
+      setState(() => conversations = asList(result['items']));
+      unawaited(_listCache.saveValue('conversations', conversations));
+    } catch (_) {}
   }
 
   Future<void> _manageBlockedAccounts() async {
@@ -1034,138 +1565,307 @@ class _SocialScreenState extends State<SocialScreen> {
     );
   }
 
-  Future<void> _createCommunity() async {
-    final name = TextEditingController();
-    final slug = TextEditingController();
-    final description = TextEditingController();
-    var visibility = 'public';
-    var ownerIdentity = 'user';
-    final owners = <Map<String, String>>[
-      {'id': 'user', 'name': 'Create as yourself', 'type': 'user'},
-      ...asList(actors['merchants']).map(
-        (row) => {
-          'id': row['id'].toString(),
-          'name': row['name']?.toString() ?? 'Merchant',
-          'type': 'merchant',
-        },
-      ),
-      ...asList(actors['businesses']).map(
-        (row) => {
-          'id': row['id'].toString(),
-          'name': row['name']?.toString() ?? 'Organization',
-          'type': 'business',
-        },
-      ),
-    ];
-    final input = await showDialog<Map<String, String>>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Create a community'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: name,
-                  maxLength: 80,
-                  decoration: const InputDecoration(
-                    labelText: 'Community name',
-                  ),
-                ),
-                TextField(
-                  controller: slug,
-                  maxLength: 60,
-                  decoration: const InputDecoration(
-                    labelText: 'URL name (lowercase, hyphens)',
-                  ),
-                ),
-                TextField(
-                  controller: description,
-                  maxLength: 1200,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'What brings people together?',
-                  ),
-                ),
-                DropdownButtonFormField<String>(
-                  initialValue: ownerIdentity,
-                  decoration: const InputDecoration(
-                    labelText: 'Community owner',
-                  ),
-                  items: owners
-                      .map(
-                        (owner) => DropdownMenuItem(
-                          value: owner['id'],
-                          child: Text(owner['name'] ?? 'Account'),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) =>
-                      setDialogState(() => ownerIdentity = value ?? 'user'),
-                ),
-                DropdownButtonFormField<String>(
-                  initialValue: visibility,
-                  decoration: const InputDecoration(labelText: 'Who can join'),
-                  items: const [
-                    DropdownMenuItem(value: 'public', child: Text('Public')),
-                    DropdownMenuItem(
-                      value: 'private',
-                      child: Text('Private · approval required'),
-                    ),
-                  ],
-                  onChanged: (value) =>
-                      setDialogState(() => visibility = value ?? 'public'),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final owner = owners.firstWhere(
-                  (item) => item['id'] == ownerIdentity,
-                );
-                Navigator.pop(dialogContext, {
-                  'name': name.text.trim(),
-                  'slug': slug.text.trim().toLowerCase(),
-                  'description': description.text.trim(),
-                  'visibility': visibility,
-                  if (owner['type'] == 'merchant') 'merchantId': owner['id']!,
-                  if (owner['type'] == 'business')
-                    'businessAccountId': owner['id']!,
-                });
-              },
-              child: const Text('Create'),
-            ),
-          ],
-        ),
-      ),
+  bool _isJoinedCommunity(Map<String, dynamic> community) =>
+      community['membershipStatus'] == 'active' ||
+      community['isOwner'] == true ||
+      community['memberRole']?.toString().toLowerCase() == 'owner';
+
+  bool _requiresApproval(Map<String, dynamic> community) =>
+      community['privateMasked'] == true ||
+      community['visibility'] == 'private' ||
+      community['joinRequiresApproval'] == true;
+
+  bool _canManageCommunity(Map<String, dynamic> community) {
+    if (community['isOwner'] == true || community['canManage'] == true) {
+      return true;
+    }
+    final role = community['memberRole']?.toString().toLowerCase();
+    if (role == 'owner' || role == 'admin') return true;
+    final accountId = widget.client.session?.user['id']?.toString();
+    final managedMerchantIds = asList(actors['merchants'])
+        .map((row) => row['id']?.toString())
+        .toSet();
+    final managedBusinessIds = asList(actors['businesses'])
+        .map((row) => row['id']?.toString())
+        .toSet();
+    return community['ownerUserId']?.toString() == accountId ||
+        managedMerchantIds.contains(community['ownerMerchantId']?.toString()) ||
+        managedBusinessIds
+            .contains(community['ownerBusinessAccountId']?.toString());
+  }
+
+  String? _communityCatalogDisplayName(String? slug) {
+    if (slug == null || slug.isEmpty) return null;
+    for (final option in _communityCatalogState.value.catalogs) {
+      if (option.slug == slug) return option.displayName;
+    }
+    return slug;
+  }
+
+  Future<void> _loadCommunityCatalogs() async {
+    final generation = ++_communityCatalogGeneration;
+    _communityCatalogState.value = _DiscoverCatalogsState(
+      catalogs: _communityCatalogState.value.catalogs,
+      loading: true,
     );
-    name.dispose();
-    slug.dispose();
-    description.dispose();
-    if (input == null) return;
     try {
-      await widget.client.post('/v1/social/communities', input);
-      await _load();
-      if (mounted) _showMessage('Community created.');
+      final result = asMap(await widget.client.get('/v1/catalog-categories'));
+      if (!mounted || generation != _communityCatalogGeneration) return;
+      final catalogs = <DiscoverCatalogOption>[];
+      final slugs = <String>{};
+      for (final raw in asList(result['items'])) {
+        final row = asMap(raw);
+        final slug = row['slug']?.toString().trim() ?? '';
+        if (slug.isEmpty || !slugs.add(slug)) continue;
+        final name =
+            (row['displayName'] ?? row['display_name'])?.toString().trim() ?? '';
+        catalogs.add(
+          DiscoverCatalogOption(
+            slug: slug,
+            displayName: name.isEmpty ? slug : name,
+          ),
+        );
+      }
+      _communityCatalogState.value = _DiscoverCatalogsState(
+        catalogs: catalogs,
+        loading: false,
+      );
+      await _syncStoredCommunityCatalog(catalogs);
     } catch (cause) {
-      if (mounted) _showMessage(cause.toString());
+      if (!mounted || generation != _communityCatalogGeneration) return;
+      _communityCatalogState.value = _DiscoverCatalogsState(
+        catalogs: _communityCatalogState.value.catalogs,
+        loading: false,
+        error: cause.toString(),
+      );
     }
   }
 
-  Future<void> _joinCommunity(Map<String, dynamic> community) async {
+  Future<void> _syncStoredCommunityCatalog(
+    List<DiscoverCatalogOption> catalogs,
+  ) async {
+    final stored = _communityCatalog.value;
+    if (stored == null || catalogs.any((option) => option.slug == stored)) return;
+    _communityCatalog.value = null;
+    await widget.client.storage.setCommunityCatalog(null);
+    unawaited(_loadCommunities(reset: true));
+  }
+
+  Future<void> _selectCommunityCatalog(String? slug) async {
+    final next = toggleDiscoveryCategory(_communityCatalog.value, slug);
+    if (next == _communityCatalog.value) return;
+    _communityCatalog.value = next;
+    await widget.client.storage.setCommunityCatalog(next);
+    await _loadCommunities(reset: true);
+  }
+
+  void _onCommunitySearchChanged(String _) {
+    _communitySearchDebounce?.cancel();
+    _communitySearchDebounce = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_loadCommunities(reset: true));
+    });
+  }
+
+  Future<void> _clearCommunityFilters() async {
+    _communitySearchDebounce?.cancel();
+    _communitySearchController.clear();
+    if (_communityCatalog.value != null) {
+      _communityCatalog.value = null;
+      await widget.client.storage.setCommunityCatalog(null);
+    }
+    await _loadCommunities(reset: true);
+  }
+
+  Future<void> _loadCommunities({
+    bool reset = true,
+    int? offset,
+    bool append = false,
+  }) async {
+    final start = append ? (offset ?? _communityListState.value.offset) : 0;
+    const limit = 20;
+    final previous = _communityListState.value;
+    _communityListState.value = _CommunityListState(
+      items: append ? previous.items : const [],
+      loading: !append,
+      error: null,
+      offset: start,
+      hasMore: append ? previous.hasMore : false,
+      loadingMore: append,
+    );
     try {
-      final id = community['id'];
-      await widget.client.post('/v1/social/communities/$id/join');
+      final query = Uri.encodeQueryComponent(
+        _communitySearchController.text.trim(),
+      );
+      final catalog = _communityCatalog.value;
+      final catalogPart = catalog == null
+          ? ''
+          : '&catalog=${Uri.encodeQueryComponent(catalog)}';
+      final results = await Future.wait<dynamic>([
+        widget.client.get(
+          '/v1/social/communities?q=$query&limit=$limit&offset=$start$catalogPart',
+        ),
+        widget.client
+            .get(
+              '/v1/social/communities/mine?q=$query&limit=$limit&offset=$start$catalogPart',
+            )
+            .catchError((_) => <String, dynamic>{}),
+      ]);
+      if (!mounted) return;
+      final mine = asList(asMap(results[1])['items']);
+      final all = asList(asMap(results[0])['items']);
+      final items = <String, Map<String, dynamic>>{};
+      for (final item in [...mine, ...all]) {
+        final id = item['id']?.toString();
+        if (id != null) items.putIfAbsent(id, () => item);
+      }
+      final ordered = items.values.toList()
+        ..sort((a, b) =>
+            (_isJoinedCommunity(b) ? 1 : 0).compareTo(_isJoinedCommunity(a) ? 1 : 0));
+      final combined = append ? [...previous.items, ...ordered] : ordered;
+      final unique = <String, Map<String, dynamic>>{};
+      for (final item in combined) {
+        final id = item['id']?.toString();
+        if (id != null) unique[id] = item;
+      }
+      _communityListState.value = _CommunityListState(
+        items: unique.values.toList(),
+        loading: false,
+        offset: start + limit,
+        hasMore: all.length >= limit || mine.length >= limit,
+      );
+    } catch (cause) {
+      if (!mounted) return;
+      _communityListState.value = _CommunityListState(
+        items: append ? previous.items : const [],
+        loading: false,
+        error: cause.toString(),
+        offset: start,
+        hasMore: append ? previous.hasMore : false,
+      );
+    }
+  }
+
+  Future<void> _refreshCommunities() => Future.wait<dynamic>([
+        _load(),
+        _loadCommunityCatalogs(),
+        _loadCommunities(reset: true),
+      ]);
+
+  void _replaceCommunityItem(String id, Map<String, dynamic> replacement) {
+    Map<String, dynamic> patch(Map<String, dynamic> item) =>
+        item['id']?.toString() == id ? replacement : item;
+    final state = _communityListState.value;
+    _communityListState.value = _CommunityListState(
+      items: state.items.map(patch).toList(),
+      loading: state.loading,
+      error: state.error,
+      offset: state.offset,
+      hasMore: state.hasMore,
+      loadingMore: state.loadingMore,
+    );
+    communities = communities.map(patch).toList();
+  }
+
+  Future<void> _joinOrRequestCommunity(Map<String, dynamic> community) async {
+    final id = community['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+    final desired = _requiresApproval(community) ? 'pending' : 'active';
+    final previous = Map<String, dynamic>.from(community);
+    final optimistic = Map<String, dynamic>.from(community)
+      ..['membershipStatus'] = desired;
+    if (desired == 'active') {
+      final count = (community['memberCount'] as num?)?.toInt();
+      if (count != null) optimistic['memberCount'] = count + 1;
+    }
+    _replaceCommunityItem(id, optimistic);
+    if (mounted) setState(() {});
+    try {
+      final result = asMap(
+        await widget.client.post('/v1/social/communities/$id/join'),
+      );
+      final status = result['status']?.toString() == 'pending' ? 'pending' : desired;
+      _replaceCommunityItem(id, {...optimistic, 'membershipStatus': status});
+      if (mounted) setState(() {});
+    } catch (cause) {
+      _replaceCommunityItem(id, previous);
+      if (mounted) {
+        setState(() {});
+        _showMessage(cause.toString());
+      }
+    }
+  }
+
+  Future<void> _leaveCommunity(Map<String, dynamic> community) async {
+    final id = community['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+    final previous = Map<String, dynamic>.from(community);
+    final optimistic = Map<String, dynamic>.from(community)
+      ..remove('membershipStatus');
+    final count = (community['memberCount'] as num?)?.toInt();
+    if (count != null) optimistic['memberCount'] = count - 1;
+    _replaceCommunityItem(id, optimistic);
+    if (mounted) setState(() {});
+    try {
+      await widget.client.delete('/v1/social/communities/$id/membership');
       await _load();
     } catch (cause) {
-      if (mounted) _showMessage(cause.toString());
+      _replaceCommunityItem(id, previous);
+      if (mounted) {
+        setState(() {});
+        _showMessage(cause.toString());
+      }
+    }
+  }
+
+  Future<void> _openCommunityPage(Map<String, dynamic> community) async {
+    final id = community['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CommunityPage(
+          client: widget.client,
+          communityId: id,
+          realtime: widget.client.realtime,
+          initialCommunity: community,
+        ),
+      ),
+    );
+    await _refreshCommunities();
+  }
+
+  Future<void> _createCommunity() async {
+    final created = await CommunityFormSheet.show(
+      context,
+      client: widget.client,
+      initialCatalog: _communityCatalog.value,
+    );
+    if (created == null || created.isEmpty) return;
+    await Future.wait<dynamic>([_load(), _loadCommunities(reset: true)]);
+    final id = created['id']?.toString() ?? '';
+    if (!mounted || id.isEmpty) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CommunityPage(
+          client: widget.client,
+          communityId: id,
+          realtime: widget.client.realtime,
+          initialCommunity: created,
+        ),
+      ),
+    );
+    await _refreshCommunities();
+  }
+
+  Future<void> _editCommunity(Map<String, dynamic> community) async {
+    final updated = await CommunityFormSheet.show(
+      context,
+      client: widget.client,
+      initialCommunity: community,
+    );
+    if (updated == null) return;
+    await _refreshCommunities();
+    if (mounted) {
+      _showMessage(AppLocalizations.of(context).communityUpdatedMessage);
     }
   }
 
@@ -1362,7 +2062,7 @@ class _SocialScreenState extends State<SocialScreen> {
             thickness: 1,
             color: scheme.outlineVariant.withValues(alpha: .55),
           ),
-        if (error != null)
+        if (error != null && posts.isEmpty && section == _SocialSection.feed)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
             child: Material(
@@ -1456,8 +2156,8 @@ class _SocialScreenState extends State<SocialScreen> {
   }
 
   Widget _sectionBody() {
-    if (loading && posts.isEmpty && discovery.isEmpty) {
-      return ConnectingLoader(message: 'Loading communities…', onRetry: _load);
+    if (loading && posts.isEmpty && section == _SocialSection.feed) {
+      return ConnectingLoader(message: 'Loading communities?', onRetry: _load);
     }
     return switch (section) {
       _SocialSection.feed => _feedBody(),
@@ -1467,38 +2167,102 @@ class _SocialScreenState extends State<SocialScreen> {
     };
   }
 
-  Widget _feedBody() => RefreshIndicator(
-    onRefresh: () => _load(refreshDiscovery: true),
-    child: ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
-      children: [
-        if (selectedCommunityId == null) _discoveryRails(),
-        if (selectedCommunityId != null) _communityFilterHeader(),
-        if (followRequests.isNotEmpty) _followRequestsCard(),
-        if (selectedCommunityId == null && trending.isNotEmpty)
-          _trendingStrip(),
-        if (loading && posts.isEmpty)
-          ...List.generate(2, (_) => _socialPostSkeleton(context)),
-        if (!loading && posts.isEmpty)
-          _emptyState(
-            'Your feed is ready for new stories.',
-            'Follow people and businesses or publish your first update.',
-            Icons.auto_awesome_outlined,
-          ),
-        ...posts.map(
-          (post) => _SocialPostCard(
-            key: ValueKey(post['id']),
-            client: widget.client,
-            post: post,
-            onChanged: _load,
-            onMessage: _startMessage,
-            onNotice: _showMessage,
-            realtime: _realtime,
+  Widget _feedBody() {
+    final headerWidgets = <Widget>[
+      if (selectedCommunityId == null) _discoveryRails(),
+      if (selectedCommunityId != null) _communityFilterHeader(),
+      if (followRequests.isNotEmpty) _followRequestsCard(),
+      if (selectedCommunityId == null && trending.isNotEmpty) _trendingStrip(),
+      if (_feedRefreshFailed && posts.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: _offlineFeedBanner(),
+        ),
+    ];
+
+    final footerWidgets = <Widget>[
+      if (loading && posts.isEmpty)
+        ...List.generate(2, (_) => _socialPostSkeleton(context)),
+      if (!loading && posts.isEmpty)
+        _emptyState(
+          'Your feed is ready for new stories.',
+          'Follow people and businesses or publish your first update.',
+          Icons.auto_awesome_outlined,
+        ),
+      if (loadingMorePosts)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 18),
+          child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        ),
+      if (!loadingMorePosts && hasMorePosts && posts.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 4, bottom: 8),
+          child: Center(
+            child: FilledButton.tonal(
+              onPressed: () => unawaited(_loadMorePosts()),
+              child: const Text('Load more'),
+            ),
           ),
         ),
-      ],
-    ),
-  );
+    ];
+
+    final itemCount = headerWidgets.length + posts.length + footerWidgets.length;
+    return RefreshIndicator(
+      onRefresh: () => _load(refreshDiscovery: true),
+      child: ListView.builder(
+        key: const PageStorageKey<String>('social-feed-list'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        cacheExtent: 1200,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
+        itemCount: itemCount,
+        itemBuilder: (context, index) {
+          if (index < headerWidgets.length) return headerWidgets[index];
+          final postIndex = index - headerWidgets.length;
+          if (postIndex < posts.length) {
+            final post = asMap(posts[postIndex]);
+            final postId = post['id']?.toString() ?? 'post-$postIndex';
+            return RepaintBoundary(
+              key: ValueKey<String>('post-$postId'),
+              child: _SocialPostCard(
+                client: widget.client,
+                post: post,
+                onChanged: () => _load(refreshDiscovery: false),
+                onMessage: _startMessage,
+                onNotice: _showMessage,
+                realtime: _realtime,
+              ),
+            );
+          }
+          return footerWidgets[postIndex - posts.length];
+        },
+      ),
+    );
+  }
+
+  Widget _offlineFeedBanner() {
+    return ValueListenableBuilder<ConnectionStateLabel>(
+      valueListenable: widget.client.connectionState,
+      builder: (context, state, _) {
+        final offline = widget.client.offline || state != ConnectionStateLabel.connected;
+        final label = offline ? 'Offline ? showing saved posts' : 'Saved posts ? pull to refresh';
+        final icon = offline ? Icons.wifi_off_rounded : Icons.cloud_done_outlined;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 16),
+              const SizedBox(width: 8),
+              Expanded(child: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+            ],
+          ),
+        );
+      },
+    );
+  }
 
   Widget _discoveryRails() {
     final featured = asList(discoveryHome['featured']).map(asMap).toList();
@@ -1839,8 +2603,10 @@ class _SocialScreenState extends State<SocialScreen> {
   );
 
   Widget _discoverBody() => RefreshIndicator(
-    onRefresh: _searchPeople,
+    onRefresh: _refreshDiscover,
     child: ListView(
+      key: const PageStorageKey<String>('social-discover-list'),
+      cacheExtent: 1000,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         TextField(
@@ -1852,49 +2618,110 @@ class _SocialScreenState extends State<SocialScreen> {
             prefixIcon: const Icon(Icons.search_rounded),
             suffixIcon: IconButton(
               onPressed: _searchPeople,
-              icon: searching
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.arrow_forward_rounded),
+              icon: ValueListenableBuilder<_DiscoverResultsState>(
+                valueListenable: _discoverState,
+                builder: (context, state, _) => state.loading
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.arrow_forward_rounded),
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 16),
-        ..._discoveryGroup(
-          'People',
-          asList(discovery['users']),
-          Icons.person_outline_rounded,
-        ),
-        ..._discoveryGroup(
-          'Merchants',
-          asList(discovery['merchants']),
-          Icons.storefront_outlined,
-        ),
-        ..._discoveryGroup(
-          'Organizations',
-          asList(discovery['businesses']),
-          Icons.apartment_rounded,
-        ),
-        if (asList(discovery['users']).isEmpty &&
-            asList(discovery['merchants']).isEmpty &&
-            asList(discovery['businesses']).isEmpty &&
-            !searching)
-          _emptyState(
-            'No accounts found',
-            'Try a different name or handle.',
-            Icons.search_off_rounded,
+        const SizedBox(height: 12),
+        ValueListenableBuilder<_DiscoverCatalogsState>(
+          valueListenable: _catalogState,
+          builder: (context, catalogState, _) => DiscoverCatalogSelector(
+            catalogs: catalogState.catalogs,
+            selectedCatalog: _selectedCatalog,
+            loading: catalogState.loading,
+            error: catalogState.error,
+            onSelect: _selectCatalog,
+            onRetry: _loadCatalogs,
           ),
+        ),
+        const SizedBox(height: 12),
+        ValueListenableBuilder<_DiscoverResultsState>(
+          valueListenable: _discoverState,
+          builder: (context, state, _) => _discoverResults(state),
+        ),
       ],
     ),
   );
 
+  Widget _discoverResults(_DiscoverResultsState state) {
+    final l10n = AppLocalizations.of(context);
+    if (state.loading && state.data.isEmpty) return const AppListLoading(itemCount: 3);
+    if (state.error != null && state.data.isEmpty) {
+      return Column(
+        children: [
+          Text(state.error!, textAlign: TextAlign.center),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            key: const ValueKey('discover-results-retry'),
+            onPressed: _searchPeople,
+            icon: const Icon(Icons.refresh_rounded),
+            label: Text(l10n.discoverRetry),
+          ),
+        ],
+      );
+    }
+    final data = state.data;
+    final catalog = _selectedCatalog.value;
+    final children = <Widget>[
+      if (catalog == null) ..._discoveryGroup(
+        l10n.discoverPeople,
+        asList(data['users']),
+        Icons.person_outline_rounded,
+        fallbackHandle: 'people',
+      ),
+      ..._discoveryGroup(
+        l10n.discoverMerchants,
+        asList(data['merchants']),
+        Icons.storefront_outlined,
+        fallbackHandle: 'merchants',
+      ),
+      ..._discoveryGroup(
+        l10n.discoverOrganizations,
+        asList(data['businesses']),
+        Icons.apartment_rounded,
+        fallbackHandle: 'organizations',
+      ),
+    ];
+    if (children.isEmpty) {
+      final hasQuery = searchController.text.trim().isNotEmpty;
+      children.add(
+        Column(
+          children: [
+            _emptyState(
+              catalog != null && !hasQuery
+                  ? l10n.discoverNoCatalogResults
+                  : l10n.discoverNoResults,
+              l10n.discoverNoResultsHint,
+              Icons.search_off_rounded,
+            ),
+            if (catalog != null || hasQuery)
+              FilledButton.tonalIcon(
+                key: const ValueKey('discover-clear-filter'),
+                onPressed: _clearDiscoverFilters,
+                icon: const Icon(Icons.close_rounded),
+                label: Text(l10n.discoverClearFilter),
+              ),
+          ],
+        ),
+      );
+    }
+    return Column(children: children);
+  }
+
   List<Widget> _discoveryGroup(
     String title,
     List<Map<String, dynamic>> items,
-    IconData icon,
-  ) {
+    IconData icon, {
+    String fallbackHandle = 'people',
+  }) {
     if (items.isEmpty) return [];
     return [
       Padding(
@@ -1924,7 +2751,7 @@ class _SocialScreenState extends State<SocialScreen> {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: Text(
-                '@${account['handle'] ?? title.toLowerCase()} · ${followState['followerCount'] ?? 0} followers',
+                '@${account['handle'] ?? fallbackHandle} · ${followState['followerCount'] ?? 0} followers',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -1959,188 +2786,384 @@ class _SocialScreenState extends State<SocialScreen> {
   }
 
   Widget _communitiesBody() => RefreshIndicator(
-    onRefresh: () => _load(),
-    child: ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Find your people',
-                style: Theme.of(context).textTheme.titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w800),
+    onRefresh: _refreshCommunities,
+    child: ValueListenableBuilder<_DiscoverCatalogsState>(
+      valueListenable: _communityCatalogState,
+      builder: (context, catalogState, _) => ValueListenableBuilder<_CommunityListState>(
+        valueListenable: _communityListState,
+        builder: (context, listState, _) {
+          final l10n = AppLocalizations.of(context);
+          return ListView(
+            key: const PageStorageKey<String>('social-communities-list'),
+            cacheExtent: 1000,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      l10n.communityFindYourPeople,
+                      style: Theme.of(context).textTheme.titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  FilledButton.icon(
+                    key: const ValueKey('community-create-button'),
+                    onPressed: _createCommunity,
+                    icon: const Icon(Icons.add),
+                    label: Text(l10n.communityCreate),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(l10n.communityFindSubtitle),
+              const SizedBox(height: 12),
+              Semantics(
+                textField: true,
+                label: l10n.communitySearchSemantics,
+                child: TextField(
+                  key: const ValueKey('community-search-field'),
+                  controller: _communitySearchController,
+                  onChanged: _onCommunitySearchChanged,
+                  decoration: InputDecoration(
+                    hintText: l10n.communitySearchHint,
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 14,
+                    ),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              if (_communityCatalog.value != null ||
+                  _communitySearchController.text.trim().isNotEmpty)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const ValueKey('community-clear-filters'),
+                    onPressed: _clearCommunityFilters,
+                    icon: const Icon(Icons.close_rounded),
+                    label: Text(l10n.communityClearFilter),
+                  ),
+                ),
+              _CommunityCatalogSelector(
+                catalogs: catalogState.catalogs,
+                selectedCatalog: _communityCatalog,
+                loading: catalogState.loading,
+                error: catalogState.error,
+                onSelect: _selectCommunityCatalog,
+                onRetry: _loadCommunityCatalogs,
+              ),
+              const SizedBox(height: 12),
+              ..._communitySectionWidgets(context, listState, l10n),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+
+  List<Widget> _communitySectionWidgets(
+    BuildContext context,
+    _CommunityListState state,
+    AppLocalizations l10n,
+  ) {
+    if (state.loading) {
+      return [
+        Semantics(
+          label: l10n.communityLoading,
+          liveRegion: true,
+          child: Column(
+            children: List<Widget>.generate(
+              3,
+              (index) => Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: SkeletonBox(
+                  width: double.infinity,
+                  height: 88,
+                  borderRadius: 16,
+                ),
               ),
             ),
-            FilledButton.icon(
-              onPressed: _createCommunity,
-              icon: const Icon(Icons.add),
-              label: const Text('Create'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        const Text(
-          'Join public circles or request access to private communities.',
-        ),
-        const SizedBox(height: 12),
-        if (communities.isEmpty)
-          _emptyState(
-            'Communities are just getting started',
-            'Create an interest group for your neighborhood, hobby, or business.',
-            Icons.groups_outlined,
           ),
-        ...communities.map((community) {
-          final joined = community['membershipStatus'] == 'active';
-          final pending = community['membershipStatus'] == 'pending';
-          final accountId = widget.client.session?.user['id']?.toString();
-          final managedMerchantIds = asList(actors['merchants'])
-              .map((row) => row['id']?.toString())
-              .toSet();
-          final managedBusinessIds = asList(actors['businesses'])
-              .map((row) => row['id']?.toString())
-              .toSet();
-          final canManage =
-              community['ownerUserId']?.toString() == accountId ||
-              managedMerchantIds.contains(
-                community['ownerMerchantId']?.toString(),
-              ) ||
-              managedBusinessIds.contains(
-                community['ownerBusinessAccountId']?.toString(),
-              );
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.groups_rounded, size: 20),
+        ),
+      ];
+    }
+    if (state.error != null) {
+      return [
+        _emptyState(l10n.communityError, state.error!, Icons.error_outline),
+        Center(
+          child: FilledButton.tonalIcon(
+            key: const ValueKey('community-list-retry'),
+            onPressed: () => unawaited(_loadCommunities(reset: true)),
+            icon: const Icon(Icons.refresh_rounded),
+            label: Text(l10n.communityRetry),
+          ),
+        ),
+      ];
+    }
+    if (state.items.isEmpty) {
+      return [
+        _emptyState(
+          l10n.communityEmpty,
+          l10n.communityEmptyHint,
+          Icons.groups_outlined,
+        ),
+      ];
+    }
+    final joined = state.items.where(_isJoinedCommunity).toList();
+    final suggested = state.items.where((c) => !_isJoinedCommunity(c)).toList();
+    final widgets = <Widget>[];
+    for (final entry in [
+      MapEntry(l10n.communityJoined, joined),
+      MapEntry(l10n.communitySuggested, suggested),
+    ]) {
+      if (entry.value.isEmpty) continue;
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 4, bottom: 8),
+          child: Text(
+            entry.key,
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+        ),
+      );
+      for (final community in entry.value) {
+        widgets.add(_communityListCard(community, l10n));
+      }
+    }
+    if (state.loadingMore) {
+      widgets.add(
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 16),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    } else if (state.hasMore) {
+      widgets.add(
+        Center(
+          child: FilledButton.tonalIcon(
+            key: const ValueKey('community-load-more'),
+            onPressed: () => unawaited(
+              _loadCommunities(offset: state.offset, append: true),
+            ),
+            icon: const Icon(Icons.expand_more_rounded),
+            label: Text(l10n.communityLoadMore),
+          ),
+        ),
+      );
+    }
+    return widgets;
+  }
+
+  Widget _communityListCard(
+    Map<String, dynamic> community,
+    AppLocalizations l10n,
+  ) {
+    final id = community['id']?.toString() ?? '';
+    final name = community['name']?.toString() ?? '';
+    final masked = community['privateMasked'] == true;
+    final joined = _isJoinedCommunity(community);
+    final pending = community['membershipStatus'] == 'pending';
+    final typeLabel = community['communityType'] == 'channel'
+        ? l10n.communityChannel
+        : l10n.communityGroup;
+    final catalogLabel = masked
+        ? null
+        : _communityCatalogDisplayName(
+            community['catalog']?.toString(),
+          );
+    final avatarUrl = resolveMediaUrl(
+      community['avatarUrl']?.toString(),
+    );
+    return Semantics(
+      button: true,
+      label: l10n.communityCardSemantics(name),
+      child: InkWell(
+        key: ValueKey('community-card-$id'),
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => unawaited(_openCommunityPage(community)),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (!masked) ...[
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: const Color(0xFFE8F1EA),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: avatarUrl != null
+                          ? CachedAppImage(
+                              url: avatarUrl,
+                              width: 44,
+                              height: 44,
+                              fit: BoxFit.cover,
+                              memCacheWidth: 120,
+                              defaultTargetWidth: 160,
+                              useBlurPlaceholder: false,
+                              showRetry: false,
+                              fallback: const Icon(Icons.groups_rounded, size: 22),
+                            )
+                          : const Icon(Icons.groups_rounded, size: 22),
+                    ),
                     const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        community['name']?.toString() ?? '',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 16,
-                        ),
+                  ],
+                  Expanded(
+                    child: Text(
+                      name,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
                       ),
                     ),
-                    Icon(
-                      community['visibility'] == 'private'
-                          ? Icons.lock_outline
-                          : Icons.public,
-                      size: 18,
-                      color: const Color(0xFF7A8379),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 8),
+                  Chip(
+                    key: ValueKey('community-type-$id'),
+                    label: Text(typeLabel),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              ),
+              if (!masked) ...[
                 const SizedBox(height: 6),
                 Text(
                   community['description']?.toString() ?? '',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: Color(0xFF5F6A62),
                     height: 1.35,
                   ),
                 ),
-                if (community['rules']?.toString().trim().isNotEmpty == true) ...[
+                if (catalogLabel != null) ...[
                   const SizedBox(height: 6),
-                  Text(
-                    'Rules: ${community['rules']}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFF5F6A62),
-                      fontSize: 12,
-                      height: 1.35,
-                    ),
+                  Chip(
+                    label: Text(catalogLabel),
+                    visualDensity: VisualDensity.compact,
                   ),
                 ],
-                if (community['joinRequiresApproval'] == true) ...[
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Join requests are reviewed by the owner or admins with approve permission.',
-                    style: TextStyle(
-                      color: Color(0xFF68716B),
-                      fontSize: 12,
-                      height: 1.35,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                Row(
-                  children: [
+              ],
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (!masked)
                     Text(
-                      '${community['memberCount'] ?? 0} members',
+                      l10n.communityMembersCount(
+                        (community['memberCount'] as num?)?.toInt() ?? 0,
+                      ),
                       style: const TextStyle(
                         color: Color(0xFF68716B),
                         fontSize: 13,
                       ),
                     ),
-                    const Spacer(),
-                    if (canManage)
-                      TextButton.icon(
-                        onPressed: () => _manageCommunityRequests(community),
+                  if (!masked &&
+                      _canManageCommunity(community) &&
+                      (community['joinRequiresApproval'] == true ||
+                          community['visibility'] == 'private'))
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: TextButton.icon(
+                        onPressed: () =>
+                            unawaited(_manageCommunityRequests(community)),
                         icon: const Icon(Icons.how_to_reg_outlined),
-                        label: const Text('Requests'),
+                        label: Text(l10n.communityRequests),
                       ),
-                    TextButton.icon(
-                      onPressed: () async {
-                        await Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (_) => _CommunityManagementScreen(
-                              client: widget.client,
-                              community: asMap(community),
-                              onChanged: () => unawaited(_load()),
+                    ),
+                  if (!masked && _canManageCommunity(community))
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: TextButton.icon(
+                        onPressed: () => unawaited(
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => _CommunityManagementScreen(
+                                client: widget.client,
+                                community: asMap(community),
+                                onChanged: () => unawaited(
+                                  _refreshCommunities(),
+                                ),
+                              ),
                             ),
                           ),
-                        );
-                        await _load();
-                      },
-                      icon: const Icon(Icons.tune_outlined),
-                      label: const Text('Manage'),
+                        ),
+                        icon: const Icon(Icons.tune_outlined),
+                        label: Text(l10n.communityManage),
+                      ),
                     ),
-                    if (joined)
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          setState(() {
-                            selectedCommunityId = community['id']?.toString();
-                            section = _SocialSection.feed;
-                          });
-                          unawaited(_load());
-                        },
-                        icon: const Icon(Icons.forum_outlined),
-                        label: const Text('Open'),
-                      )
-                    else if (pending)
-                      const Text(
-                        'Request pending',
-                        style: TextStyle(color: Color(0xFF68716B)),
-                      )
-                    else
-                      FilledButton(
-                        onPressed: () => _joinCommunity(community),
+                  if (!masked && joined && _canManageCommunity(community))
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: TextButton.icon(
+                        onPressed: () => unawaited(_editCommunity(community)),
+                        icon: const Icon(Icons.edit_outlined),
+                        label: Text(l10n.communityEditTitle),
+                      ),
+                    ),
+                  if (joined)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: OutlinedButton.icon(
+                        key: ValueKey('community-leave-$id'),
+                        onPressed: () => unawaited(_leaveCommunity(community)),
+                        icon: const Icon(Icons.exit_to_app_rounded),
+                        label: Text(l10n.communityLeave),
+                      ),
+                    )
+                  else if (pending)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Text(
+                        l10n.communityRequestPending,
+                        style: const TextStyle(color: Color(0xFF68716B)),
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: FilledButton(
+                        key: ValueKey(
+                          masked || _requiresApproval(community)
+                              ? 'community-request-$id'
+                              : 'community-join-$id',
+                        ),
+                        onPressed: () =>
+                            unawaited(_joinOrRequestCommunity(community)),
                         child: Text(
-                          community['visibility'] == 'private'
-                              ? 'Request to join'
-                              : 'Join',
+                          masked || _requiresApproval(community)
+                              ? l10n.communityRequestJoin
+                              : l10n.communityJoin,
                         ),
                       ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const Divider(height: 1),
-              ],
-            ),
-          );
-        }),
-      ],
-    ),
-  );
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Divider(height: 1),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _inboxBody() => RefreshIndicator(
-    onRefresh: () => _load(),
+    onRefresh: _refreshConversations,
     child: ListView(
+      key: const PageStorageKey<String>('social-inbox-list'),
+      cacheExtent: 800,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         Text(
@@ -2342,17 +3365,9 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
           }),
         );
         await widget.client.storage.clearApiCache();
-        if (previousAvatar != null) {
-          PaintingBinding.instance.imageCache.evict(
-            NetworkImage(previousAvatar),
-          );
-        }
-        final nextResolved = _socialAbsoluteUrl(
-          updated['avatarUrl']?.toString(),
-        );
-        if (nextResolved != null) {
-          PaintingBinding.instance.imageCache.evict(NetworkImage(nextResolved));
-        }
+        await evictCachedAppImage(previousAvatar);
+        final nextResolved = _socialAbsoluteUrl(updated['avatarUrl']?.toString());
+        await evictCachedAppImage(nextResolved);
         widget.client.session?.user['avatarUrl'] = updated['avatarUrl'];
       }
       await widget.client.post('/v1/social/profile', {
@@ -2403,7 +3418,7 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
                   backgroundImage: avatarBytes != null
                       ? MemoryImage(avatarBytes!)
                       : _profileAvatarUrl != null
-                      ? NetworkImage(_profileAvatarUrl!)
+                      ? appCachedImageProvider(_profileAvatarUrl!, memCacheWidth: 240)
                       : null,
                   child: avatarBytes == null && _profileAvatarUrl == null
                       ? Text(
@@ -2890,13 +3905,6 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
     );
     final latitude = (merchantDetails['latitude'] as num?)?.toDouble();
     final longitude = (merchantDetails['longitude'] as num?)?.toDouble();
-    final mapStyleUrl = Uri.parse(apiBaseUrl)
-        .replace(
-          path: '/api/v1/maps/styles/standard/style.json',
-          query: null,
-          fragment: null,
-        )
-        .toString();
     final address =
         merchantDetails['addressLine'] ??
         merchantDetails['primaryLocationName'] ??
@@ -2931,35 +3939,12 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
             title: Text(address.toString()),
           ),
         if (latitude != null && longitude != null)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: SizedBox(
-              height: 150,
-              child: Stack(
-                children: [
-                  IgnorePointer(
-                    child: MapLibreMap(
-                      styleString: mapStyleUrl,
-                      initialCameraPosition: CameraPosition(
-                        target: LatLng(latitude, longitude),
-                        zoom: 14,
-                      ),
-                      rotateGesturesEnabled: false,
-                      scrollGesturesEnabled: false,
-                      tiltGesturesEnabled: false,
-                      zoomGesturesEnabled: false,
-                    ),
-                  ),
-                  const Center(
-                    child: Icon(
-                      Icons.location_on_rounded,
-                      color: Color(0xFFE8613D),
-                      size: 34,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          _ProfilePlaceMapPreview(
+            client: widget.client,
+            name: name,
+            address: address?.toString(),
+            latitude: latitude,
+            longitude: longitude,
           ),
         if ((phone ?? '').isNotEmpty)
           ListTile(
@@ -4233,6 +5218,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                   child: _SocialGridVideoThumb(
                     client: widget.client,
                     path: firstMedia['url']?.toString() ?? '',
+                    thumbnailUrl: firstMedia['thumbnailUrl']?.toString(),
                   ),
                 )
               else if (isAudio)
@@ -4956,68 +5942,41 @@ class _SocialPostDetailScreen extends StatelessWidget {
   );
 }
 
-class _SocialGridVideoThumb extends StatefulWidget {
-  const _SocialGridVideoThumb({required this.client, required this.path});
+class _SocialGridVideoThumb extends StatelessWidget {
+  const _SocialGridVideoThumb({
+    required this.client,
+    required this.path,
+    this.thumbnailUrl,
+  });
   final ApiClient client;
   final String path;
-
-  @override
-  State<_SocialGridVideoThumb> createState() => _SocialGridVideoThumbState();
-}
-
-class _SocialGridVideoThumbState extends State<_SocialGridVideoThumb> {
-  VideoPlayerController? controller;
-
-  @override
-  void initState() {
-    super.initState();
-    final resolved = resolveMediaUrl(widget.path) ?? widget.path;
-    final isApiMedia = resolved.startsWith(apiBaseUrl) && resolved.contains('/v1/');
-    final token = widget.client.accessToken;
-    final headers = <String, String>{
-      if (isApiMedia) 'x-device-id': widget.client.storage.ensureDeviceId(),
-      if (isApiMedia && token != null) 'authorization': 'Bearer $token',
-    };
-    final video = VideoPlayerController.networkUrl(
-      Uri.parse(resolved),
-      httpHeaders: headers,
-    );
-    controller = video;
-    video
-        .initialize()
-        .then((_) {
-          if (mounted) setState(() {});
-        })
-        .catchError((_) {});
-  }
-
-  @override
-  void dispose() {
-    controller?.dispose();
-    super.dispose();
-  }
+  final String? thumbnailUrl;
 
   @override
   Widget build(BuildContext context) {
-    final video = controller;
-    if (video == null || !video.value.isInitialized) {
-      return Container(
-        color: const Color(0xFF20261F),
-        child: const Center(child: Icon(Icons.play_circle_outline_rounded, color: Colors.white70, size: 34)),
-      );
-    }
+    final resolved = resolveAppMediaUrl(path);
+    final poster = (thumbnailUrl != null && thumbnailUrl!.trim().isNotEmpty)
+        ? resolveAppMediaUrl(thumbnailUrl)
+        : cloudinaryVideoPosterUrl(resolved, width: 480);
     return Stack(
       fit: StackFit.expand,
       children: [
-        FittedBox(
-          fit: BoxFit.cover,
-          child: SizedBox(
-            width: video.value.size.width,
-            height: video.value.size.height,
-            child: VideoPlayer(video),
-          ),
+        if (poster != null)
+          CachedAppImage(
+            url: poster,
+            fit: BoxFit.cover,
+            defaultTargetWidth: 480,
+            memCacheWidth: 360,
+            useBlurPlaceholder: false,
+            showRetry: false,
+            fallback: Container(color: const Color(0xFF20261F)),
+          )
+        else
+          Container(color: const Color(0xFF20261F)),
+        Container(color: Colors.black26),
+        const Center(
+          child: Icon(Icons.play_circle_outline_rounded, color: Colors.white70, size: 34),
         ),
-        Container(color: Colors.black12),
       ],
     );
   }
@@ -6040,11 +6999,16 @@ class _SocialMediaCollage extends StatelessWidget {
                         ? _VisibleSocialVideo(
                             client: client,
                             path: item['url']?.toString() ?? '',
+                            posterUrl: item['thumbnailUrl']?.toString(),
+                            hlsUrl: item['hlsUrl']?.toString(),
+                            blurPlaceholderUrl: blurPlaceholderUrlFromMedia(item),
                           )
                         : _SocialImage(
                             client: client,
                             path: item['url']?.toString() ?? '',
                             height: height,
+                            placeholderUrl: blurPlaceholderUrlFromMedia(item),
+                            defaultTargetWidth: 720,
                           ),
                   ),
                   if (extra > 0 && index == items.length - 1)
@@ -6080,8 +7044,9 @@ class _SocialMediaCollage extends StatelessWidget {
     }
 
     if (items.length == 1) {
+      final ratio = cardAspectRatioFromMedia(asMap(items.first)) ?? (4 / 5);
       return AspectRatio(
-        aspectRatio: 4 / 5,
+        aspectRatio: ratio,
         child: Row(
           children: [tile(0, height: 420, radius: BorderRadius.circular(14))],
         ),
@@ -6135,88 +7100,46 @@ class _SocialMediaCollage extends StatelessWidget {
   }
 }
 
-class _SocialImage extends StatefulWidget {
-  const _SocialImage({required this.client, required this.path, this.height});
+class _SocialImage extends StatelessWidget {
+  const _SocialImage({
+    required this.client,
+    required this.path,
+    this.height,
+    this.placeholderUrl,
+    this.defaultTargetWidth,
+  });
   final ApiClient client;
   final String path;
   final double? height;
-  @override
-  State<_SocialImage> createState() => _SocialImageState();
-}
-
-class _SocialImageState extends State<_SocialImage> {
-  Future<Uint8List>? _bytes;
+  final String? placeholderUrl;
+  final int? defaultTargetWidth;
 
   @override
-  void initState() {
-    super.initState();
-    _prepare();
-  }
-
-  @override
-  void didUpdateWidget(covariant _SocialImage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.path != widget.path) _prepare();
-  }
-
-  void _prepare() {
-    final resolved = resolveMediaUrl(widget.path) ?? widget.path.trim();
-    final needsAuth = resolved.startsWith(apiBaseUrl) && resolved.contains('/v1/');
-    _bytes = needsAuth ? widget.client.getBytes(_pathOnly(resolved)) : null;
-  }
-
-  String _pathOnly(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return widget.path;
-    if (uri.hasScheme) return '${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
-    return url;
-  }
-
-  Widget _loading() => Container(
-        height: widget.height ?? 220,
-        color: const Color(0xFFF2F2EF),
-        child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-      );
-
-  Widget _error() => Container(
-        height: widget.height ?? 180,
+  Widget build(BuildContext context) {
+    final resolved = resolveMediaUrl(path) ?? path.trim();
+    if (resolved.isEmpty) {
+      return Container(
+        height: height ?? 180,
         color: const Color(0xFFF2F2EF),
         alignment: Alignment.center,
         child: const Icon(Icons.broken_image_outlined, color: Color(0xFF7A8379)),
       );
-
-  @override
-  Widget build(BuildContext context) {
-    final resolved = resolveMediaUrl(widget.path) ?? widget.path.trim();
-    if (resolved.isEmpty) return _error();
-    if (_bytes != null) {
-      return FutureBuilder<Uint8List>(
-        future: _bytes,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) return _error();
-          if (!snapshot.hasData) return _loading();
-          return Image.memory(
-            snapshot.data!,
-            fit: BoxFit.cover,
-            width: double.infinity,
-            height: widget.height,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _error(),
-          );
-        },
-      );
     }
-    return Image.network(
-      resolved,
-      fit: BoxFit.cover,
+    return CachedAppImage(
+      url: resolved,
       width: double.infinity,
-      height: widget.height,
-      gaplessPlayback: true,
-      loadingBuilder: (context, child, progress) {
-        if (progress == null) return child;
-        return _loading();
-      },
-      errorBuilder: (_, _, _) => _error(),
+      height: height,
+      fit: height == null ? BoxFit.contain : BoxFit.cover,
+      defaultTargetWidth: defaultTargetWidth ?? (height == null ? 1440 : 720),
+      placeholderUrl: placeholderUrl,
+      useBlurPlaceholder: placeholderUrl != null,
+      httpHeaders: client.mediaHeadersForUrl(resolved),
+      fallback: Container(
+        height: height ?? 180,
+        color: const Color(0xFFF2F2EF),
+        alignment: Alignment.center,
+        child: const Icon(Icons.broken_image_outlined, color: Color(0xFF7A8379)),
+      ),
     );
   }
 }
@@ -6288,6 +7211,9 @@ class _SocialMediaViewerState extends State<_SocialMediaViewer>
               child: _SocialVideo(
                 client: widget.client,
                 path: path,
+                posterUrl: item['thumbnailUrl']?.toString(),
+                hlsUrl: item['hlsUrl']?.toString(),
+                blurPlaceholderUrl: blurPlaceholderUrlFromMedia(item),
                 active: policy.active,
                 preload: policy.preload,
               ),
@@ -6307,6 +7233,8 @@ class _SocialMediaViewerState extends State<_SocialMediaViewer>
                 client: widget.client,
                 path: path,
                 height: null,
+                placeholderUrl: blurPlaceholderUrlFromMedia(item),
+                defaultTargetWidth: 1440,
               ),
             ),
           );
@@ -6391,6 +7319,9 @@ class _RepostPreview extends StatelessWidget {
                         return _SocialVideo(
                           client: client,
                           path: path,
+                          posterUrl: first['thumbnailUrl']?.toString(),
+                          hlsUrl: first['hlsUrl']?.toString(),
+                          blurPlaceholderUrl: blurPlaceholderUrlFromMedia(first),
                           active: false,
                           preload: false,
                         );
@@ -6410,63 +7341,6 @@ class _RepostPreview extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _SocialMediaTile extends StatefulWidget {
-  const _SocialMediaTile({required this.client, required this.media});
-  final ApiClient client;
-  final Map<String, dynamic> media;
-
-  @override
-  State<_SocialMediaTile> createState() => _SocialMediaTileState();
-}
-
-class _SocialMediaTileState extends State<_SocialMediaTile> {
-  late Future<Uint8List> bytes;
-
-  @override
-  void initState() {
-    super.initState();
-    bytes = widget.client.getBytes(widget.media['url'].toString());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final type = widget.media['contentType']?.toString() ?? '';
-    if (type.startsWith('video/')) {
-      return _SocialVideo(
-        client: widget.client,
-        path: widget.media['url'].toString(),
-      );
-    }
-    return FutureBuilder<Uint8List>(
-      future: bytes,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return const SizedBox(
-            height: 160,
-            child: Center(child: Text('This media is unavailable.')),
-          );
-        }
-        if (!snapshot.hasData) {
-          return const SizedBox(
-            height: 210,
-            child: Center(child: CircularProgressIndicator()),
-          );
-        }
-        return Image.memory(
-          snapshot.data!,
-          fit: BoxFit.cover,
-          width: double.infinity,
-          height: 260,
-          errorBuilder: (_, _, _) => const SizedBox(
-            height: 160,
-            child: Center(child: Text('Image could not be displayed.')),
-          ),
-        );
-      },
     );
   }
 }
@@ -6567,9 +7441,18 @@ class _SocialVideoPlaybackCoordinator {
 }
 
 class _VisibleSocialVideo extends StatefulWidget {
-  const _VisibleSocialVideo({required this.client, required this.path});
+  const _VisibleSocialVideo({
+    required this.client,
+    required this.path,
+    this.posterUrl,
+    this.hlsUrl,
+    this.blurPlaceholderUrl,
+  });
   final ApiClient client;
   final String path;
+  final String? posterUrl;
+  final String? hlsUrl;
+  final String? blurPlaceholderUrl;
 
   @override
   State<_VisibleSocialVideo> createState() => _VisibleSocialVideoState();
@@ -6584,6 +7467,8 @@ class _VisibleSocialVideoState extends State<_VisibleSocialVideo>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final state = WidgetsBinding.instance.lifecycleState;
+    _foreground = state == null || state == AppLifecycleState.resumed;
   }
 
   @override
@@ -6600,18 +7485,24 @@ class _VisibleSocialVideoState extends State<_VisibleSocialVideo>
 
   @override
   Widget build(BuildContext context) {
-    final active = _foreground && _visibleFraction >= 0.5;
+    final active = _foreground && _visibleFraction >= 0.55;
+    final preload = _visibleFraction >= 0.2;
     return VisibilityDetector(
-      key: ValueKey<String>('feed-video:${widget.path}'),
+      key: ValueKey<String>('feed-video:${widget.path}:${widget.hlsUrl ?? ''}'),
       onVisibilityChanged: (info) {
-        if (!mounted || info.visibleFraction == _visibleFraction) return;
-        setState(() => _visibleFraction = info.visibleFraction);
+        if (!mounted) return;
+        final next = info.visibleFraction;
+        if ((next - _visibleFraction).abs() < 0.05 && next != 0 && next != 1) return;
+        setState(() => _visibleFraction = next);
       },
       child: _SocialVideo(
         client: widget.client,
         path: widget.path,
+        posterUrl: widget.posterUrl,
+        hlsUrl: widget.hlsUrl,
+        blurPlaceholderUrl: widget.blurPlaceholderUrl,
         active: active,
-        preload: _visibleFraction > 0.01,
+        preload: preload,
         interactive: true,
         showProgress: false,
       ),
@@ -6623,6 +7514,9 @@ class _SocialVideo extends StatefulWidget {
   const _SocialVideo({
     required this.client,
     required this.path,
+    this.posterUrl,
+    this.hlsUrl,
+    this.blurPlaceholderUrl,
     this.active = true,
     this.preload = true,
     this.interactive = true,
@@ -6630,6 +7524,9 @@ class _SocialVideo extends StatefulWidget {
   });
   final ApiClient client;
   final String path;
+  final String? posterUrl;
+  final String? hlsUrl;
+  final String? blurPlaceholderUrl;
   final bool active;
   final bool preload;
   final bool interactive;
@@ -6639,18 +7536,29 @@ class _SocialVideo extends StatefulWidget {
   State<_SocialVideo> createState() => _SocialVideoState();
 }
 
-class _SocialVideoState extends State<_SocialVideo>
-    with WidgetsBindingObserver {
+class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver {
   VideoPlayerController? controller;
   String? error;
   bool muted = true;
   bool _appForeground = true;
+  bool _initializing = false;
+  bool _userActivated = false;
+  bool _fromCache = false;
+  bool _reportedFirstFrame = false;
+  static int _liveControllers = 0;
+
+  static void _setLiveCount(int delta) {
+    _liveControllers = (_liveControllers + delta).clamp(0, 999);
+    PerfMonitor.instance.updateVideoControllerCount(_liveControllers);
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.preload) _initialize();
+    final state = WidgetsBinding.instance.lifecycleState;
+    _appForeground = state == null || state == AppLifecycleState.resumed;
+    _maybeInit();
   }
 
   @override
@@ -6664,24 +7572,102 @@ class _SocialVideoState extends State<_SocialVideo>
   @override
   void didUpdateWidget(_SocialVideo oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.path != widget.path) {
-      _SocialVideoPlaybackCoordinator.instance.release(this);
-      controller?.dispose();
-      controller = null;
+    if (oldWidget.path != widget.path || oldWidget.hlsUrl != widget.hlsUrl) {
+      _disposeController();
       error = null;
       muted = true;
-      if (widget.preload) _initialize();
+      _initializing = false;
+      _userActivated = false;
+      _reportedFirstFrame = false;
+      _fromCache = false;
+      _maybeInit();
       return;
     }
-    if (!widget.preload && controller != null) {
-      _SocialVideoPlaybackCoordinator.instance.release(this);
-      unawaited(controller!.pause());
-      controller!.dispose();
-      controller = null;
+    if (!widget.preload && !widget.active && !_userActivated) {
+      _disposeController();
       return;
     }
-    if (widget.preload && controller == null && error == null) _initialize();
+    _maybeInit();
     _syncPlayback();
+  }
+
+  String get _resolvedPath => resolveMediaUrl(widget.path) ?? widget.path;
+
+  String? get _posterUrl {
+    final explicit = widget.posterUrl?.trim();
+    if (explicit != null && explicit.isNotEmpty) return resolveMediaUrl(explicit) ?? explicit;
+    return cloudinaryVideoPosterUrl(_resolvedPath, width: 720);
+  }
+
+  void _maybeInit() {
+    if (controller != null || _initializing || error != null) return;
+    if (!(widget.preload || widget.active || _userActivated)) return;
+    unawaited(_initialize());
+  }
+
+  Future<void> _initialize() async {
+    if (_initializing || controller != null) return;
+    _initializing = true;
+    final source = selectVideoSource(url: _resolvedPath, hlsUrl: widget.hlsUrl);
+    try {
+      VideoPlayerController next;
+      if (source.isHls) {
+        next = VideoPlayerController.networkUrl(
+          Uri.parse(source.url),
+          httpHeaders: widget.client.mediaHeadersForUrl(source.url) ?? const <String, String>{},
+        );
+        _fromCache = false;
+      } else {
+        final cached = await VideoDiskCache.instance.getCachedPath(source.url);
+        if (cached != null) {
+          next = VideoPlayerController.file(File(cached));
+          _fromCache = true;
+          VideoDiskCache.instance.markProtected(source.url, true);
+        } else {
+          next = VideoPlayerController.networkUrl(
+            Uri.parse(source.url),
+            httpHeaders: widget.client.mediaHeadersForUrl(source.url) ?? const <String, String>{},
+          );
+          _fromCache = false;
+          unawaited(VideoDiskCache.instance.cache(
+            source.url,
+            headers: widget.client.mediaHeadersForUrl(source.url),
+          ));
+        }
+      }
+      await next.initialize();
+      if (!mounted) {
+        await next.dispose();
+        return;
+      }
+      controller = next;
+      _setLiveCount(1);
+      await next.setLooping(SocialVideoPolicy.shouldLoop(next.value.duration));
+      await next.setVolume(SocialVideoPolicy.volumeFor(muted: muted));
+      if (!mounted) return;
+      setState(() {
+        _initializing = false;
+        error = null;
+      });
+      _syncPlayback();
+      _markFirstFrameIfReady();
+      next.addListener(_markFirstFrameIfReady);
+    } catch (cause) {
+      if (!mounted) return;
+      setState(() {
+        _initializing = false;
+        error = cause.toString();
+      });
+    }
+  }
+
+  void _markFirstFrameIfReady() {
+    if (_reportedFirstFrame) return;
+    final player = controller;
+    if (player == null || !player.value.isInitialized) return;
+    if (!player.value.isPlaying && player.value.position == Duration.zero) return;
+    _reportedFirstFrame = true;
+    PerfMonitor.instance.recordFirstVideoFrame(fromCache: _fromCache);
   }
 
   void _syncPlayback() {
@@ -6689,7 +7675,10 @@ class _SocialVideoState extends State<_SocialVideo>
     if (player == null || !player.value.isInitialized) return;
     if (widget.active && _appForeground) {
       _SocialVideoPlaybackCoordinator.instance.claim(this);
-      if (!player.value.isPlaying) unawaited(player.play());
+      if (!player.value.isPlaying) {
+        unawaited(player.play());
+        _markFirstFrameIfReady();
+      }
     } else {
       _SocialVideoPlaybackCoordinator.instance.release(this);
       if (player.value.isPlaying) unawaited(player.pause());
@@ -6701,62 +7690,105 @@ class _SocialVideoState extends State<_SocialVideo>
     if (player != null && player.value.isPlaying) unawaited(player.pause());
   }
 
-  void _initialize() {
-    final url = _socialAbsoluteUrl(widget.path) ?? widget.path;
-    final isApiMedia = url.startsWith(apiBaseUrl);
-    final token = widget.client.accessToken;
-    final headers = <String, String>{
-      if (isApiMedia) 'x-device-id': widget.client.storage.ensureDeviceId(),
-      if (isApiMedia && token != null) 'authorization': 'Bearer $token',
-    };
-    controller =
-        VideoPlayerController.networkUrl(
-            Uri.parse(url),
-            httpHeaders: headers,
-          )
-          ..initialize()
-              .then((_) async {
-                if (!mounted) return;
-                final player = controller;
-                if (player == null) return;
-                await player.setLooping(
-                  SocialVideoPolicy.shouldLoop(player.value.duration),
-                );
-                await player.setVolume(SocialVideoPolicy.volumeFor(muted: muted));
-                if (!mounted) return;
-                setState(() {});
-                _syncPlayback();
-              })
-              .catchError((Object cause) {
-                if (mounted) setState(() => error = cause.toString());
-              });
+  void _disposeController() {
+    final player = controller;
+    controller = null;
+    if (player != null) {
+      _SocialVideoPlaybackCoordinator.instance.release(this);
+      player.removeListener(_markFirstFrameIfReady);
+      _setLiveCount(-1);
+      final source = selectVideoSource(url: _resolvedPath, hlsUrl: widget.hlsUrl);
+      if (!source.isHls) VideoDiskCache.instance.markProtected(source.url, false);
+      unawaited(player.pause().catchError((_) {}));
+      unawaited(player.dispose().catchError((_) {}));
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _SocialVideoPlaybackCoordinator.instance.release(this);
-    controller?.dispose();
+    _disposeController();
     super.dispose();
+  }
+
+  Widget _poster({bool showPlay = true}) {
+    final poster = _posterUrl;
+    return AspectRatio(
+      aspectRatio: 16 / 9,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (poster != null)
+            CachedAppImage(
+              url: poster,
+              fit: BoxFit.cover,
+              defaultTargetWidth: 720,
+              memCacheWidth: 720,
+              placeholderUrl: widget.blurPlaceholderUrl,
+              useBlurPlaceholder: widget.blurPlaceholderUrl != null,
+              showRetry: false,
+              fallback: Container(color: const Color(0xFF20261F)),
+            )
+          else
+            Container(color: const Color(0xFF20261F)),
+          Container(color: Colors.black26),
+          if (showPlay)
+            const Center(
+              child: CircleAvatar(
+                backgroundColor: Color(0xAA20261F),
+                child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 34),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final player = controller;
     if (error != null) {
-      return const SizedBox(
-        height: 180,
-        child: Center(child: Text('This video could not be loaded.')),
+      return GestureDetector(
+        onTap: () {
+          setState(() {
+            error = null;
+            _initializing = false;
+          });
+          _maybeInit();
+        },
+        child: Stack(
+          children: [
+            _poster(showPlay: false),
+            const Positioned.fill(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.refresh_rounded, color: Colors.white, size: 28),
+                    SizedBox(height: 6),
+                    Text('Tap to retry', style: TextStyle(color: Colors.white)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       );
     }
     if (player == null || !player.value.isInitialized) {
-      return const SizedBox(
-        height: 220,
-        child: Center(child: CircularProgressIndicator()),
+      return GestureDetector(
+        onTap: widget.interactive
+            ? () {
+                setState(() => _userActivated = true);
+                _maybeInit();
+              }
+            : null,
+        child: _poster(showPlay: true),
       );
     }
+    final aspect = player.value.aspectRatio > 0 ? player.value.aspectRatio : (16 / 9);
     Widget content = AspectRatio(
-      aspectRatio: player.value.aspectRatio,
+      aspectRatio: aspect,
       child: Stack(
         alignment: Alignment.center,
         children: [
@@ -6764,11 +7796,7 @@ class _SocialVideoState extends State<_SocialVideo>
           if (!player.value.isPlaying && widget.interactive)
             const CircleAvatar(
               backgroundColor: Color(0xAA20261F),
-              child: Icon(
-                Icons.play_arrow_rounded,
-                color: Colors.white,
-                size: 34,
-              ),
+              child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 34),
             ),
           if (widget.interactive) ...[
             Positioned(
@@ -6777,9 +7805,7 @@ class _SocialVideoState extends State<_SocialVideo>
               child: GestureDetector(
                 onTap: () async {
                   final nextMuted = !muted;
-                  await player.setVolume(
-                    SocialVideoPolicy.volumeFor(muted: nextMuted),
-                  );
+                  await player.setVolume(SocialVideoPolicy.volumeFor(muted: nextMuted));
                   if (mounted) setState(() => muted = nextMuted);
                 },
                 child: CircleAvatar(
@@ -6812,9 +7838,18 @@ class _SocialVideoState extends State<_SocialVideo>
     );
     if (widget.interactive) {
       content = GestureDetector(
-        onTap: () => setState(
-          () => player.value.isPlaying ? player.pause() : player.play(),
-        ),
+        onTap: () {
+          if (player.value.isPlaying) {
+            unawaited(player.pause());
+            setState(() {});
+          } else {
+            setState(() => _userActivated = true);
+            _SocialVideoPlaybackCoordinator.instance.claim(this);
+            unawaited(player.play());
+            _markFirstFrameIfReady();
+            setState(() {});
+          }
+        },
         child: content,
       );
     }
@@ -7348,6 +8383,9 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                                                 child: _SocialVideo(
                                                   client: widget.client,
                                                   path: url,
+                                                  posterUrl: media['thumbnailUrl']?.toString(),
+                                                  hlsUrl: media['hlsUrl']?.toString(),
+                                                  blurPlaceholderUrl: blurPlaceholderUrlFromMedia(media),
                                                   active: active,
                                                   preload: active,
                                                 ),
@@ -7871,4 +8909,173 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
       ],
     ),
   );
+}
+
+class _ProfilePlaceMapPreview extends StatefulWidget {
+  const _ProfilePlaceMapPreview({
+    required this.client,
+    required this.name,
+    required this.latitude,
+    required this.longitude,
+    this.address,
+  });
+
+  final ApiClient client;
+  final String name;
+  final String? address;
+  final double latitude;
+  final double longitude;
+
+  @override
+  State<_ProfilePlaceMapPreview> createState() => _ProfilePlaceMapPreviewState();
+}
+
+class _ProfilePlaceMapPreviewState extends State<_ProfilePlaceMapPreview> {
+  String? _styleJson;
+  bool _failed = false;
+  Brightness? _lastBrightness;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final brightness = Theme.of(context).brightness;
+    if (_lastBrightness != brightness) {
+      _lastBrightness = brightness;
+      unawaited(_loadStyle(brightness));
+    }
+  }
+
+  Future<void> _loadStyle(Brightness brightness, {bool forceRefresh = false}) async {
+    final pref = MapLayerPreference.fromStorage(widget.client.storage.mapLayerMode);
+    final styleId = MapStyleCache.effectiveStyleId(pref, brightness);
+    try {
+      final loaded = await MapStyleCache.loadStyleJson(
+        client: widget.client,
+        storage: widget.client.storage,
+        styleId: styleId,
+        forceRefresh: forceRefresh,
+      );
+      if (!mounted) return;
+      setState(() {
+        _styleJson = loaded.styleJson;
+        _failed = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _failed = true);
+    }
+  }
+
+  void _openFullScreen() {
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => AddressMapPickerScreen.viewPlace(
+            client: widget.client,
+            title: widget.name,
+            initialLatitude: widget.latitude,
+            initialLongitude: widget.longitude,
+            initialAddress: widget.address,
+            markers: [
+              MapMarkerData(
+                id: 'profile-place',
+                kind: 'merchant',
+                latitude: widget.latitude,
+                longitude: widget.longitude,
+                label: widget.name,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
+    final styleJson = _styleJson;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: SizedBox(
+        height: 156,
+        child: _failed
+            ? ColoredBox(
+                color: theme.colorScheme.surfaceContainerHighest,
+                child: Center(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                    onPressed: () => unawaited(_loadStyle(theme.brightness, forceRefresh: true)),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: Text(l10n.mapRetry),
+                  ),
+                ),
+              )
+            : styleJson == null
+                ? ColoredBox(
+                    color: theme.brightness == Brightness.dark
+                        ? const Color(0xFF121815)
+                        : const Color(0xFFEEF0E8),
+                    child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                  )
+                : Semantics(
+                    button: true,
+                    label: l10n.mapExpandSemantics,
+                    child: GestureDetector(
+                      onTap: _openFullScreen,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          IgnorePointer(
+                            child: MapLibreMap(
+                              styleString: styleJson,
+                              initialCameraPosition: CameraPosition(
+                                target: LatLng(widget.latitude, widget.longitude),
+                                zoom: 14.5,
+                              ),
+                              compassEnabled: false,
+                              rotateGesturesEnabled: false,
+                              scrollGesturesEnabled: false,
+                              tiltGesturesEnabled: false,
+                              zoomGesturesEnabled: false,
+                            ),
+                          ),
+                          const Center(
+                            child: Icon(
+                              Icons.location_on_rounded,
+                              color: Color(0xFFE8613D),
+                              size: 36,
+                            ),
+                          ),
+                          Positioned(
+                            right: 8,
+                            bottom: 8,
+                            child: Material(
+                              color: theme.colorScheme.surface.withValues(alpha: 0.92),
+                              borderRadius: BorderRadius.circular(999),
+                              elevation: 2,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.open_in_full_rounded, size: 14),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      l10n.mapExpandSemantics,
+                                      style: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w700),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+      ),
+    );
+  }
 }

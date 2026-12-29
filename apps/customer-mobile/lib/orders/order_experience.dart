@@ -1660,13 +1660,30 @@ class _OxMapCard extends StatelessWidget {
         ? '${(distanceMeters / 1000).toStringAsFixed(1)} km remaining'
         : null;
     final hasAnyPoint = destination is Map || pickup is Map || location is Map;
+    final l10n = AppLocalizations.of(context);
+    void openFullScreenMap() {
+      unawaited(
+        Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => AddressMapPickerScreen.orderTracking(
+              client: client,
+              orderId: order['id']?.toString(),
+              initialTracking: tracking,
+              orderStatusLabel: _oxStatusText(order['status']?.toString()),
+              orderSummary: distanceLabel,
+              title: l10n.mapOrderTrackingTitle,
+            ),
+          ),
+        ),
+      );
+    }
     return Card(
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 6),
             child: Row(
               children: [
                 const Icon(Icons.map_outlined, size: 20),
@@ -1683,15 +1700,65 @@ class _OxMapCard extends StatelessWidget {
                   status: order['status']?.toString(),
                   compact: true,
                 ),
+                Semantics(
+                  button: true,
+                  label: l10n.mapExpandSemantics,
+                  child: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: IconButton(
+                      tooltip: l10n.mapExpandSemantics,
+                      onPressed: openFullScreenMap,
+                      icon: const Icon(Icons.open_in_full_rounded, size: 19),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
           SizedBox(
             height: 220,
-            child: _OxLiveMap(
-              tracking: tracking,
-              client: client,
-              hasAnyPoint: hasAnyPoint,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _OxLiveMap(
+                  tracking: tracking,
+                  client: client,
+                  hasAnyPoint: hasAnyPoint,
+                ),
+                Positioned(
+                  right: 10,
+                  bottom: 10,
+                  child: Material(
+                    color: theme.colorScheme.surface.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(999),
+                    elevation: 3,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: openFullScreenMap,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.fullscreen_rounded, size: 18),
+                              const SizedBox(width: 4),
+                              Text(
+                                l10n.mapExpandSemantics,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           Padding(
@@ -1772,46 +1839,50 @@ class _OxLiveMap extends StatefulWidget {
 
 class _OxLiveMapState extends State<_OxLiveMap> {
   MapLibreMapController? _map;
-  String _styleUrl = _absoluteStyle('/api/v1/maps/styles/standard/style.json');
+  String? _styleJson;
   bool _styleReady = false;
+  bool _styleFailed = false;
   bool _fitted = false;
   bool _syncing = false;
   bool _syncQueued = false;
   int _lastSignature = 0;
+  Brightness? _lastBrightness;
 
   @override
-  void initState() {
-    super.initState();
-    _loadStyle();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final brightness = Theme.of(context).brightness;
+    if (_lastBrightness != brightness) {
+      _lastBrightness = brightness;
+      unawaited(_loadStyle(brightness));
+    }
   }
 
-  static String _absoluteStyle(String path) {
-    final value = Uri.tryParse(path);
-    if (value != null && value.hasScheme) return path;
-    final base = Uri.parse(apiBaseUrl);
-    return base
-        .replace(
-          path: path.startsWith('/') ? path : '/$path',
-          query: null,
-          fragment: null,
-        )
-        .toString();
-  }
-
-  Future<void> _loadStyle() async {
+  Future<void> _loadStyle(Brightness brightness, {bool forceRefresh = false}) async {
+    final pref = MapLayerPreference.fromStorage(widget.client.storage.mapLayerMode);
+    final styleId = MapStyleCache.effectiveStyleId(pref, brightness);
     try {
-      final config = asMap(await widget.client.get('/v1/maps/config'));
-      final defaultStyle = config['defaultStyle']?.toString() ?? 'standard';
-      final styles = asMap(config['styleUrls']);
-      final path =
-          styles[defaultStyle]?.toString() ??
-          '/api/v1/maps/styles/standard/style.json';
-      final url = _absoluteStyle(path);
-      if (mounted && url != _styleUrl) {
-        setState(() => _styleUrl = url);
+      final loaded = await MapStyleCache.loadStyleJson(
+        client: widget.client,
+        storage: widget.client.storage,
+        styleId: styleId,
+        forceRefresh: forceRefresh,
+      );
+      if (!mounted) return;
+      final swap = _map != null && _styleReady && _styleJson != null;
+      setState(() {
+        _styleJson = loaded.styleJson;
+        _styleFailed = false;
+        _styleReady = false;
+      });
+      if (swap) {
+        try {
+          await _map!.setStyle(loaded.styleJson);
+        } catch (_) {}
       }
     } catch (_) {
-      // The standard map style remains available when config cannot load.
+      if (!mounted) return;
+      setState(() => _styleFailed = true);
     }
   }
 
@@ -2000,14 +2071,53 @@ class _OxLiveMapState extends State<_OxLiveMap> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
+    final styleJson = _styleJson;
+    if (_styleFailed) {
+      return ColoredBox(
+        color: theme.colorScheme.surfaceContainerHighest,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.map_outlined, color: theme.colorScheme.error),
+              const SizedBox(height: 6),
+              Text(l10n.mapStyleLoadFailed, textAlign: TextAlign.center, style: theme.textTheme.bodySmall),
+              const SizedBox(height: 6),
+              TextButton.icon(
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: () => unawaited(_loadStyle(theme.brightness, forceRefresh: true)),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: Text(l10n.mapRetry),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (styleJson == null) {
+      return ColoredBox(
+        color: theme.brightness == Brightness.dark
+            ? const Color(0xFF121815)
+            : const Color(0xFFEEF0E8),
+        child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      );
+    }
+    final fallbackCenter = widget.client.storage.lastMapCamera != null
+        ? LatLng(
+            widget.client.storage.lastMapCamera!.latitude,
+            widget.client.storage.lastMapCamera!.longitude,
+          )
+        : defaultAddisAbabaCenter;
     return Stack(
       children: [
         MapLibreMap(
-          styleString: _styleUrl,
-          initialCameraPosition: const CameraPosition(
-            target: LatLng(9.0192, 38.7578),
+          styleString: styleJson,
+          initialCameraPosition: CameraPosition(
+            target: fallbackCenter,
             zoom: 12,
           ),
+          compassEnabled: false,
           onMapCreated: (controller) => _map = controller,
           onStyleLoadedCallback: () {
             _styleReady = true;
@@ -2345,12 +2455,14 @@ class _OxCourierCard extends StatelessWidget {
                         );
                         if (resolved == null) return fallback;
                         return ClipOval(
-                          child: Image.network(
-                            resolved,
+                          child: CachedAppImage(
+                            url: resolved,
                             width: 52,
                             height: 52,
+                            memCacheWidth: 160,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => fallback,
+                            fallback: fallback,
+                            useBlurPlaceholder: false,
                           ),
                         );
                       })(),
@@ -3404,12 +3516,14 @@ class _OxReviewAvatar extends StatelessWidget {
       child: resolved == null
           ? fallback
           : ClipOval(
-              child: Image.network(
-                resolved,
+              child: CachedAppImage(
+                url: resolved,
                 width: radius * 2,
                 height: radius * 2,
+                memCacheWidth: bucketDecodeWidth(radius * 2, 3, maxWidth: 360),
                 fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => fallback,
+                fallback: fallback,
+                useBlurPlaceholder: false,
               ),
             ),
     );

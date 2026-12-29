@@ -53,9 +53,11 @@ class AppStorage {
   static const _cachePrefix = 'delivery.cache.v2.';
   static const _legacyCachePrefix = 'delivery.cache.';
   static const _cacheIndexKey = 'delivery.cache.index.v2';
-  static const _cacheMaxEntries = 40;
-  static const _cacheMaxChars = 3000000;
-  static const _cacheMaxEntryChars = 600000;
+  // Keep SharedPreferences tiny: Android rewrites one XML file on every write.
+  // Large list/feed/ETag bodies live in JSON files (LocalFeedCache / EtagCache).
+  static const _cacheMaxEntries = 10;
+  static const _cacheMaxChars = 140000;
+  static const _cacheMaxEntryChars = 20000;
   static const _cacheTtl = Duration(days: 7);
   static const _cacheEnvelopeVersion = 2;
   static const _accountScopeKey = 'delivery.storage.account_scope.v1';
@@ -66,9 +68,15 @@ class AppStorage {
   static const _recentSearchesKey = 'delivery.recent_searches.v1';
   static const _locationKey = 'delivery.selected_location.v1';
   static const _deviceKey = 'delivery.device_id.v1';
+  static const _discoverCatalogKey = 'delivery.discover_catalog.v1';
+  static const _communityCatalogKey = 'delivery.community_catalog.v1';
 
   List<String>? _cacheOrder;
   Future<void> _cacheWriteTail = Future<void>.value();
+
+  /// Invoked when all account-scoped data must be dropped (account switch/sign-out)
+  /// so disk image, video, list and ETag caches do not leak across accounts.
+  Future<void> Function()? onAccountDataCleared;
 
   static Future<AppStorage> open() async {
     final preferences = await SharedPreferences.getInstance();
@@ -117,6 +125,7 @@ class AppStorage {
     if (previousAccountId != null && previousAccountId != nextAccountId) {
       await clearApiCache();
       await clearQueued();
+      await onAccountDataCleared?.call();
     }
     await _preferences.setString(_accountScopeKey, nextAccountId);
   }
@@ -125,6 +134,7 @@ class AppStorage {
 
   Future<void> clearDiscoveryData() async {
     await clearApiCache();
+    await onAccountDataCleared?.call();
     await Future.wait([
       _preferences.remove(_favoritesKey),
       _preferences.remove(_recentSearchesKey),
@@ -332,6 +342,26 @@ class AppStorage {
 
   Future<void> clearRecentSearches() => _preferences.remove(_recentSearchesKey);
 
+  String? get discoverCatalog => _preferences.getString(_discoverCatalogKey);
+
+  Future<void> setDiscoverCatalog(String? slug) async {
+    if (slug == null || slug.isEmpty) {
+      await _preferences.remove(_discoverCatalogKey);
+    } else {
+      await _preferences.setString(_discoverCatalogKey, slug);
+    }
+  }
+
+  String? get communityCatalog => _preferences.getString(_communityCatalogKey);
+
+  Future<void> setCommunityCatalog(String? slug) async {
+    if (slug == null || slug.isEmpty) {
+      await _preferences.remove(_communityCatalogKey);
+    } else {
+      await _preferences.setString(_communityCatalogKey, slug);
+    }
+  }
+
   String get selectedLocation => _preferences.getString(_locationKey) ?? 'Bole, Addis Ababa';
 
   Future<void> setSelectedLocation(String location) => _preferences.setString(_locationKey, location);
@@ -343,6 +373,121 @@ class AppStorage {
     await _preferences.setString(_locationKey, label);
     await _preferences.setDouble('delivery.location.latitude', latitude);
     await _preferences.setDouble('delivery.location.longitude', longitude);
+  }
+
+  static const _mapLastCameraKey = 'delivery.map.last_camera.v1';
+  static const _mapRecentPlacesKey = 'delivery.map.recent_places.v1';
+  static const _mapLayerModeKey = 'delivery.map.layer_mode.v1';
+  static const _mapStyleCachePrefix = 'delivery.map.style_cache.v1.';
+  static const _mapStyleCacheTtlMs = 24 * 60 * 60 * 1000;
+
+  ({double latitude, double longitude, double zoom})? get lastMapCamera {
+    final raw = _preferences.getString(_mapLastCameraKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final lat = (decoded['latitude'] as num?)?.toDouble();
+      final lng = (decoded['longitude'] as num?)?.toDouble();
+      final zoom = (decoded['zoom'] as num?)?.toDouble();
+      if (lat == null || lng == null || zoom == null) return null;
+      if (!lat.isFinite || !lng.isFinite || !zoom.isFinite) return null;
+      return (latitude: lat, longitude: lng, zoom: zoom);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveLastMapCamera(double latitude, double longitude, double zoom) async {
+    if (!latitude.isFinite || !longitude.isFinite || !zoom.isFinite) return;
+    await _preferences.setString(
+      _mapLastCameraKey,
+      jsonEncode({'latitude': latitude, 'longitude': longitude, 'zoom': zoom}),
+    );
+  }
+
+  List<Map<String, dynamic>> get recentMapPlaces {
+    final raw = _preferences.getString(_mapRecentPlacesKey);
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> addRecentMapPlace(Map<String, dynamic> place) async {
+    final lat = (place['latitude'] as num?)?.toDouble();
+    final lng = (place['longitude'] as num?)?.toDouble();
+    final formatted = place['formattedAddress']?.toString().trim() ?? '';
+    if (lat == null || lng == null || formatted.isEmpty) return;
+    final list = List<Map<String, dynamic>>.from(recentMapPlaces)
+      ..removeWhere((item) {
+        final existingAddr = item['formattedAddress']?.toString().trim().toLowerCase();
+        final existingLat = (item['latitude'] as num?)?.toDouble();
+        final existingLng = (item['longitude'] as num?)?.toDouble();
+        if (existingAddr == formatted.toLowerCase()) return true;
+        if (existingLat != null && existingLng != null) {
+          return (existingLat - lat).abs() < 0.0002 && (existingLng - lng).abs() < 0.0002;
+        }
+        return false;
+      });
+    list.insert(0, {
+      'id': place['id']?.toString() ?? 'recent:${lat.toStringAsFixed(5)}:${lng.toStringAsFixed(5)}',
+      'primaryText': place['primaryText']?.toString() ?? formatted,
+      'secondaryText': place['secondaryText']?.toString() ?? '',
+      'formattedAddress': formatted,
+      'latitude': lat,
+      'longitude': lng,
+      'type': 'recent',
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
+    });
+    if (list.length > 10) list.removeRange(10, list.length);
+    await _preferences.setString(_mapRecentPlacesKey, jsonEncode(list));
+  }
+
+  Future<void> clearRecentMapPlaces() => _preferences.remove(_mapRecentPlacesKey);
+
+  String get mapLayerMode => _preferences.getString(_mapLayerModeKey) ?? 'auto';
+
+  Future<void> setMapLayerMode(String mode) => _preferences.setString(_mapLayerModeKey, mode);
+
+  String? readCachedMapStyle(String styleId, {bool allowStale = false}) {
+    final raw = _preferences.getString('$_mapStyleCachePrefix$styleId');
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final savedAt = (decoded['savedAt'] as num?)?.toInt() ?? 0;
+      final json = decoded['styleJson']?.toString();
+      if (json == null || json.isEmpty) return null;
+      if (!allowStale && DateTime.now().millisecondsSinceEpoch - savedAt > _mapStyleCacheTtlMs) {
+        return null;
+      }
+      return json;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveCachedMapStyle(String styleId, String styleJson) async {
+    if (styleJson.isEmpty || styleJson.length > 400000) return;
+    try {
+      await _preferences.setString(
+        '$_mapStyleCachePrefix$styleId',
+        jsonEncode({
+          'savedAt': DateTime.now().millisecondsSinceEpoch,
+          'styleJson': styleJson,
+        }),
+      );
+    } catch (_) {
+      // Style caching is best effort.
+    }
   }
 
   static const _textScaleKey = 'delivery.a11y.text_scale.v1';

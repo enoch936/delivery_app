@@ -7,6 +7,21 @@ import '../design/floating_bars.dart';
 import '../main.dart';
 import '../account/account_screen.dart';
 
+const Map<String, IconData> discoveryCategoryIcons = <String, IconData>{
+  'restaurant': Icons.restaurant_rounded,
+  'grocery': Icons.local_grocery_store_rounded,
+  'retail': Icons.shopping_bag_rounded,
+  'pharmacy': Icons.local_pharmacy_rounded,
+  'parcel': Icons.inventory_2_rounded,
+  'courier': Icons.delivery_dining_rounded,
+};
+
+IconData discoveryCategoryIcon(String? slug) =>
+    discoveryCategoryIcons[slug] ?? Icons.storefront_rounded;
+
+String? toggleDiscoveryCategory(String? selected, String? slug) =>
+    selected == slug ? null : slug;
+
 class DiscoveryScreen extends StatefulWidget {
   const DiscoveryScreen({
     super.key,
@@ -53,6 +68,28 @@ class DiscoverySharedData extends ChangeNotifier {
   final ApiClient client;
   final double latitude;
   final double longitude;
+
+  LocalFeedCache get diskCache => LocalFeedCache(
+        backend: sharedListCacheBackend,
+        scopeId: client.session?.user['id']?.toString() ?? 'anon',
+      );
+
+  void hydrateFromDisk() {
+    final cachedHome = diskCache.readValue('discovery.home.$homePath');
+    if (cachedHome is Map) {
+      final map = asMap(cachedHome);
+      if (map.isNotEmpty) {
+        _homeCache[homePath] = map;
+        home = map;
+      }
+    }
+    final cachedNearby = diskCache.readValue('discovery.nearby.$nearbyPath');
+    if (cachedNearby is Map) {
+      final map = asMap(cachedNearby);
+      _nearbyCache[nearbyPath] = map;
+      nearby = asList(map['items']);
+    }
+  }
   final Map<String, Future<Map<String, dynamic>>> _homeRequests = {};
   final Map<String, Future<Map<String, dynamic>>> _nearbyRequests = {};
   final Map<String, Map<String, dynamic>> _homeCache = {};
@@ -86,6 +123,7 @@ class DiscoverySharedData extends ChangeNotifier {
       value,
     ) {
       _homeCache[path] = value;
+      if (!_disposed) unawaited(diskCache.saveValue('discovery.home.$path', value));
       if (!_disposed && homePath == path) {
         home = value;
         notifyListeners();
@@ -116,6 +154,7 @@ class DiscoverySharedData extends ChangeNotifier {
       value,
     ) {
       _nearbyCache[path] = value;
+      if (!_disposed) unawaited(diskCache.saveValue('discovery.nearby.$path', value));
       if (!_disposed && nearbyPath == path) {
         nearby = asList(value['items']);
         notifyListeners();
@@ -205,20 +244,13 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   bool citywideMode = false;
   bool nearbyView = false;
   bool loadingCommunityPicks = false;
+  bool _refreshFailed = false;
+  bool _recordedFirstContent = false;
   double? _latitude;
   double? _longitude;
 
   Timer? _debounce;
   static const _locations = DiscoverySharedData.locations;
-
-  static const _categoryIcons = <String, IconData>{
-    'restaurant': Icons.restaurant_rounded,
-    'grocery': Icons.local_grocery_store_rounded,
-    'retail': Icons.shopping_bag_rounded,
-    'pharmacy': Icons.local_pharmacy_rounded,
-    'parcel': Icons.inventory_2_rounded,
-    'courier': Icons.delivery_dining_rounded,
-  };
 
   static const _businessKinds = <(String, String, IconData)>[
     ('restaurant', 'Food', Icons.restaurant_rounded),
@@ -255,6 +287,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     location = widget.client.storage.selectedLocation;
     _latitude = widget.client.storage.selectedLatitude;
     _longitude = widget.client.storage.selectedLongitude;
+    _sharedData.hydrateFromDisk();
     _hydrateFromCache();
     _bootstrap();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -262,28 +295,120 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     });
   }
 
+  LocalFeedCache get _listCache => LocalFeedCache(
+        backend: sharedListCacheBackend,
+        scopeId: widget.client.session?.user['id']?.toString() ?? 'anon',
+      );
+
   void _hydrateFromCache() {
+    final diskHome = _listCache.readValue(
+      'discovery.home.${_sharedData.homePathFor(latitude, longitude)}',
+    );
+    final diskMerchants = _listCache.readValue(
+      'discovery.nearby.${_sharedData.nearbyPathFor(latitude, longitude)}',
+    );
     final cachedFeed = asMap(
-      widget.client.storage.readCachedResponse(
-        '/v1/discovery/home?lat=$latitude&lng=$longitude',
-      ),
+      diskHome is Map
+          ? diskHome
+          : widget.client.storage.readCachedResponse(
+              _sharedData.homePathFor(latitude, longitude),
+            ),
     );
     final cachedMerchants = asMap(
-      widget.client.storage.readCachedResponse(
-        '/v1/merchants?${_merchantQuery()}',
-      ),
+      diskMerchants is Map
+          ? diskMerchants
+          : widget.client.storage.readCachedResponse(
+              '/v1/merchants?${_merchantQuery()}',
+            ),
     );
-    if (cachedFeed.isEmpty && cachedMerchants.isEmpty) return;
-    home = cachedFeed.isNotEmpty ? cachedFeed : home;
-    categories = asList(home['categories']);
-    recentlyOrdered = asList(home['recentlyOrdered']);
-    final items = asList(cachedMerchants['items']);
-    if (items.isNotEmpty) {
-      merchants = items;
-      merchantTotal =
-          (cachedMerchants['total'] as num?)?.toInt() ?? items.length;
+    final diskPosts = _listCache.readValue('discovery.communityPosts');
+    final diskTrending = _listCache.readValue('discovery.communityTrending');
+    if (diskPosts is List) communityPosts = asList(diskPosts);
+    if (diskTrending is List) communityTrending = asList(diskTrending);
+
+    if (cachedFeed.isNotEmpty || cachedMerchants.isNotEmpty) {
+      home = cachedFeed.isNotEmpty ? cachedFeed : home;
+      categories = asList(home['categories']);
+      recentlyOrdered = asList(home['recentlyOrdered']);
+      final items = asList(cachedMerchants['items']);
+      if (items.isNotEmpty) {
+        merchants = items;
+        merchantTotal =
+            (cachedMerchants['total'] as num?)?.toInt() ?? items.length;
+      }
     }
     loading = home.isEmpty && merchants.isEmpty;
+    if (!loading) {
+      _noteContent(fromCache: true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) PerfMonitor.instance.recordFirstContent(fromCache: true);
+      });
+    }
+  }
+
+  void _noteContent({required bool fromCache}) {
+    if (_recordedFirstContent) {
+      PerfMonitor.instance.recordFeedRefresh(servedFromCache: fromCache);
+      return;
+    }
+    _recordedFirstContent = true;
+    if (!fromCache) PerfMonitor.instance.recordFirstContent(fromCache: false);
+  }
+
+  Widget _offlineBanner() {
+    if (!_refreshFailed) {
+      return ValueListenableBuilder<ConnectionStateLabel>(
+        valueListenable: widget.client.connectionState,
+        builder: (context, state, _) {
+          if (state != ConnectionStateLabel.disconnected || !widget.client.offline) {
+            return const SizedBox.shrink();
+          }
+          return _staleChip('Offline — showing saved businesses');
+        },
+      );
+    }
+    return ValueListenableBuilder<ConnectionStateLabel>(
+      valueListenable: widget.client.connectionState,
+      builder: (context, state, _) {
+        return _staleChip(
+          state == ConnectionStateLabel.disconnected || widget.client.offline
+              ? 'Offline — showing saved businesses'
+              : 'Showing saved results — pull to retry',
+        );
+      },
+    );
+  }
+
+  Widget _staleChip(String label) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFF3E0),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: const Color(0xFFFFCC80)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.wifi_off_rounded, size: 13, color: Color(0xFF8A5300)),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF6E4200),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -302,21 +427,22 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     setState(() {
       loading = !hasContent;
       error = null;
+      _refreshFailed = false;
     });
     try {
       Future<dynamic> safeGet(String path) =>
-          widget.client.get(path).catchError((_) => <String, dynamic>{});
+          widget.client.getWithOptions(path, maxAttempts: hasContent ? 1 : 2, timeout: Duration(seconds: hasContent ? 12 : 20)).catchError((_) => <String, dynamic>{});
       final results = await Future.wait<dynamic>([
         _sharedData
             .loadHome(
               _sharedData.homePathFor(latitude, longitude),
-              refresh: refreshDiscovery,
+              refresh: true,
             )
             .catchError((_) => <String, dynamic>{}),
         _sharedData
             .loadNearby(
               _sharedData.nearbyPathFor(latitude, longitude),
-              refresh: refreshDiscovery,
+              refresh: true,
             )
             .catchError((_) => <String, dynamic>{}),
       ]);
@@ -343,7 +469,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (_feedIsEmpty(feed) && _listIsEmpty(merchantPayload) && !hasContent) {
         throw StateError('Could not load the home feed.');
       }
-      if (!_feedIsEmpty(feed) || !_listIsEmpty(merchantPayload)) {
+      final gotFresh = !_feedIsEmpty(feed) || !_listIsEmpty(merchantPayload);
+      if (gotFresh && mounted && generation == _feedGeneration) {
         setState(() {
           if (!_feedIsEmpty(feed)) {
             home = feed;
@@ -352,18 +479,34 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           }
           if (listGeneration == _listGeneration &&
               !_listIsEmpty(merchantPayload)) {
-            merchants = asList(merchantPayload['items']);
+            final nextItems = asList(merchantPayload['items']);
+            if (merchants.isNotEmpty && !appendDiffersSort()) {
+              merchants = mergeFeedItemsInPlace(merchants, nextItems);
+            } else {
+              merchants = nextItems;
+            }
             merchantTotal =
                 (merchantPayload['total'] as num?)?.toInt() ?? merchants.length;
           }
           if (listGeneration == _listGeneration) citywideMode = usedCitywide;
           loading = false;
+          _refreshFailed = widget.client.offline;
+        });
+        _noteContent(fromCache: widget.client.offline);
+      } else if (!gotFresh && mounted && generation == _feedGeneration && hasContent) {
+        setState(() {
+          _refreshFailed = true;
+          loading = false;
         });
       }
       unawaited(_loadAccountExtras(generation));
     } catch (cause) {
-      if (mounted && generation == _feedGeneration && !hasContent) {
-        setState(() => error = cause.toString());
+      if (mounted && generation == _feedGeneration) {
+        if (!hasContent) {
+          setState(() => error = cause.toString());
+        } else {
+          setState(() => _refreshFailed = true);
+        }
       }
     } finally {
       if (mounted && generation == _feedGeneration) {
@@ -393,6 +536,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       recentSearches = {...serverTerms, ...recentSearches}.take(8).toList();
     });
   }
+
+  bool appendDiffersSort() => sort != 'recommended' || selectedCategory != null;
 
   bool _feedIsEmpty(Map<String, dynamic> feed) =>
       feed.isEmpty ||
@@ -430,10 +575,18 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         safeGet('/v1/social/trending?limit=6'),
       ]);
       if (!mounted || generation != _communityGeneration) return;
+      final nextPosts = asList(asMap(results[0])['items']);
+      final nextTrending = asList(asMap(results[1])['items']);
       setState(() {
-        communityPosts = asList(asMap(results[0])['items']);
-        communityTrending = asList(asMap(results[1])['items']);
+        if (nextPosts.isNotEmpty) communityPosts = nextPosts;
+        if (nextTrending.isNotEmpty) communityTrending = nextTrending;
       });
+      if (nextPosts.isNotEmpty) {
+        unawaited(_listCache.saveValue('discovery.communityPosts', communityPosts));
+      }
+      if (nextTrending.isNotEmpty) {
+        unawaited(_listCache.saveValue('discovery.communityTrending', communityTrending));
+      }
     } finally {
       if (mounted && generation == _communityGeneration) {
         setState(() => loadingCommunityPicks = false);
@@ -465,6 +618,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     setState(() {
       loadingList = true;
       error = null;
+      if (!append) _refreshFailed = false;
       if (!append && !preserveExisting) {
         merchantTotal = merchantTotal == 0 ? merchants.length : merchantTotal;
         merchants = [];
@@ -493,13 +647,31 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (!mounted || generation != _listGeneration) return;
       setState(() {
         final next = asList(payload['items']);
-        merchants = append ? [...merchants, ...next] : next;
+        if (append) {
+          merchants = [...merchants, ...next];
+        } else if (merchants.isNotEmpty) {
+          merchants = mergeFeedItemsInPlace(merchants, next);
+        } else {
+          merchants = next;
+        }
         merchantTotal = (payload['total'] as num?)?.toInt() ?? merchants.length;
         citywideMode = usedFallback;
+        _refreshFailed = false;
       });
+      if (!append && !widget.client.offline) {
+        unawaited(_listCache.saveValue(
+          'discovery.nearby.${_sharedData.nearbyPathFor(latitude, longitude)}',
+          payload,
+        ));
+      }
+      _noteContent(fromCache: false);
     } catch (cause) {
-      if (mounted && generation == _listGeneration && merchants.isEmpty) {
-        setState(() => error = cause.toString());
+      if (mounted && generation == _listGeneration) {
+        if (merchants.isEmpty) {
+          setState(() => error = cause.toString());
+        } else {
+          setState(() => _refreshFailed = true);
+        }
       }
     } finally {
       if (mounted && generation == _listGeneration) {
@@ -965,7 +1137,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   void _selectCategory(String? slug) {
-    setState(() => selectedCategory = slug);
+    setState(() => selectedCategory = toggleDiscoveryCategory(selectedCategory, slug));
     if (searchController.text.trim().isNotEmpty) {
       _runSearch(searchController.text.trim());
     } else {
@@ -1039,6 +1211,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           child: RefreshIndicator.adaptive(
             onRefresh: _refresh,
             child: CustomScrollView(
+              key: const PageStorageKey('discovery-main-scroll'),
+              cacheExtent: 1200,
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 SliverPadding(
@@ -1051,6 +1225,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             _locationHeader(),
+                            _offlineBanner(),
                             const SizedBox(height: 12),
                             _searchBar(),
                             if (citywideMode && !searching) ...[
@@ -2138,8 +2313,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                   .map(
                     (service) => ActionChip(
                       avatar: Icon(
-                        _categoryIcons[service['slug']?.toString()] ??
-                            Icons.storefront_rounded,
+                        discoveryCategoryIcon(service['slug']?.toString()),
                         size: 16,
                       ),
                       label: Text(
