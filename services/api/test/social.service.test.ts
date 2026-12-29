@@ -44,7 +44,14 @@ test("public feed excludes posts from private profiles and either side of a bloc
         body: "Public update",
         created_at: new Date("2026-12-12T12:00:00Z"),
         display_name: "Author",
-        handle: "author"
+        handle: "author",
+        media: [{
+          id: "media-1",
+          contentType: "image/webp",
+          url: "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto/v1/delivery-media/photo.webp",
+          width: 1200,
+          height: 900
+        }]
       }],
       rowCount: 1
     };
@@ -57,6 +64,13 @@ test("public feed excludes posts from private profiles and either side of a bloc
   assert.deepEqual(queryValues, ["viewer-1", null, 20, 0, null, null, false, null]);
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0]?.body, "Public update");
+  const media = result.items[0]?.media as Array<Record<string, unknown>>;
+  assert.equal(media[0]?.mediaType, "image");
+  assert.equal(media[0]?.width, 1200);
+  assert.equal(media[0]?.height, 900);
+  assert.equal(media[0]?.cardUrl, "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto,w_720,c_limit/v1/delivery-media/photo.webp");
+  assert.equal(media[0]?.fullUrl, "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto,w_1440,c_limit/v1/delivery-media/photo.webp");
+  assert.ok(String(media[0]?.blurPlaceholderUrl ?? "").includes("e_blur:600"));
 });
 
 test("blocking atomically removes follows in both directions", async () => {

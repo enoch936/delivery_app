@@ -603,14 +603,18 @@ class _SocialAvatarState extends State<_SocialAvatar> {
     }
     final value = widget.url?.trim();
     if (value == null || value.isEmpty) return _fallback();
-    final resolved = _socialAbsoluteUrl(value);
+    final resolved = _socialAbsoluteUrl(value) ?? value;
+    final diameter = widget.radius * 2;
     return ClipOval(
-      child: Image.network(
-        resolved ?? value,
-        width: widget.radius * 2,
-        height: widget.radius * 2,
+      child: CachedAppImage(
+        url: resolved,
+        width: diameter,
+        height: diameter,
+        memCacheWidth: bucketDecodeWidth(diameter, 3, maxWidth: 360),
         fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => _fallback(),
+        useBlurPlaceholder: false,
+        showRetry: false,
+        fallback: _fallback(),
       ),
     );
   }
@@ -2232,7 +2236,7 @@ class _SocialScreenState extends State<SocialScreen> {
 
   Widget _sectionBody() {
     if (loading && posts.isEmpty && section == _SocialSection.feed) {
-      return ConnectingLoader(message: 'Loading communities?', onRetry: _load);
+      return ConnectingLoader(message: 'Loading communities…', onRetry: _load);
     }
     return switch (section) {
       _SocialSection.feed => _feedBody(),
@@ -2285,32 +2289,45 @@ class _SocialScreenState extends State<SocialScreen> {
         headerWidgets.length + posts.length + footerWidgets.length;
     return RefreshIndicator(
       onRefresh: () => _load(refreshDiscovery: true),
-      child: ListView.builder(
-        key: const PageStorageKey<String>('social-feed-list'),
-        physics: const AlwaysScrollableScrollPhysics(),
-        scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
-        itemCount: itemCount,
-        itemBuilder: (context, index) {
-          if (index < headerWidgets.length) return headerWidgets[index];
-          final postIndex = index - headerWidgets.length;
-          if (postIndex < posts.length) {
-            final post = asMap(posts[postIndex]);
-            final postId = post['id']?.toString() ?? 'post-$postIndex';
-            return RepaintBoundary(
-              key: ValueKey<String>('post-$postId'),
-              child: _SocialPostCard(
-                client: widget.client,
-                post: post,
-                onChanged: () => _load(refreshDiscovery: false),
-                onMessage: _startMessage,
-                onNotice: _showMessage,
-                realtime: _realtime,
-              ),
-            );
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification.metrics.axis == Axis.vertical &&
+              notification.metrics.extentAfter < 600 &&
+              hasMorePosts &&
+              !loadingMorePosts &&
+              !loading &&
+              posts.isNotEmpty) {
+            unawaited(_loadMorePosts());
           }
-          return footerWidgets[postIndex - posts.length];
+          return false;
         },
+        child: ListView.builder(
+          key: const PageStorageKey<String>('social-feed-list'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
+          itemCount: itemCount,
+          itemBuilder: (context, index) {
+            if (index < headerWidgets.length) return headerWidgets[index];
+            final postIndex = index - headerWidgets.length;
+            if (postIndex < posts.length) {
+              final post = asMap(posts[postIndex]);
+              final postId = post['id']?.toString() ?? 'post-$postIndex';
+              return RepaintBoundary(
+                key: ValueKey<String>('post-$postId'),
+                child: _SocialPostCard(
+                  client: widget.client,
+                  post: post,
+                  onChanged: () => _load(refreshDiscovery: false),
+                  onMessage: _startMessage,
+                  onNotice: _showMessage,
+                  realtime: _realtime,
+                ),
+              );
+            }
+            return footerWidgets[postIndex - posts.length];
+          },
+        ),
       ),
     );
   }
@@ -2322,8 +2339,8 @@ class _SocialScreenState extends State<SocialScreen> {
         final offline =
             widget.client.offline || state != ConnectionStateLabel.connected;
         final label = offline
-            ? 'Offline ? showing saved posts'
-            : 'Saved posts ? pull to refresh';
+            ? 'Offline — showing saved posts'
+            : 'Saved posts — pull to refresh';
         final icon = offline
             ? Icons.wifi_off_rounded
             : Icons.cloud_done_outlined;

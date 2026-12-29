@@ -114,6 +114,7 @@ final VideoPrefetchQueue appVideoPrefetchQueue = VideoPrefetchQueue();
 final BoundedPlayerPool<VideoPlayerController> appVideoPlayerPool =
     BoundedPlayerPool<VideoPlayerController>(
   maxPlayers: 3,
+  onEvict: _SocialVideoState.handlePoolEviction,
   dispose: (controller) {
     try {
       controller.pause();

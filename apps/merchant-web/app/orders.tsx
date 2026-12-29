@@ -936,9 +936,23 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
     if (!conversation) return;
     void loadMessages();
     return subscribeRealtime((event) => {
-      if (event.type === "connection.open" || (event.type === "message.new" || event.type === "message.read") && event.data.conversationId === conversation.id) void loadMessages();
+      if (event.type === "connection.open") {
+        void loadMessages();
+        return;
+      }
+      if (event.type === "message.new" && event.data.conversationId === conversation.id) {
+        const incoming = event.data.message as ChatMessage | undefined;
+        if (incoming?.id) {
+          setMessages((current) => current.some((item) => item.id === incoming.id) ? current : [...current, incoming]);
+          if (incoming.senderUserId !== currentUserId) {
+            void api(`/v1/conversations/${conversation.id}/read`, { method: "POST" }).catch(() => undefined);
+          }
+        } else {
+          void loadMessages();
+        }
+      }
     });
-  }, [conversation, loadMessages]);
+  }, [conversation, currentUserId, loadMessages]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -950,9 +964,19 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
     if (!id || !body || busy) return;
     setBusy(true);
     try {
-      await api(`/v1/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ body }) });
+      const sent = await api<{ id?: string; createdAt?: string }>(`/v1/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ body }) });
       setDraft("");
-      await loadMessages();
+      if (sent.id && currentUserId) {
+        const next: ChatMessage = {
+          id: sent.id,
+          senderUserId: currentUserId,
+          body,
+          createdAt: sent.createdAt ?? new Date().toISOString()
+        };
+        setMessages((current) => current.some((item) => item.id === next.id) ? current : [...current, next]);
+      } else {
+        await loadMessages();
+      }
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Could not send the message.");
     } finally {

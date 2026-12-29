@@ -141,7 +141,10 @@ class _SocialMediaCollage extends StatelessWidget {
                           )
                         : _SocialImage(
                             client: client,
-                            path: item['url']?.toString() ?? '',
+                            path:
+                                cardImageUrlFromMedia(item) ??
+                                item['url']?.toString() ??
+                                '',
                             height: height,
                             placeholderUrl: blurPlaceholderUrlFromMedia(item),
                             defaultTargetWidth: 720,
@@ -373,7 +376,7 @@ class _SocialMediaViewerState extends State<_SocialMediaViewer>
             child: Center(
               child: _SocialImage(
                 client: widget.client,
-                path: path,
+                path: fullImageUrlFromMedia(item) ?? path,
                 height: null,
                 placeholderUrl: blurPlaceholderUrlFromMedia(item),
                 defaultTargetWidth: 1440,
@@ -475,8 +478,10 @@ class _RepostPreview extends StatelessWidget {
                       }
                       return _SocialImage(
                         client: client,
-                        path: path,
+                        path: cardImageUrlFromMedia(first) ?? path,
                         height: 140,
+                        placeholderUrl: blurPlaceholderUrlFromMedia(first),
+                        defaultTargetWidth: 720,
                       );
                     }(),
                   ),
@@ -691,11 +696,33 @@ class _SocialVideoState extends State<_SocialVideo>
   bool _userActivated = false;
   bool _fromCache = false;
   bool _reportedFirstFrame = false;
-  static int _liveControllers = 0;
+  static int _nextPoolSeq = 0;
+  static final Map<String, _SocialVideoState> _poolOwners =
+      <String, _SocialVideoState>{};
+  late final String _poolId = 'social-video-${_nextPoolSeq++}';
 
-  static void _setLiveCount(int delta) {
-    _liveControllers = (_liveControllers + delta).clamp(0, 999);
-    PerfMonitor.instance.updateVideoControllerCount(_liveControllers);
+  static void handlePoolEviction(String id, VideoPlayerController evicted) {
+    final owner = _poolOwners.remove(id);
+    if (owner == null || !identical(owner.controller, evicted)) return;
+    owner._handleEvicted();
+  }
+
+  void _handleEvicted() {
+    final evicted = controller;
+    controller = null;
+    if (evicted != null) {
+      _SocialVideoPlaybackCoordinator.instance.release(this);
+      evicted.removeListener(_markFirstFrameIfReady);
+      final source = selectVideoSource(
+        url: _resolvedPath,
+        hlsUrl: widget.hlsUrl,
+      );
+      if (!source.isHls) {
+        VideoDiskCache.instance.markProtected(source.url, false);
+      }
+    }
+    PerfMonitor.instance.updateVideoControllerCount(appVideoPlayerPool.length);
+    if (mounted) setState(() {});
   }
 
   @override
@@ -795,7 +822,11 @@ class _SocialVideoState extends State<_SocialVideo>
         return;
       }
       controller = next;
-      _setLiveCount(1);
+      _poolOwners[_poolId] = this;
+      appVideoPlayerPool.register(_poolId, next, pinned: widget.active);
+      PerfMonitor.instance.updateVideoControllerCount(
+        appVideoPlayerPool.length,
+      );
       await next.setLooping(SocialVideoPolicy.shouldLoop(next.value.duration));
       await next.setVolume(SocialVideoPolicy.volumeFor(muted: muted));
       if (!mounted) return;
@@ -830,12 +861,15 @@ class _SocialVideoState extends State<_SocialVideo>
     final player = controller;
     if (player == null || !player.value.isInitialized) return;
     if (widget.active && _appForeground) {
+      appVideoPlayerPool.setPinned(_poolId, true);
+      appVideoPlayerPool.touch(_poolId);
       _SocialVideoPlaybackCoordinator.instance.claim(this);
       if (!player.value.isPlaying) {
         unawaited(player.play());
         _markFirstFrameIfReady();
       }
     } else {
+      appVideoPlayerPool.setPinned(_poolId, false);
       _SocialVideoPlaybackCoordinator.instance.release(this);
       if (player.value.isPlaying) unawaited(player.pause());
     }
@@ -849,10 +883,10 @@ class _SocialVideoState extends State<_SocialVideo>
   void _disposeController() {
     final player = controller;
     controller = null;
+    _poolOwners.remove(_poolId);
     if (player != null) {
       _SocialVideoPlaybackCoordinator.instance.release(this);
       player.removeListener(_markFirstFrameIfReady);
-      _setLiveCount(-1);
       final source = selectVideoSource(
         url: _resolvedPath,
         hlsUrl: widget.hlsUrl,
@@ -860,8 +894,15 @@ class _SocialVideoState extends State<_SocialVideo>
       if (!source.isHls) {
         VideoDiskCache.instance.markProtected(source.url, false);
       }
-      unawaited(player.pause().catchError((_) {}));
-      unawaited(player.dispose().catchError((_) {}));
+      if (appVideoPlayerPool.contains(_poolId)) {
+        appVideoPlayerPool.release(_poolId);
+      } else {
+        unawaited(player.pause().catchError((_) {}));
+        unawaited(player.dispose().catchError((_) {}));
+      }
+      PerfMonitor.instance.updateVideoControllerCount(
+        appVideoPlayerPool.length,
+      );
     }
   }
 

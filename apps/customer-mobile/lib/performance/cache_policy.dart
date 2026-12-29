@@ -59,11 +59,16 @@ List<String> planLruEvictions({
 ///
 /// Pure Dart so the eviction behavior can be verified with fake controllers.
 class BoundedPlayerPool<T> {
-  BoundedPlayerPool({this.maxPlayers = 3, required void Function(T handle) dispose})
-      : _dispose = dispose; // ignore: prefer_initializing_formals
+  BoundedPlayerPool({
+    this.maxPlayers = 3,
+    required void Function(T handle) dispose,
+    void Function(String id, T handle)? onEvict,
+  })  : _dispose = dispose, // ignore: prefer_initializing_formals
+        _onEvict = onEvict; // ignore: prefer_initializing_formals
 
   final int maxPlayers;
   final void Function(T handle) _dispose;
+  final void Function(String id, T handle)? _onEvict;
   final Map<String, T> _handles = <String, T>{};
   final Set<String> _pinned = <String>{};
   final LinkedHashSet<String> _recency = LinkedHashSet<String>();
@@ -108,10 +113,17 @@ class BoundedPlayerPool<T> {
   }
 
   void release(String id) {
+    _evictInternal(id, notifyEvict: false);
+  }
+
+  void _evictInternal(String id, {required bool notifyEvict}) {
     final handle = _handles.remove(id);
     _recency.remove(id);
     _pinned.remove(id);
-    if (handle != null) _dispose(handle);
+    if (handle != null) {
+      if (notifyEvict) _onEvict?.call(id, handle);
+      _dispose(handle);
+    }
   }
 
   void releaseAll() {
@@ -127,7 +139,7 @@ class BoundedPlayerPool<T> {
     final candidates = _recency.where((id) => !_pinned.contains(id)).toList();
     for (final id in candidates) {
       if (_handles.length <= maxPlayers) break;
-      release(id);
+      _evictInternal(id, notifyEvict: true);
       evicted++;
     }
     // If pinned handles alone exceed maxPlayers, evict oldest pinned non-current ones
@@ -135,7 +147,7 @@ class BoundedPlayerPool<T> {
     if (_handles.length > maxPlayers) {
       for (final id in _recency.toList()) {
         if (_handles.length <= maxPlayers) break;
-        release(id);
+        _evictInternal(id, notifyEvict: true);
         evicted++;
       }
     }

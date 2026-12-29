@@ -5,7 +5,9 @@ import {
   CloudinaryMediaClient,
   cloudinaryDeliveryUrl,
   cloudinaryResponsiveSrcSet,
+  cloudinaryVideoHlsUrl,
   cloudinaryVideoThumbnailUrl,
+  deriveCloudinaryMediaVariants,
   extractCloudinaryPublicId,
   readCloudinaryConfig,
   resourceTypeForContentType,
@@ -98,4 +100,29 @@ test("Cloudinary upload signs parameters server-side and returns the optimized U
     "delivery-media/merchants/m1/logo/123"
   );
   assert.equal(extractCloudinaryPublicId("https://other.cdn.example.com/logo.png", config, "image"), null);
+});
+
+test("Cloudinary derives card, full, blur placeholder, thumbnail, and HLS variants", () => {
+  const config = readCloudinaryConfig(env)!;
+  const imageVariants = deriveCloudinaryMediaVariants(
+    "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto/v7/delivery-media/photo.webp",
+    "image/webp"
+  );
+  assert.equal(imageVariants.thumbnailUrl, "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto,w_480,c_limit/v7/delivery-media/photo.webp");
+  assert.equal(imageVariants.blurPlaceholderUrl, "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto:low,w_32,c_limit,e_blur:600/v7/delivery-media/photo.webp");
+  assert.equal(imageVariants.cardUrl, "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto,w_720,c_limit/v7/delivery-media/photo.webp");
+  assert.equal(imageVariants.fullUrl, "https://res.cloudinary.com/demo-cloud/image/upload/f_auto,q_auto,w_1440,c_limit/v7/delivery-media/photo.webp");
+  assert.equal(imageVariants.hlsUrl, null);
+
+  const videoVariants = deriveCloudinaryMediaVariants(
+    "https://res.cloudinary.com/demo-cloud/video/upload/f_auto,q_auto/v9/delivery-media/clip.mp4",
+    "video/mp4"
+  );
+  assert.equal(videoVariants.thumbnailUrl, "https://res.cloudinary.com/demo-cloud/video/upload/f_jpg,q_auto,w_720,c_limit,so_0/v9/delivery-media/clip.jpg");
+  assert.equal(videoVariants.blurPlaceholderUrl, "https://res.cloudinary.com/demo-cloud/video/upload/f_jpg,q_auto:low,w_32,c_limit,e_blur:600,so_0/v9/delivery-media/clip.jpg");
+  assert.equal(videoVariants.hlsUrl, "https://res.cloudinary.com/demo-cloud/video/upload/sp_auto/v9/delivery-media/clip.m3u8");
+  assert.equal(
+    cloudinaryVideoHlsUrl(config, "delivery-media/clip", 9),
+    "https://res.cloudinary.com/demo-cloud/video/upload/sp_auto/v9/delivery-media/clip.m3u8"
+  );
 });

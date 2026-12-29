@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { api, apiBaseUrl, ensureFreshSession, loadSession, type Session } from "../lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, type Session } from "../lib/api";
+import { startRealtime, subscribeRealtime, type RealtimeSnapshot } from "../lib/realtime";
 import { groupBadge, type AttentionCounts, type Dashboard, type NavGroup, type NavGroupId, type Tab } from "./admin-types";
 import { FloatingCategoryBar, FloatingNav, type FloatingItem } from "./floating-bar";
 
@@ -33,86 +34,62 @@ export function AdminRealtimeNav({
   newOrderRef.current = onNewOrder;
   orderChangeRef.current = onOrderChange;
 
-  useEffect(() => {
-    let stopped = false;
-    let socket: WebSocket | null = null;
-    let timer = 0;
-    let retry = 0;
-    const catchUp = () => {
-      void api<{ pendingOrderCount: number }>("/v1/realtime/snapshot")
-        .then((snapshot) => setPendingOrders(snapshot.pendingOrderCount))
-        .catch(() => undefined);
-    };
-    const connect = async () => {
-      const current = await ensureFreshSession();
-      if (stopped || !current) return;
-      const base = new URL(apiBaseUrl());
-      base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
-      base.pathname = `${base.pathname.replace(/\/$/, "")}/v1/social/ws`;
-      base.search = new URLSearchParams({ access_token: current.accessToken }).toString();
-      socket = new WebSocket(base);
-      socket.onopen = () => { retry = 0; catchUp(); };
-      socket.onmessage = (event) => {
+  const loadAttention = useCallback(async () => {
+    try {
+      const dashboard = await api<Dashboard>("/v1/admin/dashboard");
+      let flaggedPosts = 0;
+      if (session.user.roles.includes("admin")) {
         try {
-          const message = JSON.parse(String(event.data)) as { type?: string; data?: Record<string, unknown> };
-          if (message.type === "order.created") newOrderRef.current();
-          if (message.type === "order.created" || message.type === "order.status.changed") {
-            catchUp();
-            orderChangeRef.current();
-          }
-          if (message.type === "social.event" && message.data) {
-            const eventType = message.data.type;
-            if (eventType === "profile.avatar.updated") {
-              if (message.data.userId === session.user.id) {
-                window.dispatchEvent(new CustomEvent("delivery:self-avatar-updated", {
-                  detail: { avatarUrl: typeof message.data.avatarUrl === "string" ? message.data.avatarUrl : null }
-                }));
-              }
-              orderChangeRef.current();
-            } else if (eventType === "merchant.profile.updated") {
-              orderChangeRef.current();
-            }
-          }
-        } catch { /* ignore malformed events */ }
-      };
-      socket.onclose = () => { if (!stopped && loadSession()) timer = window.setTimeout(() => void connect(), Math.min(30_000, 1000 * 2 ** Math.min(retry++, 5))); };
-      socket.onerror = () => socket?.close();
-    };
-    const onExpired = () => {
-      stopped = true;
-      window.clearTimeout(timer);
-      socket?.close();
-    };
-    window.addEventListener("delivery:session-expired", onExpired);
-    void connect();
-    return () => { stopped = true; window.removeEventListener("delivery:session-expired", onExpired); window.clearTimeout(timer); socket?.close(); };
-  }, [session.accessToken]);
+          const reports = await api<{ items: unknown[] }>("/v1/social/admin/reports?status=open&limit=50");
+          flaggedPosts = reports.items.length;
+        } catch { /* flagged post reports require the admin role */ }
+      }
+      setCounts({
+        approvals: dashboard.pendingMerchants + dashboard.pendingCouriers,
+        openTickets: dashboard.openTickets,
+        flaggedPosts,
+        failedPayments: dashboard.failedPaymentsToday ?? 0,
+        unassignedOrders: dashboard.unassignedOrders ?? 0
+      });
+    } catch { /* keep last known badges when a refresh fails */ }
+  }, [session.user.roles]);
+
+  useEffect(() => startRealtime(), [session.accessToken]);
 
   useEffect(() => {
-    let stopped = false;
-    const loadAttention = async () => {
-      try {
-        const dashboard = await api<Dashboard>("/v1/admin/dashboard");
-        let flaggedPosts = 0;
-        if (session.user.roles.includes("admin")) {
-          try {
-            const reports = await api<{ items: unknown[] }>("/v1/social/admin/reports?status=open&limit=50");
-            flaggedPosts = reports.items.length;
-          } catch { /* flagged post reports require the admin role */ }
+    return subscribeRealtime((event) => {
+      if (event.type === "snapshot") {
+        const snapshot = event.data as unknown as RealtimeSnapshot;
+        if (typeof snapshot.pendingOrderCount === "number") setPendingOrders(snapshot.pendingOrderCount);
+        return;
+      }
+      if (event.type === "order.created") newOrderRef.current();
+      if (event.type === "order.created" || event.type === "order.status.changed") {
+        orderChangeRef.current();
+        void loadAttention();
+      }
+      if (event.type.startsWith("support.ticket.") || event.type === "support.message.new") {
+        void loadAttention();
+      }
+      if (event.type === "social.event") {
+        const eventType = event.data.type;
+        if (eventType === "profile.avatar.updated") {
+          if (event.data.userId === session.user.id) {
+            window.dispatchEvent(new CustomEvent("delivery:self-avatar-updated", {
+              detail: { avatarUrl: typeof event.data.avatarUrl === "string" ? event.data.avatarUrl : null }
+            }));
+          }
+          orderChangeRef.current();
+        } else if (eventType === "merchant.profile.updated") {
+          orderChangeRef.current();
         }
-        if (stopped) return;
-        setCounts({
-          approvals: dashboard.pendingMerchants + dashboard.pendingCouriers,
-          openTickets: dashboard.openTickets,
-          flaggedPosts,
-          failedPayments: dashboard.failedPaymentsToday ?? 0,
-          unassignedOrders: dashboard.unassignedOrders ?? 0
-        });
-      } catch { /* keep last known badges when a refresh fails */ }
-    };
+      }
+    });
+  }, [loadAttention, session.user.id]);
+
+  useEffect(() => {
     void loadAttention();
-    return () => { stopped = true; };
-  }, [session.accessToken, activeTab, session.user.roles]);
+  }, [loadAttention, session.accessToken, activeTab]);
 
   const groupItems: FloatingItem[] = groups.map(({ group }) => ({
     value: group.id,

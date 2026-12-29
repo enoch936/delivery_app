@@ -1,6 +1,7 @@
-﻿import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException } from "@nestjs/common";
+﻿import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { DatabaseService } from "../../database/database.service.js";
+import { RedisService } from "../../redis/redis.service.js";
 import { AuditService } from "../../common/audit.service.js";
 import { StorageService } from "../../common/storage/storage.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
@@ -35,8 +36,47 @@ export class SupportService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly storage: StorageService,
-    @Inject(RUNTIME_CONFIG) private readonly config: RuntimeConfig
+    @Inject(RUNTIME_CONFIG) private readonly config: RuntimeConfig,
+    @Optional() private readonly redis: RedisService | null = null
   ) {}
+
+  private async publishSupportEvent(
+    type: "support.ticket.created" | "support.message.new" | "support.ticket.updated" | "support.ticket.read",
+    ticket: Readonly<{ id: string; user_id: string; merchant_id?: string | null; ticket_number?: string | number | null }>,
+    data: Record<string, unknown>,
+    options: Readonly<{ staffOnly?: boolean }> = {}
+  ): Promise<void> {
+    if (!this.redis) return;
+    const payload = {
+      ticketId: ticket.id,
+      ticketNumber: this.ticketNumber(ticket.ticket_number ?? null, ticket.id),
+      ...data
+    };
+    void this.redis.publish("app:realtime", {
+      targetRoles: ["admin", "support", "operations"],
+      type,
+      data: payload
+    });
+    if (options.staffOnly) return;
+    const recipients = new Set<string>();
+    if (ticket.user_id) recipients.add(ticket.user_id);
+    if (ticket.merchant_id) {
+      try {
+        const merchantUsers = await this.database.query<{ user_id: string }>(
+          `SELECT user_id FROM merchant_members
+           WHERE merchant_id = $1 AND is_active = true
+             AND ('support:manage' = ANY(permissions) OR role IN ('owner','manager'))`,
+          [ticket.merchant_id]
+        );
+        for (const row of merchantUsers.rows) recipients.add(row.user_id);
+      } catch {
+        // Best-effort fan-out; requester still gets the live event.
+      }
+    }
+    for (const userId of recipients) {
+      void this.redis.publish("app:realtime", { userId, type, data: payload });
+    }
+  }
 
   private async enforceRateLimit(userId: string, action: keyof typeof SupportService.RATE_LIMITS) {
     const rule = SupportService.RATE_LIMITS[action];
@@ -114,7 +154,32 @@ export class SupportService {
       await client.query("INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) VALUES ('support.ticket_created','support_ticket',$1,$2)", [row.id, JSON.stringify({ ticketId: row.id, ticketNumber: this.ticketNumber(row.ticket_number, row.id), orderId: input.orderId, merchantId, priority })]);
       return row;
     });
-    return { id: ticket.id, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id), status: "OPEN", createdAt: ticket.created_at.toISOString() };
+    const createdAtIso = ticket.created_at.toISOString();
+    const ticketNumber = this.ticketNumber(ticket.ticket_number, ticket.id);
+    void this.publishSupportEvent(
+      "support.ticket.created",
+      { id: ticket.id, user_id: userId, merchant_id: merchantId, ticket_number: ticket.ticket_number },
+      {
+        ticket: {
+          id: ticket.id,
+          ticketNumber,
+          subject: input.subject.trim(),
+          category: category.code,
+          subcategory: category.subcategory,
+          status: "OPEN",
+          priority,
+          requesterRole: input.requesterRole ?? "customer",
+          orderNumber,
+          assignedTo: null,
+          assigneeName: null,
+          lastMessageAt: createdAtIso,
+          createdAt: createdAtIso,
+          updatedAt: createdAtIso,
+          messageCount: 1
+        }
+      }
+    );
+    return { id: ticket.id, ticketNumber, status: "OPEN", createdAt: createdAtIso };
   }
 
   async uploadAttachment(userId: string, input: Readonly<{ fileName: string; contentType: string; dataBase64: string }>) {
@@ -272,9 +337,11 @@ export class SupportService {
     const idColumn = staff ? 'staff_last_read_message_id' : 'requester_last_read_message_id';
     const msg = await this.database.query(`SELECT id, created_at FROM support_messages WHERE ticket_id = $1 AND ($2::boolean OR is_internal = false) ORDER BY created_at DESC LIMIT 1`, [ticketId, staff]);
     const last = msg.rows[0] as { id: string; created_at: Date } | undefined;
+    const readAt = new Date().toISOString();
     await this.database.query(`UPDATE support_tickets SET ${column} = now(), ${idColumn} = COALESCE($2::uuid, ${idColumn}), updated_at = now() WHERE id = $1`, [ticketId, last?.id ?? null]);
     await this.audit.record({ actorUserId: userId, action: "support.ticket_read", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { staff, lastMessageId: last?.id ?? null } });
-    return { ok: true, readAt: new Date().toISOString(), lastMessageId: last?.id ?? null };
+    void this.publishSupportEvent("support.ticket.read", ticket, { staff, readAt, lastMessageId: last?.id ?? null, actorUserId: userId });
+    return { ok: true, readAt, lastMessageId: last?.id ?? null };
   }
   async reply(userId: string, ticketId: string, body: string, staff: boolean, internal: boolean, attachmentIds: readonly string[] = []) {
     await this.enforceRateLimit(userId, "reply");
@@ -285,21 +352,53 @@ export class SupportService {
     const trimmed = body.trim();
     if (!trimmed) throw new BadRequestException("Message body cannot be empty.");
     const ids = this.normalizeAttachmentIds(attachmentIds);
-    await this.database.withTransaction(async (client) => {
-      const message = await client.query<{ id: string }>("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,$4) RETURNING id", [ticketId, userId, trimmed, staff && internal]);
-      const messageId = message.rows[0]?.id;
+    const isInternal = staff && internal;
+    const nextStatus = ticket.status === "OPEN" && staff ? "IN_PROGRESS" : ticket.status === "RESOLVED" && !staff ? "OPEN" : ticket.status;
+    const created = await this.database.withTransaction(async (client) => {
+      const message = await client.query<{ id: string; created_at: Date }>("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,$4) RETURNING id, created_at", [ticketId, userId, trimmed, isInternal]);
+      const messageRow = message.rows[0];
+      const messageId = messageRow?.id;
       if (!messageId) throw new Error("Message creation failed.");
       await this.attachToMessage(client, ticketId, messageId, userId, ids, staff);
       await client.query(`UPDATE support_tickets SET status = CASE WHEN status = 'OPEN' AND $2::boolean THEN 'IN_PROGRESS' WHEN status = 'RESOLVED' AND NOT $2::boolean THEN 'OPEN' ELSE status END, updated_at = now(), last_message_at = now(), last_message_by = $3, first_response_at = CASE WHEN $2::boolean AND NOT $4::boolean AND first_response_at IS NULL THEN now() ELSE first_response_at END WHERE id = $1`, [ticketId, staff, userId, internal]);
-      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,$3,$4,$5)", [ticketId, userId, staff && internal ? "internal_note" : "message", staff && internal ? "Internal note added" : "Message added", JSON.stringify({ internal: staff && internal, attachmentCount: ids.length, actorMerchantMember: merchantMember })]);
+      await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,$3,$4,$5)", [ticketId, userId, isInternal ? "internal_note" : "message", isInternal ? "Internal note added" : "Message added", JSON.stringify({ internal: isInternal, attachmentCount: ids.length, actorMerchantMember: merchantMember })]);
       if (staff && !internal) {
         await this.notifications.create({ userId: ticket.user_id, type: "support.reply", title: "Support replied", body: trimmed.slice(0, 160), data: { ticketId, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id) } }, client);
       } else if (!staff && ticket.assigned_to) {
         await this.notifications.create({ userId: ticket.assigned_to, type: "support.customer_reply", title: "Customer replied", body: trimmed.slice(0, 160), data: { ticketId, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id) } }, client);
       }
-      await this.audit.record({ actorUserId: userId, action: "support.ticket_message", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { internal: staff && internal, attachmentCount: ids.length } }, client);
+      await this.audit.record({ actorUserId: userId, action: "support.ticket_message", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { internal: isInternal, attachmentCount: ids.length } }, client);
+      const createdAtIso = messageRow?.created_at instanceof Date ? messageRow.created_at.toISOString() : new Date().toISOString();
+      const attachments = ids.length
+        ? (await client.query(`SELECT id, message_id, file_name, content_type, size_bytes, created_at FROM support_message_attachments WHERE message_id = $1 ORDER BY created_at ASC`, [messageId])).rows.map((a) => this.mapAttachment(a))
+        : [];
+      const senderRes = await client.query<{ display_name: string | null }>("SELECT display_name FROM users WHERE id = $1", [userId]);
+      const senderName = senderRes.rows[0]?.display_name ?? null;
+      return { id: messageId, createdAt: createdAtIso, attachments, senderName };
     });
-    return { sent: true };
+    void this.publishSupportEvent(
+      "support.message.new",
+      ticket,
+      {
+        status: nextStatus,
+        lastMessageAt: created.createdAt,
+        updatedAt: created.createdAt,
+        message: {
+          id: created.id,
+          senderUserId: userId,
+          senderName: created.senderName ?? (userId === ticket.user_id ? (ticket.requester_name ?? null) : null),
+          senderRole: userId === ticket.user_id ? "requester" : (isInternal ? "staff_internal" : "staff"),
+          body: trimmed,
+          isInternal,
+          attachments: created.attachments,
+          createdAt: created.createdAt,
+          readByRequester: false,
+          readByStaff: staff
+        }
+      },
+      { staffOnly: isInternal }
+    );
+    return { sent: true, id: created.id, createdAt: created.createdAt };
   }
 
   async adminList(status: string | undefined, priority: string | undefined, assignedTo: string | undefined, query: string | undefined, limit: number, offset: number, category?: string, subcategory?: string, unassigned?: boolean, requesterRole?: string, from?: string, to?: string, overdue?: boolean) {
@@ -516,12 +615,13 @@ export class SupportService {
     if (params.notify !== false) {
       await this.notifications.create({ userId: row.user_id, type: "support.status_changed", title: "Support ticket updated", body: `Your ticket ${this.ticketNumber(row.ticket_number, row.id)} is now ${to.toLowerCase().replace(/_/g, " ")}.${reason ? ` ${reason}` : ""}`.slice(0, 240), data: { ticketId: params.ticketId, status: to } }, params.client);
     }
+    void this.publishSupportEvent("support.ticket.updated", row, { status: to, fromStatus: from, resolutionNote: to === "RESOLVED" || to === "CLOSED" || to === "CANCELLED" ? reason : undefined, updatedAt: new Date().toISOString() });
     return { status: to, changed: true, ticket: row, from, reason };
   }
 
   async assign(ticketId: string, actorUserId: string, assignedTo: string | null) {
-    return this.database.withTransaction(async (client) => {
-      const current = (await client.query(`SELECT id, user_id, ticket_number, status, assigned_to FROM support_tickets WHERE id = $1 FOR UPDATE`, [ticketId])).rows[0] as TicketRow | undefined;
+    const out = await this.database.withTransaction(async (client) => {
+      const current = (await client.query(`SELECT id, user_id, merchant_id, ticket_number, status, assigned_to FROM support_tickets WHERE id = $1 FOR UPDATE`, [ticketId])).rows[0] as TicketRow | undefined;
       if (!current) throw new NotFoundException("Ticket not found.");
       const fromStatus = this.normalizeStatus(current.status);
       if (["CLOSED", "CANCELLED", "RESOLVED"].includes(fromStatus)) throw new BadRequestException("Cannot assign a resolved or closed ticket. Reopen it first.");
@@ -538,8 +638,10 @@ export class SupportService {
         status = changed.status as any;
       }
       if (assignedTo) await this.notifications.create({ userId: assignedTo, type: "support.assigned", title: "Ticket assigned", body: `Ticket ${this.ticketNumber(current.ticket_number, current.id)} was assigned to you.`, data: { ticketId } }, client);
-      return { assignedTo, status };
+      return { assignedTo, status, ticket: current };
     });
+    void this.publishSupportEvent("support.ticket.updated", out.ticket, { assignedTo: out.assignedTo, status: out.status, updatedAt: new Date().toISOString() });
+    return { assignedTo: out.assignedTo, status: out.status };
   }
 
   async setStatus(ticketId: string, actorUserId: string, status: string, resolutionNote?: string | null) {
@@ -569,6 +671,7 @@ export class SupportService {
     if (!row) throw new NotFoundException("Ticket not found.");
     await this.database.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'priority_changed',$3,$4::jsonb)", [ticketId, actorUserId, note ?? `Priority changed to ${normalized}`, JSON.stringify({ from: this.normalizePriority(String(current.priority || 'NORMAL')), to: normalized, firstResponseDueAt: sla.firstResponseDueAt.toISOString(), resolutionDueAt: sla.resolutionDueAt.toISOString() })]);
     await this.audit.record({ actorUserId, action: "support.ticket_priority_changed", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { from: current.priority, to: normalized } });
+    void this.publishSupportEvent("support.ticket.updated", current, { priority: normalized, updatedAt: new Date().toISOString() });
     return { priority: normalized };
   }
 
@@ -579,6 +682,7 @@ export class SupportService {
     if ((result.rowCount ?? 0) === 0) throw new NotFoundException("Ticket not found.");
     await this.database.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'category_changed',$3,$4)", [ticketId, actorUserId, note ?? "Category updated", JSON.stringify({ fromCategory: current.category, fromSubcategory: current.subcategory, toCategory: normalized.code, toSubcategory: normalized.subcategory })]);
     await this.audit.record({ actorUserId, action: "support.ticket_category_changed", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { fromCategory: current.category, fromSubcategory: current.subcategory, toCategory: normalized.code, toSubcategory: normalized.subcategory } });
+    void this.publishSupportEvent("support.ticket.updated", current, { category: normalized.code, subcategory: normalized.subcategory, updatedAt: new Date().toISOString() });
     return { category: normalized.code, subcategory: normalized.subcategory };
   }
 
@@ -586,17 +690,38 @@ export class SupportService {
     const ticket = await this.lookup(ticketId);
     const body = message.trim();
     if (!body) throw new BadRequestException("Message cannot be empty.");
-    await this.database.withTransaction(async (client) => {
-      const msg = await client.query<{ id: string }>("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,false) RETURNING id", [ticketId, actorUserId, body]);
-      if (!msg.rows[0]?.id) throw new Error("Message creation failed.");
+    const created = await this.database.withTransaction(async (client) => {
+      const msg = await client.query<{ id: string; created_at: Date }>("INSERT INTO support_messages (ticket_id, sender_user_id, body, is_internal) VALUES ($1,$2,$3,false) RETURNING id, created_at", [ticketId, actorUserId, body]);
+      const msgRow = msg.rows[0];
+      if (!msgRow?.id) throw new Error("Message creation failed.");
       const current = this.normalizeStatus(ticket.status);
+      let nextStatus = current;
       if (["OPEN","REOPENED","ASSIGNED","IN_PROGRESS"].includes(current)) {
         await this.applyStatusChange({ ticketId, actorUserId, to: "WAITING_CUSTOMER", reason: "Evidence requested from customer", eventType: "status_changed", notify: false, client });
+        nextStatus = "WAITING_CUSTOMER";
       }
       await client.query(`UPDATE support_tickets SET updated_at = now(), last_message_at = now(), last_message_by = $2 WHERE id = $1`, [ticketId, actorUserId]);
       await client.query("INSERT INTO support_ticket_events (ticket_id, actor_user_id, event_type, note, metadata) VALUES ($1,$2,'evidence_requested',$3,'{}'::jsonb)", [ticketId, actorUserId, body.slice(0, 500)]);
       await this.notifications.create({ userId: ticket.user_id, type: "support.evidence_requested", title: "More information needed", body: body.slice(0, 160), data: { ticketId, ticketNumber: this.ticketNumber(ticket.ticket_number, ticket.id) } }, client);
       await this.audit.record({ actorUserId, action: "support.evidence_requested", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { length: body.length } }, client);
+      return { id: msgRow.id, createdAt: msgRow.created_at instanceof Date ? msgRow.created_at.toISOString() : new Date().toISOString(), status: nextStatus };
+    });
+    void this.publishSupportEvent("support.message.new", ticket, {
+      status: created.status,
+      lastMessageAt: created.createdAt,
+      updatedAt: created.createdAt,
+      message: {
+        id: created.id,
+        senderUserId: actorUserId,
+        senderName: null,
+        senderRole: "staff",
+        body,
+        isInternal: false,
+        attachments: [],
+        createdAt: created.createdAt,
+        readByRequester: false,
+        readByStaff: true
+      }
     });
     return { requested: true };
   }

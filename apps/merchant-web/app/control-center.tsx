@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, apiBlob } from "../lib/api";
+import { subscribeRealtime } from "../lib/realtime";
 import { MERCHANT_PERMISSIONS, defaultPermissions } from "./merchant-types";
 import type { AuditEntry, FulfillmentSettings, MerchantMe, MerchantMember, NotificationPreferences, StaffInvitation, SupportAttachment, SupportTicket, SupportTicketDetail, UserSession } from "./merchant-types";
 
 type MemberDraft = { role: "manager" | "staff"; permissions: string[]; isActive: boolean };
+type SupportMessage = SupportTicketDetail["messages"][number];
 
 export function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message: string) => void }) {
   const canManageStaff = me.membership.role === "owner" || me.membership.permissions.includes("staff:manage");
@@ -102,6 +104,66 @@ export function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message
   }, [canManageStaff, canViewAudit, notify]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    return subscribeRealtime((event) => {
+      if (event.type === "connection.open") {
+        void load();
+        if (ticketDetail?.id) void openTicket(ticketDetail.id, ticketMsgLimit >= 500);
+        return;
+      }
+      if (event.type === "support.ticket.created") {
+        const ticket = event.data.ticket as SupportTicket | undefined;
+        if (ticket?.id) {
+          setTickets((prev) => prev.some((item) => item.id === ticket.id) ? prev : [ticket, ...prev]);
+        } else {
+          void load();
+        }
+        return;
+      }
+      if (event.type === "support.ticket.updated") {
+        const ticketId = String(event.data.ticketId ?? "");
+        if (!ticketId) return;
+        const patch: Partial<SupportTicket> = {};
+        if (typeof event.data.status === "string") patch.status = event.data.status;
+        if (typeof event.data.priority === "string") patch.priority = event.data.priority;
+        if (typeof event.data.updatedAt === "string") patch.updatedAt = event.data.updatedAt;
+        setTickets((prev) => prev.map((row) => row.id === ticketId ? { ...row, ...patch } : row));
+        setTicketDetail((current) => current && current.id === ticketId ? { ...current, ...patch } : current);
+        return;
+      }
+      if (event.type === "support.message.new") {
+        const ticketId = String(event.data.ticketId ?? "");
+        const message = event.data.message as SupportMessage | undefined;
+        if (!ticketId || (message && message.isInternal)) return;
+        const status = typeof event.data.status === "string" ? event.data.status : undefined;
+        const updatedAt = typeof event.data.updatedAt === "string" ? event.data.updatedAt : new Date().toISOString();
+        const lastMessageAt = typeof event.data.lastMessageAt === "string" ? event.data.lastMessageAt : updatedAt;
+        setTickets((prev) => {
+          const existing = prev.find((row) => row.id === ticketId);
+          if (!existing) return prev;
+          const updated = { ...existing, ...(status ? { status } : {}), updatedAt, lastMessageAt };
+          return [updated, ...prev.filter((row) => row.id !== ticketId)];
+        });
+        if (message?.id) {
+          setTicketDetail((current) => {
+            if (!current || current.id !== ticketId) return current;
+            if (current.messages.some((item) => item.id === message.id)) return current;
+            return {
+              ...current,
+              ...(status ? { status } : {}),
+              updatedAt,
+              lastMessageAt,
+              messages: [...current.messages, message]
+            };
+          });
+          if (ticketDetail?.id === ticketId) {
+            void api("/v1/support/tickets/" + ticketId + "/read", { method: "POST", body: JSON.stringify({}) }).catch(() => undefined);
+          }
+        }
+      }
+    });
+  }, [load, openTicket, ticketDetail?.id, ticketMsgLimit]);
 
   function updateDraft(userId: string, patch: Partial<MemberDraft>) {
     setDrafts((current) => {

@@ -3933,6 +3933,8 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   String? get _currentUserId =>
       asMap(widget.client.session?.user)['id']?.toString();
 
+  String? _peerLastReadAt;
+
   @override
   void initState() {
     super.initState();
@@ -3944,7 +3946,35 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       }
       if (event.type == RealtimeEventType.messageNew &&
           event.data['conversationId']?.toString() == _conversationId) {
+        final rawMessage = event.data['message'];
+        if (rawMessage is Map) {
+          final incoming = Map<String, dynamic>.from(rawMessage);
+          final incomingId = incoming['id']?.toString();
+          if (incomingId != null &&
+              _messages.any((m) => m['id']?.toString() == incomingId)) {
+            return;
+          }
+          if (mounted) {
+            setState(() {
+              _messages.add(incoming);
+              _error = null;
+            });
+            _scrollToLatest();
+          }
+          if (incoming['senderUserId']?.toString() != _currentUserId &&
+              _conversationId != null) {
+            unawaited(widget.client.post('/v1/conversations/$_conversationId/read'));
+          }
+          return;
+        }
         unawaited(_loadMessages(silent: true));
+        return;
+      }
+      if (event.type == RealtimeEventType.messageRead &&
+          event.data['conversationId']?.toString() == _conversationId &&
+          event.data['userId']?.toString() != _currentUserId) {
+        final readAt = event.data['readAt']?.toString();
+        if (readAt != null && mounted) setState(() => _peerLastReadAt = readAt);
       }
     });
     _open();
@@ -4027,10 +4057,32 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     setState(() => _sending = true);
     _input.clear();
     try {
-      await widget.client.post('/v1/conversations/$id/messages', {
-        'body': body,
-      });
-      await _loadMessages(silent: true);
+      final sent = asMap(
+        await widget.client.post('/v1/conversations/$id/messages', {
+          'body': body,
+        }),
+      );
+      final sentId = sent['id']?.toString();
+      if (sentId != null && sentId.isNotEmpty) {
+        if (mounted &&
+            !_messages.any((m) => m['id']?.toString() == sentId)) {
+          setState(() {
+            _messages.add({
+              'id': sentId,
+              'senderUserId': _currentUserId,
+              'body': body,
+              'attachments': const <dynamic>[],
+              'createdAt':
+                  sent['createdAt']?.toString() ??
+                  DateTime.now().toIso8601String(),
+            });
+            _error = null;
+          });
+          _scrollToLatest();
+        }
+      } else {
+        await _loadMessages(silent: true);
+      }
     } catch (cause) {
       _input.text = body;
       if (mounted) setState(() => _error = cause.toString());
@@ -4119,6 +4171,14 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                   ),
                 ),
               ),
+              if (_peerLastReadAt != null)
+                Text(
+                  'Seen',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
             ],
           ),
           if (entries.isNotEmpty) ...[

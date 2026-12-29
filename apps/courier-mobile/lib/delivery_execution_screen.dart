@@ -13,6 +13,7 @@ import 'location_service.dart';
 import 'main.dart';
 import 'maps_client.dart';
 import 'navigation_screen.dart';
+import 'order_chat_sheet.dart';
 import 'design/motion.dart';
 
 /// Delivery execution surface for one assigned order.
@@ -904,7 +905,19 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
                   child: SizedBox(
                     height: 56,
                     child: OutlinedButton.icon(
-                      onPressed: () => _message(phone, orderNumber),
+                      onPressed: () {
+                        showModalBottomSheet<void>(
+                          context: context,
+                          isScrollControlled: true,
+                          showDragHandle: true,
+                          builder: (_) => CourierOrderChatSheet(
+                            client: widget.client,
+                            orderId: widget.orderId,
+                            orderNumber: orderNumber,
+                            onSmsFallback: () => _message(phone, orderNumber),
+                          ),
+                        );
+                      },
                       icon: const Icon(Icons.chat_bubble_outline),
                       label: const Text('Chat'),
                     ),

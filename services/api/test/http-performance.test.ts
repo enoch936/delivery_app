@@ -42,6 +42,13 @@ test("HTTP performance hooks compress responses and issue weak ETags on cacheabl
   });
   assert.equal(notModified.statusCode, 304);
 
+  const notModifiedList = await app.inject({
+    method: "GET",
+    url: "/public",
+    headers: { "if-none-match": `"other-etag", ${etag}` }
+  });
+  assert.equal(notModifiedList.statusCode, 304);
+
   const gzip = await app.inject({
     method: "GET",
     url: "/public",

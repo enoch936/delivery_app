@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, loadSession, shortDate } from "../lib/api";
-import type { OperatorRow, SupportStats, TicketDetail, TicketRow } from "./admin-types";
+import { subscribeRealtime } from "../lib/realtime";
+import type { OperatorRow, SupportStats, TicketDetail, TicketMessage, TicketRow } from "./admin-types";
 import { Metric } from "./overview";
 
 const TICKET_STATUSES = [
@@ -95,6 +96,77 @@ export function SupportPanel({
   }, [onError, supportAssignee, supportCategory, supportFrom, supportOverdue, supportPriority, supportQuery, supportRole, supportStatus, supportTo, supportUnassigned]);
 
   useEffect(() => { void loadAll(); }, [loadAll, refreshKey]);
+
+  useEffect(() => {
+    return subscribeRealtime((event) => {
+      if (event.type === "connection.open") {
+        void loadAll();
+        if (ticketDetail?.id) void openTicket(ticketDetail.id, ticketMsgLimit >= 500);
+        return;
+      }
+      if (event.type === "support.ticket.created") {
+        const ticket = event.data.ticket as TicketRow | undefined;
+        if (ticket?.id) {
+          setSupportTickets((prev) => prev.some((item) => item.id === ticket.id) ? prev : [ticket, ...prev]);
+        } else {
+          void loadAll();
+        }
+        void api<SupportStats>("/v1/admin/support/stats").then(setSupportStats).catch(() => undefined);
+        return;
+      }
+      if (event.type === "support.ticket.updated") {
+        const ticketId = String(event.data.ticketId ?? "");
+        if (!ticketId) return;
+        const patch: Partial<TicketRow> = {};
+        if (typeof event.data.status === "string") patch.status = event.data.status;
+        if (typeof event.data.priority === "string") patch.priority = event.data.priority;
+        if (typeof event.data.category === "string") patch.category = event.data.category;
+        if (event.data.subcategory !== undefined) patch.subcategory = event.data.subcategory as string | null;
+        if (event.data.assignedTo !== undefined) patch.assignedTo = event.data.assignedTo as string | null;
+        if (typeof event.data.updatedAt === "string") patch.updatedAt = event.data.updatedAt;
+        setSupportTickets((prev) => prev.map((row) => row.id === ticketId ? { ...row, ...patch } : row));
+        setTicketDetail((current) => current && current.id === ticketId ? { ...current, ...patch } : current);
+        void api<SupportStats>("/v1/admin/support/stats").then(setSupportStats).catch(() => undefined);
+        return;
+      }
+      if (event.type === "support.message.new") {
+        const ticketId = String(event.data.ticketId ?? "");
+        const message = event.data.message as TicketMessage | undefined;
+        const status = typeof event.data.status === "string" ? event.data.status : undefined;
+        const updatedAt = typeof event.data.updatedAt === "string" ? event.data.updatedAt : new Date().toISOString();
+        const lastMessageAt = typeof event.data.lastMessageAt === "string" ? event.data.lastMessageAt : updatedAt;
+        if (!ticketId) return;
+        setSupportTickets((prev) => {
+          const existing = prev.find((row) => row.id === ticketId);
+          if (!existing) return prev;
+          const updated = { ...existing, ...(status ? { status } : {}), updatedAt, lastMessageAt };
+          return [updated, ...prev.filter((row) => row.id !== ticketId)];
+        });
+        if (message?.id) {
+          setTicketDetail((current) => {
+            if (!current || current.id !== ticketId) return current;
+            if (current.messages.some((item) => item.id === message.id)) return current;
+            return {
+              ...current,
+              ...(status ? { status } : {}),
+              updatedAt,
+              lastMessageAt,
+              messages: [...current.messages, message]
+            };
+          });
+        } else if (ticketDetail?.id === ticketId) {
+          void openTicket(ticketId, ticketMsgLimit >= 500);
+        }
+        return;
+      }
+      if (event.type === "support.ticket.read") {
+        const ticketId = String(event.data.ticketId ?? "");
+        if (ticketId && ticketDetail?.id === ticketId) {
+          setTicketDetail((current) => current ? { ...current } : current);
+        }
+      }
+    });
+  }, [loadAll, ticketDetail?.id, ticketMsgLimit]);
 
   async function loadSupportTickets(reset = true) {
     try {

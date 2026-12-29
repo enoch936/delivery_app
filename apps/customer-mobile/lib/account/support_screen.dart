@@ -32,6 +32,7 @@ class _SupportScreenState extends State<SupportScreen> {
   String _query = ''; // ignore: prefer_final_fields
   int _offset = 0;
   static const int _pageSize = 20;
+  StreamSubscription<RealtimeEvent>? _realtime;
 
   List<Map<String, dynamic>> get filteredTickets {
     final q = _query.trim().toLowerCase();
@@ -54,11 +55,61 @@ class _SupportScreenState extends State<SupportScreen> {
   @override
   void initState() {
     super.initState();
+    _realtime = widget.client.realtime.events.listen((event) {
+      if (!mounted) return;
+      if (event.type == RealtimeEventType.reconnected) {
+        unawaited(_load(reset: true));
+        return;
+      }
+      if (event.type == RealtimeEventType.supportTicketCreated) {
+        final rawTicket = event.data['ticket'];
+        if (rawTicket is Map) {
+          final incoming = Map<String, dynamic>.from(rawTicket);
+          final id = incoming['id']?.toString();
+          if (id != null && !tickets.any((t) => t['id']?.toString() == id)) {
+            setState(() => tickets = [incoming, ...tickets]);
+          }
+        } else {
+          unawaited(_load(reset: true));
+        }
+        return;
+      }
+      if (event.type == RealtimeEventType.supportTicketUpdated ||
+          event.type == RealtimeEventType.supportMessageNew) {
+        final ticketId = event.data['ticketId']?.toString();
+        if (ticketId == null || ticketId.isEmpty) return;
+        final idx = tickets.indexWhere((t) => t['id']?.toString() == ticketId);
+        if (idx < 0) {
+          unawaited(_load(reset: true));
+          return;
+        }
+        setState(() {
+          final updated = Map<String, dynamic>.from(tickets[idx]);
+          if (event.data['status'] is String) {
+            updated['status'] = event.data['status'];
+          }
+          if (event.data['priority'] is String) {
+            updated['priority'] = event.data['priority'];
+          }
+          if (event.data['updatedAt'] is String) {
+            updated['updatedAt'] = event.data['updatedAt'];
+          }
+          if (event.data['lastMessageAt'] is String) {
+            updated['lastMessageAt'] = event.data['lastMessageAt'];
+          }
+          final next = List<Map<String, dynamic>>.from(tickets);
+          next.removeAt(idx);
+          next.insert(0, updated);
+          tickets = next;
+        });
+      }
+    });
     _load();
   }
 
   @override
   void dispose() {
+    _realtime?.cancel();
     _searchDebounce?.cancel();
     _search.dispose();
     super.dispose();
@@ -236,7 +287,7 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
   String? _sendError;
   final TextEditingController _draft = TextEditingController();
   final List<Map<String, dynamic>> _pendingAttachments = [];
-  Timer? _poll;
+  StreamSubscription<RealtimeEvent>? _realtime;
   Timer? _draftDebounce;
 
   String get _draftKey => 'support_draft_${widget.ticketId}';
@@ -246,13 +297,72 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
     super.initState();
     _restoreDraft();
     _draft.addListener(_scheduleSaveDraft);
+    _realtime = widget.client.realtime.events.listen((event) {
+      if (!mounted) return;
+      if (event.type == RealtimeEventType.reconnected) {
+        unawaited(_load(silent: true));
+        return;
+      }
+      if (event.data['ticketId']?.toString() != widget.ticketId) return;
+      if (event.type == RealtimeEventType.supportMessageNew) {
+        final rawMessage = event.data['message'];
+        if (rawMessage is Map) {
+          final incoming = Map<String, dynamic>.from(rawMessage);
+          if (incoming['isInternal'] == true) return;
+          final id = incoming['id']?.toString();
+          if (id != null &&
+              !messages.any((m) => m['id']?.toString() == id)) {
+            setState(() {
+              messages = [...messages, incoming];
+              final status = event.data['status'];
+              if (status is String && _ticket != null) {
+                _ticket = {..._ticket!, 'status': status};
+              }
+            });
+            unawaited(
+              widget.client
+                  .post('/v1/support/tickets/${widget.ticketId}/read', const {})
+                  .catchError((_) => <String, dynamic>{}),
+            );
+          }
+          return;
+        }
+        unawaited(_load(silent: true));
+        return;
+      }
+      if (event.type == RealtimeEventType.supportTicketUpdated) {
+        if (_ticket != null) {
+          setState(() {
+            final next = Map<String, dynamic>.from(_ticket!);
+            for (final field in const ['status', 'priority', 'category', 'subcategory', 'resolutionNote']) {
+              if (event.data.containsKey(field) && event.data[field] != null) {
+                next[field] = event.data[field];
+              }
+            }
+            _ticket = next;
+          });
+        }
+        return;
+      }
+      if (event.type == RealtimeEventType.supportTicketRead) {
+        if (_ticket != null && event.data['staff'] == true) {
+          setState(() {
+            final readAt = event.data['readAt']?.toString();
+            final readState = asMap(_ticket!['readState']);
+            _ticket = {
+              ..._ticket!,
+              'readState': {...readState, 'staffLastReadAt': ?readAt},
+            };
+          });
+        }
+      }
+    });
     _load();
-    _poll = Timer.periodic(const Duration(seconds: 8), (_) => _load(silent: true));
   }
 
   @override
   void dispose() {
-    _poll?.cancel();
+    _realtime?.cancel();
     _draftDebounce?.cancel();
     _draft.removeListener(_scheduleSaveDraft);
     _saveDraftNow();
