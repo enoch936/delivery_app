@@ -96,13 +96,13 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
       title: Text(
         widget.conversation['counterpartName']?.toString() ?? 'Conversation',
       ),
-      actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
+      actions: [IconButton(onPressed: _load, icon: Icon(Icons.refresh))],
     ),
     body: Column(
       children: [
         if (status == 'pending' && widget.conversation['createdByMe'] != true)
           Material(
-            color: const Color(0xFFFFF1E8),
+            color: Theme.of(context).colorScheme.primaryContainer,
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Row(
@@ -112,11 +112,11 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
                   ),
                   TextButton(
                     onPressed: () => _respond('decline'),
-                    child: const Text('Decline'),
+                    child: Text('Decline'),
                   ),
                   FilledButton(
                     onPressed: () => _respond('accept'),
-                    child: const Text('Accept'),
+                    child: Text('Accept'),
                   ),
                 ],
               ),
@@ -126,7 +126,7 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
           child: loading
               ? ConnectingLoader(message: 'Loading messages…', onRetry: _load)
               : messages.isEmpty
-              ? const Center(child: Text('Start the conversation.'))
+              ? Center(child: Text('Start the conversation.'))
               : ListView.builder(
                   padding: const EdgeInsets.all(12),
                   itemCount: messages.length,
@@ -150,8 +150,8 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
                         ),
                         decoration: BoxDecoration(
                           color: mine
-                              ? const Color(0xFF27392E)
-                              : const Color(0xFFE8E5DB),
+                              ? AppColors.surfaceHigh(context)
+                              : AppColors.surfaceLow(context),
                           borderRadius: BorderRadius.circular(18),
                         ),
                         child: Text(
@@ -159,7 +159,7 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
                           style: TextStyle(
                             color: mine
                                 ? Colors.white
-                                : const Color(0xFF20261F),
+                                : AppColors.surfaceHigh(context),
                           ),
                         ),
                       ),
@@ -188,7 +188,7 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
                   ),
                   IconButton(
                     onPressed: sending ? null : _send,
-                    icon: const Icon(Icons.send_rounded),
+                    icon: Icon(Icons.send_rounded),
                   ),
                 ],
               ),
@@ -198,4 +198,3 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
     ),
   );
 }
-

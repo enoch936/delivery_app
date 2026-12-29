@@ -688,7 +688,7 @@ class _CommunityCatalogSelector extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.zero,
             itemCount: 3,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            separatorBuilder: (_, _) => SizedBox(width: 8),
             itemBuilder: (_, index) => Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: SkeletonBox(
@@ -713,7 +713,7 @@ class _CommunityCatalogSelector extends StatelessWidget {
           TextButton.icon(
             key: const ValueKey('community-catalog-retry'),
             onPressed: onRetry,
-            icon: const Icon(Icons.refresh_rounded),
+            icon: Icon(Icons.refresh_rounded),
             label: Text(l10n.communityRetry),
           ),
         ],
@@ -728,7 +728,7 @@ class _CommunityCatalogSelector extends StatelessWidget {
           scrollDirection: Axis.horizontal,
           padding: EdgeInsets.zero,
           itemCount: catalogs.length + 1,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          separatorBuilder: (_, _) => SizedBox(width: 8),
           itemBuilder: (context, index) {
             if (index == 0) {
               return _chip(
@@ -747,7 +747,9 @@ class _CommunityCatalogSelector extends StatelessWidget {
               context: context,
               slug: option.slug,
               label: option.displayName,
-              semanticsLabel: l10n.communityCatalogSemantics(option.displayName),
+              semanticsLabel: l10n.communityCatalogSemantics(
+                option.displayName,
+              ),
               icon: discoveryCategoryIcon(option.slug),
               selected: selected == option.slug,
             );
@@ -796,15 +798,18 @@ class _SocialScreenState extends State<SocialScreen> {
   List<Map<String, dynamic>> followRequests = [];
   Map<String, dynamic> actors = {};
   final ValueNotifier<String?> _selectedCatalog = ValueNotifier<String?>(null);
-  final ValueNotifier<_DiscoverCatalogsState> _catalogState =
-      ValueNotifier(const _DiscoverCatalogsState());
-  final ValueNotifier<_DiscoverResultsState> _discoverState =
-      ValueNotifier(const _DiscoverResultsState());
+  final ValueNotifier<_DiscoverCatalogsState> _catalogState = ValueNotifier(
+    const _DiscoverCatalogsState(),
+  );
+  final ValueNotifier<_DiscoverResultsState> _discoverState = ValueNotifier(
+    const _DiscoverResultsState(),
+  );
   final ValueNotifier<String?> _communityCatalog = ValueNotifier<String?>(null);
   final ValueNotifier<_DiscoverCatalogsState> _communityCatalogState =
       ValueNotifier(const _DiscoverCatalogsState());
-  final ValueNotifier<_CommunityListState> _communityListState =
-      ValueNotifier(const _CommunityListState());
+  final ValueNotifier<_CommunityListState> _communityListState = ValueNotifier(
+    const _CommunityListState(),
+  );
   final TextEditingController _communitySearchController =
       TextEditingController();
   Timer? _communitySearchDebounce;
@@ -855,7 +860,10 @@ class _SocialScreenState extends State<SocialScreen> {
   void _noteFirstContent(bool fromCache) {
     if (_recordedFirstContent) return;
     _recordedFirstContent = true;
-    PerfMonitor.instance.recordFirstContent(fromCache: fromCache, source: 'social-feed');
+    PerfMonitor.instance.recordFirstContent(
+      fromCache: fromCache,
+      source: 'social-feed',
+    );
   }
 
   void _noteFeedRefresh(bool fromCache) {
@@ -916,11 +924,14 @@ class _SocialScreenState extends State<SocialScreen> {
 
   void _hydrateFromDisk() {
     try {
-      final postSnap = _listCache.readSnapshot(_feedCacheNameFor(selectedCommunityId));
+      final postSnap = _listCache.readSnapshot(
+        _feedCacheNameFor(selectedCommunityId),
+      );
       if (postSnap != null && postSnap.items.isNotEmpty) {
         posts = postSnap.items;
         feedNextCursor = postSnap.nextCursor;
-        hasMorePosts = postSnap.nextCursor != null || postSnap.items.length >= 25;
+        hasMorePosts =
+            postSnap.nextCursor != null || postSnap.items.length >= 25;
         loading = false;
       }
       trending = asMapList(_listCache.readValue('trending'));
@@ -948,7 +959,9 @@ class _SocialScreenState extends State<SocialScreen> {
       }
       final discoverRaw = _listCache.readValue('social.discover.default');
       if (discoverRaw is Map && _discoverState.value.data.isEmpty) {
-        _discoverState.value = _DiscoverResultsState(data: Map<String, dynamic>.from(discoverRaw));
+        _discoverState.value = _DiscoverResultsState(
+          data: Map<String, dynamic>.from(discoverRaw),
+        );
       }
     } catch (_) {}
   }
@@ -997,7 +1010,9 @@ class _SocialScreenState extends State<SocialScreen> {
                   widget.client.session?.user['userId'])
               ?.toString();
       if (userId != null && userId == myId) {
-        final previous = resolveMediaUrl(widget.client.session?.user['avatarUrl']?.toString());
+        final previous = resolveMediaUrl(
+          widget.client.session?.user['avatarUrl']?.toString(),
+        );
         await evictCachedAppImage(previous);
         widget.client.session?.user['avatarUrl'] = nextAvatar;
       }
@@ -1116,11 +1131,15 @@ class _SocialScreenState extends State<SocialScreen> {
         final fresh = asList(result['items']);
         final nextCursor = result['nextCursor']?.toString();
         final merged = switchedCommunity || posts.isEmpty
-            ? <Map<String, dynamic>>[for (final item in fresh) Map<String, dynamic>.from(item)]
+            ? <Map<String, dynamic>>[
+                for (final item in fresh) Map<String, dynamic>.from(item),
+              ]
             : mergeFeedItemsInPlace(posts, fresh, maxItems: 120);
         setState(() {
           posts = merged;
-          feedNextCursor = (nextCursor != null && nextCursor.isNotEmpty) ? nextCursor : null;
+          feedNextCursor = (nextCursor != null && nextCursor.isNotEmpty)
+              ? nextCursor
+              : null;
           hasMorePosts = communityId == null
               ? (feedNextCursor != null || fresh.length >= 30)
               : fresh.length >= 30;
@@ -1130,11 +1149,13 @@ class _SocialScreenState extends State<SocialScreen> {
         });
         widget.client.realtime.seedPostStats([...posts, ...trending]);
         _noteFeedRefresh(false);
-        unawaited(_listCache.saveSnapshot(
-          _feedCacheNameFor(communityId),
-          items: posts,
-          nextCursor: feedNextCursor,
-        ));
+        unawaited(
+          _listCache.saveSnapshot(
+            _feedCacheNameFor(communityId),
+            items: posts,
+            nextCursor: feedNextCursor,
+          ),
+        );
         unawaited(_prefetchUpcomingPostMedia());
       } catch (cause) {
         if (!mounted || selectedCommunityId != communityId) return;
@@ -1152,7 +1173,9 @@ class _SocialScreenState extends State<SocialScreen> {
       final futures = <Future<void>>[
         () async {
           try {
-            final result = asMap(await widget.client.get('/v1/social/trending?limit=12'));
+            final result = asMap(
+              await widget.client.get('/v1/social/trending?limit=12'),
+            );
             if (!mounted) return;
             setState(() => trending = asList(result['items']));
             widget.client.realtime.seedPostStats([...posts, ...trending]);
@@ -1161,7 +1184,9 @@ class _SocialScreenState extends State<SocialScreen> {
         }(),
         () async {
           try {
-            final result = asMap(await widget.client.get('/v1/social/conversations?limit=30'));
+            final result = asMap(
+              await widget.client.get('/v1/social/conversations?limit=30'),
+            );
             if (!mounted) return;
             setState(() => conversations = asList(result['items']));
             unawaited(_listCache.saveValue('conversations', conversations));
@@ -1169,7 +1194,9 @@ class _SocialScreenState extends State<SocialScreen> {
         }(),
         () async {
           try {
-            final result = asMap(await widget.client.get('/v1/social/actors/me'));
+            final result = asMap(
+              await widget.client.get('/v1/social/actors/me'),
+            );
             if (!mounted) return;
             setState(() => actors = asMap(result));
             unawaited(_listCache.saveValue('actors', actors));
@@ -1177,7 +1204,9 @@ class _SocialScreenState extends State<SocialScreen> {
         }(),
         () async {
           try {
-            final result = asMap(await widget.client.get('/v1/social/follow-requests?limit=20'));
+            final result = asMap(
+              await widget.client.get('/v1/social/follow-requests?limit=20'),
+            );
             if (!mounted) return;
             setState(() => followRequests = asList(result['items']));
             unawaited(_listCache.saveValue('followRequests', followRequests));
@@ -1185,7 +1214,10 @@ class _SocialScreenState extends State<SocialScreen> {
         }(),
         () async {
           try {
-            final home = await _sharedData.loadHome(_sharedData.homePath, refresh: refreshDiscovery || first);
+            final home = await _sharedData.loadHome(
+              _sharedData.homePath,
+              refresh: refreshDiscovery || first,
+            );
             if (!mounted) return;
             setState(() => discoveryHome = asMap(home));
             unawaited(_listCache.saveValue('discovery.home', discoveryHome));
@@ -1193,16 +1225,23 @@ class _SocialScreenState extends State<SocialScreen> {
         }(),
         () async {
           try {
-            final nearby = await _sharedData.loadNearby(_sharedData.nearbyPath, refresh: refreshDiscovery || first);
+            final nearby = await _sharedData.loadNearby(
+              _sharedData.nearbyPath,
+              refresh: refreshDiscovery || first,
+            );
             if (!mounted) return;
             setState(() => nearbyBusinesses = asList(nearby['items']));
-            unawaited(_listCache.saveValue('discovery.nearby', nearbyBusinesses));
+            unawaited(
+              _listCache.saveValue('discovery.nearby', nearbyBusinesses),
+            );
           } catch (_) {}
         }(),
         if (communityId != null)
           () async {
             try {
-              final details = asMap(await widget.client.get('/v1/communities/$communityId'));
+              final details = asMap(
+                await widget.client.get('/v1/communities/$communityId'),
+              );
               if (!mounted || selectedCommunityId != communityId) return;
               setState(() => communityDetails = details);
             } catch (_) {}
@@ -1230,9 +1269,11 @@ class _SocialScreenState extends State<SocialScreen> {
           if (mounted) setState(() => hasMorePosts = false);
           return;
         }
-        path = '/v1/social/feed?limit=30&cursor=${Uri.encodeQueryComponent(cursor)}';
+        path =
+            '/v1/social/feed?limit=30&cursor=${Uri.encodeQueryComponent(cursor)}';
       } else {
-        path = '/v1/social/communities/$communityId/posts?limit=30&offset=${posts.length}';
+        path =
+            '/v1/social/communities/$communityId/posts?limit=30&offset=${posts.length}';
       }
       final result = asMap(await widget.client.get(path));
       if (!mounted || selectedCommunityId != communityId) return;
@@ -1240,14 +1281,22 @@ class _SocialScreenState extends State<SocialScreen> {
       final nextCursor = result['nextCursor']?.toString();
       setState(() {
         posts = appendFeedPage(posts, page, maxItems: 180);
-        feedNextCursor = (nextCursor != null && nextCursor.isNotEmpty) ? nextCursor : feedNextCursor;
+        feedNextCursor = (nextCursor != null && nextCursor.isNotEmpty)
+            ? nextCursor
+            : feedNextCursor;
         hasMorePosts = communityId == null
             ? ((nextCursor != null && nextCursor.isNotEmpty) && page.isNotEmpty)
             : page.length >= 30;
         loadingMorePosts = false;
       });
       widget.client.realtime.seedPostStats(posts);
-      unawaited(_listCache.saveSnapshot(_feedCacheNameFor(communityId), items: posts, nextCursor: feedNextCursor));
+      unawaited(
+        _listCache.saveSnapshot(
+          _feedCacheNameFor(communityId),
+          items: posts,
+          nextCursor: feedNextCursor,
+        ),
+      );
       unawaited(_prefetchUpcomingPostMedia());
     } catch (_) {
       if (mounted) setState(() => loadingMorePosts = false);
@@ -1261,10 +1310,20 @@ class _SocialScreenState extends State<SocialScreen> {
       final media = asList(asMap(post)['media']);
       if (media.isEmpty) continue;
       final first = asMap(media.first);
-      imageUrls.add(cardImageUrlFromMedia(first) ?? first['thumbnailUrl']?.toString() ?? first['url']?.toString());
+      imageUrls.add(
+        cardImageUrlFromMedia(first) ??
+            first['thumbnailUrl']?.toString() ??
+            first['url']?.toString(),
+      );
     }
     final width = MediaQuery.maybeSizeOf(context)?.width ?? 360;
-    precacheUpcomingImages(context, imageUrls, logicalWidth: width - 32, maxItems: 4, defaultTargetWidth: 720);
+    precacheUpcomingImages(
+      context,
+      imageUrls,
+      logicalWidth: width - 32,
+      maxItems: 4,
+      defaultTargetWidth: 720,
+    );
     for (final post in posts.take(4)) {
       final media = asList(asMap(post)['media']);
       for (final raw in media.take(1)) {
@@ -1276,7 +1335,10 @@ class _SocialScreenState extends State<SocialScreen> {
         );
         if (!source.isHls && source.url.isNotEmpty) {
           final resolved = resolveMediaUrl(source.url) ?? source.url;
-          appVideoPrefetchQueue.enqueue(resolved, headers: widget.client.mediaHeadersForUrl(resolved));
+          appVideoPrefetchQueue.enqueue(
+            resolved,
+            headers: widget.client.mediaHeadersForUrl(resolved),
+          );
         }
       }
     }
@@ -1323,7 +1385,9 @@ class _SocialScreenState extends State<SocialScreen> {
 
   Future<void> _syncStoredCatalog(List<DiscoverCatalogOption> catalogs) async {
     final stored = _selectedCatalog.value;
-    if (stored == null || catalogs.any((option) => option.slug == stored)) return;
+    if (stored == null || catalogs.any((option) => option.slug == stored)) {
+      return;
+    }
     _selectedCatalog.value = null;
     await widget.client.storage.setDiscoverCatalog(null);
     unawaited(_searchPeople());
@@ -1385,13 +1449,15 @@ class _SocialScreenState extends State<SocialScreen> {
     final next = _SocialSection.values[index];
     setState(() => section = next);
     if (next == _SocialSection.discover) {
-      if (_discoverState.value.data.isEmpty && !(_discoverState.value.loading)) {
+      if (_discoverState.value.data.isEmpty &&
+          !(_discoverState.value.loading)) {
         await _searchPeople();
       }
       return;
     }
     if (next == _SocialSection.communities) {
-      if (_communityListState.value.items.isEmpty && !_communityListState.value.loading) {
+      if (_communityListState.value.items.isEmpty &&
+          !_communityListState.value.loading) {
         await _refreshCommunities();
       } else {
         unawaited(_loadCommunities(reset: false));
@@ -1413,7 +1479,9 @@ class _SocialScreenState extends State<SocialScreen> {
 
   Future<void> _refreshConversations() async {
     try {
-      final result = asMap(await widget.client.get('/v1/social/conversations?limit=30'));
+      final result = asMap(
+        await widget.client.get('/v1/social/conversations?limit=30'),
+      );
       if (!mounted) return;
       setState(() => conversations = asList(result['items']));
       unawaited(_listCache.saveValue('conversations', conversations));
@@ -1443,14 +1511,12 @@ class _SocialScreenState extends State<SocialScreen> {
                   ),
                   Expanded(
                     child: blocked.isEmpty
-                        ? const Center(
-                            child: Text('You have not blocked anyone.'),
-                          )
+                        ? Center(child: Text('You have not blocked anyone.'))
                         : ListView(
                             children: blocked
                                 .map(
                                   (account) => ListTile(
-                                    leading: const CircleAvatar(
+                                    leading: CircleAvatar(
                                       child: Icon(Icons.person_off_outlined),
                                     ),
                                     title: Text(
@@ -1482,7 +1548,7 @@ class _SocialScreenState extends State<SocialScreen> {
                                           }
                                         }
                                       },
-                                      child: const Text('Unblock'),
+                                      child: Text('Unblock'),
                                     ),
                                   ),
                                 )
@@ -1516,7 +1582,9 @@ class _SocialScreenState extends State<SocialScreen> {
     if (id.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This profile is not available right now.')),
+          const SnackBar(
+            content: Text('This profile is not available right now.'),
+          ),
         );
       }
       return;
@@ -1590,8 +1658,9 @@ class _SocialScreenState extends State<SocialScreen> {
         .toSet();
     return community['ownerUserId']?.toString() == accountId ||
         managedMerchantIds.contains(community['ownerMerchantId']?.toString()) ||
-        managedBusinessIds
-            .contains(community['ownerBusinessAccountId']?.toString());
+        managedBusinessIds.contains(
+          community['ownerBusinessAccountId']?.toString(),
+        );
   }
 
   String? _communityCatalogDisplayName(String? slug) {
@@ -1618,7 +1687,8 @@ class _SocialScreenState extends State<SocialScreen> {
         final slug = row['slug']?.toString().trim() ?? '';
         if (slug.isEmpty || !slugs.add(slug)) continue;
         final name =
-            (row['displayName'] ?? row['display_name'])?.toString().trim() ?? '';
+            (row['displayName'] ?? row['display_name'])?.toString().trim() ??
+            '';
         catalogs.add(
           DiscoverCatalogOption(
             slug: slug,
@@ -1645,7 +1715,9 @@ class _SocialScreenState extends State<SocialScreen> {
     List<DiscoverCatalogOption> catalogs,
   ) async {
     final stored = _communityCatalog.value;
-    if (stored == null || catalogs.any((option) => option.slug == stored)) return;
+    if (stored == null || catalogs.any((option) => option.slug == stored)) {
+      return;
+    }
     _communityCatalog.value = null;
     await widget.client.storage.setCommunityCatalog(null);
     unawaited(_loadCommunities(reset: true));
@@ -1719,8 +1791,11 @@ class _SocialScreenState extends State<SocialScreen> {
         if (id != null) items.putIfAbsent(id, () => item);
       }
       final ordered = items.values.toList()
-        ..sort((a, b) =>
-            (_isJoinedCommunity(b) ? 1 : 0).compareTo(_isJoinedCommunity(a) ? 1 : 0));
+        ..sort(
+          (a, b) => (_isJoinedCommunity(b) ? 1 : 0).compareTo(
+            _isJoinedCommunity(a) ? 1 : 0,
+          ),
+        );
       final combined = append ? [...previous.items, ...ordered] : ordered;
       final unique = <String, Map<String, dynamic>>{};
       for (final item in combined) {
@@ -1746,10 +1821,10 @@ class _SocialScreenState extends State<SocialScreen> {
   }
 
   Future<void> _refreshCommunities() => Future.wait<dynamic>([
-        _load(),
-        _loadCommunityCatalogs(),
-        _loadCommunities(reset: true),
-      ]);
+    _load(),
+    _loadCommunityCatalogs(),
+    _loadCommunities(reset: true),
+  ]);
 
   void _replaceCommunityItem(String id, Map<String, dynamic> replacement) {
     Map<String, dynamic> patch(Map<String, dynamic> item) =>
@@ -1783,7 +1858,9 @@ class _SocialScreenState extends State<SocialScreen> {
       final result = asMap(
         await widget.client.post('/v1/social/communities/$id/join'),
       );
-      final status = result['status']?.toString() == 'pending' ? 'pending' : desired;
+      final status = result['status']?.toString() == 'pending'
+          ? 'pending'
+          : desired;
       _replaceCommunityItem(id, {...optimistic, 'membershipStatus': status});
       if (mounted) setState(() {});
     } catch (cause) {
@@ -1897,14 +1974,12 @@ class _SocialScreenState extends State<SocialScreen> {
                   ),
                   Expanded(
                     child: requests.isEmpty
-                        ? const Center(
-                            child: Text('No one is waiting to join.'),
-                          )
+                        ? Center(child: Text('No one is waiting to join.'))
                         : ListView(
                             children: requests
                                 .map(
                                   (request) => ListTile(
-                                    leading: const CircleAvatar(
+                                    leading: CircleAvatar(
                                       child: Icon(Icons.person_outline),
                                     ),
                                     title: Text(
@@ -1938,7 +2013,7 @@ class _SocialScreenState extends State<SocialScreen> {
                                               }
                                             }
                                           },
-                                          child: const Text('Decline'),
+                                          child: Text('Decline'),
                                         ),
                                         FilledButton.tonal(
                                           onPressed: () async {
@@ -1962,7 +2037,7 @@ class _SocialScreenState extends State<SocialScreen> {
                                               }
                                             }
                                           },
-                                          child: const Text('Approve'),
+                                          child: Text('Approve'),
                                         ),
                                       ],
                                     ),
@@ -2070,7 +2145,7 @@ class _SocialScreenState extends State<SocialScreen> {
               borderRadius: BorderRadius.circular(14),
               child: ListTile(
                 dense: true,
-                leading: const Icon(Icons.info_outline),
+                leading: Icon(Icons.info_outline),
                 title: Text(
                   error!,
                   maxLines: 2,
@@ -2078,7 +2153,7 @@ class _SocialScreenState extends State<SocialScreen> {
                 ),
                 trailing: IconButton(
                   onPressed: () => unawaited(_load()),
-                  icon: const Icon(Icons.refresh),
+                  icon: Icon(Icons.refresh),
                 ),
               ),
             ),
@@ -2200,13 +2275,14 @@ class _SocialScreenState extends State<SocialScreen> {
           child: Center(
             child: FilledButton.tonal(
               onPressed: () => unawaited(_loadMorePosts()),
-              child: const Text('Load more'),
+              child: Text('Load more'),
             ),
           ),
         ),
     ];
 
-    final itemCount = headerWidgets.length + posts.length + footerWidgets.length;
+    final itemCount =
+        headerWidgets.length + posts.length + footerWidgets.length;
     return RefreshIndicator(
       onRefresh: () => _load(refreshDiscovery: true),
       child: ListView.builder(
@@ -2243,20 +2319,31 @@ class _SocialScreenState extends State<SocialScreen> {
     return ValueListenableBuilder<ConnectionStateLabel>(
       valueListenable: widget.client.connectionState,
       builder: (context, state, _) {
-        final offline = widget.client.offline || state != ConnectionStateLabel.connected;
-        final label = offline ? 'Offline ? showing saved posts' : 'Saved posts ? pull to refresh';
-        final icon = offline ? Icons.wifi_off_rounded : Icons.cloud_done_outlined;
+        final offline =
+            widget.client.offline || state != ConnectionStateLabel.connected;
+        final label = offline
+            ? 'Offline ? showing saved posts'
+            : 'Saved posts ? pull to refresh';
+        final icon = offline
+            ? Icons.wifi_off_rounded
+            : Icons.cloud_done_outlined;
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+            color: Theme.of(context).colorScheme.surfaceContainerHighest
+                .withValues(alpha: 0.7),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Row(
             children: [
               Icon(icon, size: 16),
-              const SizedBox(width: 8),
-              Expanded(child: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
             ],
           ),
         );
@@ -2378,8 +2465,8 @@ class _SocialScreenState extends State<SocialScreen> {
                     url: product['imageUrl']?.toString(),
                     fit: BoxFit.cover,
                     cacheWidth: 420,
-                    fallback: const ColoredBox(
-                      color: Color(0xFFF0EAD9),
+                    fallback: ColoredBox(
+                      color: AppColors.surfaceLow(context),
                       child: Icon(Icons.shopping_bag_outlined, size: 36),
                     ),
                   ),
@@ -2391,8 +2478,8 @@ class _SocialScreenState extends State<SocialScreen> {
                         merchantId,
                         initialProductId: product['id']?.toString(),
                       ),
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const Text('Add'),
+                      icon: Icon(Icons.add_rounded, size: 18),
+                      label: Text('Add'),
                     ),
                   ),
                 ],
@@ -2407,9 +2494,9 @@ class _SocialScreenState extends State<SocialScreen> {
                     name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
+                    style: TextStyle(fontWeight: FontWeight.w800),
                   ),
-                  const SizedBox(height: 2),
+                  SizedBox(height: 2),
                   Text(
                     '${merchant['displayName'] ?? product['merchantName'] ?? 'Local business'} · ${money(product['basePriceMinor'] as num?, product['currency']?.toString())}',
                     maxLines: 1,
@@ -2460,8 +2547,8 @@ class _SocialScreenState extends State<SocialScreen> {
         children: [
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            leading: const Icon(Icons.groups_rounded),
-            title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+            leading: Icon(Icons.groups_rounded),
+            title: Text(name, style: TextStyle(fontWeight: FontWeight.w700)),
             subtitle: Text(
               rules.isEmpty ? 'Community discussion' : 'Rules: $rules',
               maxLines: 3,
@@ -2473,7 +2560,7 @@ class _SocialScreenState extends State<SocialScreen> {
                 setState(() => selectedCommunityId = null);
                 unawaited(_load());
               },
-              icon: const Icon(Icons.close),
+              icon: Icon(Icons.close),
             ),
           ),
           if (communityDetails['joinRequiresApproval'] == true)
@@ -2482,8 +2569,8 @@ class _SocialScreenState extends State<SocialScreen> {
               child: Text(
                 'Joining requires approval from the owner or an admin with approve permission. '
                 'Pending requests are visible to them in Requests.',
-                style: const TextStyle(
-                  color: Color(0xFF68716B),
+                style: TextStyle(
+                  color: AppColors.muted(context),
                   fontSize: 12,
                   height: 1.35,
                 ),
@@ -2498,7 +2585,7 @@ class _SocialScreenState extends State<SocialScreen> {
     margin: const EdgeInsets.only(bottom: 8),
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(
-      color: const Color(0xFFF7F1EA),
+      color: AppColors.surfaceLow(context),
       borderRadius: BorderRadius.circular(16),
     ),
     child: Column(
@@ -2506,9 +2593,9 @@ class _SocialScreenState extends State<SocialScreen> {
       children: [
         Text(
           'Follow requests · ${followRequests.length}',
-          style: const TextStyle(fontWeight: FontWeight.w800),
+          style: TextStyle(fontWeight: FontWeight.w800),
         ),
-        const SizedBox(height: 6),
+        SizedBox(height: 6),
         ...followRequests.map(
           (request) => Row(
             children: [
@@ -2521,12 +2608,12 @@ class _SocialScreenState extends State<SocialScreen> {
               TextButton(
                 onPressed: () =>
                     _decideFollow(request['userId'].toString(), 'decline'),
-                child: const Text('Decline'),
+                child: Text('Decline'),
               ),
               FilledButton.tonal(
                 onPressed: () =>
                     _decideFollow(request['userId'].toString(), 'accept'),
-                child: const Text('Approve'),
+                child: Text('Approve'),
               ),
             ],
           ),
@@ -2551,13 +2638,13 @@ class _SocialScreenState extends State<SocialScreen> {
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           itemCount: trending.take(8).length,
-          separatorBuilder: (_, _) => const SizedBox(width: 10),
+          separatorBuilder: (_, _) => SizedBox(width: 10),
           itemBuilder: (context, index) {
             final product = trending[index];
             return SizedBox(
               width: 218,
               child: Material(
-                color: const Color(0xFF20261F),
+                color: AppColors.surfaceHigh(context),
                 borderRadius: BorderRadius.circular(18),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(18),
@@ -2575,7 +2662,7 @@ class _SocialScreenState extends State<SocialScreen> {
                           product['name']?.toString() ?? 'Popular item',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w800,
                           ),
@@ -2584,10 +2671,7 @@ class _SocialScreenState extends State<SocialScreen> {
                           '${product['merchantName'] ?? 'Local business'} · ${money(product['priceMinor'] as num?, product['currency']?.toString())}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12,
-                          ),
+                          style: TextStyle(color: Colors.white70, fontSize: 12),
                         ),
                       ],
                     ),
@@ -2598,7 +2682,7 @@ class _SocialScreenState extends State<SocialScreen> {
           },
         ),
       ),
-      const SizedBox(height: 6),
+      SizedBox(height: 6),
     ],
   );
 
@@ -2615,7 +2699,7 @@ class _SocialScreenState extends State<SocialScreen> {
           onSubmitted: (_) => unawaited(_searchPeople()),
           decoration: InputDecoration(
             hintText: 'Find people, shops, and organizations',
-            prefixIcon: const Icon(Icons.search_rounded),
+            prefixIcon: Icon(Icons.search_rounded),
             suffixIcon: IconButton(
               onPressed: _searchPeople,
               icon: ValueListenableBuilder<_DiscoverResultsState>(
@@ -2625,12 +2709,12 @@ class _SocialScreenState extends State<SocialScreen> {
                         dimension: 18,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Icon(Icons.arrow_forward_rounded),
+                    : Icon(Icons.arrow_forward_rounded),
               ),
             ),
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         ValueListenableBuilder<_DiscoverCatalogsState>(
           valueListenable: _catalogState,
           builder: (context, catalogState, _) => DiscoverCatalogSelector(
@@ -2642,7 +2726,7 @@ class _SocialScreenState extends State<SocialScreen> {
             onRetry: _loadCatalogs,
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         ValueListenableBuilder<_DiscoverResultsState>(
           valueListenable: _discoverState,
           builder: (context, state, _) => _discoverResults(state),
@@ -2662,11 +2746,11 @@ class _SocialScreenState extends State<SocialScreen> {
       return Column(
         children: [
           Text(state.error!, textAlign: TextAlign.center),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           FilledButton.icon(
             key: const ValueKey('discover-results-retry'),
             onPressed: _searchPeople,
-            icon: const Icon(Icons.refresh_rounded),
+            icon: Icon(Icons.refresh_rounded),
             label: Text(l10n.discoverRetry),
           ),
         ],
@@ -2675,12 +2759,13 @@ class _SocialScreenState extends State<SocialScreen> {
     final data = state.data;
     final catalog = _selectedCatalog.value;
     final children = <Widget>[
-      if (catalog == null) ..._discoveryGroup(
-        l10n.discoverPeople,
-        asList(data['users']),
-        Icons.person_outline_rounded,
-        fallbackHandle: 'people',
-      ),
+      if (catalog == null)
+        ..._discoveryGroup(
+          l10n.discoverPeople,
+          asList(data['users']),
+          Icons.person_outline_rounded,
+          fallbackHandle: 'people',
+        ),
       ..._discoveryGroup(
         l10n.discoverMerchants,
         asList(data['merchants']),
@@ -2710,7 +2795,7 @@ class _SocialScreenState extends State<SocialScreen> {
               FilledButton.tonalIcon(
                 key: const ValueKey('discover-clear-filter'),
                 onPressed: _clearDiscoverFilters,
-                icon: const Icon(Icons.close_rounded),
+                icon: Icon(Icons.close_rounded),
                 label: Text(l10n.discoverClearFilter),
               ),
           ],
@@ -2752,7 +2837,7 @@ class _SocialScreenState extends State<SocialScreen> {
                 account['name']?.toString() ?? 'Account',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
+                style: TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: Text(
                 '@${account['handle'] ?? fallbackHandle} · ${followState['followerCount'] ?? 0} followers',
@@ -2765,7 +2850,7 @@ class _SocialScreenState extends State<SocialScreen> {
                   IconButton(
                     tooltip: 'Message',
                     onPressed: () => _startMessage(account),
-                    icon: const Icon(Icons.chat_bubble_outline_rounded),
+                    icon: Icon(Icons.chat_bubble_outline_rounded),
                   ),
                   TextButton(
                     onPressed: () => _follow(followState),
@@ -2785,7 +2870,7 @@ class _SocialScreenState extends State<SocialScreen> {
           ],
         );
       }),
-      const SizedBox(height: 12),
+      SizedBox(height: 12),
     ];
   }
 
@@ -2793,78 +2878,79 @@ class _SocialScreenState extends State<SocialScreen> {
     onRefresh: _refreshCommunities,
     child: ValueListenableBuilder<_DiscoverCatalogsState>(
       valueListenable: _communityCatalogState,
-      builder: (context, catalogState, _) => ValueListenableBuilder<_CommunityListState>(
-        valueListenable: _communityListState,
-        builder: (context, listState, _) {
-          final l10n = AppLocalizations.of(context);
-          return ListView(
-            key: const PageStorageKey<String>('social-communities-list'),
-            scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            children: [
-              Row(
+      builder: (context, catalogState, _) =>
+          ValueListenableBuilder<_CommunityListState>(
+            valueListenable: _communityListState,
+            builder: (context, listState, _) {
+              final l10n = AppLocalizations.of(context);
+              return ListView(
+                key: const PageStorageKey<String>('social-communities-list'),
+                scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 children: [
-                  Expanded(
-                    child: Text(
-                      l10n.communityFindYourPeople,
-                      style: Theme.of(context).textTheme.titleLarge
-                          ?.copyWith(fontWeight: FontWeight.w800),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          l10n.communityFindYourPeople,
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      FilledButton.icon(
+                        key: const ValueKey('community-create-button'),
+                        onPressed: _createCommunity,
+                        icon: Icon(Icons.add),
+                        label: Text(l10n.communityCreate),
+                      ),
+                    ],
+                  ),
+                  SizedBox(height: 4),
+                  Text(l10n.communityFindSubtitle),
+                  SizedBox(height: 12),
+                  Semantics(
+                    textField: true,
+                    label: l10n.communitySearchSemantics,
+                    child: TextField(
+                      key: const ValueKey('community-search-field'),
+                      controller: _communitySearchController,
+                      onChanged: _onCommunitySearchChanged,
+                      decoration: InputDecoration(
+                        hintText: l10n.communitySearchHint,
+                        prefixIcon: Icon(Icons.search_rounded),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 14,
+                        ),
+                        border: const OutlineInputBorder(),
+                      ),
                     ),
                   ),
-                  FilledButton.icon(
-                    key: const ValueKey('community-create-button'),
-                    onPressed: _createCommunity,
-                    icon: const Icon(Icons.add),
-                    label: Text(l10n.communityCreate),
+                  if (_communityCatalog.value != null ||
+                      _communitySearchController.text.trim().isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        key: const ValueKey('community-clear-filters'),
+                        onPressed: _clearCommunityFilters,
+                        icon: Icon(Icons.close_rounded),
+                        label: Text(l10n.communityClearFilter),
+                      ),
+                    ),
+                  _CommunityCatalogSelector(
+                    catalogs: catalogState.catalogs,
+                    selectedCatalog: _communityCatalog,
+                    loading: catalogState.loading,
+                    error: catalogState.error,
+                    onSelect: _selectCommunityCatalog,
+                    onRetry: _loadCommunityCatalogs,
                   ),
+                  SizedBox(height: 12),
+                  ..._communitySectionWidgets(context, listState, l10n),
                 ],
-              ),
-              const SizedBox(height: 4),
-              Text(l10n.communityFindSubtitle),
-              const SizedBox(height: 12),
-              Semantics(
-                textField: true,
-                label: l10n.communitySearchSemantics,
-                child: TextField(
-                  key: const ValueKey('community-search-field'),
-                  controller: _communitySearchController,
-                  onChanged: _onCommunitySearchChanged,
-                  decoration: InputDecoration(
-                    hintText: l10n.communitySearchHint,
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 14,
-                    ),
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-              ),
-              if (_communityCatalog.value != null ||
-                  _communitySearchController.text.trim().isNotEmpty)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    key: const ValueKey('community-clear-filters'),
-                    onPressed: _clearCommunityFilters,
-                    icon: const Icon(Icons.close_rounded),
-                    label: Text(l10n.communityClearFilter),
-                  ),
-                ),
-              _CommunityCatalogSelector(
-                catalogs: catalogState.catalogs,
-                selectedCatalog: _communityCatalog,
-                loading: catalogState.loading,
-                error: catalogState.error,
-                onSelect: _selectCommunityCatalog,
-                onRetry: _loadCommunityCatalogs,
-              ),
-              const SizedBox(height: 12),
-              ..._communitySectionWidgets(context, listState, l10n),
-            ],
-          );
-        },
-      ),
+              );
+            },
+          ),
     ),
   );
 
@@ -2901,7 +2987,7 @@ class _SocialScreenState extends State<SocialScreen> {
           child: FilledButton.tonalIcon(
             key: const ValueKey('community-list-retry'),
             onPressed: () => unawaited(_loadCommunities(reset: true)),
-            icon: const Icon(Icons.refresh_rounded),
+            icon: Icon(Icons.refresh_rounded),
             label: Text(l10n.communityRetry),
           ),
         ),
@@ -2950,10 +3036,9 @@ class _SocialScreenState extends State<SocialScreen> {
         Center(
           child: FilledButton.tonalIcon(
             key: const ValueKey('community-load-more'),
-            onPressed: () => unawaited(
-              _loadCommunities(offset: state.offset, append: true),
-            ),
-            icon: const Icon(Icons.expand_more_rounded),
+            onPressed: () =>
+                unawaited(_loadCommunities(offset: state.offset, append: true)),
+            icon: Icon(Icons.expand_more_rounded),
             label: Text(l10n.communityLoadMore),
           ),
         ),
@@ -2976,12 +3061,8 @@ class _SocialScreenState extends State<SocialScreen> {
         : l10n.communityGroup;
     final catalogLabel = masked
         ? null
-        : _communityCatalogDisplayName(
-            community['catalog']?.toString(),
-          );
-    final avatarUrl = resolveMediaUrl(
-      community['avatarUrl']?.toString(),
-    );
+        : _communityCatalogDisplayName(community['catalog']?.toString());
+    final avatarUrl = resolveMediaUrl(community['avatarUrl']?.toString());
     return Semantics(
       button: true,
       label: l10n.communityCardSemantics(name),
@@ -3002,7 +3083,7 @@ class _SocialScreenState extends State<SocialScreen> {
                       height: 44,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
-                        color: const Color(0xFFE8F1EA),
+                        color: AppColors.successSurface(context),
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: avatarUrl != null
@@ -3015,22 +3096,22 @@ class _SocialScreenState extends State<SocialScreen> {
                               defaultTargetWidth: 160,
                               useBlurPlaceholder: false,
                               showRetry: false,
-                              fallback: const Icon(Icons.groups_rounded, size: 22),
+                              fallback: Icon(Icons.groups_rounded, size: 22),
                             )
-                          : const Icon(Icons.groups_rounded, size: 22),
+                          : Icon(Icons.groups_rounded, size: 22),
                     ),
-                    const SizedBox(width: 10),
+                    SizedBox(width: 10),
                   ],
                   Expanded(
                     child: Text(
                       name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.w800,
                         fontSize: 16,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  SizedBox(width: 8),
                   Chip(
                     key: ValueKey('community-type-$id'),
                     label: Text(typeLabel),
@@ -3039,25 +3120,25 @@ class _SocialScreenState extends State<SocialScreen> {
                 ],
               ),
               if (!masked) ...[
-                const SizedBox(height: 6),
+                SizedBox(height: 6),
                 Text(
                   community['description']?.toString() ?? '',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF5F6A62),
+                  style: TextStyle(
+                    color: AppColors.muted(context),
                     height: 1.35,
                   ),
                 ),
                 if (catalogLabel != null) ...[
-                  const SizedBox(height: 6),
+                  SizedBox(height: 6),
                   Chip(
                     label: Text(catalogLabel),
                     visualDensity: VisualDensity.compact,
                   ),
                 ],
               ],
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -3068,8 +3149,8 @@ class _SocialScreenState extends State<SocialScreen> {
                       l10n.communityMembersCount(
                         (community['memberCount'] as num?)?.toInt() ?? 0,
                       ),
-                      style: const TextStyle(
-                        color: Color(0xFF68716B),
+                      style: TextStyle(
+                        color: AppColors.muted(context),
                         fontSize: 13,
                       ),
                     ),
@@ -3082,7 +3163,7 @@ class _SocialScreenState extends State<SocialScreen> {
                       child: TextButton.icon(
                         onPressed: () =>
                             unawaited(_manageCommunityRequests(community)),
-                        icon: const Icon(Icons.how_to_reg_outlined),
+                        icon: Icon(Icons.how_to_reg_outlined),
                         label: Text(l10n.communityRequests),
                       ),
                     ),
@@ -3096,14 +3177,13 @@ class _SocialScreenState extends State<SocialScreen> {
                               builder: (_) => _CommunityManagementScreen(
                                 client: widget.client,
                                 community: asMap(community),
-                                onChanged: () => unawaited(
-                                  _refreshCommunities(),
-                                ),
+                                onChanged: () =>
+                                    unawaited(_refreshCommunities()),
                               ),
                             ),
                           ),
                         ),
-                        icon: const Icon(Icons.tune_outlined),
+                        icon: Icon(Icons.tune_outlined),
                         label: Text(l10n.communityManage),
                       ),
                     ),
@@ -3112,7 +3192,7 @@ class _SocialScreenState extends State<SocialScreen> {
                       constraints: const BoxConstraints(minHeight: 48),
                       child: TextButton.icon(
                         onPressed: () => unawaited(_editCommunity(community)),
-                        icon: const Icon(Icons.edit_outlined),
+                        icon: Icon(Icons.edit_outlined),
                         label: Text(l10n.communityEditTitle),
                       ),
                     ),
@@ -3122,7 +3202,7 @@ class _SocialScreenState extends State<SocialScreen> {
                       child: OutlinedButton.icon(
                         key: ValueKey('community-leave-$id'),
                         onPressed: () => unawaited(_leaveCommunity(community)),
-                        icon: const Icon(Icons.exit_to_app_rounded),
+                        icon: Icon(Icons.exit_to_app_rounded),
                         label: Text(l10n.communityLeave),
                       ),
                     )
@@ -3131,7 +3211,7 @@ class _SocialScreenState extends State<SocialScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Text(
                         l10n.communityRequestPending,
-                        style: const TextStyle(color: Color(0xFF68716B)),
+                        style: TextStyle(color: AppColors.muted(context)),
                       ),
                     )
                   else
@@ -3154,7 +3234,7 @@ class _SocialScreenState extends State<SocialScreen> {
                     ),
                 ],
               ),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               const Divider(height: 1),
             ],
           ),
@@ -3175,7 +3255,7 @@ class _SocialScreenState extends State<SocialScreen> {
           style: Theme.of(context).textTheme.titleLarge
               ?.copyWith(fontWeight: FontWeight.w800),
         ),
-        const SizedBox(height: 10),
+        SizedBox(height: 10),
         if (conversations.isEmpty)
           _emptyState(
             'Your inbox is quiet',
@@ -3215,7 +3295,7 @@ class _SocialScreenState extends State<SocialScreen> {
                             key: ValueKey('req'),
                             label: Text('Request'),
                           )
-                        : const Icon(
+                        : Icon(
                             Icons.chevron_right_rounded,
                             key: ValueKey('chev'),
                           ),
@@ -3235,17 +3315,17 @@ class _SocialScreenState extends State<SocialScreen> {
     padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 18),
     child: Column(
       children: [
-        Icon(icon, size: 42, color: const Color(0xFF7A8379)),
-        const SizedBox(height: 12),
+        Icon(icon, size: 42, color: AppColors.muted(context)),
+        SizedBox(height: 12),
         Text(
           title,
-          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
+          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
         ),
-        const SizedBox(height: 5),
+        SizedBox(height: 5),
         Text(
           body,
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Color(0xFF68716B)),
+          style: TextStyle(color: AppColors.muted(context)),
         ),
       ],
     ),

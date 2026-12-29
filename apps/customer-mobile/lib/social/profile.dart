@@ -40,13 +40,13 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: const Icon(Icons.camera_alt_outlined),
-              title: const Text('Take a photo'),
+              leading: Icon(Icons.camera_alt_outlined),
+              title: Text('Take a photo'),
               onTap: () => Navigator.pop(context, ImageSource.camera),
             ),
             ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Choose from gallery'),
+              leading: Icon(Icons.photo_library_outlined),
+              title: Text('Choose from gallery'),
               onTap: () => Navigator.pop(context, ImageSource.gallery),
             ),
           ],
@@ -105,7 +105,9 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
         );
         await widget.client.storage.clearApiCache();
         await evictCachedAppImage(previousAvatar);
-        final nextResolved = _socialAbsoluteUrl(updated['avatarUrl']?.toString());
+        final nextResolved = _socialAbsoluteUrl(
+          updated['avatarUrl']?.toString(),
+        );
         await evictCachedAppImage(nextResolved);
         widget.client.session?.user['avatarUrl'] = updated['avatarUrl'];
       }
@@ -144,7 +146,7 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
             style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w800),
           ),
-          const SizedBox(height: 14),
+          SizedBox(height: 14),
           Align(
             alignment: Alignment.center,
             child: Column(
@@ -157,7 +159,10 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
                   backgroundImage: avatarBytes != null
                       ? MemoryImage(avatarBytes!)
                       : _profileAvatarUrl != null
-                      ? appCachedImageProvider(_profileAvatarUrl!, memCacheWidth: 240)
+                      ? appCachedImageProvider(
+                          _profileAvatarUrl!,
+                          memCacheWidth: 240,
+                        )
                       : null,
                   child: avatarBytes == null && _profileAvatarUrl == null
                       ? Text(
@@ -168,17 +173,17 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
                                     .characters
                                     .first
                                     .toUpperCase(),
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 28,
                             fontWeight: FontWeight.w800,
                           ),
                         )
                       : null,
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: 8),
                 TextButton.icon(
                   onPressed: busy ? null : _pickAvatar,
-                  icon: const Icon(Icons.photo_camera_outlined),
+                  icon: Icon(Icons.photo_camera_outlined),
                   label: Text(
                     avatarBytes == null
                         ? 'Change photo'
@@ -225,7 +230,7 @@ class _SocialProfileEditorState extends State<_SocialProfileEditor> {
             onChanged: (value) =>
                 setState(() => visibility = value ?? 'public'),
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
             child: FilledButton(
@@ -379,16 +384,19 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
         children: [
           Card(
             child: ListTile(
-              leading: const Icon(Icons.storefront_rounded),
-              title: const Text('Business shop'),
-              subtitle: const Text('Browse products shared by this business.'),
+              leading: Icon(Icons.storefront_rounded),
+              title: Text('Business shop'),
+              subtitle: Text('Browse products shared by this business.'),
             ),
           ),
         ],
       );
     }
     if (shopLoading && shopProducts.isEmpty) {
-      return ConnectingLoader(message: 'Loading shop products…', onRetry: _load);
+      return ConnectingLoader(
+        message: 'Loading shop products…',
+        onRetry: _load,
+      );
     }
     final parentCategories = shopCategories
         .where((category) => category['parentId'] == null)
@@ -421,21 +429,21 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
                     MerchantScreen(client: widget.client, merchantId: id),
               ),
             ),
-            icon: const Icon(Icons.storefront_rounded),
-            label: const Text('Order from this store'),
+            icon: Icon(Icons.storefront_rounded),
+            label: Text('Order from this store'),
           ),
           if (shopCategories.isNotEmpty) ...[
-            const SizedBox(height: 14),
+            SizedBox(height: 14),
             SizedBox(
               height: 42,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: parentCategories.length + 1,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                separatorBuilder: (_, _) => SizedBox(width: 8),
                 itemBuilder: (context, index) {
                   if (index == 0) {
                     return ChoiceChip(
-                      label: const Text('All'),
+                      label: Text('All'),
                       selected: selectedShopCategoryId == null,
                       onSelected: (_) =>
                           setState(() => selectedShopCategoryId = null),
@@ -459,13 +467,13 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
               ),
             ),
             if (children.isNotEmpty) ...[
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               SizedBox(
                 height: 42,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: children.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  separatorBuilder: (_, _) => SizedBox(width: 8),
                   itemBuilder: (context, index) {
                     final category = children[index];
                     final categoryId = category['id']?.toString();
@@ -486,7 +494,7 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
               ),
             ],
           ],
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           for (final product in visibleProducts)
             Card(
               child: ListTile(
@@ -496,8 +504,8 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
                   child: AppNetworkImage(
                     url: product['imageUrl']?.toString(),
                     fit: BoxFit.cover,
-                    fallback: const ColoredBox(
-                      color: Color(0xFFF0EAD9),
+                    fallback: ColoredBox(
+                      color: AppColors.surfaceLow(context),
                       child: Icon(Icons.shopping_bag_outlined),
                     ),
                   ),
@@ -512,7 +520,7 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
-                trailing: const Icon(Icons.add_circle_outline_rounded),
+                trailing: Icon(Icons.add_circle_outline_rounded),
                 onTap: () => _openMerchantProduct(product),
               ),
             ),
@@ -548,13 +556,13 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
             size: 42,
             color: Theme.of(context).colorScheme.error,
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Text(error!, textAlign: TextAlign.center),
           Center(
             child: OutlinedButton.icon(
               onPressed: _load,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Try again'),
+              icon: Icon(Icons.refresh_rounded),
+              label: Text('Try again'),
             ),
           ),
         ],
@@ -567,10 +575,10 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.lock_outline_rounded, size: 38),
-              const SizedBox(height: 10),
-              const Text('This profile is private.'),
-              const SizedBox(height: 6),
+              Icon(Icons.lock_outline_rounded, size: 38),
+              SizedBox(height: 10),
+              Text('This profile is private.'),
+              SizedBox(height: 6),
               Text(
                 waitingFollow
                     ? 'Your follow request is waiting for approval.'
@@ -659,13 +667,13 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
         if ((description ?? '').trim().isNotEmpty)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.info_outline_rounded),
+            leading: Icon(Icons.info_outline_rounded),
             title: Text(description!),
           ),
         if (rating != null)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.star_rounded),
+            leading: Icon(Icons.star_rounded),
             title: Text('$rating rating'),
             subtitle: merchantDetails['ratingCount'] == null
                 ? null
@@ -674,7 +682,7 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
         if (address != null)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.location_on_outlined),
+            leading: Icon(Icons.location_on_outlined),
             title: Text(address.toString()),
           ),
         if (latitude != null && longitude != null)
@@ -688,21 +696,21 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
         if ((phone ?? '').isNotEmpty)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.call_outlined),
+            leading: Icon(Icons.call_outlined),
             title: Text(phone!),
             onTap: () => launchUrl(Uri(scheme: 'tel', path: phone)),
           ),
         if ((email ?? '').isNotEmpty)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.email_outlined),
+            leading: Icon(Icons.email_outlined),
             title: Text(email!),
             onTap: () => launchUrl(Uri(scheme: 'mailto', path: email)),
           ),
         if ((website ?? '').isNotEmpty)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.open_in_new_rounded),
+            leading: Icon(Icons.open_in_new_rounded),
             title: Text(website!),
             onTap: () => launchUrl(Uri.parse(website)),
           ),
@@ -710,7 +718,7 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
           ...hours.map(
             (entry) => ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.schedule_outlined),
+              leading: Icon(Icons.schedule_outlined),
               title: Text('${entry['label'] ?? entry['day'] ?? ''}'),
               subtitle: Text(
                 entry['closed'] == true
@@ -736,7 +744,7 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(count, style: const TextStyle(fontWeight: FontWeight.w800)),
+              Text(count, style: TextStyle(fontWeight: FontWeight.w800)),
               Text(label, style: Theme.of(context).textTheme.bodySmall),
             ],
           ),
@@ -786,52 +794,94 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
           Row(
             children: [
               _profileAvatar(name),
-              const SizedBox(width: 18),
+              SizedBox(width: 18),
               Expanded(
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    _profileStat('Posts', '${profile['postCount'] ?? posts.length}'),
-                    _profileStat('Followers', '${currentProfile['followerCount'] ?? 0}', onTap: () => _openConnections('followers')),
+                    _profileStat(
+                      'Posts',
+                      '${profile['postCount'] ?? posts.length}',
+                    ),
+                    _profileStat(
+                      'Followers',
+                      '${currentProfile['followerCount'] ?? 0}',
+                      onTap: () => _openConnections('followers'),
+                    ),
                     if (type == 'user')
-                      _profileStat('Following', '${currentProfile['followingCount'] ?? 0}', onTap: () => _openConnections('following')),
+                      _profileStat(
+                        'Following',
+                        '${currentProfile['followingCount'] ?? 0}',
+                        onTap: () => _openConnections('following'),
+                      ),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 6,
             children: [
-              Text(name, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
-              if (profile['isVerified'] == true || profile['verified'] == true || merchantDetails['isVerified'] == true)
+              Text(
+                name,
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              if (profile['isVerified'] == true ||
+                  profile['verified'] == true ||
+                  merchantDetails['isVerified'] == true)
                 Icon(Icons.verified_rounded, size: 18, color: scheme.primary),
-              if (isMerchant || type == 'business' || profile['isBusinessAccount'] == true)
-                const Icon(Icons.storefront_rounded, size: 18),
+              if (isMerchant ||
+                  type == 'business' ||
+                  profile['isBusinessAccount'] == true)
+                Icon(Icons.storefront_rounded, size: 18),
               if (profile['visibility'] == 'private')
-                const Icon(Icons.lock_outline_rounded, size: 17),
+                Icon(Icons.lock_outline_rounded, size: 17),
             ],
           ),
-          if ((profile['handle']?.toString() ?? '').isNotEmpty) Text('@${profile['handle']}'),
-          if (bio.isNotEmpty) ...[const SizedBox(height: 5), Text(bio, maxLines: 3, overflow: TextOverflow.ellipsis)],
-          const SizedBox(height: 10),
+          if ((profile['handle']?.toString() ?? '').isNotEmpty)
+            Text('@${profile['handle']}'),
+          if (bio.isNotEmpty) ...[
+            SizedBox(height: 5),
+            Text(bio, maxLines: 3, overflow: TextOverflow.ellipsis),
+          ],
+          SizedBox(height: 10),
           Row(
             children: [
-              Expanded(child: FilledButton.tonal(onPressed: _toggleFollow, child: Text(isPending ? 'Requested' : isFollowing ? 'Following' : 'Follow'))),
-              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.tonal(
+                  onPressed: _toggleFollow,
+                  child: Text(
+                    isPending
+                        ? 'Requested'
+                        : isFollowing
+                        ? 'Following'
+                        : 'Follow',
+                  ),
+                ),
+              ),
+              SizedBox(width: 8),
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () => widget.onMessage({'id': id, 'type': type, 'name': name, 'avatarUrl': avatar}),
-                  icon: const Icon(Icons.chat_bubble_outline_rounded),
-                  label: const Text('Message'),
+                  onPressed: () => widget.onMessage({
+                    'id': id,
+                    'type': type,
+                    'name': name,
+                    'avatarUrl': avatar,
+                  }),
+                  icon: Icon(Icons.chat_bubble_outline_rounded),
+                  label: Text('Message'),
                 ),
               ),
             ],
           ),
           if (error != null)
-            Padding(padding: const EdgeInsets.only(top: 6), child: Text(error!, style: TextStyle(color: scheme.error))),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(error!, style: TextStyle(color: scheme.error)),
+            ),
         ],
       ),
     );
@@ -839,8 +889,16 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
     final tabBar = TabBar(
       controller: tabs,
       tabs: isMerchant || type == 'business'
-          ? [_iconTab(Icons.storefront_outlined, 'Shop'), _iconTab(Icons.grid_on_rounded, 'Posts'), _iconTab(Icons.info_outline_rounded, 'About')]
-          : [_iconTab(Icons.grid_on_rounded, 'Posts'), _iconTab(Icons.video_library_outlined, 'Media'), _iconTab(Icons.info_outline_rounded, 'About')],
+          ? [
+              _iconTab(Icons.storefront_outlined, 'Shop'),
+              _iconTab(Icons.grid_on_rounded, 'Posts'),
+              _iconTab(Icons.info_outline_rounded, 'About'),
+            ]
+          : [
+              _iconTab(Icons.grid_on_rounded, 'Posts'),
+              _iconTab(Icons.video_library_outlined, 'Media'),
+              _iconTab(Icons.info_outline_rounded, 'About'),
+            ],
     );
 
     return Scaffold(
@@ -852,14 +910,21 @@ class _SocialProfileScreenState extends State<_SocialProfileScreen>
                 SliverToBoxAdapter(child: header),
                 SliverPersistentHeader(
                   pinned: true,
-                  delegate: _PinnedTabBarDelegate(tabBar: tabBar, background: scheme.surface),
+                  delegate: _PinnedTabBarDelegate(
+                    tabBar: tabBar,
+                    background: scheme.surface,
+                  ),
                 ),
               ],
               body: TabBarView(
                 controller: tabs,
                 children: isMerchant || type == 'business'
                     ? [_shopTab(), _postsTab(), _aboutTab(name)]
-                    : [_postsTab(), _postsTab(mediaOnly: true), _aboutTab(name)],
+                    : [
+                        _postsTab(),
+                        _postsTab(mediaOnly: true),
+                        _aboutTab(name),
+                      ],
               ),
             ),
     );
@@ -875,14 +940,18 @@ class _PinnedTabBarDelegate extends SliverPersistentHeaderDelegate {
   @override
   double get maxExtent => tabBar.preferredSize.height;
   @override
-  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
     return Container(color: background, child: tabBar);
   }
+
   @override
-  bool shouldRebuild(covariant _PinnedTabBarDelegate oldDelegate) => oldDelegate.tabBar != tabBar || oldDelegate.background != background;
+  bool shouldRebuild(covariant _PinnedTabBarDelegate oldDelegate) =>
+      oldDelegate.tabBar != tabBar || oldDelegate.background != background;
 }
-
-
 
 class MySocialProfileScreen extends StatefulWidget {
   const MySocialProfileScreen({
@@ -1024,7 +1093,9 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
     if (id.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This profile is not available right now.')),
+          const SnackBar(
+            content: Text('This profile is not available right now.'),
+          ),
         );
       }
       return;
@@ -1102,19 +1173,19 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
-          const SizedBox(height: 48),
+          SizedBox(height: 48),
           Icon(
             Icons.cloud_off_outlined,
             size: 42,
             color: Theme.of(context).colorScheme.error,
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Text(error!, textAlign: TextAlign.center),
           Center(
             child: OutlinedButton.icon(
               onPressed: _load,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Try again'),
+              icon: Icon(Icons.refresh_rounded),
+              label: Text('Try again'),
             ),
           ),
         ],
@@ -1130,13 +1201,13 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
-          const SizedBox(height: 70),
+          SizedBox(height: 70),
           Icon(
             index == 2 ? Icons.bookmark_border_rounded : Icons.grid_on_rounded,
             size: 42,
-            color: const Color(0xFF778178),
+            color: AppColors.muted(context),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           Center(child: Text(emptyText)),
         ],
       );
@@ -1164,7 +1235,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
             children: [
               if (media.isEmpty)
                 Container(
-                  color: const Color(0xFFF1F0E9),
+                  color: AppColors.surfaceLow(context),
                   padding: const EdgeInsets.all(10),
                   child: Align(
                     alignment: Alignment.topLeft,
@@ -1172,7 +1243,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                       post['body']?.toString() ?? '',
                       maxLines: 5,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         height: 1.25,
                         fontWeight: FontWeight.w600,
@@ -1191,11 +1262,11 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                 )
               else if (isAudio)
                 Container(
-                  color: const Color(0xFFF1F0E9),
-                  child: const Center(
+                  color: AppColors.surfaceLow(context),
+                  child: Center(
                     child: Icon(
                       Icons.graphic_eq_rounded,
-                      color: Color(0xFFE8613D),
+                      color: AppColors.primary(context),
                       size: 34,
                     ),
                   ),
@@ -1245,39 +1316,42 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                 bottom: 0,
                 child: Container(
                   padding: const EdgeInsets.fromLTRB(6, 16, 6, 5),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Colors.transparent, Color(0xB8000000)],
+                      colors: [
+                        Colors.transparent,
+                        AppColors.scrim(context, opacity: 0.72),
+                      ],
                     ),
                   ),
                   child: Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.favorite_rounded,
                         color: Colors.white,
                         size: 13,
                       ),
-                      const SizedBox(width: 3),
+                      SizedBox(width: 3),
                       Text(
                         '${post['likeCount'] ?? 0}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: Colors.white,
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(width: 9),
-                      const Icon(
+                      SizedBox(width: 9),
+                      Icon(
                         Icons.mode_comment_rounded,
                         color: Colors.white,
                         size: 12,
                       ),
-                      const SizedBox(width: 3),
+                      SizedBox(width: 3),
                       Text(
                         '${post['commentCount'] ?? 0}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: Colors.white,
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
@@ -1350,12 +1424,12 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                 await widget.onCompose?.call();
                 await _load();
               },
-              icon: const Icon(Icons.add_rounded),
+              icon: Icon(Icons.add_rounded),
             ),
           IconButton(
             tooltip: 'Profile settings',
             onPressed: widget.onSettings,
-            icon: const Icon(Icons.settings_outlined),
+            icon: Icon(Icons.settings_outlined),
           ),
         ],
       ),
@@ -1387,7 +1461,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                               child: InkWell(
                                 customBorder: const CircleBorder(),
                                 onTap: _editProfile,
-                                child: const SizedBox(
+                                child: SizedBox(
                                   width: 36,
                                   height: 36,
                                   child: Icon(Icons.edit_rounded, size: 18),
@@ -1398,7 +1472,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                         ],
                       ),
                     ),
-                    const SizedBox(width: 14),
+                    SizedBox(width: 14),
                     Expanded(
                       child: Row(
                         children: [
@@ -1429,7 +1503,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
+                SizedBox(height: 14),
                 Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 6,
@@ -1449,7 +1523,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                         color: Theme.of(context).colorScheme.primary,
                       ),
                     if (profile['isBusinessAccount'] == true)
-                      const Icon(Icons.storefront_rounded, size: 18),
+                      Icon(Icons.storefront_rounded, size: 18),
                   ],
                 ),
                 if ((profile['handle']?.toString() ?? '').isNotEmpty)
@@ -1460,7 +1534,7 @@ class _MySocialProfileScreenState extends State<MySocialProfileScreen>
                     ),
                   ),
                 if (bio.isNotEmpty) ...[
-                  const SizedBox(height: 8),
+                  SizedBox(height: 8),
                   Text(
                     bio,
                     maxLines: bioExpanded ? null : 3,
@@ -1698,7 +1772,9 @@ class _SocialConnectionListScreenState
     if (id.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This profile is not available right now.')),
+          const SnackBar(
+            content: Text('This profile is not available right now.'),
+          ),
         );
       }
       return;
@@ -1751,11 +1827,11 @@ class _SocialConnectionListScreenState
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(error!, textAlign: TextAlign.center),
-                  const SizedBox(height: 10),
+                  SizedBox(height: 10),
                   OutlinedButton.icon(
                     onPressed: () => _load(),
-                    icon: const Icon(Icons.refresh_rounded),
-                    label: const Text('Try again'),
+                    icon: Icon(Icons.refresh_rounded),
+                    label: Text('Try again'),
                   ),
                 ],
               ),
@@ -1821,8 +1897,6 @@ class _SocialConnectionListScreenState
   }
 }
 
-
-
 class _ProfilePlaceMapPreview extends StatefulWidget {
   const _ProfilePlaceMapPreview({
     required this.client,
@@ -1839,7 +1913,8 @@ class _ProfilePlaceMapPreview extends StatefulWidget {
   final double longitude;
 
   @override
-  State<_ProfilePlaceMapPreview> createState() => _ProfilePlaceMapPreviewState();
+  State<_ProfilePlaceMapPreview> createState() =>
+      _ProfilePlaceMapPreviewState();
 }
 
 class _ProfilePlaceMapPreviewState extends State<_ProfilePlaceMapPreview> {
@@ -1857,8 +1932,13 @@ class _ProfilePlaceMapPreviewState extends State<_ProfilePlaceMapPreview> {
     }
   }
 
-  Future<void> _loadStyle(Brightness brightness, {bool forceRefresh = false}) async {
-    final pref = MapLayerPreference.fromStorage(widget.client.storage.mapLayerMode);
+  Future<void> _loadStyle(
+    Brightness brightness, {
+    bool forceRefresh = false,
+  }) async {
+    final pref = MapLayerPreference.fromStorage(
+      widget.client.storage.mapLayerMode,
+    );
     final styleId = MapStyleCache.effectiveStyleId(pref, brightness);
     try {
       final loaded = await MapStyleCache.loadStyleJson(
@@ -1917,76 +1997,87 @@ class _ProfilePlaceMapPreviewState extends State<_ProfilePlaceMapPreview> {
                 color: theme.colorScheme.surfaceContainerHighest,
                 child: Center(
                   child: TextButton.icon(
-                    style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-                    onPressed: () => unawaited(_loadStyle(theme.brightness, forceRefresh: true)),
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    onPressed: () => unawaited(
+                      _loadStyle(theme.brightness, forceRefresh: true),
+                    ),
+                    icon: Icon(Icons.refresh_rounded, size: 18),
                     label: Text(l10n.mapRetry),
                   ),
                 ),
               )
             : styleJson == null
-                ? ColoredBox(
-                    color: theme.brightness == Brightness.dark
-                        ? const Color(0xFF121815)
-                        : const Color(0xFFEEF0E8),
-                    child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                  )
-                : Semantics(
-                    button: true,
-                    label: l10n.mapExpandSemantics,
-                    child: GestureDetector(
-                      onTap: _openFullScreen,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          IgnorePointer(
-                            child: MapLibreMap(
-                              styleString: styleJson,
-                              initialCameraPosition: CameraPosition(
-                                target: LatLng(widget.latitude, widget.longitude),
-                                zoom: 14.5,
-                              ),
-                              compassEnabled: false,
-                              rotateGesturesEnabled: false,
-                              scrollGesturesEnabled: false,
-                              tiltGesturesEnabled: false,
-                              zoomGesturesEnabled: false,
-                            ),
+            ? ColoredBox(
+                color: theme.brightness == Brightness.dark
+                    ? AppColors.surfaceHigh(context)
+                    : AppColors.surfaceLow(context),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              )
+            : Semantics(
+                button: true,
+                label: l10n.mapExpandSemantics,
+                child: GestureDetector(
+                  onTap: _openFullScreen,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      IgnorePointer(
+                        child: MapLibreMap(
+                          styleString: styleJson,
+                          initialCameraPosition: CameraPosition(
+                            target: LatLng(widget.latitude, widget.longitude),
+                            zoom: 14.5,
                           ),
-                          const Center(
-                            child: Icon(
-                              Icons.location_on_rounded,
-                              color: Color(0xFFE8613D),
-                              size: 36,
-                            ),
-                          ),
-                          Positioned(
-                            right: 8,
-                            bottom: 8,
-                            child: Material(
-                              color: theme.colorScheme.surface.withValues(alpha: 0.92),
-                              borderRadius: BorderRadius.circular(999),
-                              elevation: 2,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.open_in_full_rounded, size: 14),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      l10n.mapExpandSemantics,
-                                      style: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w700),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+                          compassEnabled: false,
+                          rotateGesturesEnabled: false,
+                          scrollGesturesEnabled: false,
+                          tiltGesturesEnabled: false,
+                          zoomGesturesEnabled: false,
+                        ),
                       ),
-                    ),
+                      Center(
+                        child: Icon(
+                          Icons.location_on_rounded,
+                          color: AppColors.primary(context),
+                          size: 36,
+                        ),
+                      ),
+                      Positioned(
+                        right: 8,
+                        bottom: 8,
+                        child: Material(
+                          color: theme.colorScheme.surface.withValues(
+                            alpha: 0.92,
+                          ),
+                          borderRadius: BorderRadius.circular(999),
+                          elevation: 2,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.open_in_full_rounded, size: 14),
+                                SizedBox(width: 4),
+                                Text(
+                                  l10n.mapExpandSemantics,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
+                ),
+              ),
       ),
     );
   }

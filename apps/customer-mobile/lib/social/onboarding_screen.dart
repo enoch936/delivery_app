@@ -3,12 +3,12 @@ part of '../main.dart';
 /// The brand mark is deliberately shared by the splash, intro and login.
 /// Keeping the same Hero tag makes the mark travel into its final login
 /// position instead of appearing again as a new, unrelated widget.
-Widget _brandMark({double size = 54, bool hero = false}) {
+Widget _brandMark(BuildContext context, {double size = 54, bool hero = false}) {
   final mark = Container(
     width: size,
     height: size,
     decoration: BoxDecoration(
-      color: const Color(0xFFE8613D),
+      color: AppColors.primary(context),
       borderRadius: BorderRadius.only(
         topLeft: Radius.circular(size * .5),
         topRight: Radius.circular(size * .5),
@@ -17,7 +17,7 @@ Widget _brandMark({double size = 54, bool hero = false}) {
       ),
       boxShadow: [
         BoxShadow(
-          color: const Color(0xFFE8613D).withValues(alpha: .22),
+          color: AppColors.primary(context).withValues(alpha: .22),
           blurRadius: size * .28,
           offset: Offset(0, size * .12),
         ),
@@ -27,7 +27,7 @@ Widget _brandMark({double size = 54, bool hero = false}) {
       child: Text(
         'd',
         style: TextStyle(
-          color: Colors.white,
+          color: Theme.of(context).colorScheme.onPrimary,
           fontSize: size * .63,
           fontFamily: 'serif',
           fontWeight: FontWeight.w700,
@@ -61,48 +61,51 @@ class _OnboardingSlide {
   final String videoAsset;
 }
 
-List<_OnboardingSlide> _onboardingSlides(AppLocalizations l10n) => [
-      _OnboardingSlide(
-        index: 0,
-        eyebrow: l10n.welcomeShoppingEyebrow,
-        title: l10n.welcomeShoppingTitle,
-        body: l10n.welcomeShoppingBody,
-        icon: Icons.storefront_outlined,
-        color: const Color(0xFFD85736),
-        imageAsset: 'assets/images/onboarding_slide1_shopping.jpg',
-        videoAsset: 'assets/videos/onboarding_slide1_shopping.mp4',
-      ),
-      _OnboardingSlide(
-        index: 1,
-        eyebrow: l10n.welcomeParcelEyebrow,
-        title: l10n.welcomeParcelTitle,
-        body: l10n.welcomeParcelBody,
-        icon: Icons.local_shipping_outlined,
-        color: const Color(0xFF2F6B4F),
-        imageAsset: 'assets/images/onboarding_slide2_parcel.jpg',
-        videoAsset: 'assets/videos/onboarding_slide2_parcel.mp4',
-      ),
-      _OnboardingSlide(
-        index: 2,
-        eyebrow: l10n.welcomeSocialEyebrow,
-        title: l10n.welcomeSocialTitle,
-        body: l10n.welcomeSocialBody,
-        icon: Icons.forum_outlined,
-        color: const Color(0xFF4B3B68),
-        imageAsset: 'assets/images/onboarding_slide3_social.jpg',
-        videoAsset: 'assets/videos/onboarding_slide3_social.mp4',
-      ),
-      _OnboardingSlide(
-        index: 3,
-        eyebrow: l10n.welcomeSecurityEyebrow,
-        title: l10n.welcomeSecurityTitle,
-        body: l10n.welcomeSecurityBody,
-        icon: Icons.shield_outlined,
-        color: const Color(0xFF1E2A24),
-        imageAsset: 'assets/images/onboarding_slide4_security.jpg',
-        videoAsset: 'assets/videos/onboarding_slide4_security.mp4',
-      ),
-    ];
+List<_OnboardingSlide> _onboardingSlides(
+  BuildContext context,
+  AppLocalizations l10n,
+) => [
+  _OnboardingSlide(
+    index: 0,
+    eyebrow: l10n.welcomeShoppingEyebrow,
+    title: l10n.welcomeShoppingTitle,
+    body: l10n.welcomeShoppingBody,
+    icon: Icons.storefront_outlined,
+    color: AppColors.primary(context),
+    imageAsset: 'assets/images/onboarding_slide1_shopping.jpg',
+    videoAsset: 'assets/videos/onboarding_slide1_shopping.mp4',
+  ),
+  _OnboardingSlide(
+    index: 1,
+    eyebrow: l10n.welcomeParcelEyebrow,
+    title: l10n.welcomeParcelTitle,
+    body: l10n.welcomeParcelBody,
+    icon: Icons.local_shipping_outlined,
+    color: Theme.of(context).colorScheme.tertiary,
+    imageAsset: 'assets/images/onboarding_slide2_parcel.jpg',
+    videoAsset: 'assets/videos/onboarding_slide2_parcel.mp4',
+  ),
+  _OnboardingSlide(
+    index: 2,
+    eyebrow: l10n.welcomeSocialEyebrow,
+    title: l10n.welcomeSocialTitle,
+    body: l10n.welcomeSocialBody,
+    icon: Icons.forum_outlined,
+    color: Theme.of(context).colorScheme.secondary,
+    imageAsset: 'assets/images/onboarding_slide3_social.jpg',
+    videoAsset: 'assets/videos/onboarding_slide3_social.mp4',
+  ),
+  _OnboardingSlide(
+    index: 3,
+    eyebrow: l10n.welcomeSecurityEyebrow,
+    title: l10n.welcomeSecurityTitle,
+    body: l10n.welcomeSecurityBody,
+    icon: Icons.shield_outlined,
+    color: Theme.of(context).colorScheme.onSurface,
+    imageAsset: 'assets/images/onboarding_slide4_security.jpg',
+    videoAsset: 'assets/videos/onboarding_slide4_security.mp4',
+  ),
+];
 
 /// A short, non-blocking launch moment. The logo is the source Hero for the
 /// intro and login routes, so it lands in the same position on both screens.
@@ -141,8 +144,8 @@ class _LaunchSplashScreenState extends State<LaunchSplashScreen>
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
-    _reduceMotion = widget.storage.reduceMotion ||
-        MediaQuery.disableAnimationsOf(context);
+    _reduceMotion =
+        widget.storage.reduceMotion || MediaQuery.disableAnimationsOf(context);
     if (_reduceMotion) {
       _finish();
     } else {
@@ -173,17 +176,21 @@ class _LaunchSplashScreenState extends State<LaunchSplashScreen>
           builder: (context, _) {
             final progress = _reduceMotion ? 1.0 : _controller.value;
             final reveal = Curves.easeOutCubic.transform(progress);
-            final scale = Tween<double>(begin: .72, end: 1.0).transform(
-              Curves.easeOutBack.transform(progress),
-            );
+            final scale = Tween<double>(
+              begin: .72,
+              end: 1.0,
+            ).transform(Curves.easeOutBack.transform(progress));
             return Container(
               width: double.infinity,
               height: double.infinity,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [Color(0xFFFBF7F0), Color(0xFFEDE3D3)],
+                  colors: [
+                    Theme.of(context).colorScheme.surfaceContainerLow,
+                    Theme.of(context).colorScheme.surface,
+                  ],
                 ),
               ),
               child: Stack(
@@ -199,7 +206,8 @@ class _LaunchSplashScreenState extends State<LaunchSplashScreen>
                         height: 300,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: const Color(0xFFE8613D).withValues(alpha: .3),
+                          color: AppColors.primary(context)
+                              .withValues(alpha: .3),
                         ),
                       ),
                     ),
@@ -212,32 +220,34 @@ class _LaunchSplashScreenState extends State<LaunchSplashScreen>
                           opacity: reveal,
                           child: Transform.scale(
                             scale: scale,
-                            child: _brandMark(size: 88, hero: true),
+                            child: _brandMark(context, size: 88, hero: true),
                           ),
                         ),
                         const SizedBox(height: 24),
                         Opacity(
                           opacity: reveal,
-                          child: const Text(
+                          child: Text(
                             'delivery',
                             style: TextStyle(
                               fontSize: 27,
                               fontWeight: FontWeight.w800,
                               letterSpacing: -1,
-                              color: Color(0xFF1E2A24),
+                              color: Theme.of(context).colorScheme.onSurface,
                             ),
                           ),
                         ),
                         const SizedBox(height: 10),
                         Opacity(
                           opacity: (reveal * .7).clamp(0, 1),
-                          child: const Text(
+                          child: Text(
                             'everything closer',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
                               letterSpacing: 1.2,
-                              color: Color(0xFF6B7468),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
                             ),
                           ),
                         ),
@@ -298,7 +308,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
     if (_started) return;
     _started = true;
     _contentController.value = 1;
-    final slides = _onboardingSlides(AppLocalizations.of(context));
+    final slides = _onboardingSlides(context, AppLocalizations.of(context));
     // Only the first poster is explicitly warmed. Other pages load from their
     // own widgets after the first frame, keeping app start responsive.
     unawaited(_warmFirstSlide(slides.first.imageAsset));
@@ -371,11 +381,11 @@ class _WelcomeScreenState extends State<WelcomeScreen>
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final slides = _onboardingSlides(l10n);
+    final slides = _onboardingSlides(context, l10n);
     final pageProgress = (_pageOffset - _page).abs().clamp(0.0, 1.0);
 
     return Scaffold(
-      backgroundColor: const Color(0xFF1E2A24),
+      backgroundColor: AppColors.surface(context),
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -397,7 +407,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
           ),
           // A quiet top scrim keeps the controls readable over either a market
           // photo or the clean fallback gradient.
-          const IgnorePointer(
+          IgnorePointer(
             child: Align(
               alignment: Alignment.topCenter,
               child: SizedBox(
@@ -408,7 +418,10 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0xAA101914), Color(0x00101914)],
+                      colors: [
+                        AppColors.scrim(context, opacity: .67),
+                        AppColors.scrim(context, opacity: 0),
+                      ],
                     ),
                   ),
                 ),
@@ -421,12 +434,12 @@ class _WelcomeScreenState extends State<WelcomeScreen>
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _brandMark(size: 42, hero: true),
+                  _brandMark(context, size: 42, hero: true),
                   const Spacer(),
                   TextButton(
                     style: TextButton.styleFrom(
                       foregroundColor: Colors.white,
-                      backgroundColor: const Color(0x33101914),
+                      backgroundColor: AppColors.scrim(context, opacity: .2),
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                     ),
                     onPressed: () => unawaited(_complete()),
@@ -470,8 +483,10 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                     const Spacer(),
                     FilledButton(
                       style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFFE8613D),
-                        foregroundColor: Colors.white,
+                        backgroundColor: Theme.of(context).colorScheme.primary,
+                        foregroundColor: Theme.of(context)
+                            .colorScheme
+                            .onPrimary,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 20,
                           vertical: 14,
@@ -499,7 +514,9 @@ class _WelcomeScreenState extends State<WelcomeScreen>
             IgnorePointer(
               child: Opacity(
                 opacity: pageProgress * .12,
-                child: const ColoredBox(color: Colors.black),
+                child: ColoredBox(
+                  color: AppColors.scrim(context, opacity: .12),
+                ),
               ),
             ),
         ],
@@ -543,13 +560,17 @@ class _OnboardingSlidePageState extends State<_OnboardingSlidePage> {
           visible: widget.active,
           reduceMotion: widget.reduceMotion,
         ),
-        const IgnorePointer(
+        IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color(0x00101914), Color(0x14101914), Color(0xEE101914)],
+                colors: [
+                  AppColors.scrim(context, opacity: 0),
+                  AppColors.scrim(context, opacity: .08),
+                  AppColors.scrim(context, opacity: .93),
+                ],
                 stops: [0, .38, 1],
               ),
             ),
@@ -609,7 +630,8 @@ class _OnboardingSlidePageState extends State<_OnboardingSlidePage> {
                       const SizedBox(height: 16),
                       Text(
                         slide.title,
-                        style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                        style: Theme.of(context).textTheme.displaySmall
+                            ?.copyWith(
                               color: Colors.white,
                               fontWeight: FontWeight.w800,
                               letterSpacing: -1.8,
@@ -620,10 +642,10 @@ class _OnboardingSlidePageState extends State<_OnboardingSlidePage> {
                       Text(
                         slide.body,
                         style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                              color: Colors.white.withValues(alpha: .86),
-                              height: 1.42,
-                              fontWeight: FontWeight.w500,
-                            ),
+                          color: Colors.white.withValues(alpha: .86),
+                          height: 1.42,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ],
                   ),
@@ -802,12 +824,15 @@ class _OnboardingMediaState extends State<_OnboardingMedia>
                     ),
                   ),
                 ),
-              const DecoratedBox(
+              DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [Color(0x33000000), Color(0x08000000)],
+                    colors: [
+                      AppColors.scrim(context, opacity: .2),
+                      AppColors.scrim(context, opacity: .03),
+                    ],
                   ),
                 ),
               ),
@@ -827,8 +852,8 @@ class _OnboardingMediaState extends State<_OnboardingMedia>
           end: Alignment.bottomRight,
           colors: [
             slide.color,
-            Color.lerp(slide.color, const Color(0xFF101914), .32)!,
-            const Color(0xFF101914),
+            Color.lerp(slide.color, AppColors.surface(context), .32)!,
+            AppColors.surface(context),
           ],
         ),
       ),

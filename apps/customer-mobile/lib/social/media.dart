@@ -27,13 +27,17 @@ class _SocialGridVideoThumb extends StatelessWidget {
             memCacheWidth: 360,
             useBlurPlaceholder: false,
             showRetry: false,
-            fallback: Container(color: const Color(0xFF20261F)),
+            fallback: Container(color: AppColors.surfaceHigh(context)),
           )
         else
-          Container(color: const Color(0xFF20261F)),
+          Container(color: AppColors.surfaceHigh(context)),
         Container(color: Colors.black26),
-        const Center(
-          child: Icon(Icons.play_circle_outline_rounded, color: Colors.white70, size: 34),
+        Center(
+          child: Icon(
+            Icons.play_circle_outline_rounded,
+            color: Colors.white70,
+            size: 34,
+          ),
         ),
       ],
     );
@@ -43,12 +47,12 @@ class _SocialGridVideoThumb extends StatelessWidget {
 Widget _socialPostSkeleton(BuildContext context) {
   final outline = Theme.of(context).colorScheme.outlineVariant;
   return Container(
-    margin: const EdgeInsets.only(bottom: 12),
-    padding: const EdgeInsets.all(14),
+    margin: const EdgeInsets.only(bottom: AppSpace.x3),
+    padding: const EdgeInsets.all(AppSpace.x4),
     decoration: BoxDecoration(
       color: Theme.of(context).colorScheme.surface,
       border: Border.all(color: outline.withValues(alpha: .65)),
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(AppRadius.card),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -56,7 +60,7 @@ Widget _socialPostSkeleton(BuildContext context) {
         Row(
           children: [
             const SkeletonBox(width: 42, height: 42, borderRadius: 24),
-            const SizedBox(width: 10),
+            SizedBox(width: 10),
             const Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -70,24 +74,22 @@ Widget _socialPostSkeleton(BuildContext context) {
             SkeletonBox(width: 26, height: 26, borderRadius: 20),
           ],
         ),
-        const SizedBox(height: 14),
+        SizedBox(height: 14),
         const SkeletonBox(width: double.infinity, height: 14, borderRadius: 8),
-        const SizedBox(height: 8),
+        SizedBox(height: 8),
         const SkeletonBox(width: 210, height: 14, borderRadius: 8),
-        const SizedBox(height: 14),
+        SizedBox(height: 14),
         const SkeletonBox(
           width: double.infinity,
           height: 178,
           borderRadius: 12,
         ),
-        const SizedBox(height: 14),
+        SizedBox(height: 14),
         const SkeletonBox(width: 150, height: 14, borderRadius: 8),
       ],
     ),
   );
 }
-
-
 
 class _SocialMediaCollage extends StatelessWidget {
   const _SocialMediaCollage({required this.client, required this.media});
@@ -133,7 +135,9 @@ class _SocialMediaCollage extends StatelessWidget {
                             path: item['url']?.toString() ?? '',
                             posterUrl: item['thumbnailUrl']?.toString(),
                             hlsUrl: item['hlsUrl']?.toString(),
-                            blurPlaceholderUrl: blurPlaceholderUrlFromMedia(item),
+                            blurPlaceholderUrl: blurPlaceholderUrlFromMedia(
+                              item,
+                            ),
                           )
                         : _SocialImage(
                             client: client,
@@ -145,11 +149,11 @@ class _SocialMediaCollage extends StatelessWidget {
                   ),
                   if (extra > 0 && index == items.length - 1)
                     Container(
-                      color: const Color(0x88000000),
+                      color: AppColors.scrim(context, opacity: 0.53),
                       child: Center(
                         child: Text(
                           '+${extra + 1}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: Colors.white,
                             fontSize: 28,
                             fontWeight: FontWeight.w800,
@@ -252,9 +256,12 @@ class _SocialImage extends StatelessWidget {
     if (resolved.isEmpty) {
       return Container(
         height: height ?? 180,
-        color: const Color(0xFFF2F2EF),
+        color: AppColors.surfaceLow(context),
         alignment: Alignment.center,
-        child: const Icon(Icons.broken_image_outlined, color: Color(0xFF7A8379)),
+        child: Icon(
+          Icons.broken_image_outlined,
+          color: AppColors.muted(context),
+        ),
       );
     }
     return CachedAppImage(
@@ -268,9 +275,12 @@ class _SocialImage extends StatelessWidget {
       httpHeaders: client.mediaHeadersForUrl(resolved),
       fallback: Container(
         height: height ?? 180,
-        color: const Color(0xFFF2F2EF),
+        color: AppColors.surfaceLow(context),
         alignment: Alignment.center,
-        child: const Icon(Icons.broken_image_outlined, color: Color(0xFF7A8379)),
+        child: Icon(
+          Icons.broken_image_outlined,
+          color: AppColors.muted(context),
+        ),
       ),
     );
   }
@@ -396,7 +406,7 @@ class _RepostPreview extends StatelessWidget {
         margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          border: Border.all(color: const Color(0xFFE3E3DE)),
+          border: Border.all(color: AppColors.border(context)),
           borderRadius: BorderRadius.circular(14),
         ),
         child: Column(
@@ -413,11 +423,11 @@ class _RepostPreview extends StatelessWidget {
                     name: original['authorName']?.toString() ?? 'Member',
                     radius: 16,
                   ),
-                  const SizedBox(width: 8),
+                  SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       original['authorName']?.toString() ?? 'Original post',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
                       ),
@@ -453,7 +463,9 @@ class _RepostPreview extends StatelessWidget {
                           path: path,
                           posterUrl: first['thumbnailUrl']?.toString(),
                           hlsUrl: first['hlsUrl']?.toString(),
-                          blurPlaceholderUrl: blurPlaceholderUrlFromMedia(first),
+                          blurPlaceholderUrl: blurPlaceholderUrlFromMedia(
+                            first,
+                          ),
                           active: false,
                           preload: false,
                         );
@@ -521,9 +533,9 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFFF4F1E8),
+        color: AppColors.surfaceLow(context),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE3E3DE)),
+        border: Border.all(color: AppColors.border(context)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -543,13 +555,12 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
                 }
               } catch (_) {}
             },
-            icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+            icon: Icon(
+              _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            ),
           ),
-          const SizedBox(width: 12),
-          const Text(
-            'Audio post',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
+          SizedBox(width: 12),
+          Text('Audio post', style: TextStyle(fontWeight: FontWeight.w700)),
         ],
       ),
     );
@@ -624,7 +635,9 @@ class _VisibleSocialVideoState extends State<_VisibleSocialVideo>
       onVisibilityChanged: (info) {
         if (!mounted) return;
         final next = info.visibleFraction;
-        if ((next - _visibleFraction).abs() < 0.05 && next != 0 && next != 1) return;
+        if ((next - _visibleFraction).abs() < 0.05 && next != 0 && next != 1) {
+          return;
+        }
         setState(() => _visibleFraction = next);
       },
       child: _SocialVideo(
@@ -668,7 +681,8 @@ class _SocialVideo extends StatefulWidget {
   State<_SocialVideo> createState() => _SocialVideoState();
 }
 
-class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver {
+class _SocialVideoState extends State<_SocialVideo>
+    with WidgetsBindingObserver {
   VideoPlayerController? controller;
   String? error;
   bool muted = true;
@@ -727,7 +741,9 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
 
   String? get _posterUrl {
     final explicit = widget.posterUrl?.trim();
-    if (explicit != null && explicit.isNotEmpty) return resolveMediaUrl(explicit) ?? explicit;
+    if (explicit != null && explicit.isNotEmpty) {
+      return resolveMediaUrl(explicit) ?? explicit;
+    }
     return cloudinaryVideoPosterUrl(_resolvedPath, width: 720);
   }
 
@@ -746,7 +762,9 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
       if (source.isHls) {
         next = VideoPlayerController.networkUrl(
           Uri.parse(source.url),
-          httpHeaders: widget.client.mediaHeadersForUrl(source.url) ?? const <String, String>{},
+          httpHeaders:
+              widget.client.mediaHeadersForUrl(source.url) ??
+              const <String, String>{},
         );
         _fromCache = false;
       } else {
@@ -758,13 +776,17 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
         } else {
           next = VideoPlayerController.networkUrl(
             Uri.parse(source.url),
-            httpHeaders: widget.client.mediaHeadersForUrl(source.url) ?? const <String, String>{},
+            httpHeaders:
+                widget.client.mediaHeadersForUrl(source.url) ??
+                const <String, String>{},
           );
           _fromCache = false;
-          unawaited(VideoDiskCache.instance.cache(
-            source.url,
-            headers: widget.client.mediaHeadersForUrl(source.url),
-          ));
+          unawaited(
+            VideoDiskCache.instance.cache(
+              source.url,
+              headers: widget.client.mediaHeadersForUrl(source.url),
+            ),
+          );
         }
       }
       await next.initialize();
@@ -797,7 +819,9 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
     if (_reportedFirstFrame) return;
     final player = controller;
     if (player == null || !player.value.isInitialized) return;
-    if (!player.value.isPlaying && player.value.position == Duration.zero) return;
+    if (!player.value.isPlaying && player.value.position == Duration.zero) {
+      return;
+    }
     _reportedFirstFrame = true;
     PerfMonitor.instance.recordFirstVideoFrame(fromCache: _fromCache);
   }
@@ -829,8 +853,13 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
       _SocialVideoPlaybackCoordinator.instance.release(this);
       player.removeListener(_markFirstFrameIfReady);
       _setLiveCount(-1);
-      final source = selectVideoSource(url: _resolvedPath, hlsUrl: widget.hlsUrl);
-      if (!source.isHls) VideoDiskCache.instance.markProtected(source.url, false);
+      final source = selectVideoSource(
+        url: _resolvedPath,
+        hlsUrl: widget.hlsUrl,
+      );
+      if (!source.isHls) {
+        VideoDiskCache.instance.markProtected(source.url, false);
+      }
       unawaited(player.pause().catchError((_) {}));
       unawaited(player.dispose().catchError((_) {}));
     }
@@ -859,16 +888,20 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
               placeholderUrl: widget.blurPlaceholderUrl,
               useBlurPlaceholder: widget.blurPlaceholderUrl != null,
               showRetry: false,
-              fallback: Container(color: const Color(0xFF20261F)),
+              fallback: Container(color: AppColors.surfaceHigh(context)),
             )
           else
-            Container(color: const Color(0xFF20261F)),
+            Container(color: AppColors.surfaceHigh(context)),
           Container(color: Colors.black26),
           if (showPlay)
-            const Center(
+            Center(
               child: CircleAvatar(
-                backgroundColor: Color(0xAA20261F),
-                child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 34),
+                backgroundColor: AppColors.scrim(context, opacity: 0.67),
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  color: Colors.white,
+                  size: 34,
+                ),
               ),
             ),
         ],
@@ -918,7 +951,9 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
         child: _poster(showPlay: true),
       );
     }
-    final aspect = player.value.aspectRatio > 0 ? player.value.aspectRatio : (16 / 9);
+    final aspect = player.value.aspectRatio > 0
+        ? player.value.aspectRatio
+        : (16 / 9);
     Widget content = AspectRatio(
       aspectRatio: aspect,
       child: Stack(
@@ -926,9 +961,13 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
         children: [
           VideoPlayer(player),
           if (!player.value.isPlaying && widget.interactive)
-            const CircleAvatar(
-              backgroundColor: Color(0xAA20261F),
-              child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 34),
+            CircleAvatar(
+              backgroundColor: AppColors.scrim(context, opacity: 0.67),
+              child: Icon(
+                Icons.play_arrow_rounded,
+                color: Colors.white,
+                size: 34,
+              ),
             ),
           if (widget.interactive) ...[
             Positioned(
@@ -937,11 +976,13 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
               child: GestureDetector(
                 onTap: () async {
                   final nextMuted = !muted;
-                  await player.setVolume(SocialVideoPolicy.volumeFor(muted: nextMuted));
+                  await player.setVolume(
+                    SocialVideoPolicy.volumeFor(muted: nextMuted),
+                  );
                   if (mounted) setState(() => muted = nextMuted);
                 },
                 child: CircleAvatar(
-                  backgroundColor: const Color(0xAA20261F),
+                  backgroundColor: AppColors.scrim(context, opacity: 0.67),
                   child: Icon(
                     muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
                     color: Colors.white,
@@ -957,8 +998,8 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
                 child: VideoProgressIndicator(
                   player,
                   allowScrubbing: true,
-                  colors: const VideoProgressColors(
-                    playedColor: Color(0xFFE8613D),
+                  colors: VideoProgressColors(
+                    playedColor: AppColors.primary(context),
                     bufferedColor: Colors.white54,
                     backgroundColor: Colors.black26,
                   ),
@@ -988,4 +1029,3 @@ class _SocialVideoState extends State<_SocialVideo> with WidgetsBindingObserver 
     return content;
   }
 }
-

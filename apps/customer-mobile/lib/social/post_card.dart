@@ -70,7 +70,7 @@ class _SocialPostDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Post')),
+    appBar: AppBar(title: Text('Post')),
     body: ListView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       children: [
@@ -88,8 +88,6 @@ class _SocialPostDetailScreen extends StatelessWidget {
     ),
   );
 }
-
-
 
 class _SocialPostCard extends StatefulWidget {
   const _SocialPostCard({
@@ -390,18 +388,18 @@ class _SocialPostCardState extends State<_SocialPostCard>
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: const Icon(Icons.repeat_rounded),
-              title: const Text('Repost'),
+              leading: Icon(Icons.repeat_rounded),
+              title: Text('Repost'),
               onTap: () => Navigator.pop(context, 'repost'),
             ),
             ListTile(
-              leading: const Icon(Icons.link_rounded),
-              title: const Text('Copy link'),
+              leading: Icon(Icons.link_rounded),
+              title: Text('Copy link'),
               onTap: () => Navigator.pop(context, 'copy'),
             ),
             ListTile(
-              leading: const Icon(Icons.send_outlined),
-              title: const Text('Share externally'),
+              leading: Icon(Icons.send_outlined),
+              title: Text('Share externally'),
               onTap: () => Navigator.pop(context, 'external'),
             ),
           ],
@@ -450,7 +448,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
                       style: Theme.of(ctx).textTheme.titleLarge
                           ?.copyWith(fontWeight: FontWeight.w800),
                     ),
-                    const SizedBox(height: 8),
+                    SizedBox(height: 8),
                     TextField(
                       controller: c,
                       maxLength: 500,
@@ -460,12 +458,12 @@ class _SocialPostCardState extends State<_SocialPostCard>
                         border: OutlineInputBorder(),
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    SizedBox(height: 8),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton(
                         onPressed: () => Navigator.pop(ctx, c.text.trim()),
-                        child: const Text('Repost'),
+                        child: Text('Repost'),
                       ),
                     ),
                   ],
@@ -545,7 +543,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
               style: Theme.of(ctx).textTheme.titleLarge
                   ?.copyWith(fontWeight: FontWeight.w800),
             ),
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
             TextField(
               controller: controller,
               maxLength: 2000,
@@ -553,12 +551,12 @@ class _SocialPostCardState extends State<_SocialPostCard>
               minLines: 2,
               decoration: const InputDecoration(border: OutlineInputBorder()),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
               child: FilledButton(
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Save'),
+                child: Text('Save'),
               ),
             ),
           ],
@@ -658,16 +656,16 @@ class _SocialPostCardState extends State<_SocialPostCard>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete this post?'),
-        content: const Text('The post will be removed from feeds.'),
+        title: Text('Delete this post?'),
+        content: Text('The post will be removed from feeds.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text('Cancel'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: Text('Delete'),
           ),
         ],
       ),
@@ -725,7 +723,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
                   authorName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+                  style: TextStyle(fontWeight: FontWeight.w800),
                 ),
                 subtitle: Text(
                   '${post['authorType'] == 'merchant'
@@ -836,7 +834,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: Text(
                   post['body'].toString(),
-                  style: const TextStyle(fontSize: 15, height: 1.4),
+                  style: TextStyle(fontSize: 15, height: 1.4),
                 ),
               ),
             if (media.isNotEmpty)
@@ -863,19 +861,19 @@ class _SocialPostCardState extends State<_SocialPostCard>
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF3F1E9),
+                    color: AppColors.surfaceLow(context),
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: ListTile(
-                    leading: const Icon(Icons.shopping_bag_outlined),
+                    leading: Icon(Icons.shopping_bag_outlined),
                     title: Text(
                       product['name']?.toString() ?? 'Featured product',
-                      style: const TextStyle(fontWeight: FontWeight.w800),
+                      style: TextStyle(fontWeight: FontWeight.w800),
                     ),
                     subtitle: Text(
                       '${product['merchantName'] ?? 'Merchant'} · ${money(product['priceMinor'] as num?, product['currency']?.toString())}',
                     ),
-                    trailing: const Icon(Icons.arrow_forward_rounded),
+                    trailing: Icon(Icons.arrow_forward_rounded),
                     onTap: () => _openMerchant(
                       context,
                       product['merchantId']?.toString(),
@@ -890,22 +888,23 @@ class _SocialPostCardState extends State<_SocialPostCard>
                 child: Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFFF1E8),
+                    color: Theme.of(context).colorScheme.primaryContainer,
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.sell_outlined, color: Color(0xFFE8613D)),
-                      const SizedBox(width: 10),
+                      Icon(
+                        Icons.sell_outlined,
+                        color: AppColors.primary(context),
+                      ),
+                      SizedBox(width: 10),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               promotion['name']?.toString() ?? 'Special offer',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                              ),
+                              style: TextStyle(fontWeight: FontWeight.w800),
                             ),
                             Text(
                               '${promotion['merchantName'] ?? ''}${promotion['code'] == null ? '' : ' · code ${promotion['code']}'}',
@@ -923,16 +922,19 @@ class _SocialPostCardState extends State<_SocialPostCard>
                 children: [
                   Text(
                     '${post['likeCount'] ?? 0} likes ? ${post['commentCount'] ?? 0} comments ? ${post['shareCount'] ?? 0} shares ? ${post['repostCount'] ?? 0} reposts',
-                    style: const TextStyle(
-                      color: Color(0xFF6B7468),
+                    style: TextStyle(
+                      color: AppColors.muted(context),
                       fontSize: 12,
                     ),
                   ),
                   const Spacer(),
                   if (post['editedAt'] != null)
-                    const Text(
+                    Text(
                       'Edited',
-                      style: TextStyle(color: Color(0xFF8A8F86), fontSize: 11),
+                      style: TextStyle(
+                        color: AppColors.muted(context),
+                        fontSize: 11,
+                      ),
                     ),
                 ],
               ),
@@ -959,7 +961,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
                             ? Icons.favorite_rounded
                             : Icons.favorite_border_rounded,
                         color: post['viewerLiked'] == true
-                            ? const Color(0xFFE8613D)
+                            ? AppColors.primary(context)
                             : null,
                       ),
                     ),
@@ -969,7 +971,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
                 Expanded(
                   child: TextButton.icon(
                     onPressed: () => _openComments(context),
-                    icon: const Icon(Icons.mode_comment_outlined),
+                    icon: Icon(Icons.mode_comment_outlined),
                     label: Text('${post['commentCount'] ?? 0}'),
                   ),
                 ),
@@ -1018,4 +1020,3 @@ class _SocialPostCardState extends State<_SocialPostCard>
     );
   }
 }
-

@@ -22,7 +22,10 @@ const _communityChannelCapabilities = <String>[
 
 String _prettyCapability(String capability) => capability
     .split('_')
-    .map((word) => word.isEmpty ? word : '${word[0].toUpperCase()}${word.substring(1)}')
+    .map(
+      (word) =>
+          word.isEmpty ? word : '${word[0].toUpperCase()}${word.substring(1)}',
+    )
     .join(' ');
 
 /// Group/channel governance, ordered chat and channel boosts for a community.
@@ -52,11 +55,7 @@ class _CommunityManagementScreenState
   List<Map<String, dynamic>> members = [];
   List<Map<String, dynamic>> requests = [];
   List<Map<String, dynamic>> channels = [];
-  List<Map<String, dynamic>> messages = [];
   String? selectedChannelId;
-  final messageController = TextEditingController();
-  StreamSubscription<RealtimeEvent>? _realtimeSub;
-  int _lastSeq = 0;
 
   List<String> get permissions {
     if (details['isOwner'] == true) return _communityGroupCapabilities;
@@ -67,8 +66,8 @@ class _CommunityManagementScreenState
     final channelCaps = selectedChannelId == null
         ? <String>[]
         : asList(asMap(details['channelPermissions'])[selectedChannelId])
-            .map((e) => e.toString())
-            .toList();
+              .map((e) => e.toString())
+              .toList();
     return {...permissions, ...channelCaps}.toList();
   }
 
@@ -76,30 +75,15 @@ class _CommunityManagementScreenState
       details['isOwner'] == true ||
       details['membershipStatus']?.toString() == 'active';
 
+  bool get _isManager {
+    final role = details['memberRole']?.toString();
+    return details['isOwner'] == true || role == 'admin' || role == 'moderator';
+  }
+
   @override
   void initState() {
     super.initState();
-    _realtimeSub = widget.client.realtime.events.listen(_onRealtime);
     unawaited(_load());
-  }
-
-  @override
-  void dispose() {
-    _realtimeSub?.cancel();
-    widget.client.realtime.unsubscribeCommunity(communityId);
-    messageController.dispose();
-    super.dispose();
-  }
-
-  void _onRealtime(RealtimeEvent event) {
-    if (event.type != RealtimeEventType.communityEvent &&
-        event.type != RealtimeEventType.communityResume) {
-      return;
-    }
-    final data = event.data;
-    if (data['communityId']?.toString() != communityId) return;
-    if (!mounted) return;
-    unawaited(_load(quiet: true));
   }
 
   Future<void> _load({bool quiet = false}) async {
@@ -110,16 +94,10 @@ class _CommunityManagementScreenState
       });
     }
     try {
-      final channelParam = selectedChannelId == null
-          ? ''
-          : '&channelId=$selectedChannelId';
       final results = await Future.wait<dynamic>([
         widget.client.get('/v1/communities/$communityId'),
         widget.client.get('/v1/communities/$communityId/members?limit=100'),
         widget.client.get('/v1/communities/$communityId/channels'),
-        widget.client.get(
-          '/v1/communities/$communityId/messages?limit=50$channelParam',
-        ),
         widget.client
             .get('/v1/social/communities/$communityId/requests?limit=50')
             .catchError((_) => <String, dynamic>{'items': <dynamic>[]}),
@@ -127,29 +105,18 @@ class _CommunityManagementScreenState
       if (!mounted) return;
       final nextDetails = asMap(results[0]);
       final memberResult = asMap(results[1]);
-      final nextMessages = asList(asMap(results[3])['items']);
-      final nextSeq = nextMessages.isEmpty
-          ? _lastSeq
-          : nextMessages
-              .map((item) => (asMap(item)['seq'] as num?)?.toInt() ?? 0)
-              .reduce(max);
       setState(() {
         details = nextDetails;
         members = asList(memberResult['members']);
         requests = asList(memberResult['requests']).isNotEmpty
             ? asList(memberResult['requests'])
-            : asList(asMap(results[4])['items']);
-        channels = asList(results[2]);
-        messages = nextMessages;
-        _lastSeq = max(_lastSeq, nextSeq);
+            : asList(asMap(results[3])['items']);
+        channels = asList(results[2])
+            .map((e) => Map<String, dynamic>.from(asMap(e)))
+            .toList();
         loading = false;
         error = null;
       });
-      widget.client.realtime.subscribeCommunity(
-        communityId,
-        channelId: selectedChannelId,
-        sinceSeq: _lastSeq,
-      );
       widget.onChanged();
     } catch (cause) {
       if (mounted) {
@@ -184,26 +151,18 @@ class _CommunityManagementScreenState
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> _sendMessage() async {
-    final body = messageController.text.trim();
-    if (body.isEmpty) return;
-    messageController.clear();
-    await _post('/v1/communities/$communityId/messages', {
-      'body': body,
-      if (selectedChannelId != null) 'channelId': selectedChannelId,
-    });
-  }
-
   Future<void> _createChannel() async {
     final name = TextEditingController();
     final slug = TextEditingController();
     final description = TextEditingController();
     var visibility = 'public';
+    var readOnly = false;
+    var isAnnouncement = false;
     final created = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Create a channel'),
+          title: Text('Create a channel'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -224,9 +183,7 @@ class _CommunityManagementScreenState
                   controller: description,
                   maxLength: 500,
                   maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: 'Description',
-                  ),
+                  decoration: const InputDecoration(labelText: 'Description'),
                 ),
                 DropdownButtonFormField<String>(
                   initialValue: visibility,
@@ -234,10 +191,26 @@ class _CommunityManagementScreenState
                   items: const [
                     DropdownMenuItem(value: 'public', child: Text('Public')),
                     DropdownMenuItem(
-                        value: 'private', child: Text('Editors only')),
+                      value: 'private',
+                      child: Text('Editors only'),
+                    ),
                   ],
                   onChanged: (value) =>
                       setDialogState(() => visibility = value ?? 'public'),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Read only'),
+                  subtitle: Text('Only managers can post messages'),
+                  value: readOnly,
+                  onChanged: (v) => setDialogState(() => readOnly = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Announcement channel'),
+                  subtitle: Text('Highlight as announcements'),
+                  value: isAnnouncement,
+                  onChanged: (v) => setDialogState(() => isAnnouncement = v),
                 ),
               ],
             ),
@@ -245,7 +218,7 @@ class _CommunityManagementScreenState
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
+              child: Text('Cancel'),
             ),
             FilledButton(
               onPressed: () {
@@ -253,12 +226,13 @@ class _CommunityManagementScreenState
                     !RegExp(r'^[a-z0-9][a-z0-9-]{2,59}$')
                         .hasMatch(slug.text.trim().toLowerCase())) {
                   _showMessage(
-                      'Use a 2–80 character name and a 3–60 character lowercase URL name.');
+                    'Use a 2–80 character name and a 3–60 character lowercase URL name.',
+                  );
                   return;
                 }
                 Navigator.pop(dialogContext, true);
               },
-              child: const Text('Create'),
+              child: Text('Create'),
             ),
           ],
         ),
@@ -269,6 +243,8 @@ class _CommunityManagementScreenState
       'slug': slug.text.trim().toLowerCase(),
       'description': description.text.trim(),
       'visibility': visibility,
+      'readOnly': readOnly,
+      'isAnnouncement': isAnnouncement,
     };
     name.dispose();
     slug.dispose();
@@ -277,18 +253,105 @@ class _CommunityManagementScreenState
     await _post('/v1/communities/$communityId/channels', payload);
   }
 
+  Future<void> _editChannel(Map<String, dynamic> channel) async {
+    final channelId = channel['id']?.toString();
+    if (channelId == null) return;
+    final name = TextEditingController(text: channel['name']?.toString() ?? '');
+    final description = TextEditingController(
+      text: channel['description']?.toString() ?? '',
+    );
+    var visibility = channel['visibility']?.toString() ?? 'public';
+    var readOnly = channel['readOnly'] == true;
+    var isAnnouncement = channel['isAnnouncement'] == true;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('Edit channel'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: name,
+                  maxLength: 80,
+                  decoration: const InputDecoration(labelText: 'Channel name'),
+                ),
+                TextField(
+                  controller: description,
+                  maxLength: 500,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: 'Description'),
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: visibility,
+                  decoration: const InputDecoration(labelText: 'Visibility'),
+                  items: const [
+                    DropdownMenuItem(value: 'public', child: Text('Public')),
+                    DropdownMenuItem(
+                      value: 'private',
+                      child: Text('Editors only'),
+                    ),
+                  ],
+                  onChanged: (value) =>
+                      setDialogState(() => visibility = value ?? 'public'),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Read only'),
+                  value: readOnly,
+                  onChanged: (v) => setDialogState(() => readOnly = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Announcement channel'),
+                  value: isAnnouncement,
+                  onChanged: (v) => setDialogState(() => isAnnouncement = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final payload = {
+      'name': name.text.trim(),
+      'description': description.text.trim(),
+      'visibility': visibility,
+      'readOnly': readOnly,
+      'isAnnouncement': isAnnouncement,
+    };
+    name.dispose();
+    description.dispose();
+    if (saved != true) return;
+    await _patch('/v1/communities/$communityId/channels/$channelId', payload);
+  }
+
   Future<void> _editCommunity() async {
     final name = TextEditingController(text: details['name']?.toString() ?? '');
-    final description =
-        TextEditingController(text: details['description']?.toString() ?? '');
-    final rules = TextEditingController(text: details['rules']?.toString() ?? '');
+    final description = TextEditingController(
+      text: details['description']?.toString() ?? '',
+    );
+    final rules = TextEditingController(
+      text: details['rules']?.toString() ?? '',
+    );
     var approval = details['joinRequiresApproval'] == true;
     var visibility = details['visibility']?.toString() ?? 'public';
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Community settings'),
+          title: Text('Community settings'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -315,11 +378,10 @@ class _CommunityManagementScreenState
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Approve join requests'),
-                  subtitle: const Text('New members need an admin approval'),
+                  title: Text('Approve join requests'),
+                  subtitle: Text('New members need an admin approval'),
                   value: approval,
-                  onChanged: (value) =>
-                      setDialogState(() => approval = value),
+                  onChanged: (value) => setDialogState(() => approval = value),
                 ),
                 DropdownButtonFormField<String>(
                   initialValue: visibility,
@@ -337,11 +399,11 @@ class _CommunityManagementScreenState
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
+              child: Text('Cancel'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Save'),
+              child: Text('Save'),
             ),
           ],
         ),
@@ -419,7 +481,8 @@ class _CommunityManagementScreenState
 
   @override
   Widget build(BuildContext context) {
-    final title = details['name']?.toString() ??
+    final title =
+        details['name']?.toString() ??
         widget.community['name']?.toString() ??
         'Community';
     return Scaffold(
@@ -428,7 +491,7 @@ class _CommunityManagementScreenState
         actions: [
           IconButton(
             onPressed: () => unawaited(_load()),
-            icon: const Icon(Icons.refresh),
+            icon: Icon(Icons.refresh),
             tooltip: 'Refresh',
           ),
         ],
@@ -442,13 +505,15 @@ class _CommunityManagementScreenState
                     padding: const EdgeInsets.all(12),
                     child: Text(
                       error!,
-                      style: const TextStyle(color: Color(0xFFB3261E)),
+                      style: TextStyle(color: AppColors.error(context)),
                     ),
                   ),
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 8),
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
                   child: Row(
                     children: [
                       for (final entry in const {
@@ -460,10 +525,9 @@ class _CommunityManagementScreenState
                         ChoiceChip(
                           label: Text(entry.value),
                           selected: _tab == entry.key,
-                          onSelected: (_) =>
-                              setState(() => _tab = entry.key),
+                          onSelected: (_) => setState(() => _tab = entry.key),
                         ),
-                        const SizedBox(width: 8),
+                        SizedBox(width: 8),
                       ],
                     ],
                   ),
@@ -482,315 +546,268 @@ class _CommunityManagementScreenState
   }
 
   Widget _chatTab() {
-    final canPost = isMember &&
-        (selectedChannelId == null ||
-            channelPermissions.contains('edit_channel') ||
-            channelPermissions.contains('boost_channel') ||
-            details['isOwner'] == true);
-    return Column(
-      children: [
-        SizedBox(
-          height: 48,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            children: [
-              ChoiceChip(
-                label: const Text('Group'),
-                selected: selectedChannelId == null,
-                onSelected: (_) async {
-                  setState(() => selectedChannelId = null);
-                  await _load(quiet: true);
-                },
-              ),
-              const SizedBox(width: 8),
-              ...channels.map(
-                (channel) => Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(channel['name']?.toString() ?? 'Channel'),
-                    selected: selectedChannelId == channel['id']?.toString(),
-                    onSelected: (_) async {
-                      setState(
-                          () => selectedChannelId = channel['id']?.toString());
-                      await _load(quiet: true);
-                    },
-                  ),
-                ),
-              ),
-            ],
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.only(top: 8),
+        children: [
+          CommunityChatWidget(
+            key: const Key('community-management-chat'),
+            client: widget.client,
+            communityId: communityId,
+            channels: channels,
+            selectedChannelId: selectedChannelId,
+            onChannelChanged: (id) => setState(() => selectedChannelId = id),
+            isManager: _isManager,
+            canPost: isMember,
+            communityType: details['communityType']?.toString() ?? 'group',
+            realtime: widget.client.realtime,
+            memberNames: {
+              for (final m in members)
+                if (m['userId'] != null)
+                  m['userId'].toString():
+                      (m['displayName']?.toString() ?? 'Member'),
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _channelsTab() => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Channels',
+              style: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+          ),
+          if (permissions.contains('manage_channels'))
+            FilledButton.icon(
+              onPressed: _createChannel,
+              icon: Icon(Icons.add),
+              label: Text('New'),
+            ),
+        ],
+      ),
+      SizedBox(height: 8),
+      if (channels.isEmpty)
+        const Card(
+          child: ListTile(
+            title: Text('No channels yet'),
+            subtitle: Text(
+              'Create a channel for announcements, topics or boosts.',
+            ),
           ),
         ),
-        Expanded(
-          child: messages.isEmpty
-              ? const Center(child: Text('No messages in this room yet.'))
-              : ListView.builder(
-                  padding: const EdgeInsets.all(12),
-                  itemCount: messages.length,
-                  itemBuilder: (context, index) {
-                    final message = messages[index];
-                    final canModerate =
-                        channelPermissions.contains('delete_messages') ||
-                            channelPermissions.contains('pin_messages');
-                    return Card(
-                      child: ListTile(
-                        title: Text(
-                          message['senderName']?.toString() ?? 'Member',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        subtitle: Text(message['body']?.toString() ?? ''),
-                        trailing: canModerate
-                            ? PopupMenuButton<String>(
-                                onSelected: (action) => _post(
-                                  '/v1/communities/$communityId/messages/${message['id']}/$action',
-                                ),
-                                itemBuilder: (_) => const [
-                                  PopupMenuItem(
-                                      value: 'pin', child: Text('Pin')),
-                                  PopupMenuItem(
-                                      value: 'unpin', child: Text('Unpin')),
-                                  PopupMenuItem(
-                                      value: 'delete', child: Text('Delete')),
-                                ],
-                              )
-                            : null,
-                      ),
-                    );
-                  },
-                ),
-        ),
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
+      ...channels.map(
+        (channel) => Card(
+          child: ListTile(
+            leading: Icon(
+              channel['isAnnouncement'] == true
+                  ? Icons.campaign_outlined
+                  : Icons.tag,
+            ),
+            title: Row(
               children: [
-                Expanded(
-                  child: TextField(
-                    controller: messageController,
-                    enabled: canPost,
-                    maxLength: 4000,
-                    decoration: const InputDecoration(
-                      labelText: 'Message',
-                      border: OutlineInputBorder(),
-                    ),
-                    onSubmitted: (_) => unawaited(_sendMessage()),
+                Expanded(child: Text(channel['name']?.toString() ?? 'Channel')),
+                if (channel['readOnly'] == true)
+                  const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Icon(Icons.lock_outline, size: 16),
                   ),
+                if (channel['isAnnouncement'] == true)
+                  const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Icon(Icons.campaign, size: 16),
+                  ),
+              ],
+            ),
+            subtitle: Text(
+              '${channel['description']?.toString() ?? ''} · ${channel['boostCount'] ?? 0} boosts',
+            ),
+            isThreeLine: (channel['description']?.toString() ?? '').isNotEmpty,
+            trailing: Wrap(
+              children: [
+                if (channelPermissions.contains('edit_channel') ||
+                    details['isOwner'] == true)
+                  IconButton(
+                    tooltip: 'Edit channel',
+                    onPressed: () => unawaited(_editChannel(channel)),
+                    icon: Icon(Icons.edit_outlined),
+                  ),
+                IconButton(
+                  tooltip: 'Boost channel',
+                  onPressed:
+                      channelPermissions.contains('boost_channel') ||
+                          details['isOwner'] == true
+                      ? () => _post(
+                          '/v1/communities/$communityId/channels/${channel['id']}/boost',
+                        )
+                      : null,
+                  icon: Icon(Icons.rocket_launch_outlined),
                 ),
-                const SizedBox(width: 8),
-                IconButton.filled(
-                  onPressed: canPost ? _sendMessage : null,
-                  icon: const Icon(Icons.send),
+                TextButton(
+                  onPressed: () async {
+                    setState(
+                      () => selectedChannelId = channel['id']?.toString(),
+                    );
+                    await _load(quiet: true);
+                    if (mounted) setState(() => _tab = 0);
+                  },
+                  child: Text('Open'),
                 ),
               ],
             ),
           ),
         ),
-      ],
-    );
-  }
-
-  Widget _channelsTab() => ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Channels',
-                  style: Theme.of(context).textTheme.titleLarge
-                      ?.copyWith(fontWeight: FontWeight.w800),
-                ),
-              ),
-              if (permissions.contains('manage_channels'))
-                FilledButton.icon(
-                  onPressed: _createChannel,
-                  icon: const Icon(Icons.add),
-                  label: const Text('New'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (channels.isEmpty)
-            const Card(
-              child: ListTile(
-                title: Text('No channels yet'),
-                subtitle: Text(
-                    'Create a channel for announcements, topics or boosts.'),
-              ),
-            ),
-          ...channels.map(
-            (channel) => Card(
-              child: ListTile(
-                leading: const Icon(Icons.campaign_outlined),
-                title: Text(channel['name']?.toString() ?? 'Channel'),
-                subtitle: Text(
-                  '${channel['description']?.toString() ?? ''} · ${channel['boostCount'] ?? 0} boosts',
-                ),
-                trailing: Wrap(
-                  children: [
-                    IconButton(
-                      tooltip: 'Boost channel',
-                      onPressed: channelPermissions.contains('boost_channel') ||
-                              details['isOwner'] == true
-                          ? () => _post(
-                                  '/v1/communities/$communityId/channels/${channel['id']}/boost')
-                          : null,
-                      icon: const Icon(Icons.rocket_launch_outlined),
-                    ),
-                    TextButton(
-                      onPressed: () async {
-                        setState(
-                            () => selectedChannelId = channel['id']?.toString());
-                        await _load(quiet: true);
-                        if (mounted) setState(() => _tab = 0);
-                      },
-                      child: const Text('Open'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      );
+      ),
+    ],
+  );
 
   Widget _peopleTab() => ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            'Members & permissions',
-            style: Theme.of(context).textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            selectedChannelId == null
-                ? 'Group permissions · use Permissions to assign group admins.'
-                : 'Channel permissions · ${channels.firstWhere((c) => c['id'] == selectedChannelId, orElse: () => const {})['name'] ?? 'channel'}. Use Permissions to assign channel admins and boost rights.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          if (permissions.contains('approve_requests') &&
-              requests.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            const Text('Pending join requests'),
-            ...requests.map(
-              (request) => Card(
-                child: ListTile(
-                  title: Text(request['displayName']?.toString() ?? 'Member'),
-                  subtitle: Text('@${request['handle'] ?? 'member'}'),
-                  trailing: Wrap(
-                    children: [
-                      TextButton(
-                        onPressed: () => _post(
-                          '/v1/social/communities/$communityId/requests/${request['userId']}/respond',
-                          {'decision': 'decline'},
-                        ),
-                        child: const Text('Decline'),
-                      ),
-                      FilledButton.tonal(
-                        onPressed: () => _post(
-                          '/v1/social/communities/$communityId/requests/${request['userId']}/respond',
-                          {'decision': 'accept'},
-                        ),
-                        child: const Text('Approve'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          ...members.map(
-            (member) => Card(
-              child: ListTile(
-                leading: const CircleAvatar(child: Icon(Icons.person_outline)),
-                title: Text(member['displayName']?.toString() ?? 'Member'),
-                subtitle: Text(
-                  member['role']?.toString() == 'owner'
-                      ? 'Owner · all permissions'
-                      : (asList(member['capabilities'])
-                              .map((cap) => _prettyCapability(cap.toString()))
-                              .join(', ')
-                          .isEmpty
-                          ? 'Member'
-                          : asList(member['capabilities'])
-                              .map((cap) => _prettyCapability(cap.toString()))
-                              .join(', ')),
-                ),
-                trailing: (permissions.contains('manage_permissions') ||
-                            (selectedChannelId != null &&
-                                channelPermissions.contains('manage_admins')) ||
-                            details['isOwner'] == true) &&
-                        member['role']?.toString() != 'owner'
-                    ? TextButton(
-                        onPressed: () => unawaited(_choosePermission(member)),
-                        child: const Text('Permissions'),
-                      )
-                    : null,
-              ),
-            ),
-          ),
-        ],
-      );
-
-  Widget _settingsTab() => ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    padding: const EdgeInsets.all(16),
+    children: [
+      Text(
+        'Members & permissions',
+        style: Theme.of(context).textTheme.titleLarge
+            ?.copyWith(fontWeight: FontWeight.w800),
+      ),
+      SizedBox(height: 6),
+      Text(
+        selectedChannelId == null
+            ? 'Group permissions · use Permissions to assign group admins.'
+            : 'Channel permissions · ${channels.firstWhere((c) => c['id'] == selectedChannelId, orElse: () => const {})['name'] ?? 'channel'}. Use Permissions to assign channel admins and boost rights.',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      if (permissions.contains('approve_requests') && requests.isNotEmpty) ...[
+        SizedBox(height: 12),
+        Text('Pending join requests'),
+        ...requests.map(
+          (request) => Card(
+            child: ListTile(
+              title: Text(request['displayName']?.toString() ?? 'Member'),
+              subtitle: Text('@${request['handle'] ?? 'member'}'),
+              trailing: Wrap(
                 children: [
-                  Text(
-                    'About this community',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(details['description']?.toString() ?? ''),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Rules',
-                    style: Theme.of(context).textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(details['rules']?.toString() ??
-                      'No rules have been published yet.'),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Icon(
-                        details['joinRequiresApproval'] == true
-                            ? Icons.approval_outlined
-                            : Icons.lock_open_outlined,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          details['joinRequiresApproval'] == true
-                              ? 'Join requests require approval by the owner or admins with approve permission.'
-                              : 'Anyone can join this community.',
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (permissions.contains('manage_settings') ||
-                      permissions.contains('edit_info') ||
-                      details['isOwner'] == true) ...[
-                    const SizedBox(height: 12),
-                    FilledButton.tonalIcon(
-                      onPressed: _editCommunity,
-                      icon: const Icon(Icons.edit_outlined),
-                      label: const Text('Edit community'),
+                  TextButton(
+                    onPressed: () => _post(
+                      '/v1/social/communities/$communityId/requests/${request['userId']}/respond',
+                      {'decision': 'decline'},
                     ),
-                  ],
+                    child: Text('Decline'),
+                  ),
+                  FilledButton.tonal(
+                    onPressed: () => _post(
+                      '/v1/social/communities/$communityId/requests/${request['userId']}/respond',
+                      {'decision': 'accept'},
+                    ),
+                    child: Text('Approve'),
+                  ),
                 ],
               ),
             ),
           ),
-        ],
-      );
+        ),
+      ],
+      SizedBox(height: 12),
+      ...members.map(
+        (member) => Card(
+          child: ListTile(
+            leading: CircleAvatar(child: Icon(Icons.person_outline)),
+            title: Text(member['displayName']?.toString() ?? 'Member'),
+            subtitle: Text(
+              member['role']?.toString() == 'owner'
+                  ? 'Owner · all permissions'
+                  : (asList(member['capabilities'])
+                            .map((cap) => _prettyCapability(cap.toString()))
+                            .join(', ')
+                            .isEmpty
+                        ? 'Member'
+                        : asList(member['capabilities'])
+                              .map((cap) => _prettyCapability(cap.toString()))
+                              .join(', ')),
+            ),
+            trailing:
+                (permissions.contains('manage_permissions') ||
+                        (selectedChannelId != null &&
+                            channelPermissions.contains('manage_admins')) ||
+                        details['isOwner'] == true) &&
+                    member['role']?.toString() != 'owner'
+                ? TextButton(
+                    onPressed: () => unawaited(_choosePermission(member)),
+                    child: Text('Permissions'),
+                  )
+                : null,
+          ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _settingsTab() => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'About this community',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              SizedBox(height: 8),
+              Text(details['description']?.toString() ?? ''),
+              SizedBox(height: 12),
+              Text(
+                'Rules',
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              SizedBox(height: 4),
+              Text(
+                details['rules']?.toString() ??
+                    'No rules have been published yet.',
+              ),
+              SizedBox(height: 12),
+              Row(
+                children: [
+                  Icon(
+                    details['joinRequiresApproval'] == true
+                        ? Icons.approval_outlined
+                        : Icons.lock_open_outlined,
+                    size: 18,
+                  ),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      details['joinRequiresApproval'] == true
+                          ? 'Join requests require approval by the owner or admins with approve permission.'
+                          : 'Anyone can join this community.',
+                    ),
+                  ),
+                ],
+              ),
+              if (permissions.contains('manage_settings') ||
+                  permissions.contains('edit_info') ||
+                  details['isOwner'] == true) ...[
+                SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  onPressed: _editCommunity,
+                  icon: Icon(Icons.edit_outlined),
+                  label: Text('Edit community'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
 }

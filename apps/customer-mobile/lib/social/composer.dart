@@ -169,7 +169,9 @@ class _SocialComposerState extends State<_SocialComposer> {
     }
     if (media.any((entry) => entry.contentType.startsWith('audio/'))) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Only one audio attachment can be added.')),
+        const SnackBar(
+          content: Text('Only one audio attachment can be added.'),
+        ),
       );
       return;
     }
@@ -209,23 +211,23 @@ class _SocialComposerState extends State<_SocialComposer> {
           children: [
             const ListTile(title: Text('Crop image')),
             ListTile(
-              leading: const Icon(Icons.crop_original_rounded),
-              title: const Text('Original shape'),
+              leading: Icon(Icons.crop_original_rounded),
+              title: Text('Original shape'),
               onTap: () => Navigator.pop(context, 0),
             ),
             ListTile(
-              leading: const Icon(Icons.crop_square_rounded),
-              title: const Text('Square'),
+              leading: Icon(Icons.crop_square_rounded),
+              title: Text('Square'),
               onTap: () => Navigator.pop(context, 1),
             ),
             ListTile(
-              leading: const Icon(Icons.crop_portrait_rounded),
-              title: const Text('Portrait 4:5'),
+              leading: Icon(Icons.crop_portrait_rounded),
+              title: Text('Portrait 4:5'),
               onTap: () => Navigator.pop(context, 0.8),
             ),
             ListTile(
-              leading: const Icon(Icons.crop_16_9_rounded),
-              title: const Text('Landscape 16:9'),
+              leading: Icon(Icons.crop_16_9_rounded),
+              title: Text('Landscape 16:9'),
               onTap: () => Navigator.pop(context, 16 / 9),
             ),
           ],
@@ -289,25 +291,26 @@ class _SocialComposerState extends State<_SocialComposer> {
     final lower = file.name.toLowerCase();
     final type = (file.mimeType?.toLowerCase() ?? fallbackType).trim();
     final isVideo = type.startsWith('video/');
-    final isAudio = type.startsWith('audio/') ||
+    final isAudio =
+        type.startsWith('audio/') ||
         lower.endsWith('.m4a') ||
         lower.endsWith('.mp3') ||
         lower.endsWith('.wav') ||
         lower.endsWith('.ogg');
     final resolvedType = isAudio && !type.startsWith('audio/')
         ? (lower.endsWith('.mp3')
-            ? 'audio/mpeg'
-            : lower.endsWith('.wav')
-                ? 'audio/wav'
-                : lower.endsWith('.ogg')
-                    ? 'audio/ogg'
-                    : 'audio/mp4')
+              ? 'audio/mpeg'
+              : lower.endsWith('.wav')
+              ? 'audio/wav'
+              : lower.endsWith('.ogg')
+              ? 'audio/ogg'
+              : 'audio/mp4')
         : type;
     final maximum = isVideo
         ? 25 * 1024 * 1024
         : isAudio
-            ? 10 * 1024 * 1024
-            : 8 * 1024 * 1024;
+        ? 10 * 1024 * 1024
+        : 8 * 1024 * 1024;
     final length = await file.length();
     if (length < 1 || length > maximum) {
       if (mounted) {
@@ -317,8 +320,8 @@ class _SocialComposerState extends State<_SocialComposer> {
               isVideo
                   ? 'Video must be 25 MB or smaller.'
                   : isAudio
-                      ? 'Audio must be 10 MB or smaller.'
-                      : 'Image must be 8 MB or smaller.',
+                  ? 'Audio must be 10 MB or smaller.'
+                  : 'Image must be 8 MB or smaller.',
             ),
           ),
         );
@@ -470,7 +473,7 @@ class _SocialComposerState extends State<_SocialComposer> {
             style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w800),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           DropdownButtonFormField<String>(
             initialValue: identity,
             decoration: const InputDecoration(labelText: 'Publish as'),
@@ -484,7 +487,7 @@ class _SocialComposerState extends State<_SocialComposer> {
                 .toList(),
             onChanged: busy ? null : _changeIdentity,
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Wrap(
             spacing: 8,
             children: [
@@ -492,15 +495,15 @@ class _SocialComposerState extends State<_SocialComposer> {
                 onPressed: busy || media.length >= 5
                     ? null
                     : () => _addImage(ImageSource.camera),
-                icon: const Icon(Icons.camera_alt_outlined),
-                label: const Text('Take photo'),
+                icon: Icon(Icons.camera_alt_outlined),
+                label: Text('Take photo'),
               ),
               OutlinedButton.icon(
                 onPressed: busy || media.length >= 5
                     ? null
                     : () => _addImage(ImageSource.gallery),
-                icon: const Icon(Icons.add_photo_alternate_outlined),
-                label: const Text('Choose from gallery'),
+                icon: Icon(Icons.add_photo_alternate_outlined),
+                label: Text('Choose from gallery'),
               ),
               OutlinedButton.icon(
                 onPressed:
@@ -511,8 +514,8 @@ class _SocialComposerState extends State<_SocialComposer> {
                         )
                     ? null
                     : _addVideo,
-                icon: const Icon(Icons.video_library_outlined),
-                label: const Text('Video'),
+                icon: Icon(Icons.video_library_outlined),
+                label: Text('Video'),
               ),
               OutlinedButton.icon(
                 onPressed:
@@ -524,13 +527,15 @@ class _SocialComposerState extends State<_SocialComposer> {
                     ? null
                     : _toggleAudio,
                 icon: Icon(
-                  recordingAudio ? Icons.stop_circle_outlined : Icons.mic_none_rounded,
+                  recordingAudio
+                      ? Icons.stop_circle_outlined
+                      : Icons.mic_none_rounded,
                 ),
                 label: Text(recordingAudio ? 'Stop' : 'Audio'),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           TextField(
             controller: body,
             maxLength: 2000,
@@ -599,13 +604,13 @@ class _SocialComposerState extends State<_SocialComposer> {
               child: Text('No products are available to tag right now.'),
             ),
           if (media.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
             SizedBox(
               height: 92,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: media.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                separatorBuilder: (_, _) => SizedBox(width: 8),
                 itemBuilder: (context, index) {
                   final item = media[index];
                   final isVideo = item.contentType.startsWith('video/');
@@ -617,57 +622,65 @@ class _SocialComposerState extends State<_SocialComposer> {
                         child: Container(
                           width: 92,
                           height: 92,
-                          color: const Color(0xFFEDEAE1),
+                          color: AppColors.surfaceLow(context),
                           child: isVideo
-                              ? const Icon(
+                              ? Icon(
                                   Icons.videocam_rounded,
-                                  color: Color(0xFF68716B),
+                                  color: AppColors.muted(context),
                                 )
                               : isAudio
-                                  ? const Column(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        Icon(
-                                          Icons.graphic_eq_rounded,
-                                          color: Color(0xFFE8613D),
-                                        ),
-                                        SizedBox(height: 4),
-                                        Text(
-                                          'Audio',
-                                          style: TextStyle(fontSize: 11),
-                                        ),
-                                      ],
-                                    )
-                                  : (item.preparedBytes != null
-                                      ? Image.memory(
-                                          item.preparedBytes!,
-                                          fit: BoxFit.cover,
-                                        )
-                                      : FutureBuilder<Uint8List>(
-                                          future: item.file.readAsBytes(),
-                                          builder: (context, snapshot) =>
-                                              snapshot.hasData
-                                                  ? Image.memory(
-                                                      snapshot.data!,
-                                                      fit: BoxFit.cover,
-                                                    )
-                                                  : const Icon(
-                                                      Icons.image_outlined,
-                                                      color: Color(0xFF68716B),
-                                                    ),
-                                        )),
+                              ? Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.graphic_eq_rounded,
+                                      color: AppColors.primary(context),
+                                    ),
+                                    SizedBox(height: 4),
+                                    Text(
+                                      'Audio',
+                                      style: TextStyle(fontSize: 11),
+                                    ),
+                                  ],
+                                )
+                              : (item.preparedBytes != null
+                                    ? Image.memory(
+                                        item.preparedBytes!,
+                                        fit: BoxFit.cover,
+                                      )
+                                    : FutureBuilder<Uint8List>(
+                                        future: item.file.readAsBytes(),
+                                        builder: (context, snapshot) =>
+                                            snapshot.hasData
+                                            ? Image.memory(
+                                                snapshot.data!,
+                                                fit: BoxFit.cover,
+                                              )
+                                            : Icon(
+                                                Icons.image_outlined,
+                                                color: AppColors.muted(context),
+                                              ),
+                                      )),
                         ),
                       ),
                       Positioned(
                         right: 2,
                         top: 2,
                         child: InkWell(
-                          onTap: busy ? null : () => setState(() => media.removeAt(index)),
-                          child: const CircleAvatar(
+                          onTap: busy
+                              ? null
+                              : () => setState(() => media.removeAt(index)),
+                          child: CircleAvatar(
                             radius: 12,
-                            backgroundColor: Color(0xCC20261F),
-                            child: Icon(Icons.close, size: 14, color: Colors.white),
+                            backgroundColor: AppColors.scrim(
+                              context,
+                              opacity: 0.8,
+                            ),
+                            child: Icon(
+                              Icons.close,
+                              size: 14,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
@@ -678,11 +691,21 @@ class _SocialComposerState extends State<_SocialComposer> {
                           child: InkWell(
                             onTap: busy ? null : () => _cropImage(index),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(color: const Color(0xCC20261F), borderRadius: BorderRadius.circular(8)),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.scrim(context, opacity: 0.8),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
                               child: Text(
                                 item.preparedBytes == null ? 'Crop' : 'Edit',
-                                style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                           ),
@@ -699,18 +722,21 @@ class _SocialComposerState extends State<_SocialComposer> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(progress!, style: const TextStyle(color: Color(0xFF68716B))),
-                  const SizedBox(height: 6),
+                  Text(
+                    progress!,
+                    style: TextStyle(color: AppColors.muted(context)),
+                  ),
+                  SizedBox(height: 6),
                   const LinearProgressIndicator(minHeight: 4),
                 ],
               ),
             ),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
               onPressed: busy ? null : _publish,
-              icon: const Icon(Icons.send_rounded),
+              icon: Icon(Icons.send_rounded),
               label: Text(busy ? 'Publishing…' : 'Publish'),
             ),
           ),
@@ -753,7 +779,7 @@ class _SocialComposerPageState extends State<SocialComposerPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Create a post')),
+    appBar: AppBar(title: Text('Create a post')),
     body: loading
         ? ConnectingLoader(message: 'Preparing post…', onRetry: _load)
         : error != null
@@ -772,4 +798,3 @@ class _SocialComposerPageState extends State<SocialComposerPage> {
           ),
   );
 }
-

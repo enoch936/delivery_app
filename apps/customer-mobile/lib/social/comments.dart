@@ -32,9 +32,30 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   final AudioPlayer _audioPlayer = AudioPlayer();
   String? _playingCommentMedia;
   static const List<String> _emojiPalette = [
-    '😀', '😂', '🥰', '😍', '🤩', '😎', '🤔', '😢',
-    '🙏', '👏', '👍', '❤️', '🔥', '✨', '🎉', '💯',
-    '🚚', '📦', '🛍️', '🍲', '☕', '🌱', '🛡️', '🤝',
+    '😀',
+    '😂',
+    '🥰',
+    '😍',
+    '🤩',
+    '😎',
+    '🤔',
+    '😢',
+    '🙏',
+    '👏',
+    '👍',
+    '❤️',
+    '🔥',
+    '✨',
+    '🎉',
+    '💯',
+    '🚚',
+    '📦',
+    '🛍️',
+    '🍲',
+    '☕',
+    '🌱',
+    '🛡️',
+    '🤝',
   ];
 
   StreamSubscription<RealtimeEvent>? _sub;
@@ -163,7 +184,9 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
 
   Future<void> _send() async {
     final text = controller.text.trim();
-    if ((text.isEmpty && pendingMedia == null) || text.length > 2000 || sending) return;
+    if ((text.isEmpty && pendingMedia == null) || text.length > 2000 || sending) {
+      return;
+    }
     setState(() => sending = true);
     try {
       if (editingId != null) {
@@ -197,7 +220,10 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   }
 
   Future<void> _pickCommentImage() async {
-    final file = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
+    final file = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 85,
+    );
     if (file == null) return;
     await _uploadCommentMedia(file);
   }
@@ -213,18 +239,34 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
       final path = await _recorder.stop();
       if (mounted) setState(() => recording = false);
       if (path == null) return;
-      await _uploadCommentMedia(XFile(path, name: 'voice-note.m4a', mimeType: 'audio/mp4'));
+      await _uploadCommentMedia(
+        XFile(path, name: 'voice-note.m4a', mimeType: 'audio/mp4'),
+      );
       return;
     }
     final allowed = await _recorder.hasPermission();
     if (!allowed) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Microphone permission is needed for voice comments.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Microphone permission is needed for voice comments.',
+            ),
+          ),
+        );
       }
       return;
     }
-    final path = '${Directory.systemTemp.path}/comment-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';
-    await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 96000, sampleRate: 44100), path: path);
+    final path =
+        '${Directory.systemTemp.path}/comment-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _recorder.start(
+      const RecordConfig(
+        encoder: AudioEncoder.aacLc,
+        bitRate: 96000,
+        sampleRate: 44100,
+      ),
+      path: path,
+    );
     if (mounted) setState(() => recording = true);
   }
 
@@ -234,55 +276,81 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
     try {
       final bytes = await file.readAsBytes();
       final lower = file.name.toLowerCase();
-      final contentType = file.mimeType != null &&
+      final contentType =
+          file.mimeType != null &&
               (file.mimeType!.startsWith('audio/') ||
                   file.mimeType!.startsWith('video/') ||
                   file.mimeType!.startsWith('image/'))
           ? file.mimeType!
           : (lower.endsWith('.png')
-              ? 'image/png'
-              : lower.endsWith('.webp')
-                  ? 'image/webp'
-                  : lower.endsWith('.mp4')
-                      ? 'video/mp4'
-                      : lower.endsWith('.m4a')
-                          ? 'audio/mp4'
-                          : lower.endsWith('.webm')
-                              ? 'video/webm'
-                              : lower.endsWith('.ogg')
-                                  ? 'audio/ogg'
-                                  : lower.endsWith('.wav')
-                                      ? 'audio/wav'
-                                      : lower.endsWith('.jpg') ||
-                                              lower.endsWith('.jpeg')
-                                          ? 'image/jpeg'
-                                          : 'audio/mpeg');
+                ? 'image/png'
+                : lower.endsWith('.webp')
+                ? 'image/webp'
+                : lower.endsWith('.mp4')
+                ? 'video/mp4'
+                : lower.endsWith('.m4a')
+                ? 'audio/mp4'
+                : lower.endsWith('.webm')
+                ? 'video/webm'
+                : lower.endsWith('.ogg')
+                ? 'audio/ogg'
+                : lower.endsWith('.wav')
+                ? 'audio/wav'
+                : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+                ? 'image/jpeg'
+                : 'audio/mpeg');
       final checksum = sha256.convert(bytes).toString();
-      final upload = asMap(await widget.client.post('/v1/social/media/uploads', {
-        'fileName': file.name,
-        'contentType': contentType,
-        'sizeBytes': bytes.length,
-        'checksumSha256': checksum,
-      }));
+      final upload = asMap(
+        await widget.client.post('/v1/social/media/uploads', {
+          'fileName': file.name,
+          'contentType': contentType,
+          'sizeBytes': bytes.length,
+          'checksumSha256': checksum,
+        }),
+      );
       uploadId = upload['uploadId']?.toString();
-      if (uploadId == null || uploadId.isEmpty) throw Exception('Upload could not start.');
-      final chunkSize = (upload['chunkSizeBytes'] as num?)?.toInt() ?? (512 * 1024);
-      for (var index = 0, offset = 0; offset < bytes.length; index++, offset += chunkSize) {
+      if (uploadId == null || uploadId.isEmpty) {
+        throw Exception('Upload could not start.');
+      }
+      final chunkSize =
+          (upload['chunkSizeBytes'] as num?)?.toInt() ?? (512 * 1024);
+      for (
+        var index = 0, offset = 0;
+        offset < bytes.length;
+        index++, offset += chunkSize
+      ) {
         final end = (offset + chunkSize).clamp(0, bytes.length);
         final chunk = bytes.sublist(offset, end);
-        await widget.client.put('/v1/social/media/uploads/$uploadId/chunks/$index', {
-          'dataBase64': base64Encode(chunk),
-          'checksumSha256': sha256.convert(chunk).toString(),
-        });
+        await widget.client.put(
+          '/v1/social/media/uploads/$uploadId/chunks/$index',
+          {
+            'dataBase64': base64Encode(chunk),
+            'checksumSha256': sha256.convert(chunk).toString(),
+          },
+        );
       }
-      await widget.client.post('/v1/social/media/uploads/$uploadId/complete', const {});
-      if (mounted) setState(() => pendingMedia = (uploadId: uploadId!, contentType: contentType, name: file.name));
+      await widget.client.post(
+        '/v1/social/media/uploads/$uploadId/complete',
+        const {},
+      );
+      if (mounted) {
+        setState(
+          () => pendingMedia = (
+            uploadId: uploadId!,
+            contentType: contentType,
+            name: file.name,
+          ),
+        );
+      }
     } catch (cause) {
       if (uploadId != null) {
-        try { await widget.client.delete('/v1/social/media/uploads/$uploadId'); } catch (_) {}
+        try {
+          await widget.client.delete('/v1/social/media/uploads/$uploadId');
+        } catch (_) {}
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(cause.toString())));
       }
     } finally {
       if (mounted) setState(() => uploadingMedia = false);
@@ -380,466 +448,575 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
               ),
               Text(
                 'Comments',
-                style: theme.textTheme.titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w800),
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               Expanded(
-              child: loading
-                  ? ConnectingLoader(message: 'Loading comments…', onRetry: _load)
-                  : comments.isEmpty
-                  ? const Center(
-                      child: Text('Start a thoughtful conversation.'),
-                    )
-                  : ListView.builder(
-                      itemCount: comments.length + (hasMore ? 1 : 0),
-                      itemBuilder: (_, index) {
-                        if (index >= comments.length) {
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Center(
-                              child: TextButton(
-                                onPressed: loadingMore
-                                    ? null
-                                    : () => _load(more: true),
-                                child: Text(
-                                  loadingMore ? 'Loading...' : 'Load more',
-                                ),
-                              ),
-                            ),
-                          );
-                        }
-                        final item = asMap(comments[index]);
-                        final mine =
-                            myId != null &&
-                            item['authorUserId']?.toString() == myId;
-                        final isReply = item['parentCommentId'] != null;
-                        return Padding(
-                          padding: EdgeInsets.only(
-                            left: isReply ? 28 : 0,
-                            top: 4,
-                            bottom: 4,
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SizedBox(
-                                width: 48,
-                                height: 48,
-                                child: InkWell(
-                                  customBorder: const CircleBorder(),
-                                  onTap: () => _openCommentAuthor(item),
-                                  child: Center(
-                                    child: _SocialAvatar(
-                                      client: widget.client,
-                                      url: item['authorAvatarUrl']?.toString(),
-                                      name:
-                                          item['authorName']?.toString() ??
-                                          'Member',
-                                      radius: 16,
-                                    ),
+                child: loading
+                    ? ConnectingLoader(
+                        message: 'Loading comments…',
+                        onRetry: _load,
+                      )
+                    : comments.isEmpty
+                    ? Center(child: Text('Start a thoughtful conversation.'))
+                    : ListView.builder(
+                        itemCount: comments.length + (hasMore ? 1 : 0),
+                        itemBuilder: (_, index) {
+                          if (index >= comments.length) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Center(
+                                child: TextButton(
+                                  onPressed: loadingMore
+                                      ? null
+                                      : () => _load(more: true),
+                                  child: Text(
+                                    loadingMore ? 'Loading...' : 'Load more',
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: InkWell(
-                                            onTap: () =>
-                                                _openCommentAuthor(item),
-                                            child: Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    vertical: 10,
+                            );
+                          }
+                          final item = asMap(comments[index]);
+                          final mine =
+                              myId != null &&
+                              item['authorUserId']?.toString() == myId;
+                          final isReply = item['parentCommentId'] != null;
+                          return Padding(
+                            padding: EdgeInsets.only(
+                              left: isReply ? 28 : 0,
+                              top: 4,
+                              bottom: 4,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(
+                                  width: 48,
+                                  height: 48,
+                                  child: InkWell(
+                                    customBorder: const CircleBorder(),
+                                    onTap: () => _openCommentAuthor(item),
+                                    child: Center(
+                                      child: _SocialAvatar(
+                                        client: widget.client,
+                                        url: item['authorAvatarUrl']
+                                            ?.toString(),
+                                        name:
+                                            item['authorName']?.toString() ??
+                                            'Member',
+                                        radius: 16,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: InkWell(
+                                              onTap: () =>
+                                                  _openCommentAuthor(item),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      vertical: 10,
+                                                    ),
+                                                child: Text(
+                                                  item['authorName']
+                                                          ?.toString() ??
+                                                      'Member',
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.w700,
+                                                    fontSize: 13,
                                                   ),
-                                              child: Text(
-                                                item['authorName']
-                                                        ?.toString() ??
-                                                    'Member',
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.w700,
-                                                  fontSize: 13,
                                                 ),
                                               ),
                                             ),
                                           ),
-                                        ),
-                                        if (item['editedAt'] != null)
-                                          const Text(
-                                            'edited ',
+                                          if (item['editedAt'] != null)
+                                            Text(
+                                              'edited ',
+                                              style: TextStyle(
+                                                color: AppColors.muted(context),
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          Text(
+                                            _timeAgo(
+                                              item['createdAt']?.toString(),
+                                            ),
                                             style: TextStyle(
-                                              color: Color(0xFF8A8F86),
+                                              color: AppColors.muted(context),
                                               fontSize: 11,
                                             ),
                                           ),
-                                        Text(
-                                          _timeAgo(
-                                            item['createdAt']?.toString(),
-                                          ),
-                                          style: const TextStyle(
-                                            color: Color(0xFF8A8F86),
-                                            fontSize: 11,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(item['body']?.toString() ?? ''),
-                                    if (item['media'] is List && (item['media'] as List).isNotEmpty)
-                                      ...asList(item['media']).map((raw) {
-                                        final media = asMap(raw);
-                                        final type = media['contentType']?.toString() ?? '';
-                                        final url = _socialAbsoluteUrl(media['url']?.toString()) ?? media['url']?.toString() ?? '';
-                                        if (type.startsWith('image/')) {
-                                          return Padding(
-                                            padding: const EdgeInsets.only(top: 6),
-                                            child: ClipRRect(
-                                              borderRadius: BorderRadius.circular(10),
-                                              child: AppNetworkImage(
-                                                url: url,
-                                                fit: BoxFit.cover,
-                                                fallback: const SizedBox(height: 120, child: ColoredBox(color: Color(0xFFEDEAE1))),
+                                        ],
+                                      ),
+                                      SizedBox(height: 2),
+                                      Text(item['body']?.toString() ?? ''),
+                                      if (item['media'] is List &&
+                                          (item['media'] as List).isNotEmpty)
+                                        ...asList(item['media']).map((raw) {
+                                          final media = asMap(raw);
+                                          final type =
+                                              media['contentType']
+                                                  ?.toString() ??
+                                              '';
+                                          final url =
+                                              _socialAbsoluteUrl(
+                                                media['url']?.toString(),
+                                              ) ??
+                                              media['url']?.toString() ??
+                                              '';
+                                          if (type.startsWith('image/')) {
+                                            return Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 6,
                                               ),
-                                            ),
-                                          );
-                                        }
-                                        if (type.startsWith('video/')) {
+                                              child: ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                                child: AppNetworkImage(
+                                                  url: url,
+                                                  fit: BoxFit.cover,
+                                                  fallback: SizedBox(
+                                                    height: 120,
+                                                    child: ColoredBox(
+                                                      color:
+                                                          AppColors.surfaceLow(
+                                                            context,
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                          if (type.startsWith('video/')) {
+                                            final id =
+                                                media['id']?.toString() ?? url;
+                                            final active =
+                                                _playingCommentMedia == id;
+                                            return Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 6,
+                                              ),
+                                              child: ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                                child: GestureDetector(
+                                                  onTap: () => setState(
+                                                    () => _playingCommentMedia =
+                                                        active ? null : id,
+                                                  ),
+                                                  child: _SocialVideo(
+                                                    client: widget.client,
+                                                    path: url,
+                                                    posterUrl:
+                                                        media['thumbnailUrl']
+                                                            ?.toString(),
+                                                    hlsUrl: media['hlsUrl']
+                                                        ?.toString(),
+                                                    blurPlaceholderUrl:
+                                                        blurPlaceholderUrlFromMedia(
+                                                          media,
+                                                        ),
+                                                    active: active,
+                                                    preload: active,
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          }
                                           final id =
                                               media['id']?.toString() ?? url;
-                                          final active =
+                                          final playing =
                                               _playingCommentMedia == id;
                                           return Padding(
                                             padding: const EdgeInsets.only(
-                                                top: 6),
-                                            child: ClipRRect(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                              child: GestureDetector(
-                                                onTap: () => setState(() =>
-                                                    _playingCommentMedia =
-                                                        active ? null : id),
-                                                child: _SocialVideo(
-                                                  client: widget.client,
-                                                  path: url,
-                                                  posterUrl: media['thumbnailUrl']?.toString(),
-                                                  hlsUrl: media['hlsUrl']?.toString(),
-                                                  blurPlaceholderUrl: blurPlaceholderUrlFromMedia(media),
-                                                  active: active,
-                                                  preload: active,
+                                              top: 6,
+                                            ),
+                                            child: InkWell(
+                                              onTap: () async {
+                                                try {
+                                                  if (playing) {
+                                                    await _audioPlayer.pause();
+                                                    if (mounted) {
+                                                      setState(
+                                                        () =>
+                                                            _playingCommentMedia =
+                                                                null,
+                                                      );
+                                                    }
+                                                  } else {
+                                                    await _audioPlayer.play(
+                                                      UrlSource(url),
+                                                    );
+                                                    if (mounted) {
+                                                      setState(
+                                                        () =>
+                                                            _playingCommentMedia =
+                                                                id,
+                                                      );
+                                                    }
+                                                    _audioPlayer
+                                                        .onPlayerComplete
+                                                        .first
+                                                        .then((_) {
+                                                          if (mounted &&
+                                                              _playingCommentMedia ==
+                                                                  id) {
+                                                            setState(
+                                                              () =>
+                                                                  _playingCommentMedia =
+                                                                      null,
+                                                            );
+                                                          }
+                                                        });
+                                                  }
+                                                } catch (cause) {
+                                                  if (!context.mounted) return;
+                                                  ScaffoldMessenger.of(context)
+                                                      .showSnackBar(
+                                                        SnackBar(
+                                                          content: Text(
+                                                            cause.toString(),
+                                                          ),
+                                                        ),
+                                                      );
+                                                }
+                                              },
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 8,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: AppColors.surfaceLow(
+                                                    context,
+                                                  ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(10),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      playing
+                                                          ? Icons
+                                                                .pause_circle_filled_rounded
+                                                          : Icons
+                                                                .play_circle_fill_rounded,
+                                                      color: AppColors.primary(
+                                                        context,
+                                                      ),
+                                                    ),
+                                                    SizedBox(width: 8),
+                                                    Text(
+                                                      type.startsWith('audio/')
+                                                          ? 'Voice note'
+                                                          : 'Media',
+                                                    ),
+                                                  ],
                                                 ),
                                               ),
                                             ),
                                           );
-                                        }
-                                        final id = media['id']?.toString() ?? url;
-                                        final playing = _playingCommentMedia == id;
-                                        return Padding(
-                                          padding: const EdgeInsets.only(top: 6),
-                                          child: InkWell(
-                                            onTap: () async {
-                                              try {
-                                                if (playing) {
-                                                  await _audioPlayer.pause();
-                                                  if (mounted) setState(() => _playingCommentMedia = null);
-                                                } else {
-                                                  await _audioPlayer.play(UrlSource(url));
-                                                  if (mounted) setState(() => _playingCommentMedia = id);
-                                                  _audioPlayer.onPlayerComplete.first.then((_) {
-                                                    if (mounted && _playingCommentMedia == id) setState(() => _playingCommentMedia = null);
-                                                  });
-                                                }
-                                              } catch (cause) {
-                                                if (!context.mounted) return;
-                                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cause.toString())));
-                                              }
-                                            },
-                                            child: Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                              decoration: BoxDecoration(
-                                                color: const Color(0xFFF4F1E8),
-                                                borderRadius: BorderRadius.circular(10),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(playing ? Icons.pause_circle_filled_rounded : Icons.play_circle_fill_rounded, color: const Color(0xFFE8613D)),
-                                                  const SizedBox(width: 8),
-                                                  Text(type.startsWith('audio/') ? 'Voice note' : 'Media'),
-                                                ],
+                                        }),
+                                      SizedBox(height: 4),
+                                      Row(
+                                        children: [
+                                          GestureDetector(
+                                            onTap: () => _toggleReaction(item),
+                                            child: Text(
+                                              item['viewerReacted'] == true
+                                                  ? 'Liked ${item['reactionCount'] ?? 0}'
+                                                  : 'Like ${item['reactionCount'] ?? 0}',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color:
+                                                    item['viewerReacted'] ==
+                                                        true
+                                                    ? AppColors.primary(context)
+                                                    : AppColors.muted(context),
+                                                fontWeight: FontWeight.w600,
                                               ),
                                             ),
                                           ),
-                                        );
-                                      }),
-                                    const SizedBox(height: 4),
-                                    Row(
-                                      children: [
-                                        GestureDetector(
-                                          onTap: () => _toggleReaction(item),
-                                          child: Text(
-                                            item['viewerReacted'] == true
-                                                ? 'Liked ${item['reactionCount'] ?? 0}'
-                                                : 'Like ${item['reactionCount'] ?? 0}',
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color:
-                                                  item['viewerReacted'] == true
-                                                  ? const Color(0xFFE8613D)
-                                                  : const Color(0xFF68716B),
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 14),
-                                        GestureDetector(
-                                          onTap: () {
-                                            setState(() {
-                                              replyToId = item['id']
-                                                  ?.toString();
-                                              replyToName =
-                                                  item['authorName']
-                                                      ?.toString() ??
-                                                  'Member';
-                                              editingId = null;
-                                              controller.clear();
-                                            });
-                                            focus.requestFocus();
-                                          },
-                                          child: const Text(
-                                            'Reply',
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color: Color(0xFF68716B),
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                        if (mine) ...[
-                                          const SizedBox(width: 14),
+                                          SizedBox(width: 14),
                                           GestureDetector(
                                             onTap: () {
                                               setState(() {
-                                                editingId = item['id']
+                                                replyToId = item['id']
                                                     ?.toString();
-                                                replyToId = null;
-                                                replyToName = null;
-                                                controller.text =
-                                                    item['body']?.toString() ??
-                                                    '';
+                                                replyToName =
+                                                    item['authorName']
+                                                        ?.toString() ??
+                                                    'Member';
+                                                editingId = null;
+                                                controller.clear();
                                               });
                                               focus.requestFocus();
                                             },
-                                            child: const Text(
-                                              'Edit',
+                                            child: Text(
+                                              'Reply',
                                               style: TextStyle(
                                                 fontSize: 12,
-                                                color: Color(0xFF68716B),
+                                                color: AppColors.muted(context),
                                                 fontWeight: FontWeight.w600,
                                               ),
                                             ),
                                           ),
-                                          const SizedBox(width: 14),
-                                          GestureDetector(
-                                            onTap: () => _deleteComment(item),
-                                            child: const Text(
-                                              'Delete',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                color: Color(0xFFB4543A),
-                                                fontWeight: FontWeight.w600,
+                                          if (mine) ...[
+                                            SizedBox(width: 14),
+                                            GestureDetector(
+                                              onTap: () {
+                                                setState(() {
+                                                  editingId = item['id']
+                                                      ?.toString();
+                                                  replyToId = null;
+                                                  replyToName = null;
+                                                  controller.text =
+                                                      item['body']
+                                                          ?.toString() ??
+                                                      '';
+                                                });
+                                                focus.requestFocus();
+                                              },
+                                              child: Text(
+                                                'Edit',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: AppColors.muted(
+                                                    context,
+                                                  ),
+                                                  fontWeight: FontWeight.w600,
+                                                ),
                                               ),
                                             ),
-                                          ),
+                                            SizedBox(width: 14),
+                                            GestureDetector(
+                                              onTap: () => _deleteComment(item),
+                                              child: Text(
+                                                'Delete',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: AppColors.error(
+                                                    context,
+                                                  ),
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ],
-                                      ],
-                                    ),
-                                  ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-            ),
-            if (replyToName != null || editingId != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        editingId != null
-                            ? 'Editing comment'
-                            : 'Replying to $replyToName',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF68716B),
-                        ),
-                      ),
-                    ),
-                    GestureDetector(
-                      onTap: () => setState(() {
-                        replyToId = null;
-                        replyToName = null;
-                        editingId = null;
-                        controller.clear();
-                      }),
-                      child: const Icon(Icons.close, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 8),
-            if (showEmoji)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: SizedBox(
-                  height: 44,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _emojiPalette.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 4),
-                    itemBuilder: (_, index) => InkWell(
-                      onTap: () => _insertEmoji(_emojiPalette[index]),
-                      borderRadius: BorderRadius.circular(10),
-                      child: Center(
-                        child: Text(
-                          _emojiPalette[index],
-                          style: const TextStyle(fontSize: 22),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (pendingMedia != null || uploadingMedia)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Row(
-                  children: [
-                    Icon(
-                      pendingMedia?.contentType.startsWith('image/') == true
-                          ? Icons.image_rounded
-                          : Icons.mic_rounded,
-                      size: 18,
-                      color: const Color(0xFFE8613D),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        uploadingMedia
-                            ? 'Uploading attachment...'
-                            : (pendingMedia?.name ?? 'Attachment ready'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (!uploadingMedia)
-                      IconButton(
-                        tooltip: 'Remove attachment',
-                        onPressed: () => setState(() => pendingMedia = null),
-                        icon: const Icon(Icons.close_rounded, size: 18),
-                      ),
-                  ],
-                ),
-              ),
-            Container(
-              padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.7)),
-              ),
-              child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                IconButton(
-                  tooltip: 'Attach image',
-                  onPressed: uploadingMedia || recording ? null : _pickCommentImage,
-                  icon: const Icon(Icons.attach_file_rounded),
-                ),
-                IconButton(
-                  tooltip: 'Attach video',
-                  onPressed: uploadingMedia || recording ? null : _pickCommentVideo,
-                  icon: const Icon(Icons.videocam_outlined),
-                ),
-                IconButton(
-                  tooltip: recording ? 'Stop recording' : 'Record voice',
-                  onPressed: uploadingMedia ? null : _toggleVoice,
-                  icon: Icon(
-                    recording ? Icons.stop_circle_rounded : Icons.mic_none_rounded,
-                    color: recording ? const Color(0xFFC62828) : null,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Emoji',
-                  onPressed: () => setState(() => showEmoji = !showEmoji),
-                  icon: Icon(
-                    showEmoji
-                        ? Icons.keyboard_rounded
-                        : Icons.emoji_emotions_outlined,
-                  ),
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: controller,
-                    focusNode: focus,
-                    maxLength: 2000,
-                    minLines: 1,
-                    maxLines: 4,
-                    decoration: InputDecoration(
-                      hintText: replyToName != null
-                          ? 'Write a reply...'
-                          : 'Write a comment',
-                      counterText: '',
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: controller,
-                  builder: (context, value, _) => FilledButton.icon(
-                    onPressed: (sending || uploadingMedia || (value.text.trim().isEmpty && pendingMedia == null))
-                        ? null
-                        : _send,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFE8613D),
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(0, 44),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                    ),
-                    icon: sending
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
+                              ],
                             ),
-                          )
-                        : const Icon(Icons.send_rounded, size: 18),
-                    label: Text(editingId != null ? 'Save' : 'Send'),
+                          );
+                        },
+                      ),
+              ),
+              if (replyToName != null || editingId != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          editingId != null
+                              ? 'Editing comment'
+                              : 'Replying to $replyToName',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted(context),
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: () => setState(() {
+                          replyToId = null;
+                          replyToName = null;
+                          editingId = null;
+                          controller.clear();
+                        }),
+                        child: Icon(Icons.close, size: 18),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-            ),
-          ],
+              SizedBox(height: 8),
+              if (showEmoji)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: SizedBox(
+                    height: 44,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _emojiPalette.length,
+                      separatorBuilder: (_, _) => SizedBox(width: 4),
+                      itemBuilder: (_, index) => InkWell(
+                        onTap: () => _insertEmoji(_emojiPalette[index]),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Center(
+                          child: Text(
+                            _emojiPalette[index],
+                            style: TextStyle(fontSize: 22),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (pendingMedia != null || uploadingMedia)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        pendingMedia?.contentType.startsWith('image/') == true
+                            ? Icons.image_rounded
+                            : Icons.mic_rounded,
+                        size: 18,
+                        color: AppColors.primary(context),
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          uploadingMedia
+                              ? 'Uploading attachment...'
+                              : (pendingMedia?.name ?? 'Attachment ready'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (!uploadingMedia)
+                        IconButton(
+                          tooltip: 'Remove attachment',
+                          onPressed: () => setState(() => pendingMedia = null),
+                          icon: Icon(Icons.close_rounded, size: 18),
+                        ),
+                    ],
+                  ),
+                ),
+              Container(
+                padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant
+                        .withValues(alpha: 0.7),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    IconButton(
+                      tooltip: 'Attach image',
+                      onPressed: uploadingMedia || recording
+                          ? null
+                          : _pickCommentImage,
+                      icon: Icon(Icons.attach_file_rounded),
+                    ),
+                    IconButton(
+                      tooltip: 'Attach video',
+                      onPressed: uploadingMedia || recording
+                          ? null
+                          : _pickCommentVideo,
+                      icon: Icon(Icons.videocam_outlined),
+                    ),
+                    IconButton(
+                      tooltip: recording ? 'Stop recording' : 'Record voice',
+                      onPressed: uploadingMedia ? null : _toggleVoice,
+                      icon: Icon(
+                        recording
+                            ? Icons.stop_circle_rounded
+                            : Icons.mic_none_rounded,
+                        color: recording ? AppColors.error(context) : null,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Emoji',
+                      onPressed: () => setState(() => showEmoji = !showEmoji),
+                      icon: Icon(
+                        showEmoji
+                            ? Icons.keyboard_rounded
+                            : Icons.emoji_emotions_outlined,
+                      ),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: controller,
+                        focusNode: focus,
+                        maxLength: 2000,
+                        minLines: 1,
+                        maxLines: 4,
+                        decoration: InputDecoration(
+                          hintText: replyToName != null
+                              ? 'Write a reply...'
+                              : 'Write a comment',
+                          counterText: '',
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                        ),
+                      ),
+                    ),
+                    SizedBox(width: 8),
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: controller,
+                      builder: (context, value, _) => FilledButton.icon(
+                        onPressed:
+                            (sending ||
+                                uploadingMedia ||
+                                (value.text.trim().isEmpty &&
+                                    pendingMedia == null))
+                            ? null
+                            : _send,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.primary(context),
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(0, 44),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                        ),
+                        icon: sending
+                            ? SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : Icon(Icons.send_rounded, size: 18),
+                        label: Text(editingId != null ? 'Save' : 'Send'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -854,4 +1031,3 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
     return '${diff.inDays}d';
   }
 }
-

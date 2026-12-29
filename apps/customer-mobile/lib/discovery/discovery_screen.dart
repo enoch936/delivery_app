@@ -1,10 +1,11 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../account/address_book_screen.dart';
 import '../design/floating_bars.dart';
+import '../design/tokens.dart';
 import '../main.dart';
 import '../account/account_screen.dart';
 
@@ -71,9 +72,9 @@ class DiscoverySharedData extends ChangeNotifier {
   final double longitude;
 
   LocalFeedCache get diskCache => LocalFeedCache(
-        backend: sharedListCacheBackend,
-        scopeId: client.session?.user['id']?.toString() ?? 'anon',
-      );
+    backend: sharedListCacheBackend,
+    scopeId: client.session?.user['id']?.toString() ?? 'anon',
+  );
 
   void hydrateFromDisk() {
     final cachedHome = diskCache.readValue('discovery.home.$homePath');
@@ -91,6 +92,7 @@ class DiscoverySharedData extends ChangeNotifier {
       nearby = asList(map['items']);
     }
   }
+
   final Map<String, Future<Map<String, dynamic>>> _homeRequests = {};
   final Map<String, Future<Map<String, dynamic>>> _nearbyRequests = {};
   final Map<String, Map<String, dynamic>> _homeCache = {};
@@ -124,7 +126,9 @@ class DiscoverySharedData extends ChangeNotifier {
       value,
     ) {
       _homeCache[path] = value;
-      if (!_disposed) unawaited(diskCache.saveValue('discovery.home.$path', value));
+      if (!_disposed) {
+        unawaited(diskCache.saveValue('discovery.home.$path', value));
+      }
       if (!_disposed && homePath == path) {
         home = value;
         notifyListeners();
@@ -155,7 +159,9 @@ class DiscoverySharedData extends ChangeNotifier {
       value,
     ) {
       _nearbyCache[path] = value;
-      if (!_disposed) unawaited(diskCache.saveValue('discovery.nearby.$path', value));
+      if (!_disposed) {
+        unawaited(diskCache.saveValue('discovery.nearby.$path', value));
+      }
       if (!_disposed && nearbyPath == path) {
         nearby = asList(value['items']);
         notifyListeners();
@@ -297,9 +303,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   LocalFeedCache get _listCache => LocalFeedCache(
-        backend: sharedListCacheBackend,
-        scopeId: widget.client.session?.user['id']?.toString() ?? 'anon',
-      );
+    backend: sharedListCacheBackend,
+    scopeId: widget.client.session?.user['id']?.toString() ?? 'anon',
+  );
 
   void _hydrateFromCache() {
     final diskHome = _listCache.readValue(
@@ -361,7 +367,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       return ValueListenableBuilder<ConnectionStateLabel>(
         valueListenable: widget.client.connectionState,
         builder: (context, state, _) {
-          if (state != ConnectionStateLabel.disconnected || !widget.client.offline) {
+          if (state != ConnectionStateLabel.disconnected ||
+              !widget.client.offline) {
             return const SizedBox.shrink();
           }
           return _staleChip('Offline — showing saved businesses');
@@ -382,27 +389,34 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
   Widget _staleChip(String label) {
     return Padding(
-      padding: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.only(top: AppSpace.x2),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpace.x2,
+            vertical: AppSpace.x1,
+          ),
           decoration: BoxDecoration(
-            color: const Color(0xFFFFF3E0),
+            color: Theme.of(context).colorScheme.primaryContainer,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: const Color(0xFFFFCC80)),
+            border: Border.all(color: AppColors.primary(context)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.wifi_off_rounded, size: 13, color: Color(0xFF8A5300)),
-              const SizedBox(width: 5),
+              Icon(
+                Icons.wifi_off_rounded,
+                size: 13,
+                color: AppColors.muted(context),
+              ),
+              SizedBox(width: 5),
               Text(
                 label,
-                style: const TextStyle(
+                style: AppTextStyles.metadata(context).copyWith(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
-                  color: Color(0xFF6E4200),
+                  color: AppColors.muted(context),
                 ),
               ),
             ],
@@ -431,8 +445,13 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       _refreshFailed = false;
     });
     try {
-      Future<dynamic> safeGet(String path) =>
-          widget.client.getWithOptions(path, maxAttempts: hasContent ? 1 : 2, timeout: Duration(seconds: hasContent ? 12 : 20)).catchError((_) => <String, dynamic>{});
+      Future<dynamic> safeGet(String path) => widget.client
+          .getWithOptions(
+            path,
+            maxAttempts: hasContent ? 1 : 2,
+            timeout: Duration(seconds: hasContent ? 12 : 20),
+          )
+          .catchError((_) => <String, dynamic>{});
       final results = await Future.wait<dynamic>([
         _sharedData
             .loadHome(
@@ -494,7 +513,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           _refreshFailed = widget.client.offline;
         });
         _noteContent(fromCache: widget.client.offline);
-      } else if (!gotFresh && mounted && generation == _feedGeneration && hasContent) {
+      } else if (!gotFresh &&
+          mounted &&
+          generation == _feedGeneration &&
+          hasContent) {
         setState(() {
           _refreshFailed = true;
           loading = false;
@@ -583,10 +605,17 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         if (nextTrending.isNotEmpty) communityTrending = nextTrending;
       });
       if (nextPosts.isNotEmpty) {
-        unawaited(_listCache.saveValue('discovery.communityPosts', communityPosts));
+        unawaited(
+          _listCache.saveValue('discovery.communityPosts', communityPosts),
+        );
       }
       if (nextTrending.isNotEmpty) {
-        unawaited(_listCache.saveValue('discovery.communityTrending', communityTrending));
+        unawaited(
+          _listCache.saveValue(
+            'discovery.communityTrending',
+            communityTrending,
+          ),
+        );
       }
     } finally {
       if (mounted && generation == _communityGeneration) {
@@ -660,10 +689,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         _refreshFailed = false;
       });
       if (!append && !widget.client.offline) {
-        unawaited(_listCache.saveValue(
-          'discovery.nearby.${_sharedData.nearbyPathFor(latitude, longitude)}',
-          payload,
-        ));
+        unawaited(
+          _listCache.saveValue(
+            'discovery.nearby.${_sharedData.nearbyPathFor(latitude, longitude)}',
+            payload,
+          ),
+        );
       }
       _noteContent(fromCache: false);
     } catch (cause) {
@@ -868,23 +899,23 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w800),
           ),
-          const SizedBox(height: 4),
+          SizedBox(height: 4),
           Text(
             'Availability, ETA and fees update for your area.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           for (final address in addresses)
             ListTile(
-              leading: const Icon(Icons.home_outlined),
+              leading: Icon(Icons.home_outlined),
               title: Text(address['label']?.toString() ?? 'Saved address'),
               subtitle: Text(address['addressLine']?.toString() ?? ''),
               onTap: () => Navigator.pop(context, 'address:${address['id']}'),
             ),
           if (widget.client.session != null)
             ListTile(
-              leading: const Icon(Icons.add_location_alt_outlined),
-              title: const Text('Manage saved addresses'),
+              leading: Icon(Icons.add_location_alt_outlined),
+              title: Text('Manage saved addresses'),
               onTap: () => Navigator.pop(context, 'manage-addresses'),
             ),
           ..._locations.keys.map(
@@ -892,7 +923,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               contentPadding: EdgeInsets.zero,
               leading: Icon(
                 Icons.location_on_outlined,
-                color: entry == location ? const Color(0xFFE8613D) : null,
+                color: entry == location ? AppColors.primary(context) : null,
               ),
               title: Text(
                 entry,
@@ -903,7 +934,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 ),
               ),
               trailing: entry == location
-                  ? const Icon(Icons.check_circle, color: Color(0xFFE8613D))
+                  ? Icon(Icons.check_circle, color: AppColors.primary(context))
                   : null,
               onTap: () => Navigator.pop(context, entry),
             ),
@@ -982,13 +1013,13 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 style: Theme.of(context).textTheme.titleLarge
                     ?.copyWith(fontWeight: FontWeight.w800),
               ),
-              const SizedBox(height: 16),
+              SizedBox(height: 16),
               Text(
                 'Sort by',
                 style: Theme.of(context).textTheme.labelLarge
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -1008,19 +1039,19 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     ),
                 ],
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               Text(
                 'Business type',
                 style: Theme.of(context).textTheme.labelLarge
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
                   ChoiceChip(
-                    label: const Text('All businesses'),
+                    label: Text('All businesses'),
                     selected: nextBusinessKind == null,
                     onSelected: (_) =>
                         setSheetState(() => nextBusinessKind = null),
@@ -1035,19 +1066,19 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 ],
               ),
               if (categories.isNotEmpty) ...[
-                const SizedBox(height: 12),
+                SizedBox(height: 12),
                 Text(
                   'Service category',
                   style: Theme.of(context).textTheme.labelLarge
                       ?.copyWith(fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
                     ChoiceChip(
-                      label: const Text('All categories'),
+                      label: Text('All categories'),
                       selected: nextCategory == null,
                       onSelected: (_) =>
                           setSheetState(() => nextCategory = null),
@@ -1065,25 +1096,23 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                   ],
                 ),
               ],
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Open now'),
-                subtitle: const Text(
-                  'Hide merchants that are currently closed',
-                ),
+                title: Text('Open now'),
+                subtitle: Text('Hide merchants that are currently closed'),
                 value: nextOpen,
                 onChanged: (value) => setSheetState(() => nextOpen = value),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Favorites only'),
-                subtitle: const Text('Show merchants you saved'),
+                title: Text('Favorites only'),
+                subtitle: Text('Show merchants you saved'),
                 value: nextFavorites,
                 onChanged: (value) =>
                     setSheetState(() => nextFavorites = value),
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
@@ -1097,14 +1126,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           nextBusinessKind = null;
                         });
                       },
-                      child: const Text('Reset'),
+                      child: Text('Reset'),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  SizedBox(width: 12),
                   Expanded(
                     child: FilledButton(
                       onPressed: () => Navigator.pop(context),
-                      child: const Text('Apply filters'),
+                      child: Text('Apply filters'),
                     ),
                   ),
                 ],
@@ -1138,7 +1167,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   }
 
   void _selectCategory(String? slug) {
-    setState(() => selectedCategory = toggleDiscoveryCategory(selectedCategory, slug));
+    setState(
+      () => selectedCategory = toggleDiscoveryCategory(selectedCategory, slug),
+    );
     if (searchController.text.trim().isNotEmpty) {
       _runSearch(searchController.text.trim());
     } else {
@@ -1227,10 +1258,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           children: [
                             _locationHeader(),
                             _offlineBanner(),
-                            const SizedBox(height: 12),
+                            SizedBox(height: 12),
                             _searchBar(),
                             if (citywideMode && !searching) ...[
-                              const SizedBox(height: 10),
+                              SizedBox(height: 10),
                               _citywideBanner(),
                             ],
                           ],
@@ -1278,7 +1309,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                     children: [
                                       if (recentSearches.isNotEmpty) ...[
                                         _recentSearches(),
-                                        const SizedBox(height: 12),
+                                        SizedBox(height: 12),
                                       ],
                                       if (loading &&
                                           home.isEmpty &&
@@ -1294,7 +1325,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                         else if (recentlyOrdered
                                             .isNotEmpty) ...[
                                           _recentOrderRail(),
-                                          const SizedBox(height: 12),
+                                          SizedBox(height: 12),
                                         ],
                                         _merchantBrowseContent(),
                                       ],
@@ -1324,8 +1355,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.explore_rounded, size: 20),
-          const SizedBox(width: 10),
+          Icon(Icons.explore_rounded, size: 20),
+          SizedBox(width: 10),
           Expanded(
             child: Text(
               'Nearby coverage is limited, so we are showing every business in the city.',
@@ -1341,7 +1372,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               foregroundColor: theme.colorScheme.onSecondaryContainer,
               visualDensity: VisualDensity.compact,
             ),
-            child: const Text('Try nearby'),
+            child: Text('Try nearby'),
           ),
         ],
       ),
@@ -1379,24 +1410,28 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               ),
             ),
             if (widget.client.offline)
-              const Row(
+              Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.cloud_off, size: 14, color: Color(0xFFE65100)),
+                  Icon(
+                    Icons.cloud_off,
+                    size: 14,
+                    color: AppColors.primary(context),
+                  ),
                   SizedBox(width: 5),
                   Text(
                     'Offline',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFFE65100),
+                      color: AppColors.primary(context),
                     ),
                   ),
                 ],
               ),
           ],
         ),
-        const SizedBox(height: 10),
+        SizedBox(height: 10),
         InkWell(
           onTap: _changeLocation,
           borderRadius: BorderRadius.circular(18),
@@ -1417,7 +1452,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     size: 19,
                   ),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1425,7 +1460,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                       Text(
                         'Deliver to',
                         style: theme.textTheme.labelSmall?.copyWith(
-                          color: const Color(0xFF6B7468),
+                          color: AppColors.muted(context),
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -1446,20 +1481,20 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     vertical: 5,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFE8F5E9),
+                    color: AppColors.successSurface(context),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Text(
+                  child: Text(
                     'Now',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF2E7D32),
+                      color: AppColors.onSuccessSurface(context),
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-                const Icon(Icons.keyboard_arrow_down_rounded),
+                SizedBox(width: 4),
+                Icon(Icons.keyboard_arrow_down_rounded),
               ],
             ),
           ),
@@ -1490,14 +1525,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       onTapOutside: (_) => FocusScope.of(context).unfocus(),
       decoration: InputDecoration(
         hintText: 'Search businesses, food, products...',
-        prefixIcon: const Icon(Icons.search_rounded),
+        prefixIcon: Icon(Icons.search_rounded),
         suffixIcon: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (searchController.text.isNotEmpty)
               IconButton(
                 tooltip: 'Clear search',
-                icon: const Icon(Icons.close_rounded),
+                icon: Icon(Icons.close_rounded),
                 onPressed: () {
                   searchController.clear();
                   _searchGeneration++;
@@ -1512,7 +1547,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               icon: Stack(
                 clipBehavior: Clip.none,
                 children: [
-                  const Icon(Icons.tune_rounded),
+                  Icon(Icons.tune_rounded),
                   if (filtersActive)
                     Positioned(
                       right: -9,
@@ -1523,10 +1558,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           vertical: 1,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE8613D),
+                          color: AppColors.primary(context),
                           borderRadius: BorderRadius.circular(999),
                         ),
-                        child: const Text(
+                        child: Text(
                           'ON',
                           style: TextStyle(
                             color: Colors.white,
@@ -1576,7 +1611,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       items: const [
         FloatingBarItem(icon: Icons.grid_view_rounded, label: 'Everything'),
         FloatingBarItem(icon: Icons.storefront_outlined, label: 'Businesses'),
-        FloatingBarItem(icon: Icons.shopping_basket_outlined, label: 'Products'),
+        FloatingBarItem(
+          icon: Icons.shopping_basket_outlined,
+          label: 'Products',
+        ),
         FloatingBarItem(icon: Icons.build_circle_outlined, label: 'Services'),
       ],
     );
@@ -1596,7 +1634,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
               const Spacer(),
-              TextButton(onPressed: _clearRecent, child: const Text('Clear')),
+              TextButton(onPressed: _clearRecent, child: Text('Clear')),
             ],
           ),
           Wrap(
@@ -1605,7 +1643,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             children: recentSearches
                 .map(
                   (term) => ActionChip(
-                    avatar: const Icon(Icons.history, size: 16),
+                    avatar: Icon(Icons.history, size: 16),
                     label: Text(term),
                     onPressed: () => _commitSearch(term),
                   ),
@@ -1643,7 +1681,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: recent.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            separatorBuilder: (_, _) => SizedBox(width: 10),
             itemBuilder: (context, index) {
               final merchant = asMap(
                 recent[index]['merchant'] ?? recent[index],
@@ -1674,13 +1712,13 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                 url: image,
                                 fit: BoxFit.cover,
                                 fallback: ColoredBox(
-                                  color: const Color(0xFFF0EAD9),
+                                  color: AppColors.surfaceLow(context),
                                   child: Center(
                                     child: Text(
                                       initial,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontWeight: FontWeight.w800,
-                                        color: Color(0xFFE8613D),
+                                        color: AppColors.primary(context),
                                       ),
                                     ),
                                   ),
@@ -1688,7 +1726,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                               ),
                             ),
                           ),
-                          const SizedBox(height: 4),
+                          SizedBox(height: 4),
                           Text(
                             name,
                             maxLines: 1,
@@ -1838,7 +1876,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           itemCount: available.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 7),
+          separatorBuilder: (_, _) => SizedBox(width: 7),
           itemBuilder: (context, index) {
             final (key, label, _) = available[index];
             return ChoiceChip(
@@ -1887,17 +1925,30 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           style: Theme.of(context).textTheme.titleSmall
               ?.copyWith(fontWeight: FontWeight.w800),
         ),
-        const SizedBox(height: 3),
-        Row(children: [
-          Expanded(child: Text(
-          '${_browseMerchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} businesses · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-        )),
-          TextButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SavedBusinessesScreen(client: widget.client))), icon: const Icon(Icons.favorite_border_rounded, size: 18), label: const Text('Saved')),
-        ]),
+        SizedBox(height: 3),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${_browseMerchants.length}${merchantTotal > merchants.length ? ' of $merchantTotal' : ''} businesses · ${location.split(',').first}${activeFilters.isEmpty ? '' : ' · ${activeFilters.join(' · ')}'}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => SavedBusinessesScreen(client: widget.client),
+                ),
+              ),
+              icon: Icon(Icons.favorite_border_rounded, size: 18),
+              label: Text('Saved'),
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -1908,7 +1959,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _allMerchantsHeader(),
-        const SizedBox(height: 8),
+        SizedBox(height: 8),
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 180),
           child: KeyedSubtree(
@@ -1917,11 +1968,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           ),
         ),
         if (merchants.length < merchantTotal && !loadingList) ...[
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           OutlinedButton.icon(
             onPressed: () => _loadMerchants(append: true),
-            icon: const Icon(Icons.expand_more_rounded),
-            label: const Text('Load more businesses'),
+            icon: Icon(Icons.expand_more_rounded),
+            label: Text('Load more businesses'),
           ),
         ],
       ],
@@ -2001,7 +2052,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 ? 'Tap the heart on a business to save it here.'
                 : 'Try another category, clear filters or switch your delivery location.',
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -2023,13 +2074,13 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     _browseFilter.value = 'for_you';
                     _loadMerchants();
                   },
-                  icon: const Icon(Icons.filter_alt_off_rounded),
-                  label: const Text('Clear filters'),
+                  icon: Icon(Icons.filter_alt_off_rounded),
+                  label: Text('Clear filters'),
                 ),
               OutlinedButton.icon(
                 onPressed: _showNearbyAgain,
-                icon: const Icon(Icons.near_me_rounded),
-                label: const Text('Search nearby'),
+                icon: Icon(Icons.near_me_rounded),
+                label: Text('Search nearby'),
               ),
             ],
           ),
@@ -2071,15 +2122,15 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           message: error ?? 'Something went wrong.',
           onRetry: _bootstrap,
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const SizedBox(width: 10),
+            SizedBox(width: 10),
             OutlinedButton.icon(
               onPressed: _showNearbyAgain,
-              icon: const Icon(Icons.near_me_rounded),
-              label: const Text('All city'),
+              icon: Icon(Icons.near_me_rounded),
+              label: Text('All city'),
             ),
           ],
         ),
@@ -2142,7 +2193,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             style: Theme.of(context).textTheme.labelLarge
                 ?.copyWith(fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           Column(
             children: suggestions.take(5).map((suggestion) {
               final type = suggestion['type']?.toString() ?? 'merchant';
@@ -2154,14 +2205,18 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               return ListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                leading: Icon(icon, size: 20, color: const Color(0xFFE8613D)),
+                leading: Icon(
+                  icon,
+                  size: 20,
+                  color: AppColors.primary(context),
+                ),
                 title: Text(
                   suggestion['label']?.toString() ?? '',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(suggestion['subtitle']?.toString() ?? ''),
-                trailing: const Icon(Icons.north_west_rounded, size: 16),
+                trailing: Icon(Icons.north_west_rounded, size: 16),
                 onTap: () {
                   if (type == 'service') {
                     final slug = suggestion['categorySlug']?.toString();
@@ -2178,7 +2233,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               );
             }).toList(),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
         ],
         if (termSuggestions.isNotEmpty && suggestions.isEmpty) ...[
           Wrap(
@@ -2194,7 +2249,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 )
                 .toList(),
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
         ],
         if (searchResult.isNotEmpty && items.isEmpty && searchError == null)
           Column(
@@ -2205,8 +2260,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 message: 'Try a dish, business, product or service name, or switch the filter above.',
                 action: OutlinedButton.icon(
                   onPressed: () => _runSearch(searchController.text.trim()),
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('Search again'),
+                  icon: Icon(Icons.refresh_rounded),
+                  label: Text('Search again'),
                 ),
               ),
             ],
@@ -2218,9 +2273,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               style: Theme.of(context).textTheme.titleMedium
                   ?.copyWith(fontWeight: FontWeight.w800),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             _merchantGrid(merchantsResult, showReasonLabels: false),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
           ],
           if (productsResult.isNotEmpty) ...[
             Text(
@@ -2228,7 +2283,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               style: Theme.of(context).textTheme.titleMedium
                   ?.copyWith(fontWeight: FontWeight.w800),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             ...productsResult.map(
               (product) => InkWell(
                 borderRadius: BorderRadius.circular(14),
@@ -2245,60 +2300,58 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                         child: Container(
                           width: 48,
                           height: 48,
-                          color: const Color(0xFFF0EAD9),
+                          color: AppColors.surfaceLow(context),
                           child: AppNetworkImage(
                             url: product['imageUrl']?.toString(),
                             fit: BoxFit.cover,
-                            fallback: const ColoredBox(
-                              color: Color(0xFFF0EAD9),
+                            fallback: ColoredBox(
+                              color: AppColors.surfaceLow(context),
                               child: Icon(
                                 Icons.local_mall_rounded,
-                                color: Color(0xFFE8613D),
+                                color: AppColors.primary(context),
                                 size: 20,
                               ),
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               product['displayName']?.toString() ?? 'Item',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                              ),
+                              style: TextStyle(fontWeight: FontWeight.w700),
                             ),
-                            const SizedBox(height: 2),
+                            SizedBox(height: 2),
                             Text(
                               asMap(
                                     product['merchant'],
                                   )['displayName']?.toString() ??
                                   'Merchant',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
-                                color: Color(0xFF68716B),
+                                color: AppColors.muted(context),
                               ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      SizedBox(width: 8),
                       Text(
                         money(
                           product['basePriceMinor'] as num?,
                           product['currency']?.toString() ?? 'ETB',
                         ),
-                        style: const TextStyle(fontWeight: FontWeight.w800),
+                        style: TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ],
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
           ],
           if (servicesResult.isNotEmpty) ...[
             Text(
@@ -2306,7 +2359,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               style: Theme.of(context).textTheme.titleMedium
                   ?.copyWith(fontWeight: FontWeight.w800),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,

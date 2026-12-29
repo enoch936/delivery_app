@@ -25,6 +25,7 @@ import 'parcel/parcel_screen.dart';
 import 'design/connecting_loader.dart';
 import 'design/floating_bars.dart';
 import 'design/motion.dart';
+import 'design/tokens.dart';
 
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1766,7 +1767,7 @@ class _LoginScreenState extends State<LoginScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 60, 24, 32),
           children: [
-            _brandMark(size: 54, hero: true),
+            _brandMark(context, size: 54, hero: true),
             const SizedBox(height: 28),
             Text(
               l10n.signInTitle,
