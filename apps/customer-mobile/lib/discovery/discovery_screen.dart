@@ -1,6 +1,7 @@
 ﻿import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../account/address_book_screen.dart';
 import '../design/floating_bars.dart';
@@ -1212,7 +1213,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             onRefresh: _refresh,
             child: CustomScrollView(
               key: const PageStorageKey('discovery-main-scroll'),
-              cacheExtent: 1200,
+              scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 SliverPadding(
