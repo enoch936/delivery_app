@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../account/address_book_screen.dart';
 import '../design/floating_bars.dart';
+import '../design/motion.dart';
 import '../design/tokens.dart';
 import '../main.dart';
 import '../account/account_screen.dart';
@@ -1357,22 +1358,13 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         !nearbyView &&
         !(loading && home.isEmpty && merchants.isEmpty) &&
         error == null;
-    return Column(
+    final bodyPadding = MediaQuery.paddingOf(context);
+    final topInset = bodyPadding.top;
+    final searchTypeBarHeight = searching ? 72.0 : 0.0;
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(horizontal, 6, horizontal, 4),
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 180),
-            child: searching
-                ? Padding(
-                    key: const ValueKey('search-type-bar'),
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _floatingSearchTypeBar(),
-                  )
-                : const SizedBox.shrink(key: ValueKey('search-type-none')),
-          ),
-        ),
-        Expanded(
+        Positioned.fill(
           child: RefreshIndicator.adaptive(
             onRefresh: _refresh,
             child: CustomScrollView(
@@ -1381,7 +1373,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 SliverPadding(
-                  padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 0),
+                  padding: EdgeInsets.fromLTRB(
+                    horizontal,
+                    topInset + searchTypeBarHeight + 8,
+                    horizontal,
+                    0,
+                  ),
                   sliver: SliverToBoxAdapter(
                     child: Center(
                       child: ConstrainedBox(
@@ -1418,6 +1415,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     pinned: true,
                     delegate: _PinnedBrowseFilterDelegate(
                       height: 50,
+                      topInset: topInset,
                       color: Theme.of(context).scaffoldBackgroundColor,
                       horizontalPadding: horizontal,
                       child: Center(
@@ -1429,7 +1427,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     ),
                   ),
                 SliverPadding(
-                  padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 28),
+                  padding: EdgeInsets.fromLTRB(
+                    horizontal,
+                    8,
+                    horizontal,
+                    bodyPadding.bottom + 28,
+                  ),
                   sliver: SliverToBoxAdapter(
                     child: Center(
                       child: ConstrainedBox(
@@ -1492,6 +1495,19 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             ),
           ),
         ),
+        if (searching)
+          FloatingSecondaryStrip(
+            height: 72,
+            topOffset: topInset,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(horizontal, 6, horizontal, 4),
+              child: Padding(
+                key: const ValueKey('search-type-bar'),
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _floatingSearchTypeBar(),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -2126,6 +2142,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         final term = searchController.text.trim();
         if (term.isNotEmpty) _runSearch(term);
       },
+      frosted: true,
       items: const [
         FloatingBarItem(icon: Icons.grid_view_rounded, label: 'Everything'),
         FloatingBarItem(icon: Icons.storefront_outlined, label: 'Businesses'),
@@ -2921,43 +2938,71 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 class _PinnedBrowseFilterDelegate extends SliverPersistentHeaderDelegate {
   const _PinnedBrowseFilterDelegate({
     required this.height,
+    required this.topInset,
     required this.color,
     required this.horizontalPadding,
     required this.child,
   });
 
   final double height;
+  final double topInset;
   final Color color;
   final double horizontalPadding;
   final Widget child;
 
   @override
-  double get minExtent => height;
+  double get minExtent => height + topInset;
 
   @override
-  double get maxExtent => height;
+  double get maxExtent => height + topInset;
 
   @override
   Widget build(
     BuildContext context,
     double shrinkOffset,
     bool overlapsContent,
-  ) => Container(
-    padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
-    decoration: BoxDecoration(
-      color: color,
-      border: Border(
-        bottom: BorderSide(
-          color: Theme.of(context).dividerColor.withValues(alpha: .35),
-        ),
-      ),
-    ),
-    child: child,
-  );
+  ) {
+    final safeTop = MediaQuery.viewPaddingOf(context).top;
+    return FloatingBarsVisibilityBuilder(
+      builder: (context, barsVisible) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            AnimatedPositioned(
+              top: barsVisible ? topInset : safeTop,
+              left: 0,
+              right: 0,
+              height: height,
+              duration: reduceMotionOf(context)
+                  ? Duration.zero
+                  : FloatingBarTokens.motion,
+              curve: FloatingBarTokens.motionCurve,
+              child: FrostedGlass(
+                child: Container(
+                  padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: Theme.of(
+                          context,
+                        ).dividerColor.withValues(alpha: .35),
+                      ),
+                    ),
+                  ),
+                  child: child,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   @override
   bool shouldRebuild(covariant _PinnedBrowseFilterDelegate oldDelegate) =>
       height != oldDelegate.height ||
+      topInset != oldDelegate.topInset ||
       color != oldDelegate.color ||
       horizontalPadding != oldDelegate.horizontalPadding ||
       child != oldDelegate.child;

@@ -380,18 +380,22 @@ class _OrdersScreenState extends State<OrdersScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(
+    final bodyPadding = MediaQuery.paddingOf(context);
+    const bucketStripHeight = 66.0; // 8 + 54 + 4 around the 54px category bar
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-          child: _ordersBucketBar(),
-        ),
-        Expanded(
+        Positioned.fill(
           child: RefreshIndicator(
             onRefresh: _load,
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 28),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                bodyPadding.top + bucketStripHeight + 8,
+                20,
+                bodyPadding.bottom + 20,
+              ),
               children: [
                 Row(
                   children: [
@@ -498,6 +502,13 @@ class _OrdersScreenState extends State<OrdersScreen> {
             ),
           ),
         ),
+        FloatingSecondaryStrip(
+          height: bucketStripHeight,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: _ordersBucketBar(),
+          ),
+        ),
       ],
     );
   }
@@ -515,6 +526,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
       semanticsLabel: 'Order status filters',
       selectedIndex: selected < 0 ? 0 : selected,
       minItemWidth: 86,
+      frosted: true,
       onSelected: (index) {
         final bucket = _buckets[index];
         if (_bucket == bucket) return;

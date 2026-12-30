@@ -1,7 +1,10 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+
+import 'motion.dart';
 
 class FloatingBarTokens {
   const FloatingBarTokens._();
@@ -39,6 +42,223 @@ class FloatingBarItem {
   final bool enabled;
 }
 
+/// Drives slide-out / slide-in navigation bars from vertical scroll activity.
+///
+/// Designed to be shared by every main tab via a
+/// `NotificationListener<ScrollNotification>`:
+/// - Scrolling down accumulates movement and hides the bars once [hideThreshold]
+///   consecutive downward pixels are crossed, so tiny wiggles never flicker.
+/// - Scrolling back up by any amount (even a fraction of a pixel) shows them.
+/// - At the very top of a feed (`pixels <= minScrollExtent + topTolerance`) the
+///   bars are always shown.
+/// - Horizontal scrollables and nested (`depth != 0`) notifications are ignored.
+class FloatingBarsController extends ChangeNotifier {
+  FloatingBarsController({
+    this.hideThreshold = 14,
+    this.topTolerance = 2,
+  })  : assert(hideThreshold > 0),
+        assert(topTolerance >= 0);
+
+  /// Consecutive downward travel required to hide the bars.
+  final double hideThreshold;
+
+  /// Distance from the minimum scroll extent treated as "at the top".
+  final double topTolerance;
+
+  bool _visible = true;
+  double _downwardAccumulated = 0;
+
+  bool get visible => _visible;
+
+  void show() {
+    _downwardAccumulated = 0;
+    if (!_visible) {
+      _visible = true;
+      notifyListeners();
+    }
+  }
+
+  void hide() {
+    _downwardAccumulated = 0;
+    if (_visible) {
+      _visible = false;
+      notifyListeners();
+    }
+  }
+
+  /// Handles a bubbled [ScrollNotification]. Always returns `false` so other
+  /// listeners (infinite scroll, dividers, etc.) still receive it.
+  bool handleScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    final metrics = notification.metrics;
+    if (metrics.axis != Axis.vertical) return false;
+
+    if (notification is ScrollStartNotification ||
+        notification is ScrollEndNotification) {
+      _downwardAccumulated = 0;
+      if (metrics.pixels <= metrics.minScrollExtent + topTolerance) {
+        show();
+      }
+      return false;
+    }
+
+    if (notification is! ScrollUpdateNotification) return false;
+
+    final pixels = metrics.pixels;
+    final minExtent = metrics.minScrollExtent;
+    if (pixels <= minExtent + topTolerance) {
+      _downwardAccumulated = 0;
+      show();
+      return false;
+    }
+
+    final delta = notification.scrollDelta ?? 0;
+    if (delta < 0) {
+      // Even the smallest reversal back toward the top reveals the bars.
+      show();
+    } else if (delta > 0 && _visible) {
+      _downwardAccumulated += delta;
+      if (_downwardAccumulated >= hideThreshold &&
+          pixels > minExtent + hideThreshold) {
+        hide();
+      }
+    }
+    return false;
+  }
+}
+
+/// Shares a [FloatingBarsController] with descendant tabs and strips.
+class FloatingBarsScope extends InheritedNotifier<FloatingBarsController> {
+  const FloatingBarsScope({
+    super.key,
+    required FloatingBarsController controller,
+    required super.child,
+  }) : super(notifier: controller);
+
+  static FloatingBarsController? maybeOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<FloatingBarsScope>()
+        ?.notifier;
+  }
+}
+
+/// Builds [builder] with the shared bar visibility (defaults to visible).
+class FloatingBarsVisibilityBuilder extends StatelessWidget {
+  const FloatingBarsVisibilityBuilder({
+    super.key,
+    required this.builder,
+    this.controller,
+  });
+
+  final FloatingBarsController? controller;
+  final Widget Function(BuildContext context, bool visible) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolved = controller ?? FloatingBarsScope.maybeOf(context);
+    if (resolved == null) return builder(context, true);
+    return ListenableBuilder(
+      listenable: resolved,
+      builder: (context, _) => builder(context, resolved.visible),
+    );
+  }
+}
+
+/// A secondary top strip (for example feed section icons or filter pills) that
+/// slides out above the screen together with the main floating top bar, leaving
+/// the feed edge-to-edge with no gap.
+class FloatingSecondaryStrip extends StatelessWidget {
+  const FloatingSecondaryStrip({
+    super.key,
+    required this.child,
+    required this.height,
+    this.topOffset,
+    this.controller,
+  });
+
+  final Widget child;
+
+  /// Exact laid-out height of [child].
+  final double height;
+
+  /// Defaults to `MediaQuery.paddingOf(context).top`.
+  final double? topOffset;
+  final FloatingBarsController? controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final top = topOffset ?? MediaQuery.paddingOf(context).top;
+    final resolved = controller ?? FloatingBarsScope.maybeOf(context);
+    if (resolved == null) {
+      return Positioned(top: top, left: 0, right: 0, child: child);
+    }
+    return Positioned(
+      top: top,
+      left: 0,
+      right: 0,
+      child: ListenableBuilder(
+        listenable: resolved,
+        builder: (context, _) {
+          final visible = resolved.visible;
+          return IgnorePointer(
+            ignoring: !visible,
+            child: ExcludeSemantics(
+              excluding: !visible,
+              child: AnimatedSlide(
+                offset: Offset(0, visible ? 0 : -(top + height) / height),
+                duration: reduceMotionOf(context)
+                    ? Duration.zero
+                    : FloatingBarTokens.motion,
+                curve: FloatingBarTokens.motionCurve,
+                child: child,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// A theme-aware frosted glass backdrop for floating bars and headers.
+class FrostedGlass extends StatelessWidget {
+  const FrostedGlass({
+    super.key,
+    required this.child,
+    this.sigma = 18,
+    this.opacity,
+    this.borderRadius,
+    this.color,
+  });
+
+  final Widget child;
+  final double sigma;
+  final double? opacity;
+  final BorderRadius? borderRadius;
+
+  /// Optional explicit surface color. Defaults to the theme's `surface`.
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final base = color ?? theme.colorScheme.surface;
+    final tint = base.withValues(
+      alpha: opacity ?? (isDark ? 0.74 : 0.80),
+    );
+    final radius = borderRadius;
+    final content = BackdropFilter(
+      filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+      child: ColoredBox(color: tint, child: child),
+    );
+    if (radius != null) {
+      return ClipRRect(borderRadius: radius, child: content);
+    }
+    return ClipRect(child: content);
+  }
+}
+
 class FloatingNavigationBar extends StatelessWidget {
   const FloatingNavigationBar({
     super.key,
@@ -47,6 +267,7 @@ class FloatingNavigationBar extends StatelessWidget {
     required this.onSelected,
     this.semanticsLabel = 'Primary navigation',
     this.minItemWidth = 72,
+    this.frosted = true,
   });
 
   final List<FloatingBarItem> items;
@@ -54,6 +275,10 @@ class FloatingNavigationBar extends StatelessWidget {
   final ValueChanged<int> onSelected;
   final String semanticsLabel;
   final double minItemWidth;
+
+  /// When true (default) the bar uses translucent theme surface + blur so feed
+  /// content shows behind it in both light and dark mode.
+  final bool frosted;
 
   @override
   Widget build(BuildContext context) {
@@ -70,10 +295,14 @@ class FloatingNavigationBar extends StatelessWidget {
         height: 68,
         minItemWidth: minItemWidth,
         style: _PillBarStyle(
-          background: isDark ? const Color(0xFF1B2420) : Colors.white,
-          borderColor: isDark
-              ? const Color(0xFF2C3832)
-              : const Color(0xFFEAE8E1),
+          background: frosted
+              ? scheme.surface.withValues(alpha: isDark ? 0.72 : 0.78)
+              : (isDark ? const Color(0xFF1B2420) : Colors.white),
+          borderColor: frosted
+              ? scheme.outlineVariant.withValues(alpha: isDark ? 0.4 : 0.5)
+              : (isDark
+                  ? const Color(0xFF2C3832)
+                  : const Color(0xFFEAE8E1)),
           shadowColor: isDark
               ? const Color(0x44000000)
               : const Color(0x1A1F2A1F),
@@ -91,6 +320,7 @@ class FloatingNavigationBar extends StatelessWidget {
           dense: false,
           innerPadding: 4,
           floating: false,
+          frosted: frosted,
         ),
       ),
     );
@@ -106,6 +336,7 @@ class FloatingCategoryBar extends StatelessWidget {
     this.dark = false,
     this.semanticsLabel = 'Categories and filters',
     this.minItemWidth = 74,
+    this.frosted = false,
   });
 
   final List<FloatingBarItem> items;
@@ -114,6 +345,7 @@ class FloatingCategoryBar extends StatelessWidget {
   final bool dark;
   final String semanticsLabel;
   final double minItemWidth;
+  final bool frosted;
 
   @override
   Widget build(BuildContext context) {
@@ -148,10 +380,16 @@ class FloatingCategoryBar extends StatelessWidget {
                 floating: false,
               )
             : _PillBarStyle(
-                background: isDark ? const Color(0xFF1B2420) : Colors.white,
-                borderColor: isDark
-                    ? const Color(0xFF2C3832)
-                    : const Color(0xFFEAE8E1),
+                background: frosted
+                    ? scheme.surface.withValues(alpha: isDark ? 0.72 : 0.78)
+                    : (isDark ? const Color(0xFF1B2420) : Colors.white),
+                borderColor: frosted
+                    ? scheme.outlineVariant.withValues(
+                        alpha: isDark ? 0.4 : 0.5,
+                      )
+                    : (isDark
+                        ? const Color(0xFF2C3832)
+                        : const Color(0xFFEAE8E1)),
                 shadowColor: isDark
                     ? const Color(0x33000000)
                     : const Color(0x141F2A1F),
@@ -168,7 +406,8 @@ class FloatingCategoryBar extends StatelessWidget {
                 labelSize: 11.5,
                 dense: true,
                 innerPadding: 4,
-                floating: false,
+                floating: frosted,
+                frosted: frosted,
               ),
       ),
     );
@@ -234,6 +473,7 @@ class _PillBarStyle {
     required this.dense,
     required this.innerPadding,
     required this.floating,
+    this.frosted = false,
   });
 
   final Color background;
@@ -251,6 +491,7 @@ class _PillBarStyle {
   final bool dense;
   final double innerPadding;
   final bool floating;
+  final bool frosted;
 }
 
 class _ScrollablePillBar extends StatefulWidget {
@@ -401,16 +642,66 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
         }
         final selectedWidth = _widths[selected];
         final radius = BorderRadius.circular(widget.height / 2);
+        Widget content = Listener(
+          onPointerSignal: _handlePointerSignal,
+          child: SingleChildScrollView(
+            controller: _controller,
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            padding: EdgeInsets.all(style.innerPadding),
+            child: Stack(
+              children: [
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 320),
+                  curve: Curves.easeOutCubic,
+                  left: selectedLeft + 2,
+                  top: 0,
+                  bottom: 0,
+                  width: math.max(0, selectedWidth - 4),
+                  child: AnimatedContainer(
+                    duration: FloatingBarTokens.motion,
+                    curve: FloatingBarTokens.motionCurve,
+                    decoration: BoxDecoration(
+                      color: style.selectedBackground,
+                      borderRadius: BorderRadius.circular(
+                        (widget.height - style.innerPadding * 2) / 2,
+                      ),
+                    ),
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var index = 0; index < widget.items.length; index++)
+                      SizedBox(
+                        width: _widths[index],
+                        height: widget.height - style.innerPadding * 2,
+                        child: _buildItem(index),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+        if (style.frosted) {
+          content = BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: ColoredBox(color: style.background, child: content),
+          );
+        }
         final bar = Container(
           height: widget.height,
           constraints: BoxConstraints(maxWidth: maxBarWidth),
           decoration: BoxDecoration(
-            color: style.background,
+            color: style.frosted ? Colors.transparent : style.background,
             borderRadius: radius,
-            border: style.borderColor == Colors.transparent
+            border: style.frosted || style.borderColor == Colors.transparent
                 ? null
                 : Border.all(color: style.borderColor, width: 1),
-            boxShadow: style.floating
+            boxShadow: style.floating || style.frosted
                 ? [
                     BoxShadow(
                       color: style.shadowColor,
@@ -425,51 +716,15 @@ class _ScrollablePillBarState extends State<_ScrollablePillBar> {
                   ]
                 : const [],
           ),
+          foregroundDecoration: style.frosted &&
+                  style.borderColor != Colors.transparent
+              ? BoxDecoration(
+                  borderRadius: radius,
+                  border: Border.all(color: style.borderColor, width: 1),
+                )
+              : null,
           clipBehavior: Clip.antiAlias,
-          child: Listener(
-            onPointerSignal: _handlePointerSignal,
-            child: SingleChildScrollView(
-              controller: _controller,
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
-              ),
-              padding: EdgeInsets.all(style.innerPadding),
-              child: Stack(
-                children: [
-                  AnimatedPositioned(
-                    duration: const Duration(milliseconds: 320),
-                    curve: Curves.easeOutCubic,
-                    left: selectedLeft + 2,
-                    top: 0,
-                    bottom: 0,
-                    width: math.max(0, selectedWidth - 4),
-                    child: AnimatedContainer(
-                      duration: FloatingBarTokens.motion,
-                      curve: FloatingBarTokens.motionCurve,
-                      decoration: BoxDecoration(
-                        color: style.selectedBackground,
-                        borderRadius: BorderRadius.circular(
-                          (widget.height - style.innerPadding * 2) / 2,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var index = 0; index < widget.items.length; index++)
-                        SizedBox(
-                          width: _widths[index],
-                          height: widget.height - style.innerPadding * 2,
-                          child: _buildItem(index),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
+          child: content,
         );
         return Align(alignment: Alignment.center, child: bar);
       },

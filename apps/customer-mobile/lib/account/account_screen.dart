@@ -406,7 +406,13 @@ class _AccountScreenState extends State<AccountScreen> {
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          MediaQuery.paddingOf(context).top + 8,
+          20,
+          MediaQuery.paddingOf(context).bottom + 20,
+        ),
         children: [
           Container(
             padding: const EdgeInsets.symmetric(vertical: 8),

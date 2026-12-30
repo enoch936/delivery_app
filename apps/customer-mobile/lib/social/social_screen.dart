@@ -828,6 +828,8 @@ class _SocialScreenState extends State<SocialScreen> {
   late final LocalFeedCache _listCache;
   bool loading = true;
   bool homeScrolled = false;
+  late final FloatingBarsController _standaloneBarsController =
+      FloatingBarsController();
   String? error;
   String? selectedCommunityId;
   String? _postsCommunityId;
@@ -972,6 +974,7 @@ class _SocialScreenState extends State<SocialScreen> {
 
   @override
   void dispose() {
+    _standaloneBarsController.dispose();
     _realtimeConnectTimer?.cancel();
     _realtimeSub?.cancel();
     _realtime?.dispose();
@@ -2088,90 +2091,90 @@ class _SocialScreenState extends State<SocialScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
+  static const double _sectionBarHeight = 56;
+
+  double get _listTopInset =>
+      MediaQuery.paddingOf(context).top + _sectionBarHeight + 8;
+
+  double get _listBottomInset => MediaQuery.paddingOf(context).bottom + 20;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final canvas = Theme.of(context).scaffoldBackgroundColor;
-    return Column(
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Material(
-          color: canvas,
-          child: ValueListenableBuilder<int>(
-            valueListenable: widget.client.realtime.unreadMessages,
-            builder: (context, unreadMessages, _) => Padding(
-              padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
-              child: Row(
-                children: [
-                  _sectionIcon(
-                    0,
-                    Icons.dynamic_feed_outlined,
-                    Icons.dynamic_feed_rounded,
-                    'Feed',
-                    unreadMessages,
-                  ),
-                  _sectionIcon(
-                    1,
-                    Icons.travel_explore_outlined,
-                    Icons.travel_explore_rounded,
-                    'Discover',
-                    unreadMessages,
-                  ),
-                  _sectionIcon(
-                    2,
-                    Icons.groups_outlined,
-                    Icons.groups_rounded,
-                    'Communities',
-                    unreadMessages,
-                  ),
-                  _sectionIcon(
-                    3,
-                    Icons.mark_unread_chat_alt_outlined,
-                    Icons.mark_unread_chat_alt,
-                    'Messages',
-                    unreadMessages,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        if (homeScrolled)
-          Divider(
-            height: 1,
-            thickness: 1,
-            color: scheme.outlineVariant.withValues(alpha: .55),
-          ),
-        if (error != null && posts.isEmpty && section == _SocialSection.feed)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Material(
-              color: Theme.of(context).colorScheme.errorContainer,
-              borderRadius: BorderRadius.circular(14),
-              child: ListTile(
-                dense: true,
-                leading: Icon(Icons.info_outline),
-                title: Text(
-                  error!,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: IconButton(
-                  onPressed: () => unawaited(_load()),
-                  icon: Icon(Icons.refresh),
-                ),
-              ),
-            ),
-          ),
-        Expanded(
+        Positioned.fill(
           child: NotificationListener<ScrollNotification>(
             onNotification: (notification) {
-              if (notification.metrics.axis == Axis.vertical) {
+              if (notification.metrics.axis == Axis.vertical &&
+                  notification.depth == 0) {
                 final next = notification.metrics.pixels > 2;
                 if (next != homeScrolled) setState(() => homeScrolled = next);
+              }
+              if (FloatingBarsScope.maybeOf(context) == null) {
+                _standaloneBarsController.handleScrollNotification(notification);
               }
               return false;
             },
             child: _sectionBody(),
+          ),
+        ),
+        FloatingSecondaryStrip(
+          height: _sectionBarHeight,
+          controller: FloatingBarsScope.maybeOf(context) ??
+              _standaloneBarsController,
+          child: FrostedGlass(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ValueListenableBuilder<int>(
+                  valueListenable: widget.client.realtime.unreadMessages,
+                  builder: (context, unreadMessages, _) => Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+                    child: Row(
+                      children: [
+                        _sectionIcon(
+                          0,
+                          Icons.dynamic_feed_outlined,
+                          Icons.dynamic_feed_rounded,
+                          'Feed',
+                          unreadMessages,
+                        ),
+                        _sectionIcon(
+                          1,
+                          Icons.travel_explore_outlined,
+                          Icons.travel_explore_rounded,
+                          'Discover',
+                          unreadMessages,
+                        ),
+                        _sectionIcon(
+                          2,
+                          Icons.groups_outlined,
+                          Icons.groups_rounded,
+                          'Communities',
+                          unreadMessages,
+                        ),
+                        _sectionIcon(
+                          3,
+                          Icons.mark_unread_chat_alt_outlined,
+                          Icons.mark_unread_chat_alt,
+                          'Messages',
+                          unreadMessages,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: homeScrolled
+                      ? scheme.outlineVariant.withValues(alpha: .55)
+                      : Colors.transparent,
+                ),
+              ],
+            ),
           ),
         ),
       ],
@@ -2248,6 +2251,27 @@ class _SocialScreenState extends State<SocialScreen> {
 
   Widget _feedBody() {
     final headerWidgets = <Widget>[
+      if (error != null && posts.isEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Material(
+            color: Theme.of(context).colorScheme.errorContainer,
+            borderRadius: BorderRadius.circular(14),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.info_outline),
+              title: Text(
+                error!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: IconButton(
+                onPressed: () => unawaited(_load()),
+                icon: const Icon(Icons.refresh),
+              ),
+            ),
+          ),
+        ),
       if (selectedCommunityId == null) _discoveryRails(),
       if (selectedCommunityId != null) _communityFilterHeader(),
       if (followRequests.isNotEmpty) _followRequestsCard(),
@@ -2305,7 +2329,7 @@ class _SocialScreenState extends State<SocialScreen> {
           key: const PageStorageKey<String>('social-feed-list'),
           physics: const AlwaysScrollableScrollPhysics(),
           scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
+          padding: EdgeInsets.fromLTRB(16, _listTopInset, 16, _listBottomInset),
           itemCount: itemCount,
           itemBuilder: (context, index) {
             if (index < headerWidgets.length) return headerWidgets[index];
@@ -2707,8 +2731,9 @@ class _SocialScreenState extends State<SocialScreen> {
     onRefresh: _refreshDiscover,
     child: ListView(
       key: const PageStorageKey<String>('social-discover-list'),
+      physics: const AlwaysScrollableScrollPhysics(),
       scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: EdgeInsets.fromLTRB(16, _listTopInset, 16, _listBottomInset),
       children: [
         TextField(
           controller: searchController,
@@ -2902,8 +2927,14 @@ class _SocialScreenState extends State<SocialScreen> {
               final l10n = AppLocalizations.of(context);
               return ListView(
                 key: const PageStorageKey<String>('social-communities-list'),
+                physics: const AlwaysScrollableScrollPhysics(),
                 scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  _listTopInset,
+                  16,
+                  _listBottomInset,
+                ),
                 children: [
                   Row(
                     children: [
@@ -3264,8 +3295,9 @@ class _SocialScreenState extends State<SocialScreen> {
     onRefresh: _refreshConversations,
     child: ListView(
       key: const PageStorageKey<String>('social-inbox-list'),
+      physics: const AlwaysScrollableScrollPhysics(),
       scrollCacheExtent: const ScrollCacheExtent.pixels(800),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: EdgeInsets.fromLTRB(16, _listTopInset, 16, _listBottomInset),
       children: [
         Text(
           'Your conversations',

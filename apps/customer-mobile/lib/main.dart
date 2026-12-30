@@ -1931,6 +1931,12 @@ class CustomerHome extends StatefulWidget {
 class _CustomerHomeState extends State<CustomerHome> {
   int index = 0;
   late final PageController _pageController;
+  final FloatingBarsController _barsController = FloatingBarsController();
+  late final List<ScrollController> _tabScrollControllers = List.generate(
+    5,
+    (_) => ScrollController(),
+  );
+  final List<GlobalKey> _tabKeys = List.generate(5, (_) => GlobalKey());
   late final DiscoverySharedData _discoveryData = DiscoverySharedData.forClient(
     widget.client,
   );
@@ -1983,6 +1989,10 @@ class _CustomerHomeState extends State<CustomerHome> {
     _realtimeSub?.cancel();
     widget.client.disposeRealtime();
     _discoveryData.dispose();
+    _barsController.dispose();
+    for (final controller in _tabScrollControllers) {
+      controller.dispose();
+    }
     _pageController.dispose();
     super.dispose();
   }
@@ -2103,11 +2113,74 @@ class _CustomerHomeState extends State<CustomerHome> {
   }
 
   void _onTabTapped(int value) {
+    _barsController.show();
+    final reduceMotion = reduceMotionOf(context);
+    if (value == index) {
+      _scrollActiveTabToTop(reduceMotion: reduceMotion);
+      return;
+    }
     setState(() => index = value);
-    _pageController.animateToPage(
-      value,
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.fastOutSlowIn,
+    if (reduceMotion) {
+      _pageController.jumpToPage(value);
+    } else {
+      _pageController.animateToPage(
+        value,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.fastOutSlowIn,
+      );
+    }
+  }
+
+  void _scrollActiveTabToTop({required bool reduceMotion}) {
+    final duration = reduceMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 280);
+    final controller = _tabScrollControllers[index];
+    if (controller.hasClients && controller.positions.length == 1) {
+      _animatePositionToMin(controller.position, duration);
+      return;
+    }
+
+    // Fallback for feeds that manage their own ScrollController (e.g. Parcel).
+    final positions = <ScrollPosition>[];
+    void visit(Element element) {
+      final state = element is StatefulElement ? element.state : null;
+      if (state is ScrollableState) {
+        if (state.position.axis == Axis.vertical) {
+          positions.add(state.position);
+        }
+        return;
+      }
+      element.visitChildElements(visit);
+    }
+
+    final root = _tabKeys[index].currentContext;
+    if (root is Element) root.visitChildElements(visit);
+    for (final position in positions) {
+      _animatePositionToMin(position, duration);
+    }
+  }
+
+  void _animatePositionToMin(ScrollPosition position, Duration duration) {
+    final target = position.minScrollExtent;
+    if ((position.pixels - target).abs() < 0.5) return;
+    if (duration == Duration.zero) {
+      position.jumpTo(target);
+    } else {
+      position.animateTo(target, duration: duration, curve: Curves.easeOutCubic);
+    }
+  }
+
+  Widget _tabPage(int tabIndex, Widget child) {
+    return _KeptAlivePage(
+      key: _tabKeys[tabIndex],
+      child: PrimaryScrollController(
+        controller: _tabScrollControllers[tabIndex],
+        child: NotificationListener<ScrollNotification>(
+          onNotification: _barsController.handleScrollNotification,
+          child: child,
+        ),
+      ),
     );
   }
 
@@ -2115,258 +2188,382 @@ class _CustomerHomeState extends State<CustomerHome> {
   Widget build(BuildContext context) {
     final user = widget.client.session?.user ?? <String, dynamic>{};
     final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final titles = ['Home', l10n.discover, l10n.orders, 'Parcel', l10n.profile];
+    final reduceMotion = reduceMotionOf(context);
+    final motionDuration = reduceMotion
+        ? Duration.zero
+        : FloatingBarTokens.motion;
     return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: 'My profile',
-          onPressed: openMyProfile,
-          icon: CircleAvatar(
-            radius: 17,
-            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-            child: (() {
-              final resolved = resolveMediaUrl(user['avatarUrl']?.toString());
-              final fallback = Text(
-                (user['displayName']?.toString().trim().isNotEmpty == true
-                        ? user['displayName']
-                              .toString()
-                              .trim()
-                              .characters
-                              .first
-                        : 'Y')
-                    .toUpperCase(),
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                ),
-              );
-              if (resolved == null) return fallback;
-              return ClipOval(
-                child: CachedAppImage(
-                  url: resolved,
-                  width: 34,
-                  height: 34,
-                  memCacheWidth: 96,
-                  fit: BoxFit.cover,
-                  fallback: fallback,
-                  useBlurPlaceholder: false,
-                ),
-              );
-            })(),
-          ),
-        ),
-        title: Text(titles[index]),
-        actions: [
-          if (index != 0)
-            ValueListenableBuilder<int>(
-              valueListenable: widget.client.pendingSync,
-              builder: (context, pending, _) {
-                if (pending == 0) return const SizedBox.shrink();
-                return Center(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Tooltip(
-                      message: '${l10n.pendingSync}: $pending',
-                      child: Badge(
-                        label: Text('$pending'),
-                        child: const Icon(Icons.cloud_upload_outlined),
+      backgroundColor: theme.scaffoldBackgroundColor,
+      extendBody: true,
+      extendBodyBehindAppBar: true,
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(kToolbarHeight + 48),
+        child: ValueListenableBuilder<ConnectionStateLabel>(
+          valueListenable: widget.client.connectionState,
+          builder: (context, connectionState, _) {
+            final showBanner = connectionState != ConnectionStateLabel.connected;
+            return ListenableBuilder(
+              listenable: _barsController,
+              builder: (context, _) {
+                final visible = _barsController.visible;
+                return IgnorePointer(
+                  ignoring: !visible,
+                  child: ExcludeSemantics(
+                    excluding: !visible,
+                    child: AnimatedSlide(
+                      offset: Offset(0, visible ? 0 : -1),
+                      duration: motionDuration,
+                      curve: FloatingBarTokens.motionCurve,
+                      child: FrostedGlass(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            AppBar(
+                              backgroundColor: Colors.transparent,
+                              surfaceTintColor: Colors.transparent,
+                              elevation: 0,
+                              scrolledUnderElevation: 0,
+                              shadowColor: Colors.transparent,
+                              forceMaterialTransparency: true,
+                              foregroundColor: scheme.onSurface,
+                              iconTheme: IconThemeData(color: scheme.onSurface),
+                              titleTextStyle: theme.textTheme.titleLarge
+                                  ?.copyWith(color: scheme.onSurface),
+                              leading: IconButton(
+                                tooltip: 'My profile',
+                                onPressed: openMyProfile,
+                                icon: CircleAvatar(
+                                  radius: 17,
+                                  backgroundColor:
+                                      scheme.primaryContainer,
+                                  child: (() {
+                                    final resolved = resolveMediaUrl(
+                                      user['avatarUrl']?.toString(),
+                                    );
+                                    final fallback = Text(
+                                      (user['displayName']
+                                                      ?.toString()
+                                                      .trim()
+                                                      .isNotEmpty ==
+                                                  true
+                                              ? user['displayName']
+                                                  .toString()
+                                                  .trim()
+                                                  .characters
+                                                  .first
+                                              : 'Y')
+                                          .toUpperCase(),
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    );
+                                    if (resolved == null) return fallback;
+                                    return ClipOval(
+                                      child: CachedAppImage(
+                                        url: resolved,
+                                        width: 34,
+                                        height: 34,
+                                        memCacheWidth: 96,
+                                        fit: BoxFit.cover,
+                                        fallback: fallback,
+                                        useBlurPlaceholder: false,
+                                      ),
+                                    );
+                                  })(),
+                                ),
+                              ),
+                              title: Text(titles[index]),
+                              actions: [
+                                if (index != 0)
+                                  ValueListenableBuilder<int>(
+                                    valueListenable: widget.client.pendingSync,
+                                    builder: (context, pending, _) {
+                                      if (pending == 0) return const SizedBox.shrink();
+                                      return Center(
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                          ),
+                                          child: Tooltip(
+                                            message: '${l10n.pendingSync}: $pending',
+                                            child: Badge(
+                                              label: Text('$pending'),
+                                              child: const Icon(
+                                                Icons.cloud_upload_outlined,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                if (index == 0)
+                                  IconButton(
+                                    tooltip: 'Find people and businesses',
+                                    onPressed: openPeopleSearch,
+                                    icon: const Icon(Icons.search_rounded),
+                                  ),
+                                if (index == 0)
+                                  IconButton(
+                                    tooltip: 'Messages',
+                                    onPressed: openHomeInbox,
+                                    icon: ValueListenableBuilder<int>(
+                                      valueListenable: widget
+                                          .client.realtime.unreadMessages,
+                                      builder: (context, unread, _) => AnimatedSwitcher(
+                                        duration: const Duration(
+                                          milliseconds: 180,
+                                        ),
+                                        transitionBuilder: (child, animation) => FadeTransition(
+                                          opacity: animation,
+                                          child: ScaleTransition(
+                                            scale: Tween<double>(
+                                              begin: .82,
+                                              end: 1,
+                                            ).animate(animation),
+                                            child: child,
+                                          ),
+                                        ),
+                                        child: Badge(
+                                          key: ValueKey(unread),
+                                          isLabelVisible: unread > 0,
+                                          label: Text(
+                                            unread > 99 ? '99+' : '$unread',
+                                          ),
+                                          child: const Icon(
+                                            Icons.mark_unread_chat_alt_outlined,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                IconButton(
+                                  tooltip: 'Notifications',
+                                  onPressed: openNotifications,
+                                  icon: ValueListenableBuilder<Map<String, int>>(
+                                    valueListenable: widget
+                                        .client
+                                        .realtime
+                                        .unreadNotificationsByCategory,
+                                    builder: (context, counts, _) {
+                                      final total = counts.values.fold<int>(
+                                        0,
+                                        (sum, count) => sum + count,
+                                      );
+                                      return AnimatedSwitcher(
+                                        duration: const Duration(
+                                          milliseconds: 180,
+                                        ),
+                                        transitionBuilder: (child, animation) => FadeTransition(
+                                          opacity: animation,
+                                          child: ScaleTransition(
+                                            scale: Tween<double>(
+                                              begin: 0.82,
+                                              end: 1,
+                                            ).animate(animation),
+                                            child: child,
+                                          ),
+                                        ),
+                                        child: Badge(
+                                          key: ValueKey(total),
+                                          isLabelVisible: total > 0,
+                                          label: Text(
+                                            total > 99 ? '99+' : '$total',
+                                          ),
+                                          child: const Icon(
+                                            Icons.notifications_none_rounded,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                                if (index != 0) ...[
+                                  IconButton(
+                                    tooltip: 'Scan pickup menu',
+                                    onPressed: _scanMenuQr,
+                                    icon: const Icon(
+                                      Icons.qr_code_scanner_rounded,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: l10n.cart,
+                                    onPressed: openCart,
+                                    icon: const Icon(
+                                      Icons.shopping_bag_outlined,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: l10n.signOut,
+                                    onPressed: signOut,
+                                    icon: const Icon(Icons.logout),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (showBanner)
+                              ConnectionStatusBadge(client: widget.client),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 );
               },
-            ),
-          if (index == 0)
-            IconButton(
-              tooltip: 'Find people and businesses',
-              onPressed: openPeopleSearch,
-              icon: const Icon(Icons.search_rounded),
-            ),
-          if (index == 0)
-            IconButton(
-              tooltip: 'Messages',
-              onPressed: openHomeInbox,
-              icon: ValueListenableBuilder<int>(
-                valueListenable: widget.client.realtime.unreadMessages,
-                builder: (context, unread, _) => AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: ScaleTransition(
-                      scale: Tween<double>(begin: .82, end: 1).animate(animation),
-                      child: child,
-                    ),
-                  ),
-                  child: Badge(
-                    key: ValueKey(unread),
-                    isLabelVisible: unread > 0,
-                    label: Text(unread > 99 ? '99+' : '$unread'),
-                    child: const Icon(Icons.mark_unread_chat_alt_outlined),
-                  ),
-                ),
+            );
+          },
+        ),
+      ),
+      body: FloatingBarsScope(
+        controller: _barsController,
+        child: PageView(
+          controller: _pageController,
+          onPageChanged: (value) {
+            setState(() => index = value);
+            _barsController.show();
+          },
+          children: [
+            _tabPage(
+              0,
+              SocialScreen(
+                key: _socialKey,
+                client: widget.client,
+                sharedData: _discoveryData,
               ),
             ),
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: openNotifications,
-            icon: ValueListenableBuilder<Map<String, int>>(
-              valueListenable:
-                  widget.client.realtime.unreadNotificationsByCategory,
-              builder: (context, counts, _) {
-                final total = counts.values.fold<int>(
-                  0,
-                  (sum, count) => sum + count,
-                );
-                return AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: ScaleTransition(
-                      scale: Tween<double>(
-                        begin: 0.82,
-                        end: 1,
-                      ).animate(animation),
-                      child: child,
+            _tabPage(
+              1,
+              DiscoveryScreen(client: widget.client, sharedData: _discoveryData),
+            ),
+            _tabPage(2, OrdersScreen(client: widget.client)),
+            _tabPage(3, ParcelScreen(client: widget.client)),
+            _tabPage(
+              4,
+              AccountScreen(
+                user: user,
+                client: widget.client,
+                onSignOut: signOut,
+                onLocaleChanged: widget.onLocaleChanged,
+                onOpenCart: openCart,
+                themeMode: widget.themeMode,
+                onThemeModeChanged: widget.onThemeModeChanged,
+              ),
+            ),
+          ],
+        ),
+      ),
+      floatingActionButton: index == 0
+          ? ListenableBuilder(
+              listenable: _barsController,
+              builder: (context, _) {
+                final visible = _barsController.visible;
+                return IgnorePointer(
+                  ignoring: !visible,
+                  child: AnimatedOpacity(
+                    opacity: visible ? 1 : 0,
+                    duration: motionDuration,
+                    child: AnimatedSlide(
+                      offset: Offset(0, visible ? 0 : 1.5),
+                      duration: motionDuration,
+                      curve: FloatingBarTokens.motionCurve,
+                      child: FloatingActionButton.extended(
+                        onPressed: composeSocialPost,
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('Create post'),
+                      ),
                     ),
-                  ),
-                  child: Badge(
-                    key: ValueKey(total),
-                    isLabelVisible: total > 0,
-                    label: Text(total > 99 ? '99+' : '$total'),
-                    child: const Icon(Icons.notifications_none_rounded),
                   ),
                 );
               },
-            ),
-          ),
-          if (index != 0) ...[
-            IconButton(
-              tooltip: 'Scan pickup menu',
-              onPressed: _scanMenuQr,
-              icon: const Icon(Icons.qr_code_scanner_rounded),
-            ),
-            IconButton(
-              tooltip: l10n.cart,
-              onPressed: openCart,
-              icon: const Icon(Icons.shopping_bag_outlined),
-            ),
-            IconButton(
-              tooltip: l10n.signOut,
-              onPressed: signOut,
-              icon: const Icon(Icons.logout),
-            ),
-          ],
-        ],
-      ),
-      body: Column(
-        children: [
-          ConnectionStatusBadge(client: widget.client),
-          Expanded(
-            child: PageView(
-              controller: _pageController,
-              onPageChanged: (value) => setState(() => index = value),
-              children: [
-                _KeptAlivePage(
-                  child: SocialScreen(
-                    key: _socialKey,
-                    client: widget.client,
-                    sharedData: _discoveryData,
-                  ),
-                ),
-                _KeptAlivePage(
-                  child: DiscoveryScreen(
-                    client: widget.client,
-                    sharedData: _discoveryData,
-                  ),
-                ),
-                _KeptAlivePage(child: OrdersScreen(client: widget.client)),
-                _KeptAlivePage(child: ParcelScreen(client: widget.client)),
-                _KeptAlivePage(
-                  child: AccountScreen(
-                    user: user,
-                    client: widget.client,
-                    onSignOut: signOut,
-                    onLocaleChanged: widget.onLocaleChanged,
-                    onOpenCart: openCart,
-                    themeMode: widget.themeMode,
-                    onThemeModeChanged: widget.onThemeModeChanged,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-      floatingActionButton: index == 0
-          ? FloatingActionButton.extended(
-              onPressed: composeSocialPost,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Create post'),
             )
           : null,
       bottomNavigationBar: ValueListenableBuilder<int>(
         valueListenable: widget.client.realtime.unreadMessages,
         builder: (context, unreadMessages, _) =>
             ValueListenableBuilder<Map<String, int>>(
-              valueListenable:
-                  widget.client.realtime.unreadNotificationsByCategory,
-              builder: (context, notificationCounts, _) {
-                final unreadHome =
-                    unreadMessages +
+          valueListenable:
+              widget.client.realtime.unreadNotificationsByCategory,
+          builder: (context, notificationCounts, _) {
+            final unreadHome =
+                unreadMessages +
                     notificationCounts.entries
                         .where((entry) => entry.key != 'message')
                         .fold<int>(0, (sum, entry) => sum + entry.value);
-                return FloatingBarDock(
-                  primary: FloatingNavigationBar(
-                    semanticsLabel: 'Customer sections',
-                    selectedIndex: index,
-                    onSelected: _onTabTapped,
-                    items: [
-                      FloatingBarItem(
-                        icon: Icons.home_outlined,
-                        selectedIcon: Icons.home_rounded,
-                        label: 'Home',
-                        badge: unreadHome > 0
-                            ? (unreadHome > 99 ? '99+' : '$unreadHome')
-                            : null,
+            return ListenableBuilder(
+              listenable: _barsController,
+              builder: (context, _) {
+                final visible = _barsController.visible;
+                return IgnorePointer(
+                  ignoring: !visible,
+                  child: ExcludeSemantics(
+                    excluding: !visible,
+                    child: AnimatedSlide(
+                      offset: Offset(0, visible ? 0 : 1),
+                      duration: motionDuration,
+                      curve: FloatingBarTokens.motionCurve,
+                      child: FloatingBarDock(
+                        horizontalPadding: 12,
+                        bottomPadding: 12,
+                        primary: FloatingNavigationBar(
+                          semanticsLabel: 'Customer sections',
+                          selectedIndex: index,
+                          onSelected: _onTabTapped,
+                          minItemWidth: 0,
+                          items: [
+                            FloatingBarItem(
+                              icon: Icons.home_outlined,
+                              selectedIcon: Icons.home_rounded,
+                              label: 'Home',
+                              badge: unreadHome > 0
+                                  ? (unreadHome > 99 ? '99+' : '$unreadHome')
+                                  : null,
+                            ),
+                            FloatingBarItem(
+                              icon: Icons.explore_outlined,
+                              selectedIcon: Icons.explore,
+                              label: l10n.discover,
+                            ),
+                            FloatingBarItem(
+                              icon: Icons.receipt_long_outlined,
+                              selectedIcon: Icons.receipt_long,
+                              label: l10n.orders,
+                              badge: (notificationCounts['order'] ?? 0) > 0
+                                  ? ((notificationCounts['order'] ?? 0) > 99
+                                        ? '99+'
+                                        : '${notificationCounts['order']}')
+                                  : null,
+                            ),
+                            FloatingBarItem(
+                              icon: Icons.local_shipping_outlined,
+                              selectedIcon: Icons.local_shipping,
+                              label: 'Parcel',
+                            ),
+                            FloatingBarItem(
+                              icon: Icons.person_outline,
+                              selectedIcon: Icons.person,
+                              label: l10n.profile,
+                            ),
+                          ],
+                        ),
                       ),
-                      FloatingBarItem(
-                        icon: Icons.explore_outlined,
-                        selectedIcon: Icons.explore,
-                        label: l10n.discover,
-                      ),
-                      FloatingBarItem(
-                        icon: Icons.receipt_long_outlined,
-                        selectedIcon: Icons.receipt_long,
-                        label: l10n.orders,
-                        badge: (notificationCounts['order'] ?? 0) > 0
-                            ? ((notificationCounts['order'] ?? 0) > 99
-                                  ? '99+'
-                                  : '${notificationCounts['order']}')
-                            : null,
-                      ),
-                      FloatingBarItem(
-                        icon: Icons.local_shipping_outlined,
-                        selectedIcon: Icons.local_shipping,
-                        label: 'Parcel',
-                      ),
-                      FloatingBarItem(
-                        icon: Icons.person_outline,
-                        selectedIcon: Icons.person,
-                        label: l10n.profile,
-                      ),
-                    ],
+                    ),
                   ),
                 );
               },
-            ),
+            );
+          },
+        ),
       ),
     );
   }
 }
 
 class _KeptAlivePage extends StatefulWidget {
-  const _KeptAlivePage({required this.child});
+  const _KeptAlivePage({super.key, required this.child});
   final Widget child;
 
   @override

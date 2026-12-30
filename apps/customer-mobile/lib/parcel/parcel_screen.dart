@@ -12,6 +12,7 @@ import '../account/account_ui.dart';
 import '../account/address_map_picker.dart';
 import '../app_localizations.dart';
 import '../design/connecting_loader.dart';
+import '../design/floating_bars.dart';
 import '../design/motion.dart';
 import '../main.dart';
 import '../maps/map_style_cache.dart';
@@ -781,29 +782,17 @@ class _ParcelScreenState extends State<ParcelScreen> {
   }
 
   Widget _buildHeader(ThemeData theme, AppLocalizations l10n, bool isDark) {
-    final surface = isDark ? const Color(0xFF171E19) : Colors.white;
+    final surface = theme.colorScheme.surface;
     final mutedBg = isDark
         ? Colors.white.withValues(alpha: 0.08)
         : const Color(0xFFEEECE4);
-    return Container(
-      decoration: BoxDecoration(
-        color: surface.withValues(alpha: 0.96),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.06),
-            blurRadius: 12,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      padding: EdgeInsets.fromLTRB(
-        16,
-        MediaQuery.paddingOf(context).top + 10,
-        16,
-        12,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+    return FrostedGlass(
+      color: surface,
+      opacity: isDark ? 0.80 : 0.84,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
@@ -889,7 +878,8 @@ class _ParcelScreenState extends State<ParcelScreen> {
             ),
           ],
         ],
-      ),
+          ),
+        ),
     );
   }
 
@@ -1504,9 +1494,9 @@ class _ParcelScreenState extends State<ParcelScreen> {
         child: ListView(
           padding: EdgeInsets.fromLTRB(
             16,
-            MediaQuery.paddingOf(context).top + 96,
+            MediaQuery.paddingOf(context).top + 82,
             16,
-            32,
+            MediaQuery.paddingOf(context).bottom + 20,
           ),
           children: [
             if (widget.client.session == null)
@@ -1716,12 +1706,29 @@ class _ParcelScreenState extends State<ParcelScreen> {
               },
             ),
           ],
-          // Floating clean header on top
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: _buildHeader(theme, l10n, isDark),
+          // Floating clean frosted header below the app bar
+          Positioned.fill(
+            child: FloatingBarsVisibilityBuilder(
+              builder: (context, visible) {
+                final bodyPadding = MediaQuery.paddingOf(context);
+                return Stack(
+                  children: [
+                    AnimatedPositioned(
+                      top: visible
+                          ? bodyPadding.top
+                          : MediaQuery.viewPaddingOf(context).top,
+                      left: 0,
+                      right: 0,
+                      duration: reduceMotionOf(context)
+                          ? Duration.zero
+                          : FloatingBarTokens.motion,
+                      curve: FloatingBarTokens.motionCurve,
+                      child: _buildHeader(theme, l10n, isDark),
+                    ),
+                  ],
+                );
+              },
+            ),
           ),
         ],
       ),
