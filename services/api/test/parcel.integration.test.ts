@@ -1,6 +1,7 @@
 ﻿import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import sharp from "sharp";
 import { api, createSession, createTestApp, databaseUrl, randomPhone } from "./support.js";
 
 test("parcel request: full quote, image upload and create succeed", { skip: !databaseUrl }, async (t) => {
@@ -19,14 +20,16 @@ test("parcel request: full quote, image upload and create succeed", { skip: !dat
       deliveryTypeSlug: "parcel"
     }
   });
-  assert.equal(quote.statusCode, 200, quote.body);
+  assert.equal(quote.statusCode, 201, quote.body);
   assert.equal(typeof quote.json().estimatedPriceMinor, "number");
 
-  const bytes = Buffer.from("parcel-photo-test");
+  const bytes = await sharp({
+    create: { width: 128, height: 128, channels: 3, background: { r: 96, g: 128, b: 160 } }
+  }).png().toBuffer();
   const checksumSha256 = createHash("sha256").update(bytes).digest("hex");
   const start = await api(app, "POST", "/api/v1/social/media/uploads", {
     token: session.accessToken,
-    payload: { fileName: "parcel.jpg", contentType: "image/jpeg", sizeBytes: bytes.length, checksumSha256 }
+    payload: { fileName: "parcel-photo.png", contentType: "image/png", sizeBytes: bytes.length, checksumSha256 }
   });
   assert.equal(start.statusCode, 201, start.body);
   const uploadId = start.json().uploadId as string;
@@ -42,7 +45,7 @@ test("parcel request: full quote, image upload and create succeed", { skip: !dat
     token: session.accessToken,
     payload: {}
   });
-  assert.equal(complete.statusCode, 200, complete.body);
+  assert.equal(complete.statusCode, 201, complete.body);
 
   const created = await api(app, "POST", "/api/v1/parcel-requests", {
     token: session.accessToken,
