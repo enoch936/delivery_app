@@ -50,8 +50,11 @@ function createMapsService(queryRows: readonly Record<string, unknown>[] = []) {
 }
 
 function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void> | void) {
+  const effective = vars.NODE_ENV === "test" && vars.OTP_PROVIDER === undefined
+    ? { ...vars, OTP_PROVIDER: "disabled" }
+    : vars;
   const previous = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(vars)) {
+  for (const [key, value] of Object.entries(effective)) {
     previous.set(key, process.env[key]);
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
