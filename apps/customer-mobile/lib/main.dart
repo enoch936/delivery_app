@@ -60,6 +60,7 @@ import 'maps/map_models.dart';
 import 'maps/map_style_cache.dart';
 import 'menu/qr_menu_code.dart';
 import 'menu/qr_scan_screen.dart';
+import 'orders/chat_message_sync.dart';
 import 'push_service.dart';
 
 part 'orders/courier_profile_screen.dart';

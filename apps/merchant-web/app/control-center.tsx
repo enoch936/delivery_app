@@ -146,6 +146,11 @@ export function ControlCenter({ me, notify }: { me: MerchantMe; notify: (message
           return [updated, ...prev.filter((row) => row.id !== ticketId)];
         });
         if (message?.id) {
+          if (typeof message.body === "string") {
+            setTickets((prev) => prev.map((row) => row.id === ticketId
+              ? { ...row, lastMessagePreview: message.body }
+              : row));
+          }
           setTicketDetail((current) => {
             if (!current || current.id !== ticketId) return current;
             if (current.messages.some((item) => item.id === message.id)) return current;

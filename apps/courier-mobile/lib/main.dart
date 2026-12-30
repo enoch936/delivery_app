@@ -5822,6 +5822,11 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
             if (event.data['lastMessageAt'] is String) {
               updated['lastMessageAt'] = event.data['lastMessageAt'];
             }
+            final message = asMap(event.data['message']);
+            if (event.type == CourierRealtimeEventType.supportMessageNew &&
+                message['body'] is String) {
+              updated['lastMessagePreview'] = message['body'];
+            }
             final next = List<Map<String, dynamic>>.from(tickets);
             next.removeAt(idx);
             next.insert(0, updated);
@@ -5847,6 +5852,9 @@ class _CourierSupportScreenState extends State<CourierSupportScreen> {
                     !existing.any((m) => m['id']?.toString() == msgId)) {
                   existing.add(incoming);
                   nextDetail['messages'] = existing;
+                  if (incoming['body'] is String) {
+                    nextDetail['lastMessagePreview'] = incoming['body'];
+                  }
                   unawaited(
                     widget.client
                         .post('/v1/support/tickets/$ticketId/read', const {})

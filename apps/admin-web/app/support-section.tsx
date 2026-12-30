@@ -136,10 +136,11 @@ export function SupportPanel({
         const updatedAt = typeof event.data.updatedAt === "string" ? event.data.updatedAt : new Date().toISOString();
         const lastMessageAt = typeof event.data.lastMessageAt === "string" ? event.data.lastMessageAt : updatedAt;
         if (!ticketId) return;
+        const lastMessagePreview = typeof message?.body === "string" ? message.body : undefined;
         setSupportTickets((prev) => {
           const existing = prev.find((row) => row.id === ticketId);
           if (!existing) return prev;
-          const updated = { ...existing, ...(status ? { status } : {}), updatedAt, lastMessageAt };
+          const updated = { ...existing, ...(status ? { status } : {}), updatedAt, lastMessageAt, ...(lastMessagePreview ? { lastMessagePreview } : {}) };
           return [updated, ...prev.filter((row) => row.id !== ticketId)];
         });
         if (message?.id) {
@@ -151,6 +152,7 @@ export function SupportPanel({
               ...(status ? { status } : {}),
               updatedAt,
               lastMessageAt,
+              ...(lastMessagePreview ? { lastMessagePreview } : {}),
               messages: [...current.messages, message]
             };
           });

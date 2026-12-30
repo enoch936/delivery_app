@@ -51,52 +51,65 @@ The repository did not contain this file at the start of the redesign. Existing 
 
 ## Step 12 realtime audit (per app, per screen)
 
-Shared server transport: `services/api/src/modules/realtime/realtime.gateway.ts` exposes `/api/v1/social/ws` (authenticated `app:realtime` / `social:events` / `community:events` / `community:typing` / tracking subscriptions), `/api/v1/tracking/:id/ws`, `/api/v1/parcel-requests/:id/tracking/ws`, and `/api/v1/tracking/participants/ws`.
+Shared server transport: `services/api/src/modules/realtime/realtime.gateway.ts` exposes the authenticated `/api/v1/social/ws` app event channel used by customer mobile, courier mobile, merchant web, and admin web. Order and parcel tracking use dedicated WebSocket routes. User events are routed by `userId`; role events are routed by authenticated session roles. Order chat checks conversation membership before publishing. Support events are sent to the requester, authorized merchant members, and staff roles; internal notes are staff-only.
 
-| App | Screen / Module | Current transport | Behavior before Step 12 | Fix order |
-| --- | --- | --- | --- | --- |
-| Customer | Order chat (`OrderChatScreen`, `order_experience.dart`) | `/v1/social/ws` (`AppRealtimeService`) | Live trigger, but **full-reloads** `/messages?limit=100` on `messageNew`; ignores `messageRead` | Area 1 (this session) |
-| Customer | Support ticket list (`SupportScreen`, `support_screen.dart`) | None | **Loads on open only** | Area 1 (this session) |
-| Customer | Support ticket chat (`SupportTicketScreen`, `support_screen.dart`) | `Timer.periodic(8s)` | **Polling timer**, no WebSocket events | Area 1 (this session) |
-| Customer | Notifications (`NotificationCenterScreen`, `notifications_screen.dart`) | `/v1/social/ws` | Live trigger (`notificationCreated`/`Read`/`ReadAll`/`offersChanged`), full-reloads list; 1m offer countdown clock | Area 2 |
-| Customer | Orders list & detail (`OrdersScreen`, `OrderTrackingScreen`, `order_experience.dart`) | `/v1/social/ws` + `subscribeTracking('order', ...)` | Live status/tracking events + reconnect catch-up; detail reloads on status change | Area 3 |
-| Customer | Parcel screen & tracking (`parcel_screen.dart`) | `/v1/social/ws` + `subscribeTracking('parcel', ...)` | Live tracking + notification refresh | Area 4 |
-| Customer | Social feed, profile, inbox (`social_screen.dart`, `post_card.dart`) | `/v1/social/ws` (`social.event`) | Live post stats/edits/deletes; `post.created` reloads feed; inbox refreshes on reconnect/visit | Area 5 |
-| Customer | Community chat (`community_chat_widget.dart`) | `/v1/social/ws` (`community.subscribe`) | Ordered replay (`sinceSeq`) + live typing & messages | Area 5 |
-| Customer | Discovery (`discovery_screen.dart`) | None | Loads on open / local cache | Area 6 / low priority |
-| Courier | Order chat (`delivery_execution_screen.dart`) | None (`sms:` intent only) | **No in-app order chat or WebSocket** | Area 1 (this session) |
-| Courier | Support tickets & chat (`CourierSupportScreen`, `main.dart`) | None | **Loads on open/action only**; no WebSocket client in app | Area 1 (this session) |
-| Courier | Offers & foreground alert (`main.dart`, `offer_alert.dart`) | Push foreground listener + open/refresh | **No WebSocket**; relies on push / manual refresh | Area 3 |
-| Courier | Active delivery & navigation (`delivery_execution_screen.dart`, `navigation_screen.dart`) | None (REST updates) | **Loads on open/action only** | Area 3 |
-| Courier | Parcels (`main.dart` available/active/history) | None | **Loads on open/action only** | Area 4 |
-| Courier | Earnings / pending returns / disputes / reviews (`main.dart`) | None | **Loads on open/action only** | Area 3 / 6 |
-| Merchant web | Order chat (`OrderChatPanel`, `orders.tsx`) | `/v1/social/ws` (`lib/realtime.ts`) | Live trigger (`message.new`/`message.read`), but **full-reloads** `/messages?limit=100` | Area 1 (this session) |
-| Merchant web | Support tickets & chat (`control-center.tsx`) | None | **Loads on open/action only** | Area 1 (this session) |
-| Merchant web | Nav badges & incoming order alerts (`merchant-realtime-nav.tsx`) | `/v1/social/ws` (`lib/realtime.ts`) | Live snapshot + order alerts (30s fallback timer for waiting orders) | Area 2 / 3 |
-| Merchant web | Orders & order detail (`orders.tsx`) | `/v1/social/ws` (`lib/realtime.ts`) | Live reload trigger on `order.created`/`order.status.changed` | Area 3 |
-| Merchant web | Live map (`live-map.tsx`) | `/v1/tracking/participants/ws` | Dedicated live tracking WebSocket | Area 3 |
-| Merchant web | Social studio & profile (`social-studio.tsx`, `profile-ui.tsx`) | `/v1/social/ws` (`lib/realtime.ts`) | Subscribed to social/profile events | Area 5 |
-| Merchant web | Overview, sales, menu, insights, business (`overview.tsx`, `sales.tsx`, `menu.tsx`, etc.) | None (tab reload on order change via `page.tsx`) | Partial parent reload; no per-list in-place updates | Area 6 |
-| Admin web | Support queue & ticket chat (`SupportPanel`, `support-section.tsx`) | None | **Loads on open / manual Refresh / action only** | Area 1 (this session) |
-| Admin web | Shared nav socket (`admin-realtime-nav.tsx`) | Private `/v1/social/ws` inside nav | Only reacts to `order.created`, `order.status.changed`, and 2 `social.event` types; drops chat/support/parcel/offer events | Area 1 (this session) |
-| Admin web | Operator console (`operator/page.tsx`) | `setInterval(15s)` | **Polling timer**, no WebSocket | Area 6 |
-| Admin web | Live map (`live-map.tsx`) | `/v1/tracking/participants/ws` | Dedicated live tracking WebSocket | Area 3 |
-| Admin web | Orders & parcels (`orders-section.tsx`, `parcels-section.tsx`) | Parent `refreshKey` (orders only) | Full reload on order events; parcels have no live event | Area 3 / 4 / 6 |
-| Admin web | Approvals, merchants, couriers, users, money, audit, social moderation | Parent `refreshKey` / manual Refresh | **Load on open / manual Refresh** | Area 5 / 6 |
+### Customer mobile
 
-Note on server gaps for Area 1:
-- `ChatService` (`services/api/src/modules/chat/chat.service.ts`) emitted `message.new` without the message object, forcing clients to re-GET `/messages?limit=100`, and emitted `message.read` only to the reader instead of all conversation members.
-- `SupportService` (`services/api/src/modules/support/support.service.ts`) did not inject `RedisService` and emitted no direct `support.*` events (unassigned replies, internal staff notes, ticket creates/updates, and read receipts were not pushed live).
+| Screen | Current live behavior | Reconnect / missed events |
+| --- | --- | --- |
+| App shell and unread badges | Shared socket updates notification/message counts, order status cache, and post stats. | Snapshot on connect and exponential reconnect. |
+| Orders list | Order/notification events trigger an API page reload. | Reloads the list on reconnect. |
+| Order detail and courier tracking | Order events trigger a detail fetch; courier tracking uses the dedicated tracking socket. | Detail fetch and tracking resubscription on reconnect. |
+| Order chat | Participant-scoped `message.new` / `message.read`; messages are inserted or merged in place and deduplicated. | Fetches history on reconnect and merges it with concurrent events. |
+| Notifications | Notification/read/offer events trigger a page fetch. | Refetches on reconnect; list is not patched in place yet. |
+| Parcel request and detail | Matching parcel notifications trigger request/detail fetches; courier location uses tracking sockets. | Refetches on reconnect. |
+| Support ticket list | Ticket creation inserts a row; message/status events patch and reorder known rows. Unknown ticket events trigger a list fetch. | Reloads the list on reconnect. |
+| Support ticket chat | Public messages append in place; status/read state updates live. Internal notes are ignored by customer clients. | Fetches ticket history on reconnect. |
+| Social feed, comments, and community chat | Social changes update some open views in place; other social events reload feed data. Community chat uses sequence cursors and ordered resume. | Feed reload on reconnect; community events request missed sequence history. |
+| Social inbox and conversation | Messages load on open and after local sends. The open conversation and inbox do not handle `message.new`. | No conversation-level reconnect catch-up found. |
+| Discovery | Loads from API/cache on entry and user actions. | No direct event subscription found. |
 
-## Step 12 — Area 1 result (Order chat & support chat)
+### Courier mobile
 
-- API: `ChatService` now emits full `message` payloads on `message.new` to all conversation members (without duplicating notifications for the sender) and emits `message.read` with `{ conversationId, userId, readAt }` to all members. `SupportService` now injects optional `RedisService` and publishes permission-scoped `support.ticket.created`, `support.message.new`, `support.ticket.updated`, and `support.ticket.read` events (internal notes go strictly to `["admin", "support", "operations"]`; public events also go to requester + active merchant `support:manage`/owner/manager members).
-- Customer app: `AppRealtimeService` maps `support.*` events; `OrderChatScreen` inserts `message.new` in place, shows `"Seen"` on `message.read`, and catches up silently on reconnect; `SupportScreen` updates ticket rows in place; `SupportTicketScreen` removed its 8s polling timer and updates messages/status/read state live in place with reconnect catch-up.
-- Courier app: added `web_socket_channel` and shared `lib/app_realtime.dart` (`CourierRealtimeService` on `/v1/social/ws` with backoff/reconnect); wired into `ApiClient` session lifecycle; updated `CourierSupportScreen` for live in-place ticket/message updates; added `lib/order_chat_sheet.dart` (`CourierOrderChatSheet`) wired to the Chat button on `DeliveryExecutionScreen` (SMS kept as secondary fallback).
-- Merchant web: `OrderChatPanel` (`orders.tsx`) inserts `message.new` in place and appends from POST response; `ControlCenter` (`control-center.tsx`) subscribes to `support.*` and updates tickets/messages in place with reconnect catch-up.
-- Admin web: added shared `apps/admin-web/lib/realtime.ts` event bus mirroring `merchant-web`; refactored `AdminRealtimeNav` to consume the shared bus and refresh `openTickets` on `support.*`; updated `SupportPanel` (`support-section.tsx`) for live in-place queue and conversation updates with reconnect catch-up.
-- Validation: `services/api` typecheck + build + 6/6 tests (`realtime.chat-support.test.ts` verified <1s second-client delivery — ~153 ms — and strict bystander/internal-note isolation); `apps/admin-web` typecheck clean; `apps/merchant-web` typecheck clean; `apps/customer-mobile` analyze clean + 3/3 targeted tests; `apps/courier-mobile` analyze clean + 3/3 tests. Next area: **Area 2 (Notifications)**.
+| Screen | Current live behavior | Reconnect / missed events |
+| --- | --- | --- |
+| Home, offers, and active delivery lists | Shared socket starts after session restore and decodes order/offer/notification events, but no listeners for those types were found in these screens. | No screen-level catch-up found. |
+| Delivery execution and map | Location publishing/map behavior is separate from the app event channel; order state is API driven. | No global order-event catch-up found. |
+| Order chat sheet | `message.new` inserts and deduplicates messages in place. | Fetches message history on reconnect. |
+| Support tickets and support chat | Ticket creation inserts a row; status/message events patch rows and append public messages. Internal notes are skipped in courier UI. | Reloads ticket list/detail on reconnect. |
+| Notifications, parcels, earnings, and reviews | No screen listeners found for the shared socket event types; screens load through their normal API requests. | No event-driven catch-up found. |
 
+### Merchant web
+
+| Screen | Current live behavior | Reconnect / missed events |
+| --- | --- | --- |
+| Navigation, order alert, and badges | Snapshot updates counts; merchant order notifications and order events request order/dashboard updates. | Exponential reconnect and snapshot fetch. |
+| Orders board and detail | Order events trigger a full list refresh. | Event-driven fetch after connection opens. |
+| Order chat | Participant-scoped `message.new` inserts in place and deduplicates. | Fetches history on connection open. |
+| Control center support list and detail | Ticket events insert/patch rows; public messages update preview and append to an open thread. | Reloads control center and selected ticket on connection open. |
+| Social studio and inbox | Message events refetch the inbox/selected conversation; post stats patch visible posts, while post create/update/delete refetch feed data. | Refetches social data on connection open. |
+| Home, sales, menu, insights, and business pages | Shared events update some navigation/attention data; most page data loads on entry or is refreshed by the parent. | Snapshot on connection open; no per-list reconciliation in most screens. |
+
+### Admin web
+
+| Screen | Current live behavior | Reconnect / missed events |
+| --- | --- | --- |
+| Navigation and attention counts | Shared socket reacts to order/support/social events and fetches attention data; order events signal the orders panel. | Snapshot and attention catch-up; orders list has no reconnect reconciliation. |
+| Orders list and detail | Shell signals cause the list to reload on order create/status events; no per-row patch handler found. | No order-list catch-up on socket reconnect. |
+| Support queue and ticket detail | Ticket create/update/message/read events insert or patch rows and append to open threads. | Reloads queue and selected ticket on connection open. |
+| Parcel and driver request list | Loads on entry and filter changes; no parcel event subscription found. | No reconnect catch-up found. |
+| Operator, fleet, finance, and social moderation lists | No per-list event subscription found; data loads on entry or explicit refresh. | No list-specific reconnect catch-up found. |
+| Live map | Dedicated participants tracking socket. | Reconnect behavior handled by the tracking client. |
+
+### Step 12 — Area 1 result: order chat and support chat
+
+- Existing server chat events target conversation member user IDs; support events target requester/authorized merchant member IDs and staff roles. Internal support notes are sent only to staff roles. The gateway routes role/user events to matching authenticated sessions.
+- Customer order chat now merges incoming WebSocket messages and send responses in place, deduplicates by message ID, and merges reconnect history. The customer unread badge no longer counts the sender's own message.
+- Customer, courier, merchant, and admin support ticket rows update their latest message preview from authorized live events. Open support threads update messages/status in place and fetch current history after reconnect.
+- `services/api/test/realtime.chat-support.test.ts` exercises the API services through two WebSocket clients, checks order and support delivery within one second, and verifies bystander/internal-note isolation. The existing test is now included in the API unit-test script.
+- Validation: API unit suite passed (267 tests); customer chat merge Flutter test passed; Flutter analysis passed for changed customer and courier files; merchant and admin TypeScript checks passed.
+
+Next area: **notifications**. Subsequent rollout areas remain orders/offers, parcels, social feed/inbox, and admin/operator lists.
 ## Step 14 result
 
 - Replaced the fixed `Column` in `MerchantScreen` (`apps/customer-mobile/lib/main.dart`) with a `NestedScrollView`: `_CollapsingStoreHeroDelegate` (minExtent 0, maxExtent 322, `ClipRect` + `OverflowBox` + opacity/translate fade) collapses and scrolls away, followed by pinned `_PinnedStoreBarDelegate` bars for the frosted Shop/Posts tab bar and Shop-only category chip row.

@@ -30,7 +30,7 @@ export type FulfillmentSettings = {
 };
 export type MerchantClosure = { id: string; locationId: string | null; locationName: string | null; startsAt: string; endsAt: string; reason: string | null; createdAt: string };
 export type NotificationPreferences = { pushEnabled: boolean; smsEnabled: boolean; emailEnabled: boolean; orderUpdates: boolean; promotions: boolean; securityAlerts: boolean };
-export type SupportTicket = { id: string; ticketNumber?: string; subject: string; description?: string | null; category: string; subcategory?: string | null; status: string; priority: string; orderNumber: string | null; orderId?: string | null; messageCount: number; createdAt: string; updatedAt: string; lastMessageAt?: string | null; rating?: number | null; resolutionNote?: string | null; canReopen?: boolean; canRate?: boolean };
+export type SupportTicket = { id: string; ticketNumber?: string; subject: string; description?: string | null; category: string; subcategory?: string | null; status: string; priority: string; orderNumber: string | null; orderId?: string | null; messageCount: number; createdAt: string; updatedAt: string; lastMessageAt?: string | null; lastMessagePreview?: string | null; rating?: number | null; resolutionNote?: string | null; canReopen?: boolean; canRate?: boolean };
 export type SupportAttachment = { id: string; messageId: string; fileName: string; contentType: string; sizeBytes: number; url: string; createdAt: string };
 export type SupportEvent = { id: string; type: string; fromStatus?: string | null; toStatus?: string | null; note?: string | null; createdAt: string };
 export type SupportTicketDetail = SupportTicket & {

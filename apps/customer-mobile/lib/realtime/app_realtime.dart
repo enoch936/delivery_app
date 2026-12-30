@@ -245,7 +245,13 @@ class AppRealtimeService {
           );
         }
       } else if (type == 'message.new') {
-        unreadMessages.value++;
+        final viewerUserId = asMap(client.session?.user)['id']?.toString();
+        if (isUnreadChatMessageForViewer(
+          data['senderUserId']?.toString(),
+          viewerUserId,
+        )) {
+          unreadMessages.value++;
+        }
       } else if (type == 'message.read' ||
           type.startsWith('notification.read')) {
         unawaited(_refreshSnapshot());

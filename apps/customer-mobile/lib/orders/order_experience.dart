@@ -3952,7 +3952,31 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       }
       if (event.type == RealtimeEventType.messageNew &&
           event.data['conversationId']?.toString() == _conversationId) {
-        unawaited(_loadMessages(silent: true));
+        final rawMessage = event.data['message'];
+        if (rawMessage is Map) {
+          final incoming = Map<String, dynamic>.from(rawMessage);
+          final known = incoming['id'] != null &&
+              _messages.any((message) =>
+                  message['id']?.toString() == incoming['id']?.toString());
+          final next = mergeChatMessages(_messages, [incoming]);
+          setState(() {
+            _messages
+              ..clear()
+              ..addAll(next);
+            _error = null;
+          });
+          if (!known) _scrollToLatest();
+          if (incoming['senderUserId']?.toString() != _currentUserId &&
+              _conversationId != null) {
+            unawaited(
+              widget.client
+                  .post('/v1/conversations/$_conversationId/read')
+                  .catchError((_) => null),
+            );
+          }
+        } else {
+          unawaited(_loadMessages(silent: true));
+        }
       }
     });
     _open();
@@ -4004,10 +4028,11 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
           (items.isNotEmpty &&
               _messages.isNotEmpty &&
               items.last['id'] != _messages.last['id']);
+      final merged = mergeChatMessages(_messages, items.map(asMap));
       setState(() {
         _messages
           ..clear()
-          ..addAll(items);
+          ..addAll(merged);
         _error = null;
       });
       if (changed) _scrollToLatest();
@@ -4035,10 +4060,31 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     setState(() => _sending = true);
     _input.clear();
     try {
-      await widget.client.post('/v1/conversations/$id/messages', {
+      final sent = asMap(await widget.client.post('/v1/conversations/$id/messages', {
         'body': body,
-      });
-      await _loadMessages(silent: true);
+      }));
+      final messageId = sent['id']?.toString();
+      if (messageId == null || messageId.isEmpty) {
+        await _loadMessages(silent: true);
+      } else if (mounted) {
+        final next = mergeChatMessages(_messages, [
+          {
+            'id': messageId,
+            'senderUserId': _currentUserId,
+            'body': body,
+            'attachments': const [],
+            'createdAt': sent['createdAt']?.toString() ??
+                DateTime.now().toIso8601String(),
+          },
+        ]);
+        setState(() {
+          _messages
+            ..clear()
+            ..addAll(next);
+          _error = null;
+        });
+        _scrollToLatest();
+      }
     } catch (cause) {
       _input.text = body;
       if (mounted) setState(() => _error = cause.toString());

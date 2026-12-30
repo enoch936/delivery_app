@@ -97,6 +97,11 @@ class _SupportScreenState extends State<SupportScreen> {
           if (event.data['lastMessageAt'] is String) {
             updated['lastMessageAt'] = event.data['lastMessageAt'];
           }
+          final message = asMap(event.data['message']);
+          if (event.type == RealtimeEventType.supportMessageNew &&
+              message['body'] is String) {
+            updated['lastMessagePreview'] = message['body'];
+          }
           final next = List<Map<String, dynamic>>.from(tickets);
           next.removeAt(idx);
           next.insert(0, updated);
@@ -317,6 +322,9 @@ class _SupportTicketScreenState extends State<SupportTicketScreen> {
               final status = event.data['status'];
               if (status is String && _ticket != null) {
                 _ticket = {..._ticket!, 'status': status};
+              }
+              if (_ticket != null && incoming['body'] is String) {
+                _ticket = {..._ticket!, 'lastMessagePreview': incoming['body']};
               }
             });
             unawaited(
