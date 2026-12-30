@@ -3676,6 +3676,69 @@ class _MetaPill extends StatelessWidget {
   }
 }
 
+class _StoreCategoryChip {
+  const _StoreCategoryChip(this.id, this.label, this.count, this.isChild);
+
+  final String? id;
+  final String label;
+  final int count;
+  final bool isChild;
+}
+
+class _CollapsingStoreHeroDelegate extends SliverPersistentHeaderDelegate {
+  const _CollapsingStoreHeroDelegate({
+    required this.maxExtent,
+    required this.builder,
+  }) : minExtent = 0.0;
+
+  @override
+  final double minExtent;
+  @override
+  final double maxExtent;
+  final Widget Function(BuildContext context, double collapseProgress) builder;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    final progress = maxExtent > minExtent
+        ? (shrinkOffset / (maxExtent - minExtent)).clamp(0.0, 1.0)
+        : 1.0;
+    return ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.topCenter,
+        minHeight: 0,
+        maxHeight: maxExtent,
+        child: builder(context, progress),
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _CollapsingStoreHeroDelegate oldDelegate) => true;
+}
+
+class _PinnedStoreBarDelegate extends SliverPersistentHeaderDelegate {
+  const _PinnedStoreBarDelegate({
+    required this.height,
+    required this.child,
+  });
+
+  @override
+  double get minExtent => height;
+  @override
+  double get maxExtent => height;
+
+  final double height;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) =>
+      child;
+
+  @override
+  bool shouldRebuild(covariant _PinnedStoreBarDelegate oldDelegate) =>
+      oldDelegate.height != height || oldDelegate.child != child;
+}
+
 class MerchantScreen extends StatefulWidget {
   const MerchantScreen({
     super.key,
@@ -3732,6 +3795,7 @@ class _MerchantScreenState extends State<MerchantScreen>
   late final _SocialFollowStore _followStore;
   final Map<String, GlobalKey> _categorySectionKeys = {};
   final GlobalKey _productListStartKey = GlobalKey();
+  String? _selectedPostType;
 
   bool get _isBookingBusiness => isBookingBusinessKind(
         merchant?['businessKind']?.toString(),
@@ -3740,13 +3804,18 @@ class _MerchantScreenState extends State<MerchantScreen>
   @override
   void initState() {
     super.initState();
-    _storeTabs = TabController(length: 2, vsync: this);
+    _storeTabs = TabController(length: 2, vsync: this)
+      ..addListener(_onStoreTabChanged);
     _followStore = _SocialFollowStore.forClient(widget.client)
       ..addListener(_onFollowStoreChanged);
     _load();
     _loadFavoriteProducts();
     unawaited(_loadSocialProfile());
     unawaited(_refreshCartSummary());
+  }
+
+  void _onStoreTabChanged() {
+    if (mounted) setState(() {});
   }
 
   void _onFollowStoreChanged() {
@@ -3756,7 +3825,9 @@ class _MerchantScreenState extends State<MerchantScreen>
   @override
   void dispose() {
     _followStore.removeListener(_onFollowStoreChanged);
-    _storeTabs.dispose();
+    _storeTabs
+      ..removeListener(_onStoreTabChanged)
+      ..dispose();
     _productSearchController.dispose();
     super.dispose();
   }
@@ -4780,8 +4851,8 @@ class _MerchantScreenState extends State<MerchantScreen>
             Expanded(
               child: Text(
                 'Products & services',
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
+                style: AppTextStyles.sectionTitle(context).copyWith(
+                  fontSize: theme.textTheme.titleLarge?.fontSize ?? 20,
                 ),
               ),
             ),
@@ -4789,21 +4860,19 @@ class _MerchantScreenState extends State<MerchantScreen>
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF0EAD9),
+                  color: AppColors.surfaceLow(context),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
                   '$count',
-                  style: const TextStyle(
-                    fontSize: 12,
+                  style: AppTextStyles.metadata(context).copyWith(
                     fontWeight: FontWeight.w800,
-                    color: Color(0xFF6B7468),
                   ),
                 ),
               ),
           ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: AppSpace.x2),
         TextField(
           controller: _productSearchController,
           onChanged: (value) => setState(() => _productQuery = value),
@@ -4822,53 +4891,18 @@ class _MerchantScreenState extends State<MerchantScreen>
                   ),
             isDense: true,
             filled: true,
-            fillColor: const Color(0xFFF4F0E8),
+            fillColor: AppColors.surfaceLow(context),
             contentPadding: const EdgeInsets.symmetric(
-              horizontal: 12,
+              horizontal: AppSpace.x3,
               vertical: 12,
             ),
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(AppRadius.control),
               borderSide: BorderSide.none,
             ),
           ),
         ),
       ],
-    );
-  }
-
-  Widget _categoryChip(
-    ThemeData theme,
-    String label,
-    String? categoryId,
-    int count, {
-    bool? selected,
-  }) {
-    final isSelected = selected ?? selectedCategoryId == categoryId;
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: () => _selectCategory(categoryId),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-        decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF20261F) : const Color(0xFFF0EAD9),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: isSelected
-                ? const Color(0xFF20261F)
-                : const Color(0xFFE6E1D3),
-          ),
-        ),
-        child: Text(
-          count > 0 ? '$label  $count' : label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: isSelected ? Colors.white : const Color(0xFF4A5247),
-          ),
-        ),
-      ),
     );
   }
 
@@ -4878,35 +4912,132 @@ class _MerchantScreenState extends State<MerchantScreen>
               _categoryProductCount(category['id']?.toString() ?? '') > 0)
           .toList();
 
-  List<Map<String, dynamic>> get _visibleSelectedChildren =>
-      selectedCategoryId == null
-          ? const <Map<String, dynamic>>[]
-          : _categoryChildren(selectedCategoryId)
+  List<Map<String, dynamic>> _visibleChildrenOf(String? parentId) =>
+      _categoryChildren(parentId)
           .where((category) =>
               _categoryProductCount(category['id']?.toString() ?? '') > 0)
           .toList();
+
+  List<_StoreCategoryChip> _flatCategoryChips() {
+    final chips = <_StoreCategoryChip>[
+      _StoreCategoryChip(null, 'All', catalogTotal, false),
+    ];
+    final expandedRootIds = <String>{
+      for (final entry in _selectedCategoryPath)
+        entry['id']?.toString() ?? '',
+    };
+    for (final root in _visibleRootCategories) {
+      final rootId = root['id']?.toString() ?? '';
+      chips.add(
+        _StoreCategoryChip(
+          rootId,
+          root['displayName']?.toString() ?? 'Category',
+          _categoryProductCount(rootId),
+          false,
+        ),
+      );
+      if (expandedRootIds.contains(rootId)) {
+        for (final child in _visibleChildrenOf(rootId)) {
+          final childId = child['id']?.toString() ?? '';
+          chips.add(
+            _StoreCategoryChip(
+              childId,
+              child['displayName']?.toString() ?? 'Category',
+              _categoryProductCount(childId),
+              true,
+            ),
+          );
+        }
+      }
+    }
+    return chips;
+  }
+
+  Widget _categoryChip(
+    ThemeData theme,
+    String label,
+    String? categoryId,
+    int count, {
+    bool isChild = false,
+  }) {
+    final scheme = theme.colorScheme;
+    final isSelected = selectedCategoryId == categoryId;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: () => _selectCategory(categoryId),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: EdgeInsets.symmetric(
+          horizontal: isChild ? AppSpace.x3 : 14,
+          vertical: 7,
+        ),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? scheme.primary.withValues(alpha: theme.brightness == Brightness.dark ? 0.28 : 0.14)
+              : scheme.surface.withValues(alpha: theme.brightness == Brightness.dark ? 0.34 : 0.42),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: isSelected
+                ? scheme.primary
+                : scheme.outlineVariant.withValues(alpha: 0.65),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isChild) ...[
+              Icon(
+                Icons.subdirectory_arrow_right_rounded,
+                size: 13,
+                color: isSelected ? scheme.primary : AppColors.muted(context),
+              ),
+              const SizedBox(width: 2),
+            ],
+            Text(
+              count > 0 ? '$label  $count' : label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: isSelected
+                    ? scheme.primary
+                    : scheme.onSurface.withValues(alpha: 0.9),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _categoryBreadcrumbs(ThemeData theme) {
     final path = _selectedCategoryPath;
     if (path.isEmpty) return const SizedBox.shrink();
     return SizedBox(
-      height: 42,
+      height: 32,
       child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpace.x3),
         scrollDirection: Axis.horizontal,
         itemCount: path.length,
-        separatorBuilder: (_, _) => const Icon(Icons.chevron_right, size: 18),
+        separatorBuilder: (_, _) => Icon(
+          Icons.chevron_right,
+          size: 16,
+          color: AppColors.muted(context),
+        ),
         itemBuilder: (context, index) {
           final category = path[index];
           final id = category['id']?.toString();
+          final last = index == path.length - 1;
           return TextButton(
-            onPressed: id == null ? null : () => _selectCategory(id),
+            onPressed: id == null || last ? null : () => _selectCategory(id),
             style: TextButton.styleFrom(
-              foregroundColor: index == path.length - 1
-                  ? const Color(0xFF20261F)
-                  : const Color(0xFF6B7468),
-              textStyle: TextStyle(fontWeight: index == path.length - 1 ? FontWeight.w800 : FontWeight.w600),
-              padding: const EdgeInsets.symmetric(horizontal: 8),
+              foregroundColor: last ? AppColors.primary(context) : AppColors.muted(context),
+              textStyle: TextStyle(
+                fontWeight: last ? FontWeight.w800 : FontWeight.w600,
+                fontSize: 12,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
             child: Text(category['displayName']?.toString() ?? 'Category'),
           );
@@ -4915,81 +5046,240 @@ class _MerchantScreenState extends State<MerchantScreen>
     );
   }
 
-  Widget _storeStickyHeader(ThemeData theme) {
-    final roots = _visibleRootCategories;
-    final children = _visibleSelectedChildren;
-    return Material(
-      color: theme.colorScheme.surface,
-      child: Column(
+  Widget _storeTabBar(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final isPosts = _storeTabs.index == 1;
+    final postTypes = _availablePostTypes;
+    return FrostedGlass(
+      sigma: 16,
+      opacity: theme.brightness == Brightness.dark ? 0.82 : 0.86,
+      child: Row(
         children: [
-          TabBar(
-            controller: _storeTabs,
-            tabs: const [
-              Tab(icon: Icon(Icons.storefront_outlined), text: 'Shop'),
-              Tab(icon: Icon(Icons.dynamic_feed_outlined), text: 'Posts'),
-            ],
+          Expanded(
+            child: TabBar(
+              controller: _storeTabs,
+              labelPadding: const EdgeInsets.symmetric(horizontal: AppSpace.x2),
+              indicatorSize: TabBarIndicatorSize.label,
+              labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+              unselectedLabelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              tabs: const [
+                Tab(
+                  height: 46,
+                  icon: Icon(Icons.storefront_outlined, size: 18),
+                  text: 'Shop',
+                ),
+                Tab(
+                  height: 46,
+                  icon: Icon(Icons.dynamic_feed_outlined, size: 18),
+                  text: 'Posts',
+                ),
+              ],
+            ),
           ),
-          if (roots.isNotEmpty)
-            SizedBox(
-              height: 46,
-              child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
-                scrollDirection: Axis.horizontal,
-                itemCount: roots.length + 1,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return _categoryChip(theme, 'All', null, catalogTotal);
-                  }
-                  final category = roots[index - 1];
-                  final id = category['id']?.toString() ?? '';
-                  return _categoryChip(
-                    theme,
-                    category['displayName']?.toString() ?? 'Category',
-                    id,
-                    _categoryProductCount(id),
-                  );
-                },
+          if (isPosts && postTypes.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: AppSpace.x2),
+              child: IconButton(
+                tooltip: 'Filter posts',
+                visualDensity: VisualDensity.compact,
+                style: IconButton.styleFrom(
+                  backgroundColor: _selectedPostType == null
+                      ? scheme.surfaceContainerLow.withValues(alpha: 0.7)
+                      : scheme.primary.withValues(alpha: 0.18),
+                  foregroundColor: _selectedPostType == null
+                      ? scheme.onSurfaceVariant
+                      : scheme.primary,
+                  side: BorderSide(
+                    color: _selectedPostType == null
+                        ? scheme.outlineVariant.withValues(alpha: 0.6)
+                        : scheme.primary,
+                  ),
+                ),
+                icon: const Icon(Icons.filter_list_rounded, size: 19),
+                onPressed: _openPostTypeSheet,
               ),
             ),
-          if (selectedCategoryId != null) _categoryBreadcrumbs(theme),
-          if (children.isNotEmpty)
-            SizedBox(
-              height: 46,
-              child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
-                scrollDirection: Axis.horizontal,
-                itemCount: children.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (context, index) {
-                  final category = children[index];
-                  final id = category['id']?.toString() ?? '';
-                  return _categoryChip(
-                    theme,
-                    category['displayName']?.toString() ?? 'Category',
-                    id,
-                    _categoryProductCount(id),
-                  );
-                },
-              ),
-            ),
-          Divider(height: 1, color: theme.colorScheme.outlineVariant),
         ],
       ),
     );
   }
 
-  List<Widget> _productGroups(
-    ThemeData theme,
-    Widget Function(Map<String, dynamic>) buildProduct,
-  ) {
+  Widget _storeCategoryStrip(ThemeData theme) {
+    final chips = _flatCategoryChips();
+    if (chips.isEmpty) return const SizedBox.shrink();
+    return FrostedGlass(
+      sigma: 14,
+      opacity: theme.brightness == Brightness.dark ? 0.62 : 0.68,
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpace.x3,
+          vertical: 5,
+        ),
+        scrollDirection: Axis.horizontal,
+        itemCount: chips.length,
+        separatorBuilder: (_, _) => const SizedBox(width: AppSpace.x2),
+        itemBuilder: (context, index) {
+          final entry = chips[index];
+          return _categoryChip(
+            theme,
+            entry.label,
+            entry.id,
+            entry.count,
+            isChild: entry.isChild,
+          );
+        },
+      ),
+    );
+  }
+
+  List<String> get _availablePostTypes {
+    final types = <String>[];
+    void addType(Object? raw) {
+      if (raw is Map) {
+        raw = raw['displayName'] ?? raw['label'] ?? raw['name'] ?? raw['type'];
+      }
+      final label = raw?.toString().trim();
+      if (label != null && label.isNotEmpty && !types.contains(label)) {
+        types.add(label);
+      }
+    }
+
+    for (final raw in asList(_socialProfile['postTypes'])) {
+      addType(raw);
+    }
+    for (final raw in asList(merchant?['postTypes'])) {
+      addType(raw);
+    }
+    for (final post in _socialPosts) {
+      addType(post['postType'] ?? post['type'] ?? post['kind']);
+    }
+    return types;
+  }
+
+  List<Map<String, dynamic>> get _filteredSocialPosts {
+    final type = _selectedPostType;
+    if (type == null) return _socialPosts;
+    return _socialPosts.where((post) {
+      final raw = post['postType'] ?? post['type'] ?? post['kind'];
+      final label = raw is Map
+          ? (raw['displayName'] ?? raw['label'] ?? raw['name'])?.toString()
+          : raw?.toString();
+      return label == type;
+    }).toList();
+  }
+
+  Future<void> _openPostTypeSheet() async {
+    final types = _availablePostTypes;
+    if (types.isEmpty) return;
+    final picked = await showModalBottomSheet<String?>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final scheme = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(AppSpace.x4, 0, AppSpace.x4, AppSpace.x2),
+                child: Text(
+                  'Filter posts',
+                  style: AppTextStyles.sectionTitle(sheetContext),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.dynamic_feed_outlined),
+                title: const Text('All posts'),
+                trailing: _selectedPostType == null
+                    ? Icon(Icons.check_rounded, color: scheme.primary)
+                    : null,
+                onTap: () => Navigator.of(sheetContext).pop(null),
+              ),
+              for (final type in types)
+                ListTile(
+                  leading: const Icon(Icons.label_outline_rounded),
+                  title: Text(type),
+                  trailing: _selectedPostType == type
+                      ? Icon(Icons.check_rounded, color: scheme.primary)
+                      : null,
+                  onTap: () => Navigator.of(sheetContext).pop(type),
+                ),
+              const SizedBox(height: AppSpace.x2),
+            ],
+          ),
+        );
+      },
+    );
+    if (mounted) setState(() => _selectedPostType = picked);
+  }
+
+  bool _isServiceProduct(Map<String, dynamic> product) {
+    if (_isBookingBusiness) return true;
+    final type = (product['type'] ?? product['productType'] ?? product['kind'])
+        ?.toString()
+        .toLowerCase();
+    if (type == 'service' || type == 'booking' || type == 'room') return true;
+    final attrs = asMap(product['attributes']);
+    if (attrs['isService'] == true ||
+        attrs['service'] == true ||
+        attrs['durationMinutes'] != null ||
+        attrs['duration'] != null ||
+        attrs['serviceDurationMinutes'] != null) {
+      return true;
+    }
+    if (product['durationMinutes'] != null || product['duration'] != null) {
+      return true;
+    }
+    final category = categories.cast<Map<String, dynamic>?>().firstWhere(
+          (entry) =>
+              entry?['id']?.toString() == product['categoryId']?.toString(),
+          orElse: () => null,
+        );
+    final slug = (category?['slug']?.toString() ?? '').toLowerCase();
+    final name = (category?['displayName']?.toString() ?? '').toLowerCase();
+    return slug.contains('service') ||
+        slug.contains('booking') ||
+        name.contains('service');
+  }
+
+  String? _serviceDurationLabel(Map<String, dynamic> product) {
+    final attrs = asMap(product['attributes']);
+    final raw = product['durationMinutes'] ??
+        product['duration'] ??
+        attrs['durationMinutes'] ??
+        attrs['duration'] ??
+        attrs['serviceDurationMinutes'];
+    if (raw == null) return null;
+    final minutes = raw is num ? raw.toInt() : int.tryParse(raw.toString());
+    if (minutes == null || minutes <= 0) {
+      final text = raw.toString().trim();
+      return text.isEmpty ? null : text;
+    }
+    if (minutes < 60) return '$minutes min';
+    final hours = minutes ~/ 60;
+    final rest = minutes % 60;
+    return rest == 0 ? '$hours hr' : '$hours hr $rest min';
+  }
+
+  List<Widget> _catalogSections(ThemeData theme) {
     final filtered = _visibleSelectedProducts;
     if (filtered.isEmpty) {
-      return const [
+      final selected = categories.cast<Map<String, dynamic>?>().firstWhere(
+            (entry) =>
+                entry?['id']?.toString() == selectedCategoryId,
+            orElse: () => null,
+          );
+      final categoryName = selected?['displayName']?.toString();
+      return [
         EmptyState(
           icon: Icons.restaurant_menu,
-          title: 'No products found',
-          message: 'Try another category or search term.',
+          title: categoryName == null
+              ? 'No products found'
+              : 'Nothing in $categoryName yet',
+          message: _productQuery.trim().isEmpty
+              ? 'Try another category to see more products and services.'
+              : 'Try another category or search term.',
         ),
       ];
     }
@@ -5002,6 +5292,9 @@ class _MerchantScreenState extends State<MerchantScreen>
       final id = category['id']?.toString();
       if (id == null || id.isEmpty) return;
       final descendants = _categorySubtreeIds(id);
+      final items = filtered
+          .where((product) => product['categoryId']?.toString() == id)
+          .toList();
       final visibleCount = filtered
           .where((product) => descendants.contains(product['categoryId']?.toString()))
           .length;
@@ -5017,15 +5310,12 @@ class _MerchantScreenState extends State<MerchantScreen>
           ),
         ),
       );
-      widgets.addAll(
-        filtered
-            .where((product) => product['categoryId']?.toString() == id)
-            .map(buildProduct),
-      );
+      if (items.isNotEmpty) widgets.add(_catalogTiles(items, theme));
       for (final child in _categoryChildren(id)) {
         appendCategory(child, depth + 1);
       }
     }
+
     final selected = selectedCategoryId == null
         ? _categoryChildren(null)
         : categories.where((category) => category['id']?.toString() == selectedCategoryId);
@@ -5042,9 +5332,366 @@ class _MerchantScreenState extends State<MerchantScreen>
       widgets.add(
         _productCategoryHeader(theme, 'Other items', uncategorised.length),
       );
-      widgets.addAll(uncategorised.map(buildProduct));
+      widgets.add(_catalogTiles(uncategorised, theme));
     }
     return widgets;
+  }
+
+  Widget _catalogTiles(List<Map<String, dynamic>> items, ThemeData theme) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const spacing = AppSpace.x3;
+        final cardWidth = (constraints.maxWidth - spacing) / 2;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: items.map((product) {
+            final service = _isServiceProduct(product);
+            return SizedBox(
+              width: service ? constraints.maxWidth : cardWidth,
+              child: service
+                  ? _serviceCard(product, theme)
+                  : _productGridCard(product, theme),
+            );
+          }).toList(),
+        );
+      },
+    );
+  }
+
+  Widget _catalogImage(Map<String, dynamic> product, {double? width, double? height}) {
+    final fallback = Container(
+      width: width,
+      height: height,
+      color: AppColors.surfaceLow(context),
+      alignment: Alignment.center,
+      child: Icon(
+        _isServiceProduct(product)
+            ? Icons.spa_outlined
+            : Icons.local_mall_rounded,
+        size: 34,
+        color: AppColors.primary(context),
+      ),
+    );
+    final url = product['imageUrl']?.toString();
+    if (url == null || url.isEmpty) return fallback;
+    return AppNetworkImage(
+      url: url,
+      fit: BoxFit.cover,
+      cacheWidth: 480,
+      fallback: fallback,
+    );
+  }
+
+  Widget _catalogFavoriteButton(Map<String, dynamic> product) {
+    final id = product['id']?.toString() ?? '';
+    final favorite = favoriteProducts.contains(id);
+    return IconButton.filledTonal(
+      tooltip: favorite ? 'Remove from favorites' : 'Add to favorites',
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      style: IconButton.styleFrom(
+        backgroundColor: Theme.of(context)
+            .colorScheme
+            .surface
+            .withValues(alpha: 0.82),
+        foregroundColor: favorite
+            ? AppColors.primary(context)
+            : AppColors.muted(context),
+      ),
+      icon: Icon(
+        favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+        size: 18,
+      ),
+      onPressed: () => _toggleFavoriteProduct(id),
+    );
+  }
+
+  Widget _catalogActionButton(
+    Map<String, dynamic> product,
+    ThemeData theme, {
+    bool compact = false,
+  }) {
+    final id = product['id']?.toString();
+    final adding = _addingProductIds.contains(id);
+    final unavailable = product['isAvailable'] == false ||
+        product['stockState'] == 'out_of_stock';
+    final enabled = !adding &&
+        !unavailable &&
+        product['isAvailable'] == true &&
+        merchant?['isDeliverable'] != false &&
+        merchant?['isOpen'] != false;
+    final booking = _isBookingBusiness;
+    return FilledButton.tonal(
+      onPressed: enabled ? () => _add(product) : null,
+      style: FilledButton.styleFrom(
+        minimumSize: Size(compact ? 40 : 44, compact ? 36 : 40),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
+      ),
+      child: adding
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  booking
+                      ? Icons.calendar_month_rounded
+                      : Icons.add_rounded,
+                  size: 17,
+                ),
+                if (!compact) ...[
+                  const SizedBox(width: 4),
+                  Text(booking ? 'Book' : 'Add'),
+                ],
+              ],
+            ),
+    );
+  }
+
+  Widget _stockHint(Map<String, dynamic> product) {
+    if (product['stockState'] == 'low_stock') {
+      return Padding(
+        padding: const EdgeInsets.only(top: 3),
+        child: Text(
+          'Low stock',
+          style: TextStyle(
+            fontSize: 11,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFFFFCC80)
+                : const Color(0xFFB26A00),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+    }
+    if (product['stockState'] == 'out_of_stock' ||
+        product['isAvailable'] == false) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 3),
+        child: Text(
+          'Out of stock',
+          style: TextStyle(
+            fontSize: 11,
+            color: AppColors.error(context),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _productGridCard(Map<String, dynamic> product, ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final price = money(
+      product['basePriceMinor'] as num?,
+      product['currency']?.toString(),
+    );
+    final customizable = asList(product['optionGroups']).isNotEmpty;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Stack(
+            children: [
+              SizedBox(
+                height: 156,
+                width: double.infinity,
+                child: _catalogImage(product),
+              ),
+              Positioned(
+                top: 6,
+                right: 6,
+                child: _catalogFavoriteButton(product),
+              ),
+              if (customizable)
+                Positioned(
+                  bottom: 6,
+                  left: 6,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surface.withValues(alpha: 0.86),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'Customisable',
+                      style: AppTextStyles.metadata(context).copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpace.x3, AppSpace.x2, AppSpace.x3, AppSpace.x3),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  product['displayName']?.toString() ?? 'Item',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    height: 1.2,
+                  ),
+                ),
+                if (product['description'] != null) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    product['description'].toString(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.metadata(context),
+                  ),
+                ],
+                _stockHint(product),
+                const SizedBox(height: AppSpace.x2),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        price,
+                        style: TextStyle(
+                          color: AppColors.primary(context),
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                    _catalogActionButton(product, theme, compact: true),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _serviceCard(Map<String, dynamic> product, ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final price = money(
+      product['basePriceMinor'] as num?,
+      product['currency']?.toString(),
+    );
+    final duration = _serviceDurationLabel(product);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        onTap: _addingProductIds.contains(product['id']?.toString())
+            ? null
+            : () => unawaited(_add(product)),
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpace.x3),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadius.control),
+                child: SizedBox(
+                  width: 96,
+                  height: 104,
+                  child: _catalogImage(product, width: 96, height: 104),
+                ),
+              ),
+              const SizedBox(width: AppSpace.x3),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      product['displayName']?.toString() ?? 'Service',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        height: 1.2,
+                      ),
+                    ),
+                    if (product['description'] != null) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        product['description'].toString(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.metadata(context),
+                      ),
+                    ],
+                    if (duration != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.secondaryContainer.withValues(alpha: 0.75),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.schedule_rounded,
+                                size: 12,
+                                color: scheme.onSecondaryContainer,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                duration,
+                                style: AppTextStyles.metadata(context).copyWith(
+                                  color: scheme.onSecondaryContainer,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    _stockHint(product),
+                    const SizedBox(height: AppSpace.x2),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            price,
+                            style: TextStyle(
+                              color: AppColors.primary(context),
+                              fontWeight: FontWeight.w800,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                        _catalogFavoriteButton(product),
+                        const SizedBox(width: 4),
+                        _catalogActionButton(product, theme),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _productCategoryHeader(
@@ -5054,18 +5701,18 @@ class _MerchantScreenState extends State<MerchantScreen>
     int depth = 0,
   }) {
     return Padding(
-      padding: EdgeInsetsDirectional.fromSTEB(depth * 12.0, 14, 0, 8),
+      padding: EdgeInsetsDirectional.fromSTEB(depth * 10.0, 12, 0, AppSpace.x2),
       child: Row(
         children: [
           Container(
             width: 4,
             height: 16,
             decoration: BoxDecoration(
-              color: const Color(0xFFE8613D),
+              color: AppColors.primary(context),
               borderRadius: BorderRadius.circular(2),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: AppSpace.x2),
           Expanded(
             child: Text(
               label,
@@ -5076,10 +5723,8 @@ class _MerchantScreenState extends State<MerchantScreen>
           ),
           Text(
             '$count',
-            style: const TextStyle(
-              fontSize: 12,
+            style: AppTextStyles.metadata(context).copyWith(
               fontWeight: FontWeight.w700,
-              color: Color(0xFF6B7468),
             ),
           ),
         ],
@@ -5151,8 +5796,9 @@ class _MerchantScreenState extends State<MerchantScreen>
     final category = roots.isNotEmpty
         ? roots.map((item) => item['displayName']).whereType<String>().join(' · ')
         : data['businessKind']?.toString() ?? 'Local business';
+    final isDark = theme.brightness == Brightness.dark;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      padding: const EdgeInsets.fromLTRB(AppSpace.x4, AppSpace.x3, AppSpace.x4, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -5160,9 +5806,9 @@ class _MerchantScreenState extends State<MerchantScreen>
             clipBehavior: Clip.none,
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(AppRadius.card + 4),
                 child: SizedBox(
-                  height: 176,
+                  height: 156,
                   width: double.infinity,
                   child: Stack(
                     fit: StackFit.expand,
@@ -5201,7 +5847,7 @@ class _MerchantScreenState extends State<MerchantScreen>
               ),
               Positioned(
                 left: 14,
-                bottom: -22,
+                bottom: -20,
                 child: Material(
                   color: theme.colorScheme.surface,
                   shape: const CircleBorder(),
@@ -5210,23 +5856,23 @@ class _MerchantScreenState extends State<MerchantScreen>
                     padding: const EdgeInsets.all(4),
                     child: ClipOval(
                       child: SizedBox(
-                        width: 62,
-                        height: 62,
+                        width: 58,
+                        height: 58,
                         child: AppNetworkImage(
                           url: data['logoUrl']?.toString(),
                           fit: BoxFit.cover,
                           cacheWidth: 240,
                           fallback: Container(
-                            color: const Color(0xFFF0EAD9),
+                            color: AppColors.surfaceLow(context),
                             alignment: Alignment.center,
                             child: Text(
                               (data['displayName']?.toString() ?? 'S')
                                   .characters
                                   .first
                                   .toUpperCase(),
-                              style: const TextStyle(
-                                color: Color(0xFFE8613D),
-                                fontSize: 28,
+                              style: TextStyle(
+                                color: AppColors.primary(context),
+                                fontSize: 26,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
@@ -5239,7 +5885,7 @@ class _MerchantScreenState extends State<MerchantScreen>
               ),
             ],
           ),
-          const SizedBox(height: 27),
+          const SizedBox(height: 24),
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -5298,8 +5944,10 @@ class _MerchantScreenState extends State<MerchantScreen>
                     ? rating.toStringAsFixed(1)
                     : 'New',
                 icon: Icons.star_rounded,
-                foreground: const Color(0xFFB26500),
-                background: const Color(0xFFFFF4E0),
+                foreground: isDark
+                    ? const Color(0xFFFFCC80)
+                    : const Color(0xFFB26500),
+                background: AppColors.successSurface(context),
               ),
               _MetaPill(
                 label: merchantHoursLabel(data),
@@ -5307,11 +5955,11 @@ class _MerchantScreenState extends State<MerchantScreen>
                     ? Icons.schedule_rounded
                     : Icons.schedule_outlined,
                 foreground: data['isOpen'] == true
-                    ? const Color(0xFF2E7D32)
-                    : const Color(0xFF6B7468),
+                    ? AppColors.onSuccessSurface(context)
+                    : AppColors.muted(context),
                 background: data['isOpen'] == true
-                    ? const Color(0xFFE8F5E9)
-                    : const Color(0xFFF0EEE8),
+                    ? AppColors.successSurface(context)
+                    : AppColors.surfaceLow(context),
               ),
               Text(
                 '$followerCount followers',
@@ -5329,11 +5977,12 @@ class _MerchantScreenState extends State<MerchantScreen>
 
   Widget _merchantPostsTab(ThemeData theme) {
     final sessionMissing = widget.client.session == null;
+    final posts = _filteredSocialPosts;
     return RefreshIndicator(
       onRefresh: _loadSocialProfile,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        padding: const EdgeInsets.fromLTRB(AppSpace.x4, 14, AppSpace.x4, 28),
         children: [
           if (sessionMissing)
             const EmptyState(
@@ -5361,14 +6010,16 @@ class _MerchantScreenState extends State<MerchantScreen>
               label: const Text('Retry'),
             ),
           ]
-          else if (_socialPosts.isEmpty)
-            const EmptyState(
+          else if (posts.isEmpty)
+            EmptyState(
               icon: Icons.dynamic_feed_outlined,
-              title: 'No posts yet',
-              message: 'This store’s updates and stories will appear here.',
+              title: _selectedPostType == null ? 'No posts yet' : 'No $_selectedPostType posts',
+              message: _selectedPostType == null
+                  ? 'This store’s updates and stories will appear here.'
+                  : 'Try another filter or view all posts.',
             )
           else ...[
-            for (final post in _socialPosts)
+            for (final post in posts)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: _SocialPostCard(
@@ -5392,13 +6043,102 @@ class _MerchantScreenState extends State<MerchantScreen>
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget _shopTab(ThemeData theme) {
     final owner = merchant?['owner'] is Map<String, dynamic>
         ? merchant!['owner'] as Map<String, dynamic>
         : <String, dynamic>{};
     final ownerAvatar = owner['avatarUrl']?.toString();
+    final muted = AppColors.muted(context);
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(AppSpace.x3, AppSpace.x2, AppSpace.x3, 30),
+        children: [
+          if (merchant?['addressLine'] != null)
+            Text(
+              merchant!['addressLine'].toString(),
+              style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+            ),
+          if (merchant?['isVerified'] == true ||
+              owner.isNotEmpty ||
+              merchant?['ownerDisplayName'] != null)
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpace.x2),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (merchant?['isVerified'] == true)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.successSurface(context),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '✓ VERIFIED BUSINESS',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.onSuccessSurface(context),
+                        ),
+                      ),
+                    ),
+                  if ((merchant?['completedOrders'] as num?) != null &&
+                      (merchant!['completedOrders'] as num) > 0)
+                    Text(
+                      '${merchant!['completedOrders']} orders delivered',
+                      style: AppTextStyles.metadata(context)
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  if (ownerAvatar != null && ownerAvatar.isNotEmpty)
+                    ClipOval(
+                      child: CachedAppImage(
+                        url: resolveMediaUrl(ownerAvatar) ?? ownerAvatar,
+                        width: 30,
+                        height: 30,
+                        memCacheWidth: 96,
+                        fit: BoxFit.cover,
+                        fallback: CircleAvatar(
+                          radius: 15,
+                          backgroundColor: AppColors.surfaceHigh(context),
+                          child: Icon(Icons.person, size: 16, color: muted),
+                        ),
+                        useBlurPlaceholder: false,
+                      ),
+                    ),
+                  if (owner.isNotEmpty ||
+                      merchant?['ownerDisplayName'] != null)
+                    Text(
+                      'Represented by ${owner['name'] ?? merchant!['ownerDisplayName']}',
+                      style: AppTextStyles.metadata(context),
+                    ),
+                ],
+              ),
+            ),
+          const SizedBox(height: AppSpace.x2),
+          _productsHeader(theme),
+          if (selectedCategoryId != null) _categoryBreadcrumbs(theme),
+          ..._catalogSections(theme),
+          const SizedBox(height: AppSpace.x4),
+          _availabilityCard(theme),
+          const SizedBox(height: AppSpace.x2),
+          _ourStoryCard(theme),
+          const SizedBox(height: AppSpace.x2),
+          _storefrontInfoCard(theme),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Store'),
@@ -5441,314 +6181,46 @@ class _MerchantScreenState extends State<MerchantScreen>
                 ],
               ),
             )
-          : Column(
-              children: [
-                _merchantHero(theme),
-                _storeStickyHeader(theme),
-                Expanded(
-                  child: TabBarView(
-                    controller: _storeTabs,
-                    children: [
-                      RefreshIndicator(
-                        onRefresh: _load,
-                        child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 30),
-                children: [
-                  if (merchant?['addressLine'] != null)
-                    Text(
-                      merchant!['addressLine'].toString(),
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: const Color(0xFF6B7468),
-                      ),
-                    ),
-                  if (merchant?['isVerified'] == true ||
-                      owner.isNotEmpty ||
-                      merchant?['ownerDisplayName'] != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Wrap(
-                        spacing: 10,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          if (merchant?['isVerified'] == true)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFE6F4EA),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: const Text(
-                                '✓ VERIFIED BUSINESS',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFF1B6B3A),
-                                ),
-                              ),
-                            ),
-                          if ((merchant?['completedOrders'] as num?) != null &&
-                              (merchant!['completedOrders'] as num) > 0)
-                            Text(
-                              '${merchant!['completedOrders']} orders delivered',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: const Color(0xFF6B7468),
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          if (ownerAvatar != null && ownerAvatar.isNotEmpty)
-                            ClipOval(
-                              child: CachedAppImage(
-                                url: resolveMediaUrl(ownerAvatar) ?? ownerAvatar,
-                                width: 30,
-                                height: 30,
-                                memCacheWidth: 96,
-                                fit: BoxFit.cover,
-                                fallback: const CircleAvatar(
-                                  radius: 15,
-                                  backgroundColor: Color(0xFFE7E2D7),
-                                  child: Icon(
-                                    Icons.person,
-                                    size: 16,
-                                    color: Color(0xFF6B7468),
-                                  ),
-                                ),
-                                useBlurPlaceholder: false,
-                              ),
-                            ),
-                          if (owner.isNotEmpty ||
-                              merchant?['ownerDisplayName'] != null)
-                            Text(
-                              'Represented by ${owner['name'] ?? merchant!['ownerDisplayName']}',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: const Color(0xFF6B7468),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: 18),
-                  _productsHeader(theme),
-                  ..._productGroups(
-                    theme,
-                    (product) => Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Card(
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          onTap:
-                              _addingProductIds.contains(
-                                product['id']?.toString(),
-                              )
-                              ? null
-                              : () => unawaited(_add(product)),
-                          child: Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        product['displayName']?.toString() ??
-                                            'Item',
-                                        style: theme.textTheme.titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                      ),
-                                      if (product['description'] != null) ...[
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          product['description'].toString(),
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                                color: const Color(0xFF6B7468),
-                                              ),
-                                        ),
-                                      ],
-                                      const SizedBox(height: 8),
-                                      Row(
-                                        children: [
-                                          Text(
-                                            money(
-                                              product['basePriceMinor'] as num?,
-                                              product['currency']?.toString(),
-                                            ),
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                          ),
-                                          if (asList(product['optionGroups'])
-                                              .isNotEmpty) ...[
-                                            const SizedBox(width: 6),
-                                            Flexible(
-                                              child: Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 6,
-                                                      vertical: 2,
-                                                    ),
-                                                decoration: BoxDecoration(
-                                                  color: const Color(
-                                                    0xFFF0EBE1,
-                                                  ),
-                                                  borderRadius:
-                                                      BorderRadius.circular(6),
-                                                ),
-                                                child: const Text(
-                                                  'Customisable',
-                                                  style: TextStyle(
-                                                    fontSize: 9,
-                                                    fontWeight: FontWeight.w800,
-                                                    color: Color(0xFF6B7468),
-                                                  ),
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                      if (product['stockState'] == 'low_stock')
-                                        const Padding(
-                                          padding: EdgeInsets.only(top: 4),
-                                          child: Text(
-                                            'Low stock',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              color: Color(0xFFB26A00),
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      if (product['stockState'] ==
-                                              'out_of_stock' ||
-                                          product['isAvailable'] == false)
-                                        const Padding(
-                                          padding: EdgeInsets.only(top: 4),
-                                          child: Text(
-                                            'Out of stock',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              color: Color(0xFFC62828),
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: 72,
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(14),
-                                    child: product['imageUrl'] != null
-                                        ? CachedAppImage(
-                                            url: product['imageUrl'].toString(),
-                                            fit: BoxFit.cover,
-                                            defaultTargetWidth: 240,
-                                            fallback: Container(
-                                              width: 72,
-                                              color: const Color(0xFFF0EAD9),
-                                              child: const Icon(
-                                                Icons.local_mall_rounded,
-                                              ),
-                                            ),
-                                          )
-                                        : Container(
-                                            width: 72,
-                                            color: const Color(0xFFF0EAD9),
-                                            child: const Icon(
-                                              Icons.local_mall_rounded,
-                                              color: Color(0xFFE8613D),
-                                              size: 26,
-                                            ),
-                                          ),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                IconButton(
-                                  icon: Icon(
-                                    favoriteProducts.contains(
-                                          product['id']?.toString() ?? '',
-                                        )
-                                        ? Icons.favorite_rounded
-                                        : Icons.favorite_border_rounded,
-                                    color:
-                                        favoriteProducts.contains(
-                                          product['id']?.toString() ?? '',
-                                        )
-                                        ? const Color(0xFFE8613D)
-                                        : const Color(0xFF9E9E9E),
-                                    size: 22,
-                                  ),
-                                  onPressed: () => _toggleFavoriteProduct(
-                                    product['id']?.toString() ?? '',
-                                  ),
-                                ),
-                                FilledButton.tonal(
-                                  onPressed:
-                                      product['isAvailable'] == true &&
-                                          product['stockState'] !=
-                                              'out_of_stock' &&
-                                          !_addingProductIds.contains(
-                                            product['id']?.toString(),
-                                          ) &&
-                                          merchant?['isDeliverable'] != false &&
-                                          merchant?['isOpen'] != false
-                                      ? () => _add(product)
-                                      : null,
-                                  style: FilledButton.styleFrom(
-                                    minimumSize: const Size(48, 48),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                  ),
-                                  child:
-                                      _addingProductIds.contains(
-                                        product['id']?.toString(),
-                                      )
-                                      ? const SizedBox(
-                                          width: 16,
-                                          height: 16,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Icon(Icons.add, size: 20),
-                                ),
-                              ],
-                            ),
-                          ),
+          : NestedScrollView(
+              headerSliverBuilder: (context, innerBoxIsScrolled) {
+                final isShop = _storeTabs.index == 0;
+                return [
+                  SliverPersistentHeader(
+                    delegate: _CollapsingStoreHeroDelegate(
+                      maxExtent: 322,
+                      builder: (context, progress) => Opacity(
+                        opacity: (1 - progress * 1.15).clamp(0.0, 1.0),
+                        child: Transform.translate(
+                          offset: Offset(0, -progress * 20),
+                          child: _merchantHero(theme),
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  _availabilityCard(theme),
-                  const SizedBox(height: 10),
-                  _ourStoryCard(theme),
-                  const SizedBox(height: 10),
-                  _storefrontInfoCard(theme),
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: _PinnedStoreBarDelegate(
+                      height: 46,
+                      child: _storeTabBar(theme),
+                    ),
+                  ),
+                  if (isShop)
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _PinnedStoreBarDelegate(
+                        height: 44,
+                        child: _storeCategoryStrip(theme),
+                      ),
+                    ),
+                ];
+              },
+              body: TabBarView(
+                controller: _storeTabs,
+                children: [
+                  _shopTab(theme),
+                  _merchantPostsTab(theme),
                 ],
               ),
-                      ),
-                      _merchantPostsTab(theme),
-                    ],
-                  ),
-                ),
-              ],
             ),
       bottomNavigationBar: _isBookingBusiness
           ? SafeArea(

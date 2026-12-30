@@ -19,7 +19,7 @@ The repository did not contain this file at the start of the redesign. Existing 
 | 11 | Fix the courier alert and driver-mode screen lock | Complete |
 | 12 | Audit and improve real-time updates by area | In progress (Audit complete; Area 1: Order & support chat) |
 | 13 | Correct public post links, sharing, and repost behavior | Pending |
-| 14 | Make merchant products and services use a collapsing full-screen layout | Pending |
+| 14 | Make merchant products and services use a collapsing full-screen layout | Complete |
 | 15 | Add reusable scroll-aware navigation bars | Pending |
 
 ## Baseline notes
@@ -96,3 +96,11 @@ Note on server gaps for Area 1:
 - Merchant web: `OrderChatPanel` (`orders.tsx`) inserts `message.new` in place and appends from POST response; `ControlCenter` (`control-center.tsx`) subscribes to `support.*` and updates tickets/messages in place with reconnect catch-up.
 - Admin web: added shared `apps/admin-web/lib/realtime.ts` event bus mirroring `merchant-web`; refactored `AdminRealtimeNav` to consume the shared bus and refresh `openTickets` on `support.*`; updated `SupportPanel` (`support-section.tsx`) for live in-place queue and conversation updates with reconnect catch-up.
 - Validation: `services/api` typecheck + build + 6/6 tests (`realtime.chat-support.test.ts` verified <1s second-client delivery — ~153 ms — and strict bystander/internal-note isolation); `apps/admin-web` typecheck clean; `apps/merchant-web` typecheck clean; `apps/customer-mobile` analyze clean + 3/3 targeted tests; `apps/courier-mobile` analyze clean + 3/3 tests. Next area: **Area 2 (Notifications)**.
+
+## Step 14 result
+
+- Replaced the fixed `Column` in `MerchantScreen` (`apps/customer-mobile/lib/main.dart`) with a `NestedScrollView`: `_CollapsingStoreHeroDelegate` (minExtent 0, maxExtent 322, `ClipRect` + `OverflowBox` + opacity/translate fade) collapses and scrolls away, followed by pinned `_PinnedStoreBarDelegate` bars for the frosted Shop/Posts tab bar and Shop-only category chip row.
+- Category chips (`_flatCategoryChips`, `_categoryChip`) show `All`, roots, and inline sub-categories of the selected path with a selected-state highlight; breadcrumbs remain compact and non-pinned. Posts hides category chips and exposes post types via an optional `'Filter posts'` button + `_openPostTypeSheet()` bottom sheet.
+- Product catalog uses 2-column `_productGridCard` (large image, favorite, `'Customisable'` badge, stock hint, price, compact action) plus full-width `_serviceCard` (image, duration chip, price, favorite, action); cart, option, favorite, booking, pull-to-refresh, skeleton, and per-category empty states are preserved. Touched widgets use Step 2 `AppSpace`/`AppRadius`/`AppColors`/`AppTextStyles` and `FrostedGlass` tokens for dark mode.
+- Added `apps/customer-mobile/test/merchant_screen_test.dart` covering the 360px ≥70% product viewport, collapsing hero, pinned frosted bars, grid vs full-width service cards, Shop-only category chips, post-type filter, and dark mode.
+- Validation: `flutter analyze` → `No issues found!`; `flutter test` → 77/77 passed.
