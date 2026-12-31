@@ -188,17 +188,76 @@ class _SocialPostViewerScreenState extends State<_SocialPostViewerScreen> {
   );
 }
 
+class _RepostCaptionSheet extends StatefulWidget {
+  const _RepostCaptionSheet();
+
+  @override
+  State<_RepostCaptionSheet> createState() => _RepostCaptionSheetState();
+}
+
+class _RepostCaptionSheetState extends State<_RepostCaptionSheet> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.fromLTRB(
+      16,
+      16,
+      16,
+      MediaQuery.viewInsetsOf(context).bottom + 16,
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Repost',
+          style: Theme.of(
+            context,
+          ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _controller,
+          maxLength: 500,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            hintText: 'Add a comment (optional)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: () => Navigator.pop(context, _controller.text.trim()),
+            child: const Text('Repost'),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class _SocialPostDetailScreen extends StatelessWidget {
   const _SocialPostDetailScreen({
     required this.client,
     required this.post,
     required this.onChanged,
     required this.onMessage,
+    this.realtime,
   });
   final ApiClient client;
   final Map<String, dynamic> post;
   final Future<void> Function() onChanged;
   final Future<void> Function(Map<String, dynamic>) onMessage;
+  final _SocialRealtime? realtime;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -210,6 +269,7 @@ class _SocialPostDetailScreen extends StatelessWidget {
           key: ValueKey(post['id']),
           client: client,
           post: post,
+          realtime: realtime,
           onChanged: onChanged,
           onMessage: onMessage,
           onNotice: (message) =>
@@ -253,7 +313,10 @@ class _SocialPostCardState extends State<_SocialPostCard>
   DateTime? _lastLikeConfirmedAt;
   late final AnimationController _likePulseController;
   late final Animation<double> _likePulse;
+  ValueNotifier<Map<String, Map<String, dynamic>>>? _postStatsNotifier;
+  Map<String, dynamic>? _lastAppliedStats;
   bool busyBookmark = false;
+  bool busyRepost = false;
   bool busyShare = false;
 
   @override
@@ -261,6 +324,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
     super.initState();
     _followStore = _SocialFollowStore.forClient(widget.client);
     _followStore.addListener(_onFollowStoreChanged);
+    _bindPostStats();
     _likePulseController = AnimationController(
       vsync: this,
       duration: AppMotion.fast,
@@ -287,9 +351,52 @@ class _SocialPostCardState extends State<_SocialPostCard>
     if (mounted) setState(() {});
   }
 
+  void _bindPostStats() {
+    _postStatsNotifier?.removeListener(_handlePostStatsChanged);
+    _postStatsNotifier =
+        widget.realtime?.service.postStats ?? widget.client.realtime.postStats;
+    _postStatsNotifier!.addListener(_handlePostStatsChanged);
+    final postId = post['id']?.toString();
+    final stats = postId == null ? null : _postStatsNotifier!.value[postId];
+    if (stats != null) {
+      _lastAppliedStats = stats;
+      _applyPostStats(stats);
+    }
+  }
+
+  void _handlePostStatsChanged() {
+    final postId = post['id']?.toString();
+    if (postId == null) return;
+    final stats = _postStatsNotifier?.value[postId];
+    if (stats == null || identical(stats, _lastAppliedStats)) return;
+    _lastAppliedStats = stats;
+    if (!mounted) return;
+    setState(() => _applyPostStats(stats));
+  }
+
+  void _applyPostStats(Map<String, dynamic> event) {
+    if (event['likeCount'] is num) post['likeCount'] = event['likeCount'];
+    if (event['commentCount'] is num) {
+      post['commentCount'] = event['commentCount'];
+    }
+    if (event['shareCount'] is num) post['shareCount'] = event['shareCount'];
+    if (event['repostCount'] is num) {
+      post['repostCount'] = event['repostCount'];
+    }
+    final myId =
+        (client.session?.user['id'] ?? client.session?.user['userId'])
+            ?.toString();
+    if (event['viewerReposted'] is bool &&
+        myId != null &&
+        event['actorUserId']?.toString() == myId) {
+      post['viewerReposted'] = event['viewerReposted'];
+    }
+  }
+
   @override
   void dispose() {
     _followStore.removeListener(_onFollowStoreChanged);
+    _postStatsNotifier?.removeListener(_handlePostStatsChanged);
     _likePulseController.dispose();
     super.dispose();
   }
@@ -308,17 +415,24 @@ class _SocialPostCardState extends State<_SocialPostCard>
   @override
   void didUpdateWidget(covariant _SocialPostCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.realtime != widget.realtime ||
+        oldWidget.client != widget.client) {
+      _bindPostStats();
+    }
     if (oldWidget.post != widget.post) {
       final incoming = Map<String, dynamic>.from(widget.post);
       final likeBusy = _likeInFlight || _queuedLike != null;
       final preserveLike = likeBusy || _hasRecentLikeConfirmation;
-      if (likeBusy || busyBookmark || busyShare || preserveLike) {
+      if (likeBusy || busyBookmark || busyRepost || busyShare || preserveLike) {
         // Keep in-flight viewer state stable; refresh only non-action fields.
         post['body'] = incoming['body'] ?? post['body'];
         post['editedAt'] = incoming['editedAt'];
         post['commentCount'] = incoming['commentCount'] ?? post['commentCount'];
         post['shareCount'] = incoming['shareCount'] ?? post['shareCount'];
         post['repostCount'] = incoming['repostCount'] ?? post['repostCount'];
+        if (!busyRepost && incoming['viewerReposted'] is bool) {
+          post['viewerReposted'] = incoming['viewerReposted'];
+        }
         if (!preserveLike) {
           final previousLiked = post['viewerLiked'] == true;
           post['likeCount'] = incoming['likeCount'] ?? post['likeCount'];
@@ -339,6 +453,12 @@ class _SocialPostCardState extends State<_SocialPostCard>
   Future<void> Function() get onChanged => widget.onChanged;
   Future<void> Function(Map<String, dynamic>) get onMessage => widget.onMessage;
   void Function(String) get onNotice => widget.onNotice;
+  ButtonStyle get _postActionStyle => TextButton.styleFrom(
+    minimumSize: const Size(40, 48),
+    padding: const EdgeInsets.symmetric(horizontal: 2),
+    tapTargetSize: MaterialTapTargetSize.padded,
+    textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+  );
 
   Map<String, dynamic> get _authorAccount => {
     'id': post['authorEntityId'] ?? post['authorUserId'],
@@ -520,8 +640,87 @@ class _SocialPostCardState extends State<_SocialPostCard>
     }
   }
 
+  Future<void> _toggleRepost() async {
+    final postId = post['id']?.toString();
+    if (postId == null) return;
+    await _submitRepost(postId);
+  }
+
+  Future<void> _repostWithCaption() async {
+    if (busyRepost || post['viewerReposted'] == true) return;
+    final postId = post['id']?.toString();
+    if (postId == null) return;
+    final caption = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const _RepostCaptionSheet(),
+    );
+    if (caption == null) return;
+    await _submitRepost(postId, caption: caption);
+  }
+
+  Future<void> _submitRepost(String postId, {String? caption}) async {
+    if (busyRepost) return;
+    setState(() => busyRepost = true);
+    try {
+      if (post['viewerReposted'] == true) {
+        final result = asMap(
+          await client.delete('/v1/social/posts/$postId/repost'),
+        );
+        if (!mounted) return;
+        setState(() {
+          post['viewerReposted'] = result['reposted'] is bool
+              ? result['reposted'] == true
+              : false;
+          final count = (result['repostCount'] as num?)?.toInt();
+          if (count != null) post['repostCount'] = count;
+        });
+        onNotice('Repost removed.');
+      } else {
+        final result = asMap(
+          await client.post(
+            '/v1/social/posts/$postId/repost',
+            caption == null || caption.isEmpty
+                ? const <String, dynamic>{}
+                : {'caption': caption},
+          ),
+        );
+        if (!mounted) return;
+        setState(() {
+          post['viewerReposted'] = result['reposted'] is bool
+              ? result['reposted'] == true
+              : true;
+          final count = (result['repostCount'] as num?)?.toInt();
+          if (count != null) post['repostCount'] = count;
+        });
+        onNotice('Reposted.');
+      }
+    } catch (cause) {
+      onNotice(cause.toString());
+    } finally {
+      if (mounted) setState(() => busyRepost = false);
+    }
+  }
+
+  Future<void> _recordShare(String postId, String channel) async {
+    final result = asMap(
+      await client.post('/v1/social/posts/$postId/share', {'channel': channel}),
+    );
+    if (!mounted) return;
+    final count = (result['shareCount'] as num?)?.toInt();
+    if (count != null) setState(() => post['shareCount'] = count);
+  }
+
+  Future<void> _performCopyLink(String postId) async {
+    final link = socialPostPublicUrl(postId);
+    await Clipboard.setData(ClipboardData(text: link));
+    await _recordShare(postId, 'copy_link');
+  }
+
   Future<void> _share() async {
     if (busyShare) return;
+    final postId = post['id']?.toString();
+    if (postId == null) return;
     final choice = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
@@ -529,131 +728,41 @@ class _SocialPostCardState extends State<_SocialPostCard>
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: Icon(Icons.repeat_rounded),
-              title: Text('Repost'),
-              onTap: () => Navigator.pop(context, 'repost'),
-            ),
-            ListTile(
-              leading: Icon(Icons.link_rounded),
-              title: Text('Copy link'),
+              leading: const Icon(Icons.link_rounded),
+              title: const Text('Copy link'),
               onTap: () => Navigator.pop(context, 'copy'),
             ),
             ListTile(
-              leading: Icon(Icons.send_outlined),
-              title: Text('Share externally'),
+              leading: const Icon(Icons.send_outlined),
+              title: const Text('Share externally'),
               onTap: () => Navigator.pop(context, 'external'),
             ),
           ],
         ),
       ),
     );
-    if (choice == null) return;
-    final postId = post['id'].toString();
-    final link = '$apiBaseUrl/v1/social/posts/$postId';
+    if (choice == null || !mounted) return;
+    final link = socialPostPublicUrl(postId);
     try {
       setState(() => busyShare = true);
-      if (choice == 'repost') {
-        if (post['viewerReposted'] == true) {
-          await client.delete('/v1/social/posts/$postId/repost');
-          if (mounted) {
-            setState(() {
-              post['viewerReposted'] = false;
-              post['repostCount'] =
-                  ((post['repostCount'] as num? ?? 0).toInt() - 1).clamp(
-                    0,
-                    999999,
-                  );
-            });
-          }
-          onNotice('Repost removed.');
-        } else {
-          if (!mounted) return;
-          final caption = await showModalBottomSheet<String>(
-            context: context,
-            isScrollControlled: true,
-            builder: (ctx) {
-              final c = TextEditingController();
-              return Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  16,
-                  16,
-                  MediaQuery.viewInsetsOf(ctx).bottom + 16,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Repost',
-                      style: Theme.of(ctx).textTheme.titleLarge
-                          ?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    SizedBox(height: 8),
-                    TextField(
-                      controller: c,
-                      maxLength: 500,
-                      maxLines: 3,
-                      decoration: const InputDecoration(
-                        hintText: 'Add a comment (optional)',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: () => Navigator.pop(ctx, c.text.trim()),
-                        child: Text('Repost'),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          );
-          if (caption == null) return;
-          await client.post('/v1/social/posts/$postId/repost', {
-            'caption': caption,
-          });
-          if (mounted) {
-            setState(() {
-              post['viewerReposted'] = true;
-              post['repostCount'] =
-                  (post['repostCount'] as num? ?? 0).toInt() + 1;
-            });
-          }
-          onNotice('Reposted.');
-        }
-        await onChanged();
-        return;
-      }
       if (choice == 'copy') {
-        await Clipboard.setData(ClipboardData(text: link));
-        await client.post('/v1/social/posts/$postId/share', const {
-          'channel': 'copy_link',
-        });
-        if (mounted) {
-          setState(
-            () => post['shareCount'] =
-                (post['shareCount'] as num? ?? 0).toInt() + 1,
-          );
-        }
+        await _performCopyLink(postId);
         onNotice('Link copied.');
         return;
       }
-      await client.post('/v1/social/posts/$postId/share', const {
-        'channel': 'external',
-      });
-      if (mounted) {
-        setState(
-          () => post['shareCount'] =
-              (post['shareCount'] as num? ?? 0).toInt() + 1,
-        );
-      }
-      final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(link)}');
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-      onNotice('Share recorded.');
+      await _recordShare(postId, 'external');
+      if (!mounted) return;
+      final box = context.findRenderObject() as RenderBox?;
+      final origin = box != null && box.hasSize
+          ? box.localToGlobal(Offset.zero) & box.size
+          : null;
+      await SharePlus.instance.share(
+        ShareParams(
+          text: link,
+          subject: 'Post by ${post['authorName'] ?? 'Parchxa creator'}',
+          sharePositionOrigin: origin,
+        ),
+      );
     } catch (cause) {
       onNotice(cause.toString());
     } finally {
@@ -743,17 +852,17 @@ class _SocialPostCardState extends State<_SocialPostCard>
   }
 
   Future<void> _copyPostLink() async {
+    if (busyShare) return;
     final postId = post['id']?.toString();
     if (postId == null) return;
-    final link = '$apiBaseUrl/v1/social/posts/$postId';
+    setState(() => busyShare = true);
     try {
-      await Clipboard.setData(ClipboardData(text: link));
-      await client.post('/v1/social/posts/$postId/share', const {
-        'channel': 'copy_link',
-      });
+      await _performCopyLink(postId);
       onNotice('Link copied.');
     } catch (cause) {
       onNotice(cause.toString());
+    } finally {
+      if (mounted) setState(() => busyShare = false);
     }
   }
 
@@ -1112,10 +1221,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
                 child: TextButton.icon(
                   key: ValueKey('social-like-${post['id']}'),
                   onPressed: _toggleLike,
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                    tapTargetSize: MaterialTapTargetSize.padded,
-                  ),
+                  style: _postActionStyle,
                   icon: AnimatedBuilder(
                     animation: _likePulseController,
                     builder: (context, child) => Transform.scale(
@@ -1126,6 +1232,7 @@ class _SocialPostCardState extends State<_SocialPostCard>
                       post['viewerLiked'] == true
                           ? Icons.favorite_rounded
                           : Icons.favorite_border_rounded,
+                      size: 20,
                       color: post['viewerLiked'] == true
                           ? AppColors.primary(context)
                           : null,
@@ -1138,28 +1245,38 @@ class _SocialPostCardState extends State<_SocialPostCard>
                 child: TextButton.icon(
                   key: ValueKey('social-comment-${post['id']}'),
                   onPressed: () => _openComments(context),
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                    tapTargetSize: MaterialTapTargetSize.padded,
-                  ),
-                  icon: Icon(Icons.mode_comment_outlined),
+                  style: _postActionStyle,
+                  icon: const Icon(Icons.mode_comment_outlined, size: 20),
                   label: Text('${post['commentCount'] ?? 0}'),
                 ),
               ),
               Expanded(
                 child: TextButton.icon(
                   key: ValueKey('social-repost-${post['id']}'),
-                  onPressed: busyShare ? null : _share,
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                    tapTargetSize: MaterialTapTargetSize.padded,
-                  ),
+                  onPressed: busyRepost ? null : _toggleRepost,
+                  onLongPress: post['viewerReposted'] == true || busyRepost
+                      ? null
+                      : _repostWithCaption,
+                  style: _postActionStyle,
                   icon: Icon(
                     post['viewerReposted'] == true
                         ? Icons.repeat_on_rounded
                         : Icons.repeat_rounded,
+                    size: 20,
+                    color: post['viewerReposted'] == true
+                        ? AppColors.primary(context)
+                        : null,
                   ),
                   label: Text('${post['repostCount'] ?? 0}'),
+                ),
+              ),
+              Expanded(
+                child: TextButton.icon(
+                  key: ValueKey('social-share-${post['id']}'),
+                  onPressed: busyShare ? null : _share,
+                  style: _postActionStyle,
+                  icon: const Icon(Icons.share_outlined, size: 20),
+                  label: Text('${post['shareCount'] ?? 0}'),
                 ),
               ),
               IconButton(

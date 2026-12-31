@@ -279,11 +279,107 @@ test("share records channel and skips self copy-link notification noise", async 
   const service = new SocialService(database(async (sql) => {
     if (sql.includes("FROM social_posts p LEFT JOIN social_profiles")) return { rows: [{ id: "post-1", author_user_id: "viewer-1", visible: true }], rowCount: 1 };
     if (sql.startsWith("INSERT INTO social_post_shares")) return { rows: [{ id: "share-1", created_at: new Date("2026-12-19T10:00:00Z") }], rowCount: 1 };
+    if (sql.startsWith("SELECT count(DISTINCT user_id)")) return { rows: [{ c: "1" }], rowCount: 1 };
     return { rows: [], rowCount: 1 };
   }), audit([]), { create: async (input: Record<string, unknown>) => { notices.push(input); return { id: "n1" }; } } as unknown as NotificationsService);
   const result = await service.share("viewer-1", "post-1", undefined, "copy_link", "req-1");
   assert.equal(result.channel, "copy_link");
+  assert.equal(result.shareCount, 1);
   assert.equal(notices.length, 0);
+});
+
+test("repeat copy-link shares return the authoritative distinct-user count", async () => {
+  let countSql = "";
+  const events: Array<Record<string, unknown>> = [];
+  const socialEvents = new SocialEvents();
+  socialEvents.on((event) => events.push(event as unknown as Record<string, unknown>));
+  const service = new SocialService(database(async (sql) => {
+    if (sql.includes("FROM social_posts p LEFT JOIN social_profiles")) return { rows: [{ id: "post-1", author_user_id: "viewer-1", visible: true }], rowCount: 1 };
+    if (sql.startsWith("INSERT INTO social_post_shares")) return { rows: [{ id: "share-1", created_at: new Date("2026-12-19T10:00:00Z") }], rowCount: 1 };
+    if (sql.startsWith("SELECT count(DISTINCT user_id)")) { countSql = sql; return { rows: [{ c: "1" }], rowCount: 1 }; }
+    return { rows: [], rowCount: 1 };
+  }), audit([]), notifications(), socialEvents);
+
+  const first = await service.share("viewer-1", "post-1", undefined, "copy_link", "req-1");
+  const second = await service.share("viewer-1", "post-1", undefined, "copy_link", "req-2");
+
+  assert.equal(first.shareCount, 1);
+  assert.equal(second.shareCount, 1);
+  assert.match(countSql, /count\(DISTINCT user_id\)/);
+  const stats = events.filter((event) => event.type === "post.stats");
+  assert.equal(stats.length, 2);
+  assert.equal(stats.every((event) => event.shareCount === 1), true);
+});
+
+test("repost and unrepost return authoritative counts and viewer state for realtime updates", async () => {
+  let unrepostSql = "";
+  let countCalls = 0;
+  const events: Array<Record<string, unknown>> = [];
+  const socialEvents = new SocialEvents();
+  socialEvents.on((event) => events.push(event as unknown as Record<string, unknown>));
+  const service = new SocialService(database(async (sql) => {
+    if (sql.includes("FROM social_posts p LEFT JOIN social_profiles")) return { rows: [{ id: "post-1", author_user_id: "viewer-1", visible: true }], rowCount: 1 };
+    if (sql.includes("FROM social_posts WHERE author_user_id=$1 AND repost_of_post_id=$2")) return { rows: [], rowCount: 0 };
+    if (sql.startsWith("INSERT INTO social_posts")) return { rows: [{ id: "repost-1", created_at: new Date("2026-12-19T10:00:00Z") }], rowCount: 1 };
+    if (sql.startsWith("SELECT count(*)::text c FROM social_posts WHERE repost_of_post_id=$1")) {
+      countCalls += 1;
+      return { rows: [{ c: countCalls === 1 ? "1" : "0" }], rowCount: 1 };
+    }
+    if (sql.startsWith("UPDATE social_posts SET is_hidden=true, hidden_reason='Repost removed by author'")) {
+      unrepostSql = sql;
+      return { rows: [{ id: "repost-1" }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 1 };
+  }), audit([]), notifications(), socialEvents);
+
+  const repost = await service.repost("viewer-1", "post-1", undefined, "req-1");
+  assert.equal(repost.reposted, true);
+  assert.equal(repost.repostCount, 1);
+  const unposted = await service.unrepost("viewer-1", "post-1");
+  assert.deepEqual(unposted, { reposted: false, repostCount: 0 });
+  assert.doesNotMatch(unrepostSql, /COALESCE\(body,''\)=''/);
+  const stats = events.filter((event) => event.type === "post.stats");
+  assert.deepEqual(stats.map((event) => [event.repostCount, event.viewerReposted]), [[1, true], [0, false]]);
+});
+
+test("public post preview requires public visibility, author profile and community and never exposes a private original", async () => {
+  let publicSql = "";
+  let originalSql = "";
+  const service = new SocialService(database(async (sql) => {
+    if (sql.includes("WHERE p.id=$1 AND p.is_hidden=false AND p.visibility='public'")) {
+      publicSql = sql;
+      return {
+        rows: [{
+          id: "post-1", author_user_id: "author-1", body: "Public update", visibility: "public",
+          created_at: new Date("2026-12-20T10:00:00Z"), edited_at: null, repost_of_post_id: "original-1",
+          author_name: "Cafe", handle: "cafe", author_type: "merchant", author_entity_id: "merchant-1",
+          author_avatar_url: null, author_visibility: "public", author_follower_count: "4",
+          product_id: null, promotion_id: null, community_id: null,
+          like_count: "2", comment_count: "1", share_count: "3", repost_count: "1",
+          media: [{ id: "media-1", contentType: "image/jpeg", url: "/v1/social/public/media/media-1", width: 100, height: 100 }]
+        }],
+        rowCount: 1
+      };
+    }
+    if (sql.includes("WHERE op.id=$1 AND op.is_hidden=false AND op.visibility='public'")) {
+      originalSql = sql;
+      return { rows: [], rowCount: 0 };
+    }
+    return { rows: [], rowCount: 0 };
+  }), audit([]), notifications());
+
+  const post = await service.publicPost("post-1");
+  assert.equal(post.id, "post-1");
+  assert.equal(post.shareCount, 3);
+  assert.equal(post.repostOf, null);
+  assert.match(publicSql, /COALESCE\(sp\.visibility,'public'\)='public'/);
+  assert.match(publicSql, /c\.visibility='public'/);
+  assert.match(publicSql, /m\.status='active' AND COALESCE\(mp\.visibility,'public'\)='public'/);
+  assert.match(originalSql, /om\.status='active' AND COALESCE\(omp\.visibility,'public'\)='public'/);
+  assert.match(originalSql, /oc\.visibility='public'/);
+
+  const hidden = new SocialService(database(async () => ({ rows: [], rowCount: 0 })), audit([]), notifications());
+  await assert.rejects(hidden.publicPost("post-1"), NotFoundException);
 });
 
 test("discover catalog filter limits merchants to the catalog and hides people while keeping organizations", async () => {

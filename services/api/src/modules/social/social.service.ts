@@ -927,7 +927,7 @@ export class SocialService {
          (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
          (SELECT count(*)::text FROM social_post_comments c WHERE c.post_id=p.id AND c.deleted_at IS NULL AND c.is_hidden=false) AS comment_count,
          (SELECT count(DISTINCT s.user_id)::text FROM social_post_shares s WHERE s.post_id=p.id) AS share_count,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'contentType',u.content_type,'url','/v1/social/public/media/'||u.id,'width',u.width,'height',u.height,'thumbnailUrl',u.thumbnail_url,'hlsUrl',u.hls_url) ORDER BY pm.sort_order)
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'contentType',u.content_type,'url',COALESCE(u.media_url,'/v1/social/public/media/'||u.id),'width',u.width,'height',u.height,'thumbnailUrl',u.thumbnail_url,'hlsUrl',u.hls_url) ORDER BY pm.sort_order)
            FROM social_post_media pm JOIN social_media_uploads u ON u.id=pm.upload_id AND u.status='attached' WHERE pm.post_id=p.id),'[]'::jsonb) AS media,
          p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,pr.merchant_id AS product_merchant_id,
          COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id=pr.id ORDER BY pi.is_primary DESC,pi.sort_order,pi.created_at LIMIT 1),pr.image_url) AS product_image_url,
@@ -958,6 +958,96 @@ export class SocialService {
     })), nextCursor: lastRow ? encodeKeysetCursor(lastRow) : null };
     if (this.redis) void this.redis.setJson(cacheKey, value, READ_CACHE_TTL_SECONDS);
     return value;
+  }
+
+  async publicPost(postId: string): Promise<Record<string, unknown>> {
+    const result = await this.database.query<Record<string, unknown>>(
+      `SELECT p.id,p.author_user_id,p.body,p.visibility,p.created_at,p.edited_at,p.repost_of_post_id,
+         COALESCE(m.display_name,ba.display_name,u.display_name) AS author_name,
+         COALESCE(mp.handle,bp.handle,sp.handle) AS handle,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN 'merchant' WHEN p.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
+         COALESCE(p.author_merchant_id,p.author_business_account_id,p.author_user_id) AS author_entity_id,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN m.logo_url WHEN p.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(sp.avatar_url,u.avatar_url) END AS author_avatar_url,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN COALESCE(mp.visibility,'public') WHEN p.author_business_account_id IS NOT NULL THEN COALESCE(bp.visibility,'public') ELSE COALESCE(sp.visibility,'public') END AS author_visibility,
+         CASE WHEN p.author_merchant_id IS NOT NULL THEN (SELECT count(*)::text FROM social_entity_follows af WHERE af.merchant_id=p.author_merchant_id AND af.status='accepted')
+              WHEN p.author_business_account_id IS NOT NULL THEN (SELECT count(*)::text FROM social_entity_follows af WHERE af.business_account_id=p.author_business_account_id AND af.status='accepted')
+              ELSE (SELECT count(*)::text FROM social_follows af WHERE af.following_user_id=p.author_user_id AND af.status='accepted') END AS author_follower_count,
+         false AS can_delete,false AS author_is_following,NULL::text AS author_follow_status,
+         p.product_id,pr.display_name AS product_name,pr.base_price_minor::text AS product_price_minor,pr.currency,
+         COALESCE((SELECT pi.image_url FROM product_images pi WHERE pi.product_id=pr.id ORDER BY pi.is_primary DESC,pi.sort_order,pi.created_at LIMIT 1),pr.image_url) AS product_image_url,
+         COALESCE(p.author_merchant_id,pr.merchant_id) AS merchant_id,COALESCE(m.display_name,pm.display_name) AS merchant_name,
+         COALESCE(m.cover_image_url,pm.cover_image_url) AS merchant_cover_image_url,
+         p.promotion_id,promo.display_name AS promotion_name,promo.code AS promotion_code,
+         p.community_id,c.name AS community_name,
+         (SELECT count(*)::text FROM social_post_likes l WHERE l.post_id=p.id) AS like_count,
+         (SELECT count(*)::text FROM social_post_comments co WHERE co.post_id=p.id AND co.deleted_at IS NULL AND co.is_hidden=false) AS comment_count,
+         (SELECT count(DISTINCT sh.user_id)::text FROM social_post_shares sh WHERE sh.post_id=p.id) AS share_count,
+         (SELECT count(*)::text FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.is_hidden=false) AS repost_count,
+         false AS viewer_liked,false AS viewer_bookmarked,false AS viewer_reposted,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',mu.id,'contentType',mu.content_type,'url',COALESCE(mu.media_url,'/v1/social/public/media/'||mu.id),'sizeBytes',mu.size_bytes,'width',mu.width,'height',mu.height,'thumbnailUrl',mu.thumbnail_url,'hlsUrl',mu.hls_url) ORDER BY pm.sort_order)
+                   FROM social_post_media pm JOIN social_media_uploads mu ON mu.id=pm.upload_id WHERE pm.post_id=p.id),'[]'::jsonb) AS media
+       FROM social_posts p JOIN users u ON u.id=p.author_user_id
+       LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
+       LEFT JOIN merchants m ON m.id=p.author_merchant_id
+       LEFT JOIN social_merchant_profiles mp ON mp.merchant_id=p.author_merchant_id
+       LEFT JOIN business_accounts ba ON ba.id=p.author_business_account_id
+       LEFT JOIN social_business_profiles bp ON bp.business_account_id=p.author_business_account_id
+       LEFT JOIN products pr ON pr.id=p.product_id
+       LEFT JOIN merchants pm ON pm.id=pr.merchant_id
+       LEFT JOIN promotions promo ON promo.id=p.promotion_id
+       LEFT JOIN social_communities c ON c.id=p.community_id
+       WHERE p.id=$1 AND p.is_hidden=false AND p.visibility='public'
+         AND (p.author_merchant_id IS NULL OR (m.status='active' AND COALESCE(mp.visibility,'public')='public'))
+         AND (p.author_business_account_id IS NULL OR (ba.status='active' AND COALESCE(bp.visibility,'public')='public'))
+         AND (p.author_merchant_id IS NOT NULL OR p.author_business_account_id IS NOT NULL OR COALESCE(sp.visibility,'public')='public')
+         AND (p.community_id IS NULL OR c.visibility='public')`, [postId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException("Post not found.");
+    const post = this.mapPostRow(row);
+    const originalId = typeof row.repost_of_post_id === "string" ? row.repost_of_post_id : null;
+    if (!originalId) return post;
+    const original = await this.publicPostOriginal(originalId);
+    return { ...post, repostOf: original };
+  }
+
+  private async publicPostOriginal(postId: string) {
+    const result = await this.database.query<Record<string, unknown>>(
+      `SELECT op.id,op.body,op.created_at,op.author_user_id,
+         COALESCE(op.author_merchant_id,op.author_business_account_id,op.author_user_id) AS author_entity_id,
+         COALESCE(om.display_name,oba.display_name,ou.display_name) AS author_name,
+         CASE WHEN op.author_merchant_id IS NOT NULL THEN om.logo_url WHEN op.author_business_account_id IS NOT NULL THEN NULL ELSE COALESCE(osp.avatar_url,ou.avatar_url) END AS author_avatar_url,
+         COALESCE(omp.handle,obp.handle,osp.handle) AS handle,
+         CASE WHEN op.author_merchant_id IS NOT NULL THEN 'merchant' WHEN op.author_business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS author_type,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',omu.id,'contentType',omu.content_type,'url',COALESCE(omu.media_url,'/v1/social/public/media/'||omu.id),'sizeBytes',omu.size_bytes,'width',omu.width,'height',omu.height,'thumbnailUrl',omu.thumbnail_url,'hlsUrl',omu.hls_url) ORDER BY opm.sort_order)
+                   FROM social_post_media opm JOIN social_media_uploads omu ON omu.id=opm.upload_id WHERE opm.post_id=op.id),'[]'::jsonb) AS media
+       FROM social_posts op JOIN users ou ON ou.id=op.author_user_id
+       LEFT JOIN social_profiles osp ON osp.user_id=op.author_user_id
+       LEFT JOIN merchants om ON om.id=op.author_merchant_id
+       LEFT JOIN social_merchant_profiles omp ON omp.merchant_id=op.author_merchant_id
+       LEFT JOIN business_accounts oba ON oba.id=op.author_business_account_id
+       LEFT JOIN social_business_profiles obp ON obp.business_account_id=op.author_business_account_id
+       LEFT JOIN social_communities oc ON oc.id=op.community_id
+       WHERE op.id=$1 AND op.is_hidden=false AND op.visibility='public'
+         AND (op.author_merchant_id IS NULL OR (om.status='active' AND COALESCE(omp.visibility,'public')='public'))
+         AND (op.author_business_account_id IS NULL OR (oba.status='active' AND COALESCE(obp.visibility,'public')='public'))
+         AND (op.author_merchant_id IS NOT NULL OR op.author_business_account_id IS NOT NULL OR COALESCE(osp.visibility,'public')='public')
+         AND (op.community_id IS NULL OR oc.visibility='public')`, [postId]
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      body: row.body,
+      createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at ?? ""),
+      authorUserId: row.author_user_id,
+      authorEntityId: row.author_entity_id,
+      authorAvatarUrl: row.author_avatar_url,
+      authorName: row.author_name,
+      authorHandle: row.handle,
+      authorType: row.author_type,
+      media: enrichMediaList(row.media)
+    };
   }
 
   async userProfileFeed(viewerId: string, authorUserId: string, limit: number, offset: number, cursor?: string) {
@@ -1157,21 +1247,23 @@ export class SocialService {
   async repost(userId: string, postId: string, caption: string | undefined, requestId: string | null) {
     const created = await this.createPost(userId, { body: clean(caption), repostOfPostId: postId, visibility: "public" }, requestId);
     const count = await this.database.query<{ c: string }>("SELECT count(*)::text c FROM social_posts WHERE repost_of_post_id=$1 AND is_hidden=false", [postId]);
-    this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, repostCount: Number(count.rows[0]?.c ?? 0) });
-    return created;
+    const repostCount = Number(count.rows[0]?.c ?? 0);
+    this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, repostCount, viewerReposted: true });
+    return { ...created, reposted: true, repostCount };
   }
 
   async unrepost(userId: string, postId: string) {
     const result = await this.database.query(
       `UPDATE social_posts SET is_hidden=true, hidden_reason='Repost removed by author', updated_at=now()
-       WHERE repost_of_post_id=$1 AND author_user_id=$2 AND author_merchant_id IS NULL AND author_business_account_id IS NULL AND COALESCE(body,'')='' AND is_hidden=false
+       WHERE repost_of_post_id=$1 AND author_user_id=$2 AND author_merchant_id IS NULL AND author_business_account_id IS NULL AND is_hidden=false
        RETURNING id`, [postId, userId]
     );
     if (result.rowCount === 0) throw new NotFoundException("Repost not found.");
     await this.invalidateFeedCache();
     const count = await this.database.query<{ c: string }>("SELECT count(*)::text c FROM social_posts WHERE repost_of_post_id=$1 AND is_hidden=false", [postId]);
-    this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, repostCount: Number(count.rows[0]?.c ?? 0) });
-    return { reposted: false };
+    const repostCount = Number(count.rows[0]?.c ?? 0);
+    this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, repostCount, viewerReposted: false });
+    return { reposted: false, repostCount };
   }
 
   async comments(userId: string, postId: string, limit: number, offset: number) {
@@ -1307,12 +1399,12 @@ export class SocialService {
       if (!row) throw new Error("Share could not be saved.");
       if (post.author_user_id !== userId && channel !== "copy_link") await this.notifyUser(post.author_user_id, "social.share", "Post shared", "Someone shared your post.", { postId, channel }, client);
       await this.audit.record({ actorUserId: userId, action: "social.post_shared", entityType: "social_post_share", entityId: row.id, requestId, metadata: { postId, channel } }, client);
-      const count = await query<{ c: string }>("SELECT count(*)::text c FROM social_post_shares WHERE post_id=$1", [postId]);
+      const count = await query<{ c: string }>("SELECT count(DISTINCT user_id)::text c FROM social_post_shares WHERE post_id=$1", [postId]);
       return { id: row.id, createdAt: row.created_at.toISOString(), channel, shareCount: Number(count.rows[0]?.c ?? 0) };
     });
     await this.invalidateFeedCache();
     this.publishRealtime({ type: "post.stats", postId, actorUserId: userId, shareCount: result.shareCount });
-    return { id: result.id, createdAt: result.createdAt, channel: result.channel };
+    return { id: result.id, createdAt: result.createdAt, channel: result.channel, shareCount: result.shareCount };
   }
 
   async reportPost(reporterId: string, postId: string, reason: string, details?: string) {
@@ -2151,11 +2243,17 @@ function enrichMediaList(raw: unknown): Record<string, unknown>[] {
           : "file";
     const width = typeof item.width === "number" && Number.isFinite(item.width) && item.width > 0 ? item.width : null;
     const height = typeof item.height === "number" && Number.isFinite(item.height) && item.height > 0 ? item.height : null;
+    const aspectRatio = width && height
+      ? width / height
+      : typeof item.aspectRatio === "number" && Number.isFinite(item.aspectRatio) && item.aspectRatio > 0
+        ? item.aspectRatio
+        : null;
     return {
       ...item,
       mediaType,
       width,
       height,
+      aspectRatio,
       thumbnailUrl: typeof item.thumbnailUrl === "string" && item.thumbnailUrl ? item.thumbnailUrl : derived.thumbnailUrl,
       blurPlaceholderUrl: derived.blurPlaceholderUrl,
       cardUrl: derived.cardUrl ?? url,

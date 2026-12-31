@@ -19,19 +19,47 @@ class AddressBookScreen extends StatefulWidget {
 class _AddressBookScreenState extends State<AddressBookScreen> {
   static const maxAddresses = 20;
 
+  static const _addressesPath = '/v1/addresses';
   List<Map<String, dynamic>> addresses = [];
   bool loading = true;
   String? error;
+  StreamSubscription<String>? _readCacheSub;
 
   @override
   void initState() {
     super.initState();
+    final cached = widget.client.readCached(_addressesPath);
+    if (cached is Map && asList(cached['items']).isNotEmpty) {
+      addresses = asList(cached['items']);
+      loading = false;
+    }
+    _readCacheSub = widget.client.cacheUpdates.listen((path) {
+      if (!mounted || path != _addressesPath) return;
+      final value = widget.client.readCached(path);
+      if (value is! Map) return;
+      setState(() {
+        addresses = asList(value['items']);
+        loading = false;
+        error = null;
+      });
+    });
     _load();
+  }
+
+  @override
+  void dispose() {
+    _readCacheSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refreshAddresses() async {
+    widget.client.invalidateReadCache(_addressesPath);
+    await _load();
   }
 
   Future<void> _load() async {
     setState(() {
-      loading = true;
+      loading = addresses.isEmpty;
       error = null;
     });
     try {
@@ -120,7 +148,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
             );
           }
           return RefreshIndicator(
-            onRefresh: _load,
+            onRefresh: _refreshAddresses,
             child: ListView.separated(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
               itemCount: addresses.length,

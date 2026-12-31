@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -192,7 +193,7 @@ class _DeliveryExecutionScreenState extends State<DeliveryExecutionScreen> {
       'allowedActions': allowedActions,
     };
     setState(() => _detail = detail);
-    await widget.client.storage.cacheResponse(
+    await widget.client.cacheGetResponse(
       '/v1/courier/deliveries/${widget.orderId}',
       detail,
     );
@@ -2328,7 +2329,7 @@ class _CourierReviewAvatar extends StatelessWidget {
       return CircleAvatar(
         radius: radius,
         backgroundColor: theme.colorScheme.primaryContainer,
-        backgroundImage: NetworkImage(url),
+        backgroundImage: CachedNetworkImageProvider(url, cacheKey: url),
         onBackgroundImageError: (_, _) {},
         child: const SizedBox.shrink(),
       );

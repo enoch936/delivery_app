@@ -260,10 +260,26 @@ class _OrdersScreenState extends State<OrdersScreen> {
   bool _loading = true;
   bool _firstLoad = true;
   StreamSubscription<RealtimeEvent>? _realtime;
+  StreamSubscription<String>? _readCacheSub;
+
+  String get _ordersListPath => '/v1/orders?bucket=$_bucket&limit=50';
 
   @override
   void initState() {
     super.initState();
+    final cached = widget.client.readCached(_ordersListPath);
+    if (cached is Map && asList(cached['items']).isNotEmpty) {
+      final items = asList(cached['items']);
+      _orders = items;
+      _counts = asMap(cached['counts']);
+      _loading = false;
+      for (final order in items) {
+        final id = order['id']?.toString();
+        final status = order['status']?.toString();
+        if (id != null && status != null) _knownStatuses[id] = status;
+      }
+    }
+    _readCacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     _load();
     _realtime = widget.client.realtime.events.listen((event) {
       final orderId = event.data['orderId']?.toString();
@@ -279,8 +295,33 @@ class _OrdersScreenState extends State<OrdersScreen> {
     });
   }
 
+  void _onReadCacheUpdated(String path) {
+    if (!mounted || path != _ordersListPath) return;
+    final value = widget.client.readCached(path);
+    if (value is! Map) return;
+    final items = asList(value['items']);
+    if (items.isEmpty && _orders.isNotEmpty) return;
+    setState(() {
+      _orders = items;
+      _counts = asMap(value['counts']);
+      _error = null;
+      _loading = false;
+      for (final order in items) {
+        final id = order['id']?.toString();
+        final status = order['status']?.toString();
+        if (id != null && status != null) _knownStatuses[id] = status;
+      }
+    });
+  }
+
+  Future<void> _refreshOrdersFromPull() async {
+    widget.client.invalidateReadCache('/v1/orders');
+    await _load();
+  }
+
   @override
   void dispose() {
+    _readCacheSub?.cancel();
     _realtime?.cancel();
     super.dispose();
   }
@@ -387,7 +428,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
       children: [
         Positioned.fill(
           child: RefreshIndicator(
-            onRefresh: _load,
+            onRefresh: _refreshOrdersFromPull,
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
               padding: EdgeInsets.fromLTRB(
@@ -709,16 +750,36 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   bool _firstLoad = true;
   String? _lastStatus;
   StreamSubscription<RealtimeEvent>? _realtime;
+  StreamSubscription<String>? _readCacheSub;
   bool _disposed = false;
   List<Map<String, dynamic>> _selectableCouriers = const [];
   Map<String, dynamic>? _pendingCourierRequest;
   bool _courierBusy = false;
   bool _confirmingHandoff = false;
 
+  String get _orderDetailPath => '/v1/orders/${widget.orderId}';
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final cached = widget.client.readCached(_orderDetailPath);
+    if (cached is Map && cached.isNotEmpty) {
+      _order = Map<String, dynamic>.from(cached);
+      _loading = false;
+    }
+    _readCacheSub = widget.client.cacheUpdates.listen((path) {
+      if (!mounted || path != _orderDetailPath || _busy || _courierBusy) return;
+      final value = widget.client.readCached(path);
+      if (value is! Map || value.isEmpty) return;
+      final status = value['status']?.toString();
+      setState(() {
+        _order = Map<String, dynamic>.from(value);
+        _lastStatus = status ?? _lastStatus;
+        _error = null;
+        _loading = false;
+      });
+    });
     _load();
     _realtime = widget.client.realtime.events.listen((event) {
       final notificationForOrder =
@@ -740,6 +801,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   void dispose() {
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
+    _readCacheSub?.cancel();
     _realtime?.cancel();
     widget.client.realtime.unsubscribeTracking('order', widget.orderId);
     super.dispose();
@@ -849,6 +911,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
 
   Future<void> _refreshOrder() async {
     await _load(silent: true);
+  }
+
+  Future<void> _refreshOrderFromPull() async {
+    widget.client.invalidateReadCache(_orderDetailPath);
+    await _load();
   }
 
   Future<void> _requestCourier(String courierId, String displayName) async {
@@ -1187,7 +1254,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                 ),
                 Expanded(
                   child: RefreshIndicator(
-                    onRefresh: _load,
+                    onRefresh: _refreshOrderFromPull,
                     child: ListView(
                       physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
@@ -2467,12 +2534,14 @@ class _OxCourierCard extends StatelessWidget {
                         );
                         if (resolved == null) return fallback;
                         return ClipOval(
-                          child: Image.network(
-                            resolved,
+                          child: SizedBox(
                             width: 52,
                             height: 52,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => fallback,
+                            child: AppNetworkImage(
+                              url: resolved,
+                              cacheWidth: 160,
+                              fallback: fallback,
+                            ),
                           ),
                         );
                       })(),
@@ -3526,12 +3595,14 @@ class _OxReviewAvatar extends StatelessWidget {
       child: resolved == null
           ? fallback
           : ClipOval(
-              child: Image.network(
-                resolved,
+              child: SizedBox(
                 width: radius * 2,
                 height: radius * 2,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => fallback,
+                child: AppNetworkImage(
+                  url: resolved,
+                  cacheWidth: (radius * 4).round(),
+                  fallback: fallback,
+                ),
               ),
             ),
     );

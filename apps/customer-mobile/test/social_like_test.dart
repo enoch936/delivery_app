@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 import 'package:customer_mobile/app_storage.dart';
 import 'package:customer_mobile/main.dart';
@@ -109,6 +110,10 @@ Future<void> _showFeed(WidgetTester tester, _SocialLikeApiClient client) async {
 }
 
 void main() {
+  setUpAll(() {
+    VisibilityDetectorController.instance.updateInterval = Duration.zero;
+  });
+
   testWidgets('one tap likes and the next tap unlikes', (tester) async {
     final client = await _makeClient([_post('post-1')]);
     await _showFeed(tester, client);
@@ -245,6 +250,7 @@ void main() {
         'social-like-responsive-post',
         'social-comment-responsive-post',
         'social-repost-responsive-post',
+        'social-share-responsive-post',
         'social-save-responsive-post',
       ]) {
         expect(

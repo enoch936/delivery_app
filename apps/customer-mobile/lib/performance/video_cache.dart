@@ -295,6 +295,13 @@ class VideoPrefetchQueue {
   bool _running = false;
   bool enabled = true;
 
+  /// Pending (not yet started) URLs in priority order.
+  List<String> get pendingUrls =>
+      List<String>.unmodifiable(_queue.map((task) => task.url));
+
+  /// Appends a single URL to the prefetch queue. When more than two items are
+  /// waiting, the least-recent (tail) item is dropped so the closest next videos
+  /// are never evicted by far-away posts.
   void enqueue(String? url, {Map<String, String>? headers}) {
     if (!enabled || url == null || url.trim().isEmpty) return;
     final clean = url.trim();
@@ -303,9 +310,42 @@ class VideoPrefetchQueue {
     if (_queued.contains(clean)) return;
     _queued.add(clean);
     _queue.add(_PrefetchTask(clean, headers));
-    if (_queue.length > 2) {
-      final removed = _queue.removeAt(0);
+    while (_queue.length > 2) {
+      final removed = _queue.removeLast();
       _queued.remove(removed.url);
+    }
+    unawaited(_pump());
+  }
+
+  /// Reconciles pending downloads with the next 1–2 videos after the active post.
+  /// [urls] is ordered highest priority first; anything still queued that is no
+  /// longer wanted is dropped so scrolling never downloads stale backlogs before
+  /// the videos the user is about to watch. An in-flight download finishes and
+  /// lands on disk cache (and is protected from LRU while playing).
+  void prioritizeNext(
+    Iterable<String?> urls, {
+    Map<String, String>? headers,
+    Map<String, String>? Function(String url)? headersResolver,
+  }) {
+    if (!enabled) return;
+    final desired = <String>[];
+    for (final raw in urls) {
+      final clean = raw?.trim() ?? '';
+      if (clean.isEmpty || selectVideoSource(url: clean).isHls) continue;
+      if (!desired.contains(clean)) desired.add(clean);
+      if (desired.length >= 2) break;
+    }
+    final existing = <String, _PrefetchTask>{
+      for (final task in _queue) task.url: task,
+    };
+    _queue.clear();
+    _queued.clear();
+    for (final url in desired) {
+      _queue.add(
+        existing[url] ??
+            _PrefetchTask(url, headersResolver?.call(url) ?? headers),
+      );
+      _queued.add(url);
     }
     unawaited(_pump());
   }

@@ -57,7 +57,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   void _evictImage(String? rawUrl) {
     final resolved = resolveMediaUrl(rawUrl);
     if (resolved == null) return;
-    PaintingBinding.instance.imageCache.evict(NetworkImage(resolved));
+    unawaited(evictCachedAppImage(resolved));
   }
 
   Future<void> changePhoto() async {

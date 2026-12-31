@@ -62,9 +62,24 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
   ];
 
   StreamSubscription<RealtimeEvent>? _sub;
+  StreamSubscription<String>? _readCacheSub;
+
+  String get _firstPagePath =>
+      '/v1/social/posts/${widget.postId}/comments?limit=50&offset=0';
+
   @override
   void initState() {
     super.initState();
+    final cached = widget.client.readCached(_firstPagePath);
+    if (cached is Map) {
+      final items = asList(cached['items']);
+      if (items.isNotEmpty) {
+        comments = items;
+        loading = false;
+        hasMore = items.length >= 50;
+      }
+    }
+    _readCacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     _sub = widget.realtime?.stream.listen((event) {
       if (event.type != RealtimeEventType.socialEvent) return;
       final data = event.data;
@@ -120,9 +135,24 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
     unawaited(_load());
   }
 
+  void _onReadCacheUpdated(String path) {
+    if (!mounted || path != _firstPagePath) return;
+    if (sending || loadingMore) return;
+    final cached = widget.client.readCached(path);
+    if (cached is! Map) return;
+    final items = asList(cached['items']);
+    if (items.isEmpty && comments.isNotEmpty) return;
+    setState(() {
+      comments = mergeFeedItemsInPlace(comments, items, maxItems: 200);
+      hasMore = items.length >= 50;
+      loading = false;
+    });
+  }
+
   @override
   void dispose() {
     _sub?.cancel();
+    _readCacheSub?.cancel();
     _recorder.dispose();
     _audioPlayer.dispose();
     controller.dispose();
@@ -798,6 +828,7 @@ class _SocialCommentsSheetState extends State<_SocialCommentsSheet> {
                   posterUrl: media['thumbnailUrl']?.toString(),
                   hlsUrl: media['hlsUrl']?.toString(),
                   blurPlaceholderUrl: blurPlaceholderUrlFromMedia(media),
+                  aspectRatio: rawMediaAspectRatio(media) ?? (16 / 9),
                   active: active,
                   preload: active,
                 ),

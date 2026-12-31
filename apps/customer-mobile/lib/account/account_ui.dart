@@ -63,12 +63,10 @@ class AccountAvatar extends StatelessWidget {
       ),
       child: photo.isEmpty
           ? fallback
-          : Image.network(
-              accountAssetUrl(photo),
-              width: size,
-              height: size,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => fallback,
+          : AppNetworkImage(
+              url: accountAssetUrl(photo),
+              cacheWidth: (size * 2).round(),
+              fallback: fallback,
             ),
     );
   }

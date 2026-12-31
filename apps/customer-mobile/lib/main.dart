@@ -24,10 +24,12 @@ import 'parcel/parcel_screen.dart';
 
 import 'design/connecting_loader.dart';
 import 'design/floating_bars.dart';
+import 'design/status_bar_strip.dart';
 import 'design/motion.dart';
 import 'design/tokens.dart';
 
 import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'account/accessibility_controller.dart';
@@ -44,6 +46,7 @@ export 'performance/feed_cache.dart';
 export 'performance/feed_cache_io.dart';
 export 'performance/media_urls.dart';
 export 'performance/perf_monitor.dart';
+export 'performance/read_cache_policy.dart';
 export 'performance/video_cache.dart';
 export 'performance/video_cache_index.dart';
 
@@ -55,6 +58,7 @@ import 'performance/feed_cache.dart';
 import 'performance/feed_cache_io.dart';
 import 'performance/media_urls.dart';
 import 'performance/perf_monitor.dart';
+import 'performance/read_cache_policy.dart';
 import 'performance/video_cache.dart';
 import 'maps/map_models.dart';
 import 'maps/map_style_cache.dart';
@@ -88,12 +92,60 @@ bool isBookingBusinessKind(String? kind) =>
 
 const String _apiBaseUrlEnv = String.fromEnvironment('API_BASE_URL');
 const String _apiCertPinsEnv = String.fromEnvironment('API_CERT_SHA256_PINS');
+const String _defaultApiBaseUrl =
+    'https://delivery-app-api-v2i0.onrender.com/api';
 String get apiBaseUrl {
   if (_apiBaseUrlEnv.isNotEmpty) return _apiBaseUrlEnv;
-  if (kDebugMode) return 'http://localhost:3000/api';
-  return '';
+  return _defaultApiBaseUrl;
 }
 bool get hasApiBaseUrl => apiBaseUrl.trim().isNotEmpty;
+
+const String _defaultPublicStorefrontBaseUrl =
+    'https://delivery-merchant-azure.vercel.app';
+const String _publicStorefrontBaseUrlEnv = String.fromEnvironment(
+  'PUBLIC_STOREFRONT_BASE_URL',
+  defaultValue: _defaultPublicStorefrontBaseUrl,
+);
+
+String get publicStorefrontBaseUrl {
+  final configured = _publicStorefrontBaseUrlEnv.trim();
+  final base = (configured.isEmpty
+          ? _defaultPublicStorefrontBaseUrl
+          : configured)
+      .replaceAll(RegExp(r'/+$'), '');
+  return base.isEmpty ? _defaultPublicStorefrontBaseUrl : base;
+}
+
+String socialPostPublicUrl(String postId) =>
+    '$publicStorefrontBaseUrl/p/${Uri.encodeComponent(postId)}';
+
+String socialPostAppLink(String postId) =>
+    'deliveryapp://post/${Uri.encodeComponent(postId)}';
+
+String? parseSocialPostId(Uri uri) {
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.toLowerCase();
+  final segments = uri.pathSegments
+      .where((segment) => segment.isNotEmpty)
+      .toList(growable: false);
+  String? candidate;
+  if (scheme == 'deliveryapp') {
+    if (host == 'post' && segments.length == 1) {
+      candidate = segments.first;
+    } else if (host.isEmpty &&
+        segments.length == 2 &&
+        (segments[0] == 'post' || segments[0] == 'p')) {
+      candidate = segments[1];
+    }
+  } else if (scheme == 'https' && segments.length == 2 && segments[0] == 'p') {
+    final storefrontHost = Uri.tryParse(publicStorefrontBaseUrl)?.host.toLowerCase();
+    if (storefrontHost != null && storefrontHost == host) candidate = segments[1];
+  }
+  if (candidate == null || candidate.isEmpty || candidate.length > 128) {
+    return null;
+  }
+  return candidate;
+}
 Set<String> get _configuredApiCertPins => _apiCertPinsEnv
     .split(',')
     .map((e) => e.trim().toLowerCase())
@@ -135,6 +187,7 @@ Future<void> main() async {
   // open prefs, preload the small disk list/ETag mirrors into memory, restore session.
   PersistentLocalCacheBackend? listBackend;
   PersistentLocalCacheBackend? etagBackend;
+  PersistentLocalCacheBackend? readCacheBackend;
   try {
     final results = await Future.wait<PersistentLocalCacheBackend>([
       PersistentLocalCacheBackend.open(
@@ -147,9 +200,15 @@ Future<void> main() async {
         maxFiles: 48,
         maxTotalBytes: 5 * 1024 * 1024,
       ),
+      PersistentLocalCacheBackend.open(
+        folderName: 'delivery_read_cache',
+        maxFiles: 120,
+        maxTotalBytes: 8 * 1024 * 1024,
+      ),
     ]);
     listBackend = results[0];
     etagBackend = results[1];
+    readCacheBackend = results[2];
   } catch (error) {
     debugPrint('[PERF] disk cache preload skipped: $error');
   }
@@ -160,15 +219,19 @@ Future<void> main() async {
   setSharedEtagCache(etagCache);
 
   final storage = await AppStorage.open();
-  final client = ApiClient(storage);
+  final client = ApiClient(storage, readCacheBackend: readCacheBackend);
   appMediaUrlResolver = resolveMediaUrl;
   appMediaHeadersResolver = client.mediaHeadersForUrl;
 
   final capturedListBackend = listBackend;
+  final capturedReadCacheBackend = readCacheBackend;
+  client._readCache.clearAllBackend = capturedReadCacheBackend?.clearAll;
   storage.onAccountDataCleared = () async {
+    client.clearReadCache();
     try {
       await Future.wait<void>([
         if (capturedListBackend != null) capturedListBackend.clearAll(),
+        if (capturedReadCacheBackend != null) capturedReadCacheBackend.clearAll(),
         etagCache.clear(),
         clearAllAppImageCaches(),
         VideoDiskCache.instance.clear(),
@@ -233,6 +296,7 @@ class _DeliveryAppState extends State<DeliveryApp> {
   StreamSubscription<Uri>? _appLinkSubscription;
   String? _openingMenuQrCode;
   String? _openingCommunityToken;
+  String? _openingPostId;
   Locale? _locale;
   ThemeMode _themeMode = ThemeMode.light;
 
@@ -262,6 +326,17 @@ class _DeliveryAppState extends State<DeliveryApp> {
     final scheme = uri.scheme.toLowerCase();
     final host = uri.host.toLowerCase();
     final segments = uri.pathSegments;
+
+    final postId = parseSocialPostId(uri);
+    if (postId != null) {
+      if (_openingPostId != postId) {
+        _openingPostId = postId;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_resolveAndOpenSocialPost(postId));
+        });
+      }
+      return;
+    }
 
     if (scheme == 'deliveryapp' && host == 'community' && segments.isNotEmpty) {
       final token = segments.first;
@@ -392,6 +467,45 @@ class _DeliveryAppState extends State<DeliveryApp> {
       );
     } finally {
       _openingCommunityToken = null;
+    }
+  }
+
+  Future<void> _resolveAndOpenSocialPost(String postId) async {
+    try {
+      if (widget.client.session == null) {
+        scaffoldMessengerKey.currentState?.showSnackBar(
+          const SnackBar(content: Text('Sign in to view this post.')),
+        );
+        return;
+      }
+      final post = asMap(
+        await widget.client.get(
+          '/v1/social/posts/${Uri.encodeComponent(postId)}',
+        ),
+      );
+      if ((post['id']?.toString() ?? '').isEmpty) {
+        throw StateError('This post is no longer available.');
+      }
+      final navigator = _navigatorKey.currentState;
+      if (!mounted || navigator == null) return;
+      await _openSocialPostDetailsOnNavigator(
+        navigator,
+        widget.client,
+        post,
+        realtime: _SocialRealtime(widget.client),
+      );
+    } catch (cause) {
+      scaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(
+            cause is StateError
+                ? cause.message.replaceFirst('StateError: ', '')
+                : 'This post is not available.',
+          ),
+        ),
+      );
+    } finally {
+      _openingPostId = null;
     }
   }
 
@@ -698,9 +812,13 @@ class _DeliveryAppState extends State<DeliveryApp> {
                 ),
                 child: ScaffoldMessenger(
                   key: scaffoldMessengerKey,
-                  child: PerfMonitor.instance.overlayVisible
-                      ? PerfDebugOverlay(child: child ?? const SizedBox.shrink())
-                      : (child ?? const SizedBox.shrink()),
+                  child: StatusBarStrip(
+                    child: PerfMonitor.instance.overlayVisible
+                        ? PerfDebugOverlay(
+                            child: child ?? const SizedBox.shrink(),
+                          )
+                        : (child ?? const SizedBox.shrink()),
+                  ),
                 ),
               );
             },
@@ -860,8 +978,34 @@ class ApiException implements Exception {
 enum ConnectionStateLabel { connecting, connected, disconnected }
 
 class ApiClient {
-  ApiClient(this.storage, {http.Client? httpClient})
-      : _http = httpClient ?? http.Client();
+  ApiClient(
+    this.storage, {
+    http.Client? httpClient,
+    LocalCacheBackend? readCacheBackend,
+  }) : _http = httpClient ?? http.Client() {
+    _readCache = ApiReadCache(
+      () => session?.user['id']?.toString() ?? 'guest',
+      () => offline,
+      (
+        path, {
+        timeout,
+        maxAttempts,
+        cacheResponse = true,
+        conditional = true,
+      }) =>
+          _send(
+        'GET',
+        path,
+        timeout: timeout,
+        maxAttemptsOverride: maxAttempts,
+        cacheResponse: cacheResponse,
+        conditional: conditional,
+      ),
+      readCacheBackend,
+    );
+  }
+
+  late final ApiReadCache _readCache;
 
   final http.Client _http;
   final AppStorage storage;
@@ -901,7 +1045,25 @@ class ApiClient {
     if (!_warmedUp) connectionState.value = ConnectionStateLabel.disconnected;
   }
 
-  Future<dynamic> get(String path) => _send('GET', path);
+  /// Cache-first GET with stale-while-revalidate for cacheable `/v1/` paths.
+  /// Sensitive/live paths (location, tracking, payments, chat, auth) and calls
+  /// with `cacheResponse: false` bypass the read cache and hit `_send` directly.
+  Future<dynamic> get(String path) => _cachedGet(path);
+
+  Future<dynamic> _cachedGet(
+    String path, {
+    Duration? timeout,
+    int? maxAttempts,
+    bool cacheResponse = true,
+    bool conditional = true,
+  }) =>
+      _readCache.get(
+        path,
+        timeout: timeout,
+        maxAttempts: maxAttempts,
+        cacheResponse: cacheResponse,
+        conditional: conditional,
+      );
 
   /// GET with explicit timeout, attempt budget and conditional (`ETag`) control.
   /// Kept separate from [get] so subclasses overriding `get(String)` are unaffected.
@@ -912,14 +1074,63 @@ class ApiClient {
     bool cacheResponse = true,
     bool conditional = true,
   }) =>
-      _send(
-        'GET',
+      _cachedGet(
         path,
         timeout: timeout,
-        maxAttemptsOverride: maxAttempts,
+        maxAttempts: maxAttempts,
         cacheResponse: cacheResponse,
         conditional: conditional,
       );
+
+  /// Explicit cache-first read API.
+  ///
+  /// Calls virtual [get] so test subclasses overriding `get(String)` still
+  /// intercept every read. On the real client: fresh entries return without
+  /// network; stale entries return instantly while a single background refresh
+  /// revalidates and invokes [onFresh] (and emits [cacheUpdates]) only when the
+  /// payload changed; misses and [forceRefresh] await a single-flight fetch.
+  Future<dynamic> getCacheFirst(
+    String path, {
+    bool forceRefresh = false,
+    Duration? ttl,
+    void Function(dynamic fresh)? onFresh,
+  }) {
+    return _readCache.withRequestOptions(
+      path,
+      forceRefresh: forceRefresh,
+      ttl: ttl,
+      onFresh: forceRefresh ? null : onFresh,
+      run: () {
+        final future = get(path);
+        if (forceRefresh && onFresh != null) {
+          return future.then((value) {
+            onFresh(value);
+            return value;
+          });
+        }
+        return future;
+      },
+    );
+  }
+
+  /// Emits the request `path` when a background SWR refresh changes cached data.
+  Stream<String> get cacheUpdates => _readCache.updates;
+
+  /// Synchronous cache-first lookup for the current account (never returns data
+  /// from another account and never resurrects explicitly invalidated keys).
+  dynamic readCached(String path) => _readCache.read(path);
+
+  /// Drops matching cached reads for the current account and prevents any
+  /// already in-flight request started earlier from repopulating them.
+  void invalidateReadCache([String? pathPrefix]) =>
+      _readCache.invalidate(pathPrefix);
+
+  /// Stores an already-fresh snapshot (e.g. reconciled cart) into the read cache.
+  bool storeReadCacheSnapshot(String path, dynamic value) =>
+      _readCache.storeSnapshot(path, value);
+
+  /// Clears read caches across accounts (sign-out, account switch, 401).
+  void clearReadCache() => _readCache.clear();
 
   /// Headers required to fetch media hosted by our API (`/v1/social/media/...`).
   Map<String, String>? mediaHeadersForUrl(String resolvedUrl) {
@@ -1008,13 +1219,15 @@ class ApiClient {
   }
 
   Future<Map<String, dynamic>> reconcileCart() async {
-    return asMap(
+    final result = asMap(
       await _send(
         'POST',
         '/v1/cart/reconcile',
         body: const <String, dynamic>{},
       ),
     );
+    _readCache.storeSnapshot('/v1/cart/reconcile', result);
+    return result;
   }
 
   Future<void> startSync() async {
@@ -1265,6 +1478,9 @@ class ApiClient {
             PerfMonitor.instance.recordEtag200();
           }
         }
+        if (method != 'GET') {
+          _readCache.invalidateForMutation(method, path);
+        }
         return decoded;
       }
       if (response.statusCode == 401 && auth && retry) {
@@ -1281,6 +1497,7 @@ class ApiClient {
           );
         }
         session = null;
+        clearReadCache();
         await storage.clearSession();
         await storage.clearDiscoveryData();
         pendingSync.value = storage.queue().length;
@@ -1383,6 +1600,7 @@ class ApiClient {
       body: {'phoneE164': phone, 'code': code, 'challengeId': challengeId},
       auth: false,
     );
+    clearReadCache();
     session = Session.fromJson(asMap(result));
     await storage.bindAccount(session!.user['id']?.toString());
     await storage.saveSession(session!.toJson());
@@ -1407,8 +1625,7 @@ class ApiClient {
     int limit = 20,
     int offset = 0,
   }) async {
-    final result = await _send(
-      'GET',
+    final result = await get(
       '/v1/parcel-requests?limit=$limit&offset=$offset',
     );
     return asMap(result);
@@ -1450,6 +1667,7 @@ class ApiClient {
     _realtime?.stop();
     final current = session;
     session = null;
+    clearReadCache();
     await storage.clearSession();
     await storage.clearQueued();
     await storage.clearDiscoveryData();
@@ -1476,6 +1694,7 @@ class ApiClient {
 
   void dispose() {
     _connectivity?.cancel();
+    _readCache.dispose();
     _http.close();
   }
 }
@@ -2607,6 +2826,17 @@ class _ExploreScreenState extends State<ExploreScreen> {
 
   int promoIndex = 0;
   Timer? promoTimer;
+  StreamSubscription<String>? _readCacheSub;
+
+  String get _merchantsListPath {
+    final query = <String>[];
+    if (selectedCategory != null) query.add('category=$selectedCategory');
+    final search = searchController.text.trim();
+    if (search.isNotEmpty) {
+      query.add('q=${Uri.encodeQueryComponent(search)}');
+    }
+    return query.isEmpty ? '/v1/merchants' : '/v1/merchants?${query.join('&')}';
+  }
 
   final List<Map<String, dynamic>> promoBanners = [
     {
@@ -2642,6 +2872,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
 
   @override
   void dispose() {
+    _readCacheSub?.cancel();
     searchController.dispose();
     promoTimer?.cancel();
     super.dispose();
@@ -2651,12 +2882,56 @@ class _ExploreScreenState extends State<ExploreScreen> {
     favorites = widget.client.storage.favoriteMerchantIds.toSet();
     recentSearches = widget.client.storage.recentSearches;
     currentLocation = widget.client.storage.selectedLocation;
+    _seedFromReadCache();
+    _readCacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     _load();
+  }
+
+  void _seedFromReadCache() {
+    final cats = widget.client.readCached('/v1/service-categories');
+    if (cats is Map && asList(cats['items']).isNotEmpty) {
+      categories = asList(cats['items']);
+    }
+    final list = widget.client.readCached(_merchantsListPath);
+    if (list is Map && asList(list['items']).isNotEmpty) {
+      merchants = asList(list['items']);
+    }
+    if (categories.isNotEmpty || merchants.isNotEmpty) {
+      loading = false;
+    }
+  }
+
+  void _onReadCacheUpdated(String path) {
+    if (!mounted) return;
+    if (path == '/v1/service-categories') {
+      final value = widget.client.readCached(path);
+      if (value is Map && asList(value['items']).isNotEmpty) {
+        setState(() => categories = asList(value['items']));
+      }
+      return;
+    }
+    if (path == _merchantsListPath) {
+      final value = widget.client.readCached(path);
+      if (value is! Map) return;
+      final items = asList(value['items']);
+      if (items.isEmpty && merchants.isNotEmpty) return;
+      setState(() {
+        merchants = items;
+        loading = false;
+        error = null;
+      });
+    }
+  }
+
+  Future<void> _refreshExplore() async {
+    widget.client.invalidateReadCache('/v1/service-categories');
+    widget.client.invalidateReadCache('/v1/merchants');
+    await _load();
   }
 
   Future<void> _load() async {
     setState(() {
-      loading = true;
+      loading = merchants.isEmpty && categories.isEmpty;
       error = null;
     });
     try {
@@ -2823,7 +3098,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
     final promo = promoBanners[promoIndex];
 
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: _refreshExplore,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
@@ -3794,6 +4069,7 @@ class _MerchantScreenState extends State<MerchantScreen>
   bool _initialProductOpened = false;
   late final TabController _storeTabs;
   late final _SocialFollowStore _followStore;
+  StreamSubscription<String>? _readCacheSub;
   final Map<String, GlobalKey> _categorySectionKeys = {};
   final GlobalKey _productListStartKey = GlobalKey();
   String? _selectedPostType;
@@ -3809,10 +4085,114 @@ class _MerchantScreenState extends State<MerchantScreen>
       ..addListener(_onStoreTabChanged);
     _followStore = _SocialFollowStore.forClient(widget.client)
       ..addListener(_onFollowStoreChanged);
+    _seedMerchantFromReadCache();
+    _readCacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     _load();
     _loadFavoriteProducts();
     unawaited(_loadSocialProfile());
     unawaited(_refreshCartSummary());
+  }
+
+  String get _merchantLocationQuery =>
+      widget.latitude != null && widget.longitude != null
+      ? 'lat=${widget.latitude}&lng=${widget.longitude}'
+      : '';
+
+  String get _merchantDetailPath =>
+      '/v1/merchants/${widget.merchantId}?$_merchantLocationQuery';
+
+  String get _merchantProductsFirstPath =>
+      '/v1/merchants/${widget.merchantId}/products?limit=50&$_merchantLocationQuery';
+
+  void _applyCatalogPayload(dynamic rawCatalog, {bool mergeItems = false}) {
+    final catalog = asMap(rawCatalog);
+    final nextItems = asList(catalog['items']);
+    final nextCats = asList(catalog['categories'])
+        .where((category) => category['isActive'] != false)
+        .toList();
+    if (nextItems.isEmpty && products.isNotEmpty) return;
+    products = mergeItems
+        ? mergeFeedItemsInPlace(products, nextItems, maxItems: 500)
+        : nextItems;
+    catalogTotal = (catalog['total'] as num?)?.toInt() ?? products.length;
+    if (nextCats.isNotEmpty || categories.isEmpty) {
+      categories = nextCats;
+    }
+    if (selectedCategoryId != null &&
+        !categories.any(
+          (category) => category['id']?.toString() == selectedCategoryId,
+        )) {
+      selectedCategoryId = null;
+    }
+  }
+
+  void _seedMerchantFromReadCache() {
+    final detail = widget.client.readCached(_merchantDetailPath);
+    if (detail is Map && detail.isNotEmpty) {
+      merchant = Map<String, dynamic>.from(detail);
+    }
+    final catalog = widget.client.readCached(_merchantProductsFirstPath);
+    if (catalog is Map) {
+      _applyCatalogPayload(catalog);
+    }
+    final favs = widget.client.readCached('/v1/favorites/products');
+    if (favs is Map) {
+      favoriteProducts = <String>{
+        for (final item in asList(favs['items']))
+          if (item['id'] != null) item['id'].toString(),
+      };
+    }
+    if (merchant != null || products.isNotEmpty) {
+      loading = false;
+    }
+  }
+
+  void _onReadCacheUpdated(String path) {
+    if (!mounted) return;
+    if (path == _merchantDetailPath) {
+      final value = widget.client.readCached(path);
+      if (value is Map && value.isNotEmpty) {
+        setState(() {
+          merchant = Map<String, dynamic>.from(value);
+          error = null;
+        });
+      }
+      return;
+    }
+    if (path == _merchantProductsFirstPath) {
+      if (_addingProductIds.isNotEmpty) return;
+      final value = widget.client.readCached(path);
+      if (value is! Map) return;
+      setState(() {
+        _applyCatalogPayload(value, mergeItems: products.isNotEmpty);
+        loading = false;
+        error = null;
+      });
+      return;
+    }
+    if (path == '/v1/favorites/products') {
+      final value = widget.client.readCached(path);
+      if (value is! Map) return;
+      setState(() {
+        favoriteProducts = <String>{
+          for (final item in asList(value['items']))
+            if (item['id'] != null) item['id'].toString(),
+        };
+      });
+    }
+  }
+
+  Future<void> _refreshMerchant() async {
+    widget.client.invalidateReadCache('/v1/merchants/${widget.merchantId}');
+    widget.client.invalidateReadCache('/v1/favorites/products');
+    await Future.wait([_load(), _loadFavoriteProducts()]);
+  }
+
+  Future<void> _refreshMerchantSocialProfile() async {
+    widget.client.invalidateReadCache(
+      '/v1/social/merchants/${widget.merchantId}/profile',
+    );
+    await _loadSocialProfile();
   }
 
   void _onStoreTabChanged() {
@@ -3825,6 +4205,7 @@ class _MerchantScreenState extends State<MerchantScreen>
 
   @override
   void dispose() {
+    _readCacheSub?.cancel();
     _followStore.removeListener(_onFollowStoreChanged);
     _storeTabs
       ..removeListener(_onStoreTabChanged)
@@ -3890,18 +4271,14 @@ class _MerchantScreenState extends State<MerchantScreen>
 
   Future<void> _load() async {
     setState(() {
-      loading = true;
+      loading = merchant == null && products.isEmpty;
       error = null;
     });
     try {
-      final locationQuery = widget.latitude != null && widget.longitude != null
-          ? 'lat=${widget.latitude}&lng=${widget.longitude}'
-          : '';
+      final locationQuery = _merchantLocationQuery;
       final results = await Future.wait([
-        widget.client.get('/v1/merchants/${widget.merchantId}?$locationQuery'),
-        widget.client.get(
-          '/v1/merchants/${widget.merchantId}/products?limit=50&$locationQuery',
-        ),
+        widget.client.get(_merchantDetailPath),
+        widget.client.get(_merchantProductsFirstPath),
       ]);
       final catalog = asMap(results[1]);
       final items = asList(catalog['items']).toList();
@@ -5980,7 +6357,7 @@ class _MerchantScreenState extends State<MerchantScreen>
     final sessionMissing = widget.client.session == null;
     final posts = _filteredSocialPosts;
     return RefreshIndicator(
-      onRefresh: _loadSocialProfile,
+      onRefresh: _refreshMerchantSocialProfile,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(AppSpace.x4, 14, AppSpace.x4, 28),
@@ -6051,7 +6428,7 @@ class _MerchantScreenState extends State<MerchantScreen>
     final ownerAvatar = owner['avatarUrl']?.toString();
     final muted = AppColors.muted(context);
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: _refreshMerchant,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(AppSpace.x3, AppSpace.x2, AppSpace.x3, 30),
@@ -6339,6 +6716,7 @@ class _CartScreenState extends State<CartScreen> {
   int _promoDiscountMinor = 0;
   String? _promoMessage;
   bool _promoApplied = false;
+  StreamSubscription<String>? _readCacheSub;
 
   Map<String, dynamic>? get cart =>
       carts.isEmpty ? null : carts[_safeIndex(selected, carts.length)];
@@ -6376,17 +6754,56 @@ class _CartScreenState extends State<CartScreen> {
   @override
   void initState() {
     super.initState();
+    final cachedReconcile = widget.client.readCached('/v1/cart/reconcile');
+    if (cachedReconcile is Map && cachedReconcile.isNotEmpty) {
+      carts = _extractCarts(asMap(cachedReconcile));
+      loading = false;
+    } else {
+      final cachedSingle = widget.client.readCached('/v1/cart');
+      if (cachedSingle is Map && cachedSingle.isNotEmpty) {
+        carts = _extractCarts(<String, dynamic>{
+          'cart': cachedSingle,
+          'carts': <dynamic>[],
+        });
+        loading = false;
+      }
+    }
+    _readCacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     _load();
+  }
+
+  void _onReadCacheUpdated(String path) {
+    if (!mounted || updating || _promoBusy) return;
+    if (path != '/v1/cart/reconcile' && path != '/v1/cart') return;
+    final cached = widget.client.readCached(path);
+    if (cached is! Map || cached.isEmpty) return;
+    final result = path == '/v1/cart/reconcile'
+        ? asMap(cached)
+        : <String, dynamic>{'cart': cached, 'carts': <dynamic>[]};
+    final previousId = cart?['id']?.toString();
+    final next = _extractCarts(result);
+    setState(() {
+      carts = next;
+      selected = _indexOfId(previousId);
+      loading = false;
+      error = null;
+    });
+  }
+
+  Future<void> _refreshCartFromPull() async {
+    widget.client.invalidateReadCache('/v1/cart');
+    await _load();
   }
 
   @override
   void dispose() {
+    _readCacheSub?.cancel();
     _promoController.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
-    if (mounted) setState(() => loading = true);
+    if (mounted) setState(() => loading = carts.isEmpty);
     try {
       Map<String, dynamic> result;
       try {
@@ -6395,6 +6812,7 @@ class _CartScreenState extends State<CartScreen> {
         if (cause.statusCode != 404) rethrow;
         final single = asMap(await widget.client.get('/v1/cart'));
         result = {'cart': single, 'carts': <dynamic>[], 'issues': <dynamic>[]};
+        widget.client.storeReadCacheSnapshot('/v1/cart/reconcile', result);
       }
       final issues = asList(result['issues']);
       if (!mounted) return;
@@ -6803,6 +7221,11 @@ class _CartScreenState extends State<CartScreen> {
           carts.length > 1 ? 'Your carts (${carts.length})' : 'Your cart',
         ),
         actions: [
+          IconButton(
+            tooltip: 'Refresh cart',
+            onPressed: updating ? null : _refreshCartFromPull,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
           if (!empty)
             IconButton(
               tooltip: 'Clear this cart',
@@ -8976,23 +9399,55 @@ class LegacyOrdersScreen extends StatefulWidget {
 }
 
 class _LegacyOrdersScreenState extends State<LegacyOrdersScreen> {
+  static const _ordersPath = '/v1/orders?limit=50';
   List<Map<String, dynamic>> orders = [];
   bool loading = true;
   String? error;
+  StreamSubscription<String>? _readCacheSub;
 
   @override
   void initState() {
     super.initState();
+    final cached = widget.client.readCached(_ordersPath);
+    if (cached is Map && asList(cached['items']).isNotEmpty) {
+      orders = asList(cached['items']);
+      loading = false;
+    }
+    _readCacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _readCacheSub?.cancel();
+    super.dispose();
+  }
+
+  void _onReadCacheUpdated(String path) {
+    if (!mounted || path != _ordersPath) return;
+    final value = widget.client.readCached(path);
+    if (value is! Map) return;
+    final items = asList(value['items']);
+    if (items.isEmpty && orders.isNotEmpty) return;
+    setState(() {
+      orders = items;
+      loading = false;
+      error = null;
+    });
+  }
+
+  Future<void> _refreshOrders() async {
+    widget.client.invalidateReadCache('/v1/orders');
+    await _load();
   }
 
   Future<void> _load() async {
     setState(() {
-      loading = true;
+      loading = orders.isEmpty;
       error = null;
     });
     try {
-      final result = await widget.client.get('/v1/orders?limit=50');
+      final result = await widget.client.get(_ordersPath);
       if (!mounted) return;
       setState(() => orders = asList(asMap(result)['items']));
     } catch (cause) {
@@ -9005,7 +9460,7 @@ class _LegacyOrdersScreenState extends State<LegacyOrdersScreen> {
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: _refreshOrders,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 30),
@@ -9138,12 +9593,35 @@ class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
   bool loading = true;
   bool busy = false;
   String? error;
+  StreamSubscription<String>? _readCacheSub;
+
+  String get _orderDetailPath => '/v1/orders/${widget.orderId}';
 
   @override
   void initState() {
     super.initState();
+    final cached = widget.client.readCached(_orderDetailPath);
+    if (cached is Map && cached.isNotEmpty) {
+      order = Map<String, dynamic>.from(cached);
+      loading = false;
+    }
+    _readCacheSub = widget.client.cacheUpdates.listen((path) {
+      if (!mounted || path != _orderDetailPath || busy) return;
+      final value = widget.client.readCached(path);
+      if (value is! Map || value.isEmpty) return;
+      setState(() {
+        order = Map<String, dynamic>.from(value);
+        loading = false;
+        error = null;
+      });
+    });
     _load();
     _connectLiveTracking();
+  }
+
+  Future<void> _refreshLegacyOrder() async {
+    widget.client.invalidateReadCache(_orderDetailPath);
+    await _load();
   }
 
   Future<void> _connectLiveTracking() async {
@@ -9192,14 +9670,21 @@ class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
 
   @override
   void dispose() {
+    _readCacheSub?.cancel();
     _reconnectTimer?.cancel();
     _liveSocket?.sink.close();
     super.dispose();
   }
 
   Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        loading = order == null;
+        error = null;
+      });
+    }
     try {
-      final result = await widget.client.get('/v1/orders/${widget.orderId}');
+      final result = await widget.client.get(_orderDetailPath);
       if (!mounted) return;
       setState(() {
         order = asMap(result);
@@ -9410,7 +9895,7 @@ class _LegacyOrderDetailScreenState extends State<LegacyOrderDetailScreen> {
               child: ErrorBanner(message: error ?? 'Order not found'),
             )
           : RefreshIndicator(
-              onRefresh: _load,
+              onRefresh: _refreshLegacyOrder,
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 30),

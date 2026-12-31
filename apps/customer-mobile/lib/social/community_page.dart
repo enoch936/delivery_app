@@ -54,18 +54,78 @@ class _CommunityPageState extends State<CommunityPage>
   bool get _isPrivate => _community['visibility']?.toString() == 'private';
   bool get _restrictedPrivate => _isPrivate && !_isActiveMember && !_isOwner;
 
+  StreamSubscription<String>? _readCacheSub;
+
+  String get _detailPath => '/v1/communities/${widget.communityId}';
+  String get _postsPath =>
+      '/v1/social/feed?communityId=${Uri.encodeQueryComponent(widget.communityId)}&limit=20&offset=0';
+
   @override
   void initState() {
     super.initState();
     _tabs = TabController(length: 4, vsync: this);
+    final cachedDetail = widget.client.readCached(_detailPath);
+    if (cachedDetail is Map && cachedDetail.isNotEmpty) {
+      _community = Map<String, dynamic>.from(cachedDetail);
+      _channels = asList(_community['channels'])
+          .map((e) => Map<String, dynamic>.from(asMap(e)))
+          .toList();
+    }
     if (widget.initialCommunity != null) {
       _community = Map<String, dynamic>.from(widget.initialCommunity!);
     }
+    if (!_restrictedPrivate) {
+      final cachedPosts = widget.client.readCached(_postsPath);
+      if (cachedPosts is Map) {
+        final items = asList(cachedPosts['items']);
+        if (items.isNotEmpty) {
+          _posts = items
+              .map((e) => Map<String, dynamic>.from(asMap(e)))
+              .toList();
+        }
+      }
+    }
+    _loading = _community.isEmpty;
+    _readCacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     unawaited(_load());
+  }
+
+  void _onReadCacheUpdated(String path) {
+    if (!mounted || _busyAction) return;
+    if (path == _detailPath) {
+      final value = widget.client.readCached(path);
+      if (value is! Map || value.isEmpty) return;
+      final detail = Map<String, dynamic>.from(value);
+      setState(() {
+        _community = detail;
+        _channels = asList(detail['channels'])
+            .map((e) => Map<String, dynamic>.from(asMap(e)))
+            .toList();
+        _loading = false;
+      });
+      return;
+    }
+    if (path == _postsPath && !_restrictedPrivate) {
+      final value = widget.client.readCached(path);
+      if (value is! Map) return;
+      final items = asList(value['items']);
+      if (items.isEmpty && _posts.isNotEmpty) return;
+      setState(() {
+        _posts = mergeFeedItemsInPlace(_posts, items);
+        _postsLoading = false;
+      });
+    }
+  }
+
+  Future<void> _refreshFromPull() async {
+    widget.client.invalidateReadCache(_detailPath);
+    widget.client.invalidateReadCache(_postsPath);
+    await _load(quiet: _community.isNotEmpty);
   }
 
   @override
   void dispose() {
+    _readCacheSub?.cancel();
     _tabs.dispose();
     _postController.dispose();
     super.dispose();
@@ -74,7 +134,7 @@ class _CommunityPageState extends State<CommunityPage>
   Future<void> _load({bool quiet = false}) async {
     if (!quiet && mounted) {
       setState(() {
-        _loading = true;
+        _loading = _community.isEmpty;
         _error = null;
       });
     }
@@ -548,7 +608,7 @@ class _CommunityPageState extends State<CommunityPage>
 
     return Scaffold(
       body: RefreshIndicator(
-        onRefresh: _load,
+        onRefresh: _refreshFromPull,
         child: NestedScrollView(
           headerSliverBuilder: (context, innerBoxIsScrolled) => [
             SliverAppBar(
@@ -943,7 +1003,7 @@ class _CommunityPageState extends State<CommunityPage>
       );
     }
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: _refreshFromPull,
       child: ListView(
         padding: const EdgeInsets.only(top: 8),
         children: [

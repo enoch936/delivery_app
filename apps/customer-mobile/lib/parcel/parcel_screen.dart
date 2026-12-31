@@ -78,6 +78,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
   bool _recentLoading = true;
   String? _recentError;
   StreamSubscription<RealtimeEvent>? _realtime;
+  StreamSubscription<String>? _readCacheSub;
 
   late final MapLocationProvider _locationProvider;
 
@@ -96,6 +97,24 @@ class _ParcelScreenState extends State<ParcelScreen> {
     _description.addListener(_onFieldChanged);
     _notes.addListener(_onFieldChanged);
 
+    const recentPath = '/v1/parcel-requests?limit=15&offset=0';
+    final cachedRecent = widget.client.readCached(recentPath);
+    if (cachedRecent is Map && asList(cachedRecent['items']).isNotEmpty) {
+      _recent = asList(cachedRecent['items']);
+      _recentLoading = false;
+    }
+    _readCacheSub = widget.client.cacheUpdates.listen((path) {
+      if (!mounted || path != recentPath) return;
+      final value = widget.client.readCached(path);
+      if (value is! Map) return;
+      final items = asList(value['items']);
+      if (items.isEmpty && _recent.isNotEmpty) return;
+      setState(() {
+        _recent = items;
+        _recentError = null;
+        _recentLoading = false;
+      });
+    });
     unawaited(_loadRecent());
     unawaited(_loadDeliveryTypes());
     unawaited(_loadPaymentOptions());
@@ -111,6 +130,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
 
   @override
   void dispose() {
+    _readCacheSub?.cancel();
     _realtime?.cancel();
     _recipientName.dispose();
     _recipientPhone.dispose();
@@ -171,6 +191,11 @@ class _ParcelScreenState extends State<ParcelScreen> {
     } catch (_) {
       // Users can still quote and retry payment from request details.
     }
+  }
+
+  Future<void> _refreshRecentFromPull() async {
+    widget.client.invalidateReadCache('/v1/parcel-requests');
+    await _loadRecent();
   }
 
   Future<void> _loadRecent() async {
@@ -1490,7 +1515,7 @@ class _ParcelScreenState extends State<ParcelScreen> {
     return ColoredBox(
       color: bg,
       child: RefreshIndicator(
-        onRefresh: _loadRecent,
+        onRefresh: _refreshRecentFromPull,
         child: ListView(
           padding: EdgeInsets.fromLTRB(
             16,

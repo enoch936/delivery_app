@@ -57,7 +57,11 @@ class DiscoverySharedData extends ChangeNotifier {
 
   DiscoverySharedData._(this.client, this.latitude, this.longitude)
     : homePath = _homePath(latitude, longitude),
-      nearbyPath = _nearbyPath(latitude, longitude);
+      nearbyPath = _nearbyPath(latitude, longitude) {
+    _cacheSub = client.cacheUpdates.listen(_onCachePathUpdated);
+  }
+
+  StreamSubscription<String>? _cacheSub;
 
   factory DiscoverySharedData.forClient(ApiClient client) {
     final storedLocation = client.storage.selectedLocation;
@@ -79,7 +83,10 @@ class DiscoverySharedData extends ChangeNotifier {
   );
 
   void hydrateFromDisk() {
-    final cachedHome = diskCache.readValue('discovery.home.$homePath');
+    final readHome = client.readCached(homePath);
+    final cachedHome = readHome is Map
+        ? readHome
+        : diskCache.readValue('discovery.home.$homePath');
     if (cachedHome is Map) {
       final map = asMap(cachedHome);
       if (map.isNotEmpty) {
@@ -87,7 +94,10 @@ class DiscoverySharedData extends ChangeNotifier {
         home = map;
       }
     }
-    final cachedNearby = diskCache.readValue('discovery.nearby.$nearbyPath');
+    final readNearby = client.readCached(nearbyPath);
+    final cachedNearby = readNearby is Map
+        ? readNearby
+        : diskCache.readValue('discovery.nearby.$nearbyPath');
     if (cachedNearby is Map) {
       final map = asMap(cachedNearby);
       _nearbyCache[nearbyPath] = map;
@@ -118,20 +128,52 @@ class DiscoverySharedData extends ChangeNotifier {
   String nearbyPathFor(double latitude, double longitude) =>
       _nearbyPath(latitude, longitude);
 
+  void _onCachePathUpdated(String path) {
+    if (_disposed) return;
+    if (path == homePath || _homeCache.containsKey(path)) {
+      final value = client.readCached(path);
+      if (value is Map) {
+        final map = asMap(value);
+        if (map.isNotEmpty) {
+          _homeCache[path] = map;
+          unawaited(diskCache.saveValue('discovery.home.$path', map));
+          if (path == homePath) home = map;
+        }
+      }
+    }
+    if (path == nearbyPath || _nearbyCache.containsKey(path)) {
+      final value = client.readCached(path);
+      if (value is Map) {
+        final map = asMap(value);
+        _nearbyCache[path] = map;
+        unawaited(diskCache.saveValue('discovery.nearby.$path', map));
+        if (path == nearbyPath) nearby = asList(map['items']);
+      }
+    }
+    if (!_disposed) notifyListeners();
+  }
+
   Future<Map<String, dynamic>> loadHome(String path, {bool refresh = false}) {
     _selectPaths(home: path);
+    if (refresh) client.invalidateReadCache(path);
     final cached = _homeCache[path];
-    if (!refresh && cached != null) return Future.value(cached);
+    // Test doubles overriding `get` do not populate `readCached`; keep their
+    // memoized behavior while real clients route through SWR-enabled `get`.
+    if (!refresh && cached != null && client.readCached(path) == null) {
+      return Future.value(cached);
+    }
     final pending = _homeRequests[path];
     if (pending != null) return pending;
     final request = client.get(path).then((value) => asMap(value)).then((
       value,
     ) {
-      _homeCache[path] = value;
-      if (!_disposed) {
-        unawaited(diskCache.saveValue('discovery.home.$path', value));
+      if (value.isNotEmpty) {
+        _homeCache[path] = value;
+        if (!_disposed) {
+          unawaited(diskCache.saveValue('discovery.home.$path', value));
+        }
       }
-      if (!_disposed && homePath == path) {
+      if (!_disposed && homePath == path && value.isNotEmpty) {
         home = value;
         notifyListeners();
       }
@@ -153,8 +195,11 @@ class DiscoverySharedData extends ChangeNotifier {
 
   Future<Map<String, dynamic>> loadNearby(String path, {bool refresh = false}) {
     _selectPaths(nearby: path);
+    if (refresh) client.invalidateReadCache(path);
     final cached = _nearbyCache[path];
-    if (!refresh && cached != null) return Future.value(cached);
+    if (!refresh && cached != null && client.readCached(path) == null) {
+      return Future.value(cached);
+    }
     final pending = _nearbyRequests[path];
     if (pending != null) return pending;
     final request = client.get(path).then((value) => asMap(value)).then((
@@ -188,12 +233,18 @@ class DiscoverySharedData extends ChangeNotifier {
     var changed = false;
     if (home != null && homePath != home) {
       homePath = home;
-      this.home = _homeCache[home] ?? {};
+      final readHome = client.readCached(home);
+      this.home = _homeCache[home] ??
+          (readHome is Map ? asMap(readHome) : <String, dynamic>{});
       changed = true;
     }
     if (nearby != null && nearbyPath != nearby) {
       nearbyPath = nearby;
-      this.nearby = asList(_nearbyCache[nearby]?['items']);
+      final readNearby = client.readCached(nearby);
+      final next = _nearbyCache[nearby] ??
+          (readNearby is Map ? asMap(readNearby) : null);
+      if (next != null) _nearbyCache[nearby] = next;
+      this.nearby = asList(next?['items']);
       changed = true;
     }
     if (changed && !_disposed) notifyListeners();
@@ -202,6 +253,8 @@ class DiscoverySharedData extends ChangeNotifier {
   Future<void> refreshAll() async {
     _homeCache.clear();
     _nearbyCache.clear();
+    client.invalidateReadCache('/v1/discovery');
+    client.invalidateReadCache('/v1/merchants');
     await Future.wait([
       loadHome(homePath, refresh: true),
       loadNearby(nearbyPath, refresh: true),
@@ -211,6 +264,7 @@ class DiscoverySharedData extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cacheSub?.cancel();
     super.dispose();
   }
 }
@@ -308,7 +362,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     _latitude = widget.client.storage.selectedLatitude;
     _longitude = widget.client.storage.selectedLongitude;
     _sharedData.hydrateFromDisk();
+    if (_sharedData.home.isNotEmpty) home = _sharedData.home;
+    if (_sharedData.nearby.isNotEmpty) merchants = _sharedData.nearby;
     _hydrateFromCache();
+    _sharedData.addListener(_onSharedDataChanged);
+    _cacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     unawaited(_restoreViewPrefs().then((_) {
       if (!mounted) return;
       _bootstrap();
@@ -444,13 +502,81 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
+  StreamSubscription<String>? _cacheSub;
+
   @override
   void dispose() {
+    _cacheSub?.cancel();
+    _sharedData.removeListener(_onSharedDataChanged);
     if (_ownsSharedData) _sharedData.dispose();
     searchController.dispose();
     _browseFilter.dispose();
     _debounce?.cancel();
     super.dispose();
+  }
+
+  void _onSharedDataChanged() {
+    if (!mounted) return;
+    final nextHome = _sharedData.home;
+    final canApplyNearby = sort == 'recommended' &&
+        selectedCategory == null &&
+        selectedBusinessKind == null &&
+        !openNow &&
+        !favoritesOnly &&
+        searchController.text.trim().isEmpty;
+    setState(() {
+      if (nextHome.isNotEmpty) {
+        home = nextHome;
+        categories = asList(nextHome['categories']);
+        recentlyOrdered = asList(nextHome['recentlyOrdered']);
+        loading = false;
+      }
+      if (canApplyNearby && _sharedData.nearby.isNotEmpty) {
+        merchants = mergeFeedItemsInPlace(merchants, _sharedData.nearby);
+        merchantTotal = merchants.length > merchantTotal
+            ? merchants.length
+            : merchantTotal;
+      }
+    });
+  }
+
+  /// Applies background SWR updates for product/merchant/category queries.
+  /// Reads only `readCached` (never calls `get`), so this can never loop.
+  void _onReadCacheUpdated(String path) {
+    if (!mounted || searchController.text.trim().isNotEmpty) return;
+    if (path == '/v1/catalog-categories') {
+      final cached = widget.client.readCached(path);
+      if (cached == null) return;
+      final items = asList(asMap(cached)['items']);
+      setState(() => productCategories = items);
+      return;
+    }
+    if (path.startsWith('/v1/discovery/products?')) {
+      if (path != '/v1/discovery/products?${_productQuery()}&offset=0') return;
+      final cached = widget.client.readCached(path);
+      if (cached == null) return;
+      final payload = asMap(cached);
+      final next = asList(payload['items']);
+      setState(() {
+        products = next;
+        productTotal = (payload['total'] as num?)?.toInt() ?? next.length;
+      });
+      return;
+    }
+    if (path.startsWith('/v1/merchants?')) {
+      final expected =
+          '/v1/merchants?${_merchantQuery(withLocation: !citywideMode)}&offset=0';
+      if (path != expected) return;
+      final cached = widget.client.readCached(path);
+      if (cached == null) return;
+      final payload = asMap(cached);
+      final next = asList(payload['items']);
+      if (next.isEmpty) return;
+      setState(() {
+        merchants = mergeFeedItemsInPlace(merchants, next);
+        merchantTotal = (payload['total'] as num?)?.toInt() ?? merchants.length;
+      });
+    }
   }
 
   Future<void> _restoreViewPrefs() async {
@@ -495,13 +621,13 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         _sharedData
             .loadHome(
               _sharedData.homePathFor(latitude, longitude),
-              refresh: true,
+              refresh: refreshDiscovery,
             )
             .catchError((_) => <String, dynamic>{}),
         _sharedData
             .loadNearby(
               _sharedData.nearbyPathFor(latitude, longitude),
-              refresh: true,
+              refresh: refreshDiscovery,
             )
             .catchError((_) => <String, dynamic>{}),
       ]);
@@ -622,6 +748,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       }
       return;
     }
+    widget.client.invalidateReadCache('/v1/discovery');
+    widget.client.invalidateReadCache('/v1/merchants');
+    widget.client.invalidateReadCache('/v1/social/feed');
+    widget.client.invalidateReadCache('/v1/social/trending');
     await Future.wait([
       _bootstrap(refreshDiscovery: true),
       if (viewMode == 'product') _loadProducts() else Future<void>.value(),
@@ -719,12 +849,25 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
   Future<void> _loadProducts({bool append = false}) async {
     if (loadingProducts || loadingMoreProducts) return;
+    if (!append && products.isEmpty) {
+      final cachedPath =
+          '/v1/discovery/products?${_productQuery()}&offset=0';
+      final cached = widget.client.readCached(cachedPath);
+      if (cached != null) {
+        final payload = asMap(cached);
+        final items = asList(payload['items']);
+        if (items.isNotEmpty) {
+          products = items;
+          productTotal = (payload['total'] as num?)?.toInt() ?? items.length;
+        }
+      }
+    }
     final generation = ++_listGeneration;
     setState(() {
       if (append) {
         loadingMoreProducts = true;
       } else {
-        loadingProducts = true;
+        loadingProducts = products.isEmpty;
         productError = null;
         if (products.isEmpty) productTotal = 0;
       }
@@ -761,9 +904,22 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     bool append = false,
     bool preserveExisting = true,
   }) async {
+    if (!append && merchants.isEmpty) {
+      final firstPage =
+          '/v1/merchants?${_merchantQuery(withLocation: !citywideMode)}&offset=0';
+      final cached = widget.client.readCached(firstPage);
+      if (cached != null) {
+        final payload = asMap(cached);
+        final items = asList(payload['items']);
+        if (items.isNotEmpty) {
+          merchants = items;
+          merchantTotal = (payload['total'] as num?)?.toInt() ?? items.length;
+        }
+      }
+    }
     final generation = ++_listGeneration;
     setState(() {
-      loadingList = true;
+      loadingList = merchants.isEmpty;
       error = null;
       if (!append) _refreshFailed = false;
       if (!append && !preserveExisting) {

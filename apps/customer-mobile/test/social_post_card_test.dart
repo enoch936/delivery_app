@@ -475,5 +475,39 @@ void main() {
 
       await _teardownWidgetTree(tester);
     });
+
+    testWidgets('video without backend aspect ratio keeps fixed 16:9 box', (
+      tester,
+    ) async {
+      _setPhoneViewport(tester);
+      final client = await _makeClient([
+        _post(
+          'video-no-ratio',
+          media: [
+            {
+              'contentType': 'video/mp4',
+              'url': 'https://cdn.example.com/video.mp4',
+              // no width/height/aspectRatio on purpose
+            },
+          ],
+        ),
+      ]);
+      await _pumpFeed(tester, client);
+
+      final boxFinder = find.byKey(const ValueKey('social-single-media-box'));
+      expect(boxFinder, findsOneWidget);
+      final before = tester.getSize(boxFinder);
+      expect(before.width, closeTo(368, 1e-3));
+      expect(before.height, closeTo(368 / (16 / 9), 1e-3));
+
+      // Simulate a few frames / state changes; box must not jump.
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 300));
+      final after = tester.getSize(boxFinder);
+      expect(after.width, closeTo(before.width, 1e-3));
+      expect(after.height, closeTo(before.height, 1e-3));
+
+      await _teardownWidgetTree(tester);
+    });
   });
 }

@@ -35,6 +35,20 @@ const TYPES = new Map<string, { extension: string; maxBytes: number }>([
 
 type Query = <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<QueryResult<T>>;
 const asQuery = (executor: Pick<PoolClient, "query">): Query => executor.query.bind(executor) as Query;
+const PUBLIC_POST_MEDIA_ELIGIBILITY = `EXISTS (
+  SELECT 1 FROM social_post_media pm JOIN social_posts p ON p.id=pm.post_id
+  LEFT JOIN social_profiles sp ON sp.user_id=p.author_user_id
+  LEFT JOIN merchants m ON m.id=p.author_merchant_id
+  LEFT JOIN social_merchant_profiles mp ON mp.merchant_id=p.author_merchant_id
+  LEFT JOIN business_accounts ba ON ba.id=p.author_business_account_id
+  LEFT JOIN social_business_profiles bp ON bp.business_account_id=p.author_business_account_id
+  LEFT JOIN social_communities c ON c.id=p.community_id
+  WHERE pm.upload_id=u.id AND p.visibility='public' AND p.is_hidden=false
+    AND (p.author_merchant_id IS NULL OR (m.status='active' AND COALESCE(mp.visibility,'public')='public'))
+    AND (p.author_business_account_id IS NULL OR (ba.status='active' AND COALESCE(bp.visibility,'public')='public'))
+    AND (p.author_merchant_id IS NOT NULL OR p.author_business_account_id IS NOT NULL OR COALESCE(sp.visibility,'public')='public')
+    AND (p.community_id IS NULL OR c.visibility='public')
+)`;
 
 @Injectable()
 export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
@@ -409,12 +423,7 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     const result = await this.database.query<{ storage_key: string; content_type: string; file_name: string; size_bytes: number; media_url: string | null; media_type: string | null }>(
       `SELECT u.storage_key,u.content_type,u.file_name,u.size_bytes,u.media_url,u.media_type
        FROM social_media_uploads u
-       WHERE u.id=$1 AND u.status='attached' AND EXISTS (
-         SELECT 1 FROM social_post_media pm JOIN social_posts p ON p.id=pm.post_id
-         JOIN merchants m ON m.id=p.author_merchant_id
-         WHERE pm.upload_id=u.id AND p.visibility='public' AND p.is_hidden=false
-           AND m.status='active' AND m.storefront_enabled=true
-       )`, [uploadId]
+       WHERE u.id=$1 AND u.status='attached' AND ${PUBLIC_POST_MEDIA_ELIGIBILITY}`, [uploadId]
     );
     const media = result.rows[0];
     if (!media) throw new NotFoundException("Public media not found.");
@@ -431,6 +440,77 @@ export class SocialMediaService implements OnModuleInit, OnModuleDestroy {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= sizeBytes || end < start) return { body: Buffer.alloc(0), fileName: media.file_name, contentType: media.content_type, sizeBytes, partial: false, contentRange: null, rangeNotSatisfiable: true };
     end = Math.min(end, sizeBytes - 1);
     return { body: body.subarray(start, end + 1), fileName: media.file_name, contentType: media.content_type, sizeBytes: end - start + 1, partial: true, contentRange: `bytes ${start}-${end}/${sizeBytes}`, rangeNotSatisfiable: false };
+  }
+
+  /**
+   * Lightweight delivery descriptor for controllers. Cloudinary-hosted uploads
+   * redirect to their CDN URL (offloading range requests + CDN caching from the
+   * API); local/object-storage uploads stream bytes with immutable cache headers.
+   */
+  async mediaDelivery(userId: string, uploadId: string, range?: string) {
+    const result = await this.database.query<{ post_id: string; storage_key: string; content_type: string; file_name: string; size_bytes: number; media_url: string | null; media_type: string | null }>(
+      `SELECT COALESCE(pm.post_id, c.post_id) AS post_id,u.storage_key,u.content_type,u.file_name,u.size_bytes,u.media_url,u.media_type
+       FROM social_media_uploads u
+       LEFT JOIN social_post_media pm ON pm.upload_id = u.id
+       LEFT JOIN social_comment_media cm ON cm.upload_id = u.id
+       LEFT JOIN social_post_comments c ON c.id = cm.comment_id
+       WHERE u.id=$1 AND u.status='attached' AND (pm.post_id IS NOT NULL OR c.post_id IS NOT NULL)`, [uploadId]
+    );
+    const media = result.rows[0];
+    if (!media) throw new NotFoundException("Media not found.");
+    await this.social.assertPostVisible(userId, media.post_id);
+    return this.buildDelivery(media, "Media file not found.", range);
+  }
+
+  async publicMediaDelivery(uploadId: string, range?: string) {
+    const result = await this.database.query<{ storage_key: string; content_type: string; file_name: string; size_bytes: number; media_url: string | null; media_type: string | null }>(
+      `SELECT u.storage_key,u.content_type,u.file_name,u.size_bytes,u.media_url,u.media_type
+       FROM social_media_uploads u
+       WHERE u.id=$1 AND u.status='attached' AND ${PUBLIC_POST_MEDIA_ELIGIBILITY}`, [uploadId]
+    );
+    const media = result.rows[0];
+    if (!media) throw new NotFoundException("Public media not found.");
+    return this.buildDelivery(media, "Public media not found.", range);
+  }
+
+  private async buildDelivery(
+    media: { storage_key: string; content_type: string; file_name: string; size_bytes: number; media_url: string | null },
+    notFoundMessage: string,
+    range?: string
+  ) {
+    const redirectUrl = typeof media.media_url === "string" && media.media_url.startsWith("https://") ? media.media_url : null;
+    if (redirectUrl) return { kind: "redirect" as const, url: redirectUrl, contentType: media.content_type };
+    let body: Buffer;
+    try {
+      body = await this.storage.get(media.storage_key);
+    } catch (error) {
+      if (error instanceof MediaObjectNotFoundError) throw new NotFoundException(notFoundMessage);
+      throw error;
+    }
+    const totalBytes = Number(media.size_bytes) || body.byteLength;
+    const base = { kind: "bytes" as const, fileName: media.file_name, contentType: media.content_type };
+    if (!range) {
+      return { ...base, body, sizeBytes: body.byteLength, totalBytes, partial: false, contentRange: null as string | null, rangeNotSatisfiable: false };
+    }
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    const invalid = () => ({ ...base, body: Buffer.alloc(0), sizeBytes: 0, totalBytes, partial: false, contentRange: null as string | null, rangeNotSatisfiable: true });
+    if (!match || range.includes(",") || totalBytes < 1) return invalid();
+    const first = match[1] ?? "";
+    const last = match[2] ?? "";
+    const start = first ? Number(first) : Math.max(totalBytes - Number(last), 0);
+    let end = last && first ? Number(last) : totalBytes - 1;
+    if (!first && !last) return invalid();
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= totalBytes || end < start) return invalid();
+    end = Math.min(end, totalBytes - 1);
+    return {
+      ...base,
+      body: body.subarray(start, end + 1),
+      sizeBytes: end - start + 1,
+      totalBytes,
+      partial: true,
+      contentRange: `bytes ${start}-${end}/${totalBytes}`,
+      rangeNotSatisfiable: false
+    };
   }
 
   private detectContentType(buffer: Buffer, contentType: string) {

@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { APP_INTERCEPTOR } from "@nestjs/core";
 import { DiscoveryCacheInvalidationInterceptor } from "./common/discovery-cache-invalidation.interceptor.js";
+import { AppCacheInterceptor } from "./common/cache/app-cache.interceptor.js";
 import { CommonModule } from "./common/common.module.js";
 import { StorageModule } from "./common/storage/storage.module.js";
 import { DatabaseModule } from "./database/database.module.js";
@@ -50,7 +51,8 @@ import { AiSuggestionsModule } from "./modules/ai-suggestions/ai-suggestions.mod
 @Module({
   controllers: [],
   providers: [
-    { provide: APP_INTERCEPTOR, useClass: DiscoveryCacheInvalidationInterceptor }
+    { provide: APP_INTERCEPTOR, useClass: DiscoveryCacheInvalidationInterceptor },
+    { provide: APP_INTERCEPTOR, useClass: AppCacheInterceptor }
   ],
   imports: [
     DatabaseModule,

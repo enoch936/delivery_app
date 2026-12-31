@@ -105,44 +105,7 @@ Future<void> openNotificationDestination(
         postId.isNotEmpty) {
       final post = asMap(await client.get('/v1/social/posts/$postId'));
       if (!context.mounted) return;
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (_) => _SocialPostDetailScreen(
-            client: client,
-            post: post,
-            onChanged: () async {},
-            onMessage: (account) async {
-              final id = account['id']?.toString() ?? '';
-              final actorType = account['type']?.toString() ?? 'user';
-              final target = switch (actorType) {
-                'merchant' => {'merchantId': id},
-                'business' => {'businessAccountId': id},
-                _ => {'userId': id},
-              };
-              final result = asMap(
-                await client.post('/v1/social/conversations', {
-                  ...target,
-                  'body': 'Hello, I found your profile on delivery_app.',
-                }),
-              );
-              if (!context.mounted) return;
-              await Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => _SocialConversationScreen(
-                    client: client,
-                    conversation: {
-                      'id': result['id'],
-                      'status': result['status'],
-                      'counterpartName': account['name'] ?? 'Conversation',
-                      'createdByMe': true,
-                    },
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      );
+      await _openSocialPostDetails(context, client, post);
       return;
     }
 
@@ -165,6 +128,40 @@ Future<void> openNotificationDestination(
           .showSnackBar(SnackBar(content: Text(cause.toString())));
     }
   }
+}
+
+Future<void> _openSocialPostDetails(
+  BuildContext context,
+  ApiClient client,
+  Map<String, dynamic> post, {
+  _SocialRealtime? realtime,
+}) {
+  return _openSocialPostDetailsOnNavigator(
+    Navigator.of(context),
+    client,
+    post,
+    realtime: realtime,
+  );
+}
+
+Future<void> _openSocialPostDetailsOnNavigator(
+  NavigatorState navigator,
+  ApiClient client,
+  Map<String, dynamic> post, {
+  _SocialRealtime? realtime,
+}) {
+  return navigator.push<void>(
+    MaterialPageRoute<void>(
+      builder: (routeContext) => _SocialPostDetailScreen(
+        client: client,
+        post: post,
+        realtime: realtime ?? _SocialRealtime(client),
+        onChanged: () async {},
+        onMessage: (account) =>
+            _startSocialConversation(routeContext, client, account),
+      ),
+    ),
+  );
 }
 
 Future<void> _startSocialConversation(
@@ -839,6 +836,10 @@ class _SocialScreenState extends State<SocialScreen> {
   bool _feedRefreshFailed = false;
   bool _recordedFirstContent = false;
   Timer? _realtimeConnectTimer;
+  final Map<int, double> _postVisibility = <int, double>{};
+  int _activePostIndex = 0;
+  Timer? _mediaPrefetchDebounce;
+  final Set<String> _protectedVideoUrls = <String>{};
   final searchController = TextEditingController();
   final PageController _forYouRailController = PageController(
     viewportFraction: .82,
@@ -848,8 +849,37 @@ class _SocialScreenState extends State<SocialScreen> {
   );
   _SocialRealtime? _realtime;
   StreamSubscription<RealtimeEvent>? _realtimeSub;
+  StreamSubscription<String>? _readCacheSub;
+  ValueNotifier<Map<String, Map<String, dynamic>>>? _postStats;
 
-  Future<void> refreshPosts() => _load(refreshDiscovery: true);
+  Future<void> refreshPosts() {
+    _invalidateFeedReads();
+    return _load(refreshDiscovery: true);
+  }
+
+  void _invalidateFeedReads() {
+    widget.client.invalidateReadCache('/v1/social/feed');
+    widget.client.invalidateReadCache('/v1/social/communities');
+    widget.client.invalidateReadCache('/v1/social/trending');
+    widget.client.invalidateReadCache('/v1/discovery');
+    widget.client.invalidateReadCache('/v1/merchants');
+  }
+
+  String get _currentFeedPath {
+    final communityId = selectedCommunityId;
+    return communityId == null
+        ? '/v1/social/feed?limit=${SocialApiLimits.pageSize}'
+        : '/v1/social/communities/$communityId/posts?limit=${SocialApiLimits.pageSize}';
+  }
+
+  String get _currentDiscoverPath {
+    final query = Uri.encodeQueryComponent(searchController.text.trim());
+    final catalog = _selectedCatalog.value;
+    final catalogPart = catalog == null
+        ? ''
+        : '&catalog=${Uri.encodeQueryComponent(catalog)}';
+    return '/v1/social/discover?limit=${SocialApiLimits.pageSize}&q=$query$catalogPart';
+  }
   String? get composeCommunityId => selectedCommunityId;
 
   String get _feedScope {
@@ -899,6 +929,8 @@ class _SocialScreenState extends State<SocialScreen> {
       scopeId: _feedScope,
     );
     _hydrateFromDisk();
+    _seedFromReadCache();
+    _readCacheSub = widget.client.cacheUpdates.listen(_onReadCacheUpdated);
     if (posts.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _noteFirstContent(true);
@@ -908,6 +940,8 @@ class _SocialScreenState extends State<SocialScreen> {
     unawaited(_loadCommunityCatalogs());
     unawaited(_loadCommunities(reset: true));
     _realtime = _SocialRealtime(widget.client);
+    _postStats = widget.client.realtime.postStats;
+    _postStats!.addListener(_onPostStatsChanged);
     _realtimeSub = _realtime!.stream.listen((event) {
       if (event.type == RealtimeEventType.socialEvent) {
         unawaited(_handleRealtime(event.data));
@@ -974,9 +1008,16 @@ class _SocialScreenState extends State<SocialScreen> {
 
   @override
   void dispose() {
+    _readCacheSub?.cancel();
     _standaloneBarsController.dispose();
+    _mediaPrefetchDebounce?.cancel();
+    for (final url in _protectedVideoUrls) {
+      VideoDiskCache.instance.markProtected(url, false);
+    }
+    _protectedVideoUrls.clear();
     _realtimeConnectTimer?.cancel();
     _realtimeSub?.cancel();
+    _postStats?.removeListener(_onPostStatsChanged);
     _realtime?.dispose();
     _sharedData.removeListener(_onDiscoveryDataChanged);
     _followStore.removeListener(_onFollowStoreChanged);
@@ -995,6 +1036,119 @@ class _SocialScreenState extends State<SocialScreen> {
     super.dispose();
   }
 
+  void _seedFromReadCache() {
+    if (posts.isEmpty) {
+      final cached = widget.client.readCached(_currentFeedPath);
+      if (cached is Map) {
+        final fresh = asList(cached['items']);
+        if (fresh.isNotEmpty) {
+          posts = <Map<String, dynamic>>[
+            for (final item in fresh) Map<String, dynamic>.from(item),
+          ];
+          feedNextCursor = cached['nextCursor']?.toString();
+          hasMorePosts = feedNextCursor != null || fresh.length >= 30;
+          loading = false;
+        }
+      }
+    }
+    final cachedTrending = widget.client.readCached(
+      '/v1/social/trending?limit=${SocialApiLimits.pageSize}',
+    );
+    if (cachedTrending is Map && asList(cachedTrending['items']).isNotEmpty) {
+      trending = asList(cachedTrending['items']);
+    }
+    final cachedActors = widget.client.readCached('/v1/social/actors/me');
+    if (cachedActors is Map && cachedActors.isNotEmpty) {
+      actors = Map<String, dynamic>.from(cachedActors);
+    }
+  }
+
+  /// Applies background SWR cache replacements in place without touching the
+  /// network or resetting scroll. Never calls `get`, so updates cannot loop.
+  void _onReadCacheUpdated(String path) {
+    if (!mounted) return;
+    if (path == _currentFeedPath) {
+      final value = widget.client.readCached(path);
+      if (value is! Map || selectedCommunityId != _postsCommunityId) return;
+      final fresh = asList(value['items']);
+      if (fresh.isEmpty && posts.isNotEmpty) return;
+      final nextCursor = value['nextCursor']?.toString();
+      setState(() {
+        final hadMorePages = posts.length > fresh.length;
+        posts = posts.isEmpty
+            ? <Map<String, dynamic>>[
+                for (final item in fresh) Map<String, dynamic>.from(item),
+              ]
+            : mergeFeedItemsInPlace(posts, fresh, maxItems: 120);
+        if (!hadMorePages) {
+          feedNextCursor = (nextCursor != null && nextCursor.isNotEmpty)
+              ? nextCursor
+              : null;
+          hasMorePosts = selectedCommunityId == null
+              ? (feedNextCursor != null || fresh.length >= 30)
+              : fresh.length >= 30;
+        }
+        loading = false;
+        error = null;
+      });
+      widget.client.realtime.seedPostStats([...posts, ...trending]);
+      unawaited(
+        _listCache.saveSnapshot(
+          _feedCacheNameFor(selectedCommunityId),
+          items: posts,
+          nextCursor: feedNextCursor,
+        ),
+      );
+      return;
+    }
+    if (path == '/v1/social/trending?limit=${SocialApiLimits.pageSize}') {
+      final value = widget.client.readCached(path);
+      if (value is Map && asList(value['items']).isNotEmpty) {
+        setState(() => trending = asList(value['items']));
+      }
+      return;
+    }
+    if (path == '/v1/social/actors/me') {
+      final value = widget.client.readCached(path);
+      if (value is Map && value.isNotEmpty) {
+        setState(() => actors = Map<String, dynamic>.from(value));
+      }
+      return;
+    }
+    if (path.startsWith('/v1/social/discover?')) {
+      if (path != _currentDiscoverPath || _discoverState.value.loading) return;
+      final value = widget.client.readCached(path);
+      if (value is Map && value.isNotEmpty) {
+        _discoverState.value = _DiscoverResultsState(data: asMap(value));
+      }
+      return;
+    }
+    if (path.startsWith('/v1/social/communities?') &&
+        _communitySearchController.text.trim().isEmpty) {
+      if (_communityListState.value.loading) return;
+      final value = widget.client.readCached(path);
+      if (value is! Map) return;
+      final all = asList(value['items']);
+      if (all.isEmpty) return;
+      _communityListState.value = _CommunityListState(
+        items: mergeFeedItemsInPlace(_communityListState.value.items, all),
+        loading: false,
+        offset: _communityListState.value.offset,
+        hasMore: _communityListState.value.hasMore,
+      );
+      return;
+    }
+    final communityId = selectedCommunityId;
+    if (communityId != null &&
+        path == '/v1/communities/$communityId' &&
+        selectedCommunityId == communityId) {
+      final value = widget.client.readCached(path);
+      if (value is Map && value.isNotEmpty) {
+        setState(() => communityDetails = Map<String, dynamic>.from(value));
+      }
+    }
+  }
+
   void _onDiscoveryDataChanged() {
     if (!mounted) return;
     setState(() {
@@ -1005,6 +1159,41 @@ class _SocialScreenState extends State<SocialScreen> {
 
   void _onFollowStoreChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onPostStatsChanged() {
+    if (!mounted) return;
+    final stats = _postStats?.value ?? const {};
+    final myId =
+        (widget.client.session?.user['id'] ??
+                widget.client.session?.user['userId'])
+            ?.toString();
+    Map<String, dynamic> patch(dynamic raw) {
+      final p = asMap(raw);
+      final id = p['id']?.toString();
+      final event = id == null ? null : stats[id];
+      if (event == null) return p;
+      final next = Map<String, dynamic>.from(p);
+      if (event['likeCount'] is num) next['likeCount'] = event['likeCount'];
+      if (event['commentCount'] is num) {
+        next['commentCount'] = event['commentCount'];
+      }
+      if (event['shareCount'] is num) next['shareCount'] = event['shareCount'];
+      if (event['repostCount'] is num) {
+        next['repostCount'] = event['repostCount'];
+      }
+      if (event['viewerReposted'] is bool &&
+          myId != null &&
+          event['actorUserId']?.toString() == myId) {
+        next['viewerReposted'] = event['viewerReposted'];
+      }
+      return next;
+    }
+
+    setState(() {
+      posts = posts.map(patch).toList();
+      trending = trending.map(patch).toList();
+    });
   }
 
   Future<void> _handleRealtime(Map<String, dynamic> event) async {
@@ -1076,33 +1265,7 @@ class _SocialScreenState extends State<SocialScreen> {
       } catch (_) {}
       return;
     }
-    if (type == 'post.stats') {
-      if (fromMe) return; // local card reconciles from its own API response
-      setState(() {
-        Map<String, dynamic> patch(dynamic raw) {
-          final p = asMap(raw);
-          if (p['id']?.toString() != postId) return p;
-          final next = Map<String, dynamic>.from(p);
-          if (event['likeCount'] != null) {
-            next['likeCount'] = event['likeCount'];
-          }
-          if (event['commentCount'] != null) {
-            next['commentCount'] = event['commentCount'];
-          }
-          if (event['shareCount'] != null) {
-            next['shareCount'] = event['shareCount'];
-          }
-          if (event['repostCount'] != null) {
-            next['repostCount'] = event['repostCount'];
-          }
-          return next;
-        }
-
-        posts = posts.map(patch).toList();
-        trending = trending.map(patch).toList();
-      });
-      return;
-    }
+    if (type == 'post.stats') return;
   }
 
   Future<void> _load({
@@ -1118,6 +1281,8 @@ class _SocialScreenState extends State<SocialScreen> {
         error = posts.isEmpty ? null : error;
         if (switchedCommunity) {
           posts = [];
+          _activePostIndex = 0;
+          _postVisibility.clear();
           feedNextCursor = null;
           hasMorePosts = true;
           loadingMorePosts = false;
@@ -1310,11 +1475,60 @@ class _SocialScreenState extends State<SocialScreen> {
     }
   }
 
+  String? _progressiveVideoUrlForPost(Map<String, dynamic> post) {
+    final media = asList(post['media']);
+    for (final raw in media.take(2)) {
+      final item = asMap(raw);
+      if (!isVideoMedia(item)) continue;
+      final source = selectVideoSource(
+        url: item['url']?.toString() ?? '',
+        hlsUrl: item['hlsUrl']?.toString(),
+      );
+      if (source.isHls || source.url.trim().isEmpty) continue;
+      return resolveMediaUrl(source.url) ?? source.url;
+    }
+    return null;
+  }
+
+  void _onPostVisibilityChanged(int postIndex, double visibleFraction) {
+    if (!mounted || postIndex >= posts.length) return;
+    _postVisibility[postIndex] = visibleFraction;
+    var anchor = -1;
+    for (final entry in _postVisibility.entries) {
+      if (entry.key >= posts.length || entry.value < 0.45) continue;
+      if (anchor == -1 || entry.key < anchor) anchor = entry.key;
+    }
+    if (anchor == -1 && _postVisibility.isNotEmpty) {
+      var bestFraction = -1.0;
+      for (final entry in _postVisibility.entries) {
+        if (entry.key >= posts.length) continue;
+        if (entry.value > bestFraction) {
+          bestFraction = entry.value;
+          anchor = entry.key;
+        }
+      }
+    }
+    if (anchor < 0) return;
+    final changed = anchor != _activePostIndex;
+    _activePostIndex = anchor;
+    if (changed) _scheduleUpcomingMediaPrefetch();
+  }
+
+  void _scheduleUpcomingMediaPrefetch() {
+    _mediaPrefetchDebounce?.cancel();
+    _mediaPrefetchDebounce = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      unawaited(_prefetchUpcomingPostMedia());
+    });
+  }
+
   Future<void> _prefetchUpcomingPostMedia() async {
     if (!mounted || posts.isEmpty) return;
+    final anchor = _activePostIndex.clamp(0, posts.length - 1).toInt();
+    final window = posts.skip(anchor).take(6).toList();
     final imageUrls = <String?>[];
-    for (final post in posts.take(8)) {
-      final media = asList(asMap(post)['media']);
+    for (final rawPost in window) {
+      final media = asList(asMap(rawPost)['media']);
       if (media.isEmpty) continue;
       final first = asMap(media.first);
       imageUrls.add(
@@ -1328,27 +1542,39 @@ class _SocialScreenState extends State<SocialScreen> {
       context,
       imageUrls,
       logicalWidth: width - 32,
-      maxItems: 4,
+      maxItems: 5,
       defaultTargetWidth: 720,
     );
-    for (final post in posts.take(4)) {
-      final media = asList(asMap(post)['media']);
-      for (final raw in media.take(1)) {
-        final item = asMap(raw);
-        if (!isVideoMedia(item)) continue;
-        final source = selectVideoSource(
-          url: item['url']?.toString() ?? '',
-          hlsUrl: item['hlsUrl']?.toString(),
-        );
-        if (!source.isHls && source.url.isNotEmpty) {
-          final resolved = resolveMediaUrl(source.url) ?? source.url;
-          appVideoPrefetchQueue.enqueue(
-            resolved,
-            headers: widget.client.mediaHeadersForUrl(resolved),
-          );
-        }
+
+    // Keep the playing/nearby videos protected from LRU cleanup while prefetching
+    // only the next 1–2 progressive videos in priority order on disk.
+    final protectNow = <String>{};
+    for (final rawPost in posts.skip(anchor).take(2)) {
+      final url = _progressiveVideoUrlForPost(asMap(rawPost));
+      if (url != null) protectNow.add(url);
+    }
+    for (final url in _protectedVideoUrls.toList()) {
+      if (!protectNow.contains(url)) {
+        VideoDiskCache.instance.markProtected(url, false);
+        _protectedVideoUrls.remove(url);
       }
     }
+    for (final url in protectNow) {
+      if (_protectedVideoUrls.add(url)) {
+        VideoDiskCache.instance.markProtected(url, true);
+      }
+    }
+
+    final nextVideos = <String>[];
+    for (final rawPost in posts.skip(anchor + 1).take(6)) {
+      final url = _progressiveVideoUrlForPost(asMap(rawPost));
+      if (url != null && !nextVideos.contains(url)) nextVideos.add(url);
+      if (nextVideos.length >= 2) break;
+    }
+    appVideoPrefetchQueue.prioritizeNext(
+      nextVideos,
+      headersResolver: widget.client.mediaHeadersForUrl,
+    );
   }
 
   Future<void> _loadCatalogs() async {
@@ -1418,29 +1644,28 @@ class _SocialScreenState extends State<SocialScreen> {
   }
 
   Future<void> _refreshDiscover() async {
+    widget.client.invalidateReadCache('/v1/catalog-categories');
+    widget.client.invalidateReadCache('/v1/social/discover');
     await Future.wait([_loadCatalogs(), _searchPeople()]);
   }
 
   Future<void> _searchPeople() async {
     final generation = ++_discoverGeneration;
+    final path = _currentDiscoverPath;
+    final seed = _discoverState.value.data.isEmpty
+        ? widget.client.readCached(path)
+        : null;
     _discoverState.value = _DiscoverResultsState(
-      data: _discoverState.value.data,
-      loading: _discoverState.value.data.isEmpty,
+      data: seed is Map ? asMap(seed) : _discoverState.value.data,
+      loading: _discoverState.value.data.isEmpty && seed == null,
     );
     try {
-      final query = Uri.encodeQueryComponent(searchController.text.trim());
-      final catalog = _selectedCatalog.value;
-      final catalogPart = catalog == null
-          ? ''
-          : '&catalog=${Uri.encodeQueryComponent(catalog)}';
-      final result = await widget.client.get(
-        '/v1/social/discover?limit=${SocialApiLimits.pageSize}&q=$query$catalogPart',
-      );
+      final result = await widget.client.get(path);
       if (!mounted || generation != _discoverGeneration) return;
       final data = asMap(result);
       _discoverState.value = _DiscoverResultsState(data: data);
       final q = searchController.text.trim();
-      if (q.isEmpty && catalog == null) {
+      if (q.isEmpty && _selectedCatalog.value == null) {
         unawaited(_listCache.saveValue('social.discover.default', data));
       }
     } catch (cause) {
@@ -1764,8 +1989,8 @@ class _SocialScreenState extends State<SocialScreen> {
     const limit = SocialApiLimits.pageSize;
     final previous = _communityListState.value;
     _communityListState.value = _CommunityListState(
-      items: append ? previous.items : const [],
-      loading: !append,
+      items: previous.items,
+      loading: !append && previous.items.isEmpty,
       error: null,
       offset: start,
       hasMore: append ? previous.hasMore : false,
@@ -1827,11 +2052,15 @@ class _SocialScreenState extends State<SocialScreen> {
     }
   }
 
-  Future<void> _refreshCommunities() => Future.wait<dynamic>([
-    _load(),
-    _loadCommunityCatalogs(),
-    _loadCommunities(reset: true),
-  ]);
+  Future<void> _refreshCommunities() {
+    widget.client.invalidateReadCache('/v1/social/communities');
+    widget.client.invalidateReadCache('/v1/communities');
+    return Future.wait<dynamic>([
+      _load(),
+      _loadCommunityCatalogs(),
+      _loadCommunities(reset: true),
+    ]);
+  }
 
   void _replaceCommunityItem(String id, Map<String, dynamic> replacement) {
     Map<String, dynamic> patch(Map<String, dynamic> item) =>
@@ -2312,7 +2541,7 @@ class _SocialScreenState extends State<SocialScreen> {
     final itemCount =
         headerWidgets.length + posts.length + footerWidgets.length;
     return RefreshIndicator(
-      onRefresh: () => _load(refreshDiscovery: true),
+      onRefresh: refreshPosts,
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           if (notification.metrics.axis == Axis.vertical &&
@@ -2337,15 +2566,20 @@ class _SocialScreenState extends State<SocialScreen> {
             if (postIndex < posts.length) {
               final post = asMap(posts[postIndex]);
               final postId = post['id']?.toString() ?? 'post-$postIndex';
-              return RepaintBoundary(
-                key: ValueKey<String>('post-$postId'),
-                child: _SocialPostCard(
-                  client: widget.client,
-                  post: post,
-                  onChanged: () => _load(refreshDiscovery: false),
-                  onMessage: _startMessage,
-                  onNotice: _showMessage,
-                  realtime: _realtime,
+              return VisibilityDetector(
+                key: ValueKey<String>('feed-post-visibility-$postId'),
+                onVisibilityChanged: (info) =>
+                    _onPostVisibilityChanged(postIndex, info.visibleFraction),
+                child: RepaintBoundary(
+                  key: ValueKey<String>('post-$postId'),
+                  child: _SocialPostCard(
+                    client: widget.client,
+                    post: post,
+                    onChanged: () => _load(refreshDiscovery: false),
+                    onMessage: _startMessage,
+                    onNotice: _showMessage,
+                    realtime: _realtime,
+                  ),
                 ),
               );
             }

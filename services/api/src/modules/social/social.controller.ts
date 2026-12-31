@@ -1,4 +1,5 @@
-﻿import { Body, Controller, Delete, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
+﻿import { createHash } from "node:crypto";
+import { Body, Controller, Delete, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, StreamableFile, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from "class-validator";
@@ -566,28 +567,8 @@ export class SocialController {
   }
 
   @Get("media/:uploadId")
-  @Header("Cache-Control", "private, no-store")
   async mediaFile(@Req() request: AuthenticatedRequest, @Param("uploadId", ParseUUIDPipe) id: string, @Res({ passthrough: true }) reply: FastifyReply) {
-    const rawRange = request.headers.range;
-    const range = Array.isArray(rawRange) ? "invalid-range" : rawRange;
-    const file = await this.media.download(requireUser(request).id,id,range);
-    if (file.rangeNotSatisfiable) {
-      reply.code(416);
-      reply.header("Content-Range",`bytes */${file.sizeBytes}`);
-      reply.header("Accept-Ranges","bytes");
-      return new StreamableFile(Buffer.alloc(0));
-    }
-    if (file.partial) {
-      reply.code(206);
-      reply.header("Content-Range",file.contentRange ?? "");
-    }
-    reply.header("Accept-Ranges","bytes");
-    reply.header("Content-Type",file.contentType);
-    reply.header("Content-Length",file.sizeBytes);
-    reply.header("Content-Disposition",`inline; filename="${file.fileName.replace(/"/g,"")}"`);
-    reply.header("X-Content-Type-Options","nosniff");
-    reply.header("Content-Security-Policy","default-src 'none'; sandbox");
-    return new StreamableFile(file.body);
+    return sendMediaDelivery(request, reply, id, "private, max-age=86400, immutable", (range) => this.media.mediaDelivery(requireUser(request).id, id, range));
   }
 }
 
@@ -604,30 +585,71 @@ export class PublicSocialController {
     return this.social.publicMerchantStorefrontFeed(merchantId, query.limit ?? 20, query.offset ?? 0, query.cursor);
   }
 
+  @Get("posts/:postId")
+  @Header("Cache-Control", "public, max-age=15, stale-while-revalidate=60")
+  @RateLimit({ points: 120, durationSeconds: 60, keyPrefix: "social-public-post" })
+  post(@Param("postId", ParseUUIDPipe) postId: string) {
+    return this.social.publicPost(postId);
+  }
+
   @Get("media/:uploadId")
-  @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
   @RateLimit({ points: 300, durationSeconds: 60, keyPrefix: "social-public-media" })
   async merchantMedia(@Req() request: AuthenticatedRequest, @Param("uploadId", ParseUUIDPipe) uploadId: string, @Res({ passthrough: true }) reply: FastifyReply) {
-    const rawRange = request.headers.range;
-    const range = Array.isArray(rawRange) ? "invalid-range" : rawRange;
-    const file = await this.media.downloadPublicMerchantMedia(uploadId, range);
-    if (file.rangeNotSatisfiable) {
-      reply.code(416);
-      reply.header("Content-Range", `bytes */${file.sizeBytes}`);
-      reply.header("Accept-Ranges", "bytes");
-      return new StreamableFile(Buffer.alloc(0));
-    }
-    if (file.partial) {
-      reply.code(206);
-      reply.header("Content-Range", file.contentRange ?? "");
-    }
-    reply.header("Accept-Ranges", "bytes");
-    reply.header("Content-Type", file.contentType);
-    reply.header("Content-Length", file.sizeBytes);
-    reply.header("Content-Disposition", `inline; filename="${file.fileName.replace(/"/g, "")}"`);
-    reply.header("X-Content-Type-Options", "nosniff");
-    reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
-    return new StreamableFile(file.body);
+    return sendMediaDelivery(request, reply, uploadId, "public, max-age=86400, immutable", (range) => this.media.publicMediaDelivery(uploadId, range));
   }
+}
+
+type MediaDeliveryResult = Awaited<ReturnType<SocialMediaService["mediaDelivery"]>>;
+
+function matchesIfNoneMatch(headerValue: string | string[] | undefined, etag: string): boolean {
+  if (!headerValue) return false;
+  const raw = Array.isArray(headerValue) ? headerValue.join(",") : headerValue;
+  const normalized = etag.replace(/^W\//, "");
+  return raw.split(",").map((part) => part.trim()).some((candidate) => candidate === "*" || candidate === etag || candidate.replace(/^W\//, "") === normalized);
+}
+
+/** Streams local bytes with ETag/Range support, or redirects Cloudinary media to its CDN URL. */
+async function sendMediaDelivery(
+  request: AuthenticatedRequest,
+  reply: FastifyReply,
+  uploadId: string,
+  cacheControl: string,
+  load: (range: string | undefined) => Promise<MediaDeliveryResult>
+) {
+  const rawRange = request.headers.range;
+  const range = Array.isArray(rawRange) ? "invalid-range" : rawRange;
+  const file = await load(range);
+  reply.header("Cache-Control", cacheControl);
+  reply.header("X-Content-Type-Options", "nosniff");
+  reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+
+  if (file.kind === "redirect") {
+    reply.code(302);
+    reply.header("Location", file.url);
+    return reply.send();
+  }
+
+  const etag = `"${createHash("sha1").update(uploadId).digest("hex")}"`;
+  reply.header("ETag", etag);
+  if (!range && matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+    reply.code(304);
+    return reply.send();
+  }
+  if (file.rangeNotSatisfiable) {
+    reply.code(416);
+    reply.header("Content-Range", `bytes */${file.totalBytes}`);
+    reply.header("Accept-Ranges", "bytes");
+    reply.header("Content-Length", "0");
+    return new StreamableFile(Buffer.alloc(0));
+  }
+  if (file.partial) {
+    reply.code(206);
+    reply.header("Content-Range", file.contentRange ?? "");
+  }
+  reply.header("Accept-Ranges", "bytes");
+  reply.header("Content-Type", file.contentType);
+  reply.header("Content-Length", String(file.sizeBytes));
+  reply.header("Content-Disposition", `inline; filename="${file.fileName.replace(/"/g, "")}"`);
+  return new StreamableFile(file.body);
 }
 

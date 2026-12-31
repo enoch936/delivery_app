@@ -169,10 +169,9 @@ class _IdentityCard extends StatelessWidget {
                           ),
                         ),
                       )
-                    : Image.network(
-                        _assetUrl(avatarUrl),
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Container(
+                    : AppNetworkImage(
+                        url: _assetUrl(avatarUrl),
+                        fallback: Container(
                           color: theme.colorScheme.primaryContainer,
                           alignment: Alignment.center,
                           child: Text(

@@ -668,6 +668,25 @@ th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .store-cart-item { display: grid; grid-template-columns: 48px minmax(0,1fr) auto; align-items: center; gap: .65rem; padding: .7rem 0; border-bottom: 1px solid var(--line); }
 .store-cart-item > img, .store-cart-placeholder { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; background: #e9ede8; }
 .store-cart-placeholder { display: grid; place-items: center; font-weight: 800; }
+.social-public-page { padding-bottom: 2.5rem; }
+.social-public-shell { max-width: 640px; }
+.social-public-post { padding: clamp(1rem, 3vw, 1.35rem); }
+.social-public-body { margin: 0; font-size: 1rem; line-height: 1.55; overflow-wrap: anywhere; }
+.social-public-media { grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+.social-public-media audio, .social-public-media > a { grid-column: 1 / -1; width: 100%; }
+.social-public-original { display: grid; gap: .6rem; padding: .8rem; border: 1px solid #e7e5df; border-radius: .8rem; background: #faf9f5; }
+.social-public-card { cursor: default; }
+.social-public-counts { display: flex; flex-wrap: wrap; gap: .35rem .9rem; }
+.social-public-actions h1 { margin: .3rem 0 .2rem; font-size: clamp(1.35rem, 4vw, 1.8rem); letter-spacing: -.025em; }
+.social-public-cta { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .9rem; }
+.social-public-cta .store-add-button, .social-public-primary { width: auto; flex: 1 1 10rem; min-height: 46px; display: inline-flex; align-items: center; justify-content: center; border-radius: 12px; padding: .7rem 1rem; font-weight: 800; text-decoration: none; }
+.social-public-primary { border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+.social-public-primary:hover { filter: brightness(.96); }
+.social-public-cta .store-add-button { margin-top: 0; background: var(--ink); color: #fff; }
+@media (max-width: 640px) {
+  .social-public-media { grid-template-columns: 1fr 1fr; }
+  .social-public-cta .store-add-button, .social-public-primary { flex-basis: 100%; }
+}
 .store-cart-item-main { min-width: 0; display: grid; gap: .15rem; }
 .store-cart-item-main strong { overflow-wrap: anywhere; font-size: .84rem; }
 .store-cart-item-main small, .store-cart-item-main > span { color: var(--muted); font-size: .72rem; }

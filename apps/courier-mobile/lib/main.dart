@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:crypto/crypto.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:io';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -24,6 +26,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'app_localizations.dart';
 import 'app_realtime.dart';
 import 'app_storage.dart';
+import 'performance/read_cache.dart';
 import 'location_service.dart';
 import 'offer_alert.dart';
 
@@ -527,6 +530,7 @@ class ApiClient {
 
   final HttpClient _http = HttpClient();
   final AppStorage storage;
+  final CourierReadCache _readCache = CourierReadCache();
   final ValueNotifier<int> pendingSync = ValueNotifier(0);
   final ValueNotifier<int> rejectedSync = ValueNotifier(0);
   final ValueNotifier<ConnectionStateLabel> connectionState =
@@ -539,6 +543,13 @@ class ApiClient {
   Session? session;
   bool _flushing = false;
   bool offline = false;
+
+  String get _cacheAccountKey {
+    final user = session?.user;
+    final id = user?['id']?.toString() ?? user?['userId']?.toString();
+    if (id != null && id.trim().isNotEmpty) return id.trim();
+    return 'anon';
+  }
   bool _warmedUp = false;
 
   Future<void> warmUp() async {
@@ -771,6 +782,18 @@ class ApiClient {
     bool auth = true,
     bool retry = true,
   }) async {
+    final ttl = method.toUpperCase() == 'GET'
+        ? courierReadCacheTtlForPath(path)
+        : Duration.zero;
+    if (method.toUpperCase() == 'GET' && ttl > Duration.zero) {
+      final cached = await _readCache.readFresh(_cacheAccountKey, path, ttl);
+      if (cached != null) {
+        offline = false;
+        connectionState.value = ConnectionStateLabel.connected;
+        return cached;
+      }
+    }
+
     final maxAttempts = method == 'GET' ? 3 : 1;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
     try {
@@ -805,6 +828,14 @@ class ApiClient {
             path.startsWith('/v1/') &&
             !path.contains('/auth/')) {
           await storage.cacheResponse(path, decoded);
+          if (courierReadCacheTtlForPath(path) > Duration.zero) {
+            await _readCache.write(_cacheAccountKey, path, decoded);
+          } else {
+            // Keep a non-TTL fallback copy coherent for offline reads.
+            await _readCache.write(_cacheAccountKey, path, decoded);
+          }
+        } else if (method.toUpperCase() != 'GET') {
+          await _readCache.invalidateForMutation(_cacheAccountKey, method, path);
         }
         return decoded;
       }
@@ -820,6 +851,7 @@ class ApiClient {
         }
         session = null;
         realtime.stop();
+        await _readCache.clear();
         await storage.clearSession();
       }
       if (response.statusCode >= 500 &&
@@ -863,10 +895,17 @@ class ApiClient {
     offline = true;
     connectionState.value = ConnectionStateLabel.disconnected;
     if (method == 'GET') {
-      final cached = await storage.readCachedResponse(path);
+      final cached = await _readCache.readAny(_cacheAccountKey, path);
       if (cached != null) return cached;
+      final legacy = await storage.readCachedResponse(path);
+      if (legacy != null) return legacy;
     }
     throw ApiException('You are offline. $message', 0);
+  }
+
+  Future<void> cacheGetResponse(String path, dynamic value) async {
+    await storage.cacheResponse(path, value);
+    await _readCache.write(_cacheAccountKey, path, value);
   }
 
   Future<bool> _refresh() async {
@@ -922,6 +961,7 @@ class ApiClient {
     final current = session;
     session = null;
     realtime.stop();
+    await _readCache.clear();
     await storage.clearSensitiveData();
     pendingSync.value = 0;
     rejectedSync.value = 0;
@@ -4433,6 +4473,10 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
     final resolved = resolveMediaUrl(rawUrl);
     if (resolved == null) return;
     PaintingBinding.instance.imageCache.evict(NetworkImage(resolved));
+    PaintingBinding.instance.imageCache.evict(
+      CachedNetworkImageProvider(resolved, cacheKey: resolved),
+    );
+    unawaited(DefaultCacheManager().removeFile(resolved));
   }
 
   Future<void> _uploadProfilePhoto() async {
@@ -4830,13 +4874,18 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
                               if (avatarUrl == null || avatarUrl.isEmpty) {
                                 return fallback;
                               }
+                              final resolvedAvatar = _resolveApiUrl(avatarUrl);
                               return ClipOval(
-                                child: Image.network(
-                                  _resolveApiUrl(avatarUrl),
+                                child: CachedNetworkImage(
+                                  imageUrl: resolvedAvatar,
+                                  cacheKey: resolvedAvatar,
                                   width: 60,
                                   height: 60,
                                   fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => fallback,
+                                  fadeInDuration: Duration.zero,
+                                  fadeOutDuration: Duration.zero,
+                                  placeholder: (_, _) => fallback,
+                                  errorWidget: (_, _, _) => fallback,
                                 ),
                               );
                             })(),
