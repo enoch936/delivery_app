@@ -2681,36 +2681,42 @@ class _SocialScreenState extends State<SocialScreen> {
         ),
         SizedBox(
           height: 330,
-          child: PageView.builder(
-            controller: controller,
-            itemCount: entries.length,
-            itemBuilder: (context, index) {
-              final entry = entries[index];
-              return Padding(
-                padding: const EdgeInsets.only(right: 10),
-                child: entry['_kind'] == 'business'
-                    ? MerchantCard(
-                        merchant: entry,
-                        reasonLabel: entry['isFeatured'] == true
-                            ? 'Featured'
-                            : null,
-                        isFavorite: widget.client.storage.favoriteMerchantIds
-                            .contains(entry['id']?.toString()),
-                        onFavoriteToggle: () => _toggleDiscoveryFavorite(
-                          entry['id']?.toString() ?? '',
-                        ),
-                        onProfileTap: () => _openSocialProfile({
-                          'id': entry['id'],
-                          'type': 'merchant',
-                          'name': entry['displayName'],
-                          'avatarUrl':
-                              entry['logoUrl'] ?? entry['coverImageUrl'],
-                        }),
-                        onTap: () => _openMerchant(entry['id']?.toString()),
-                      )
-                    : _discoveryProductCard(entry),
-              );
-            },
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: PageView.builder(
+              key: ValueKey('discovery-rail-$title'),
+              controller: controller,
+              padEnds: false,
+              reverse: false,
+              itemCount: entries.length,
+              itemBuilder: (context, index) {
+                final entry = entries[index];
+                return Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: entry['_kind'] == 'business'
+                      ? MerchantCard(
+                          merchant: entry,
+                          reasonLabel: entry['isFeatured'] == true
+                              ? 'Featured'
+                              : null,
+                          isFavorite: widget.client.storage.favoriteMerchantIds
+                              .contains(entry['id']?.toString()),
+                          onFavoriteToggle: () => _toggleDiscoveryFavorite(
+                            entry['id']?.toString() ?? '',
+                          ),
+                          onProfileTap: () => _openSocialProfile({
+                            'id': entry['id'],
+                            'type': 'merchant',
+                            'name': entry['displayName'],
+                            'avatarUrl':
+                                entry['logoUrl'] ?? entry['coverImageUrl'],
+                          }),
+                          onTap: () => _openMerchant(entry['id']?.toString()),
+                        )
+                      : _discoveryProductCard(entry),
+                );
+              },
+            ),
           ),
         ),
       ],
