@@ -347,7 +347,7 @@ export class SupportService {
       [userId, ticketId]
     );
     for (const notification of notifications.rows) {
-      void this.redis.publish("app:realtime", {
+      void this.redis?.publish("app:realtime", {
         userId,
         type: "notification.read",
         data: { notificationId: notification.id, category: "other", readAt }
