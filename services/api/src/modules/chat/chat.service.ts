@@ -230,11 +230,25 @@ export class ChatService {
     };
     for (const member of members.rows) {
       if (member.user_id !== userId) {
-        await this.database.query(
-          "INSERT INTO notifications (user_id, notification_type, title, body, data) VALUES ($1,'message.received','New message',$2,$3)",
+        const notification = await this.database.query<{ id: string; created_at: Date }>(
+          "INSERT INTO notifications (user_id, notification_type, title, body, data) VALUES ($1,'message.received','New message',$2,$3) RETURNING id, created_at",
           [member.user_id, trimmed.slice(0, 160), JSON.stringify(conversationData)]
         );
-        void this.redis.publish("app:realtime", { userId: member.user_id, type: "notification.created", data: { ...conversationData, category: "message", notificationType: "message.received" } });
+        void this.redis.publish("app:realtime", {
+          userId: member.user_id,
+          type: "notification.created",
+          data: {
+            id: notification.rows[0]?.id,
+            category: "message",
+            notificationType: "message.received",
+            title: "New message",
+            body: trimmed.slice(0, 160),
+            data: conversationData,
+            readAt: null,
+            createdAt: notification.rows[0]?.created_at.toISOString() ?? createdAt,
+            ...conversationData
+          }
+        });
       }
       void this.redis.publish("app:realtime", {
         userId: member.user_id,

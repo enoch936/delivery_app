@@ -169,6 +169,7 @@ test("order chat and support chat events arrive on second client within 1s with 
   // 2) Support chat public reply arrives on both requester and support within 1s.
   const supportQuery = async (sql: string) => {
     if (sql.includes("INSERT INTO support_settings")) return { rows: [{ count: 1 }], rowCount: 1 };
+    if (sql.includes("UPDATE notifications SET read_at")) return { rows: [{ id: "support-notification-1" }], rowCount: 1 };
     if (sql.includes("FROM support_tickets t LEFT JOIN orders")) {
       return {
         rows: [{
@@ -207,6 +208,15 @@ test("order chat and support chat events arrive on second client within 1s with 
   assert.equal((custSupport.data.message as Record<string, unknown>).body, "We are checking your order now.");
   assert.equal((staffSupport.data.message as Record<string, unknown>).isInternal, false);
 
+  const supportReadNotificationPromise = waitForEvent(
+    supportWs,
+    (ev) => ev.type === "notification.read" && ev.data.notificationId === "support-notification-1",
+    1000
+  );
+  await supportService.markRead("user-support", "ticket-1", true);
+  const supportReadNotification = await supportReadNotificationPromise;
+  assert.equal(supportReadNotification.data.category, "other");
+
   // 3) Internal support note reaches support staff within 1s and NEVER leaks to requester or bystander.
   const staffInternalPromise = waitForEvent(
     supportWs,
@@ -222,5 +232,38 @@ test("order chat and support chat events arrive on second client within 1s with 
     customerEvents.some((ev) => (ev.data?.message as Record<string, unknown> | undefined)?.isInternal === true),
     false,
     "Requester must never receive internal support notes"
+  );
+  assert.equal(
+    bystanderEvents.some((ev) => ev.type === "notification.read"),
+    false,
+    "Support notification read state must only reach the reading user"
+  );
+
+  const notificationStartedAt = Date.now();
+  const customerNotificationPromise = waitForEvent(
+    customerWs,
+    (ev) => ev.type === "notification.created" && ev.data.id === "notification-1",
+    1000
+  );
+  await redis.publish("app:realtime", {
+    userId: "user-customer",
+    type: "notification.created",
+    data: {
+      id: "notification-1",
+      category: "order",
+      notificationType: "order.status.changed",
+      title: "Order update",
+      body: "Your order is ready.",
+      createdAt: new Date().toISOString()
+    }
+  });
+  const customerNotification = await customerNotificationPromise;
+  assert.ok(Date.now() - notificationStartedAt < 1000);
+  assert.equal(customerNotification.data.title, "Order update");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(
+    bystanderEvents.some((ev) => ev.type === "notification.created"),
+    false,
+    "A notification must only reach its target user"
   );
 });

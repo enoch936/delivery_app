@@ -15,14 +15,19 @@ let socket: WebSocket | null = null;
 let retryTimer = 0;
 let stopped = true;
 let attempt = 0;
+let notificationRevision = 0;
 
 function emit(event: RealtimeEvent): void {
   for (const listener of listeners) listener(event);
 }
 
 function catchUp(): void {
+  const requestedAtRevision = notificationRevision;
   void api<RealtimeSnapshot>("/v1/realtime/snapshot")
-    .then((snapshot) => emit({ type: "snapshot", data: snapshot as unknown as Record<string, unknown> }))
+    .then((snapshot) => emit({
+      type: "snapshot",
+      data: { ...(snapshot as unknown as Record<string, unknown>), __notificationRevision: requestedAtRevision }
+    }))
     .catch(() => undefined);
 }
 
@@ -50,8 +55,17 @@ function connect(): void {
       const data = parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data)
         ? parsed.data as Record<string, unknown>
         : {};
+      if (parsed.type === "notification.created" || parsed.type === "notification.read" || parsed.type === "notification.read-all" || parsed.type === "message.read") {
+        notificationRevision += 1;
+      }
       emit({ type: parsed.type, data });
-      if (parsed.type === "order.created" || parsed.type === "order.status.changed" || parsed.type === "notification.created" || parsed.type === "message.new") catchUp();
+      if (
+        parsed.type === "order.created" ||
+        parsed.type === "order.status.changed" ||
+        parsed.type === "message.new" ||
+        parsed.type === "message.read" ||
+        parsed.type === "notification.created" && data.category === "offers" && data.offerId != null
+      ) catchUp();
     } catch {
       // Ignore malformed frames and keep the authenticated connection alive.
     }
@@ -69,6 +83,7 @@ function connect(): void {
 
 export function startRealtime(): () => void {
   stopRealtime();
+  notificationRevision = 0;
   stopped = false;
   connect();
   return stopRealtime;

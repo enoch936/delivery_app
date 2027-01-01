@@ -17,7 +17,7 @@ The repository did not contain this file at the start of the redesign. Existing 
 | 9 | Add parcel controls to the admin portal | Pending |
 | 10 | Inventory platform-wide hard-coded controls for later work | Pending |
 | 11 | Fix the courier alert and driver-mode screen lock | Complete |
-| 12 | Audit and improve real-time updates by area | In progress (Audit complete; Area 1: Order & support chat) |
+| 12 | Audit and improve real-time updates by area | In progress (Audit complete; Areas 1 and 2 complete: chat/support and notifications) |
 | 13 | Correct public post links, sharing, and repost behavior | Pending |
 | 14 | Make merchant products and services use a collapsing full-screen layout | Complete |
 | 15 | Add reusable scroll-aware navigation bars | Pending |
@@ -57,11 +57,11 @@ Shared server transport: `services/api/src/modules/realtime/realtime.gateway.ts`
 
 | Screen | Current live behavior | Reconnect / missed events |
 | --- | --- | --- |
-| App shell and unread badges | Shared socket updates notification/message counts, order status cache, and post stats. | Snapshot on connect and exponential reconnect. |
+| App shell and unread badges | Shared socket applies targeted notification events to the visible badge immediately, including while the inbox is closed; duplicate IDs are ignored. | Fresh snapshot on connect/reconnect; concurrent snapshots cannot overwrite a newer socket/read update. |
 | Orders list | Order/notification events trigger an API page reload. | Reloads the list on reconnect. |
 | Order detail and courier tracking | Order events trigger a detail fetch; courier tracking uses the dedicated tracking socket. | Detail fetch and tracking resubscription on reconnect. |
 | Order chat | Participant-scoped `message.new` / `message.read`; messages are inserted or merged in place and deduplicated. | Fetches history on reconnect and merges it with concurrent events. |
-| Notifications | Notification/read/offer events trigger a page fetch. | Refetches on reconnect; list is not patched in place yet. |
+| Notifications | New notifications insert at the top of the open list; read/read-all and message-read events patch visible rows in place. The badge updates without opening this screen. | Reconnect fetches current rows and snapshot counts, merging events that arrived during the request. |
 | Parcel request and detail | Matching parcel notifications trigger request/detail fetches; courier location uses tracking sockets. | Refetches on reconnect. |
 | Support ticket list | Ticket creation inserts a row; message/status events patch and reorder known rows. Unknown ticket events trigger a list fetch. | Reloads the list on reconnect. |
 | Support ticket chat | Public messages append in place; status/read state updates live. Internal notes are ignored by customer clients. | Fetches ticket history on reconnect. |
@@ -73,17 +73,18 @@ Shared server transport: `services/api/src/modules/realtime/realtime.gateway.ts`
 
 | Screen | Current live behavior | Reconnect / missed events |
 | --- | --- | --- |
-| Home, offers, and active delivery lists | Shared socket starts after session restore and decodes order/offer/notification events, but no listeners for those types were found in these screens. | No screen-level catch-up found. |
+| Home, offers, and active delivery lists | A notification bell in the app bar shows a live unread count without opening the inbox. | Shared socket fetches authoritative unread counts on connect/reconnect and applies notification/read events in between. |
 | Delivery execution and map | Location publishing/map behavior is separate from the app event channel; order state is API driven. | No global order-event catch-up found. |
 | Order chat sheet | `message.new` inserts and deduplicates messages in place. | Fetches message history on reconnect. |
 | Support tickets and support chat | Ticket creation inserts a row; status/message events patch rows and append public messages. Internal notes are skipped in courier UI. | Reloads ticket list/detail on reconnect. |
-| Notifications, parcels, earnings, and reviews | No screen listeners found for the shared socket event types; screens load through their normal API requests. | No event-driven catch-up found. |
+| Notifications | Bell opens a courier inbox; new items insert and read events patch in place. | Reconnect refreshes the list and unread snapshot. |
+| Parcels, earnings, and reviews | Screens load through their normal API requests; parcel status events are not yet applied to these lists. | No list-specific catch-up found. |
 
 ### Merchant web
 
 | Screen | Current live behavior | Reconnect / missed events |
 | --- | --- | --- |
-| Navigation, order alert, and badges | Snapshot updates counts; merchant order notifications and order events request order/dashboard updates. | Exponential reconnect and snapshot fetch. |
+| Navigation, order alert, and badges | A notification panel shows a live unread count and live notification rows. Merchant order alerts stay visible in the board. | Exponential reconnect and snapshot catch-up; notification events received during a snapshot are preserved. |
 | Orders board and detail | Order events trigger a full list refresh. | Event-driven fetch after connection opens. |
 | Order chat | Participant-scoped `message.new` inserts in place and deduplicates. | Fetches history on connection open. |
 | Control center support list and detail | Ticket events insert/patch rows; public messages update preview and append to an open thread. | Reloads control center and selected ticket on connection open. |
@@ -94,7 +95,7 @@ Shared server transport: `services/api/src/modules/realtime/realtime.gateway.ts`
 
 | Screen | Current live behavior | Reconnect / missed events |
 | --- | --- | --- |
-| Navigation and attention counts | Shared socket reacts to order/support/social events and fetches attention data; order events signal the orders panel. | Snapshot and attention catch-up; orders list has no reconnect reconciliation. |
+| Navigation and attention counts | A notification panel shows unread count and inserts targeted notification events in place; order/support events update their existing attention counts. | Snapshot and attention catch-up; notification events received during a snapshot are preserved. |
 | Orders list and detail | Shell signals cause the list to reload on order create/status events; no per-row patch handler found. | No order-list catch-up on socket reconnect. |
 | Support queue and ticket detail | Ticket create/update/message/read events insert or patch rows and append to open threads. | Reloads queue and selected ticket on connection open. |
 | Parcel and driver request list | Loads on entry and filter changes; no parcel event subscription found. | No reconnect catch-up found. |
@@ -109,7 +110,17 @@ Shared server transport: `services/api/src/modules/realtime/realtime.gateway.ts`
 - `services/api/test/realtime.chat-support.test.ts` exercises the API services through two WebSocket clients, checks order and support delivery within one second, and verifies bystander/internal-note isolation. The existing test is now included in the API unit-test script.
 - Validation: API unit suite passed (267 tests); customer chat merge Flutter test passed; Flutter analysis passed for changed customer and courier files; merchant and admin TypeScript checks passed.
 
-Next area: **notifications**. Subsequent rollout areas remain orders/offers, parcels, social feed/inbox, and admin/operator lists.
+## Step 12 — Area 2 result: notifications
+
+- The server now includes stable notification IDs, titles, bodies, categories, payload data, read state, and creation time in targeted `notification.created` events. Read events include the notification or offer ID and timestamp; read-all carries its timestamp. Notification creation still routes to the owner user, and the gateway checks that user against the authenticated socket session.
+- Reading a support ticket now marks that user's related support notifications read and emits targeted read events, so support chat no longer leaves stale notification counts behind.
+- Customer unread badge state deduplicates event IDs, applies read actions immediately, and protects newer live updates from being overwritten by an older snapshot. The notification screen inserts event payloads and patches read state without reloading the list for each event.
+- Courier now has a persistent app-bar notification badge and inbox. It uses the shared authenticated WebSocket, applies event updates in place, and reconciles on reconnect.
+- Merchant and admin portals now show notification panels with unread counts and live rows. Their snapshots carry a revision so a response started before a notification/read event cannot erase that newer event.
+- Chat notifications now publish the durable notification ID and complete display fields, so the badge and open notification list can update without waiting for a manual visit.
+- Validation: API unit suite passed (281 tests), including targeted second-client delivery under one second and bystander isolation; customer notification tests passed (5); customer and courier Flutter analysis passed; merchant and admin TypeScript checks passed.
+
+Next area: **orders and offers**. Subsequent rollout areas remain parcels, social feed/inbox, and admin/operator lists.
 ## Step 14 result
 
 - Replaced the fixed `Column` in `MerchantScreen` (`apps/customer-mobile/lib/main.dart`) with a `NestedScrollView`: `_CollapsingStoreHeroDelegate` (minExtent 0, maxExtent 322, `ClipRect` + `OverflowBox` + opacity/translate fade) collapses and scrolls away, followed by pinned `_PinnedStoreBarDelegate` bars for the frosted Shop/Posts tab bar and Shop-only category chip row.

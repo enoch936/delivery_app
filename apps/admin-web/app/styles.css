@@ -289,6 +289,15 @@ tr:last-child td { border-bottom: 0; }
 }
 @keyframes floating-badge-pop { from { opacity: 0; transform: scale(.78); } to { opacity: 1; transform: scale(1); } }
 .floating-bar.light .floating-badge { background: #20261f; }
+.admin-notification-tools { position: fixed; z-index: 80; top: 1rem; right: 1rem; }
+.admin-notification-panel { position: fixed; z-index: 80; top: 4.5rem; right: 1rem; width: min(28rem, calc(100vw - 2rem)); max-height: min(72vh, 38rem); overflow: auto; padding: 1rem; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: 0 18px 48px rgba(24, 35, 29, .2); }
+.admin-notification-panel > header { display: flex; justify-content: space-between; align-items: center; gap: .75rem; margin-bottom: .65rem; }
+.admin-notification-panel ul { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.admin-notification-panel li { border: 1px solid var(--line); border-radius: 12px; }
+.admin-notification-panel li.unread { border-color: var(--accent); background: #fff1eb; }
+.admin-notification-panel li > button { display: grid; width: 100%; gap: .25rem; padding: .75rem; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.admin-notification-panel li span, .admin-notification-panel li small { color: var(--muted); }
+.admin-notification-panel li small { font-size: .75rem; }
 .floating-text { font-size: .68rem; font-weight: 700; white-space: nowrap; letter-spacing: -.01em; }
 .context-strip { position: sticky; top: .5rem; z-index: 25; display: flex; justify-content: flex-start; margin: 0 0 1.15rem; }
 .context-strip .floating-bar { width: auto; max-width: 100%; box-shadow: 0 10px 26px rgba(32, 38, 31, .12); }

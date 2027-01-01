@@ -9,6 +9,9 @@ enum CourierRealtimeEventType {
   connected,
   reconnected,
   notificationCreated,
+  notificationRead,
+  notificationReadAll,
+  offersChanged,
   messageNew,
   messageRead,
   supportTicketCreated,
@@ -33,14 +36,20 @@ class CourierRealtimeService {
   CourierRealtimeService({
     required this.apiBaseUrl,
     required this.accessToken,
+    required this.fetchSnapshot,
   });
 
   final String Function() apiBaseUrl;
   final String? Function() accessToken;
+  final Future<Map<String, dynamic>> Function() fetchSnapshot;
 
   final StreamController<CourierRealtimeEvent> _events =
       StreamController<CourierRealtimeEvent>.broadcast();
   final ValueNotifier<bool> connected = ValueNotifier<bool>(false);
+  final ValueNotifier<int> unreadNotificationCount = ValueNotifier<int>(0);
+  final Map<String, int> _unreadByCategory = {};
+  final Set<String> _seenNotificationIds = <String>{};
+  final Set<String> _receivedNotificationReadIds = <String>{};
 
   WebSocketChannel? _socket;
   Timer? _reconnect;
@@ -48,6 +57,9 @@ class CourierRealtimeService {
   bool _connecting = false;
   bool _hasConnected = false;
   int _retry = 0;
+  int _notificationRevision = 0;
+  bool _snapshotRefreshing = false;
+  bool _snapshotRefreshQueued = false;
 
   Stream<CourierRealtimeEvent> get events => _events.stream;
 
@@ -65,6 +77,10 @@ class CourierRealtimeService {
     _connecting = false;
     connected.value = false;
     socket?.sink.close();
+    unreadNotificationCount.value = 0;
+    _unreadByCategory.clear();
+    _seenNotificationIds.clear();
+    _receivedNotificationReadIds.clear();
   }
 
   Future<void> _connect() async {
@@ -107,6 +123,7 @@ class CourierRealtimeService {
       onDone: _scheduleReconnect,
       onError: (_) => _scheduleReconnect(),
     );
+    unawaited(_refreshSnapshot());
     if (!_disposed && !_events.isClosed) {
       _events.add(
         CourierRealtimeEvent(
@@ -131,6 +148,44 @@ class CourierRealtimeService {
       final data = rawData is Map
           ? Map<String, dynamic>.from(rawData)
           : const <String, dynamic>{};
+      if (type == 'notification.created') {
+        final id = data['id']?.toString();
+        if (data['category']?.toString() == 'offers' &&
+            data['offerId'] != null) {
+          _notificationRevision++;
+          unawaited(_refreshSnapshot());
+        } else if (id == null || _seenNotificationIds.add(id)) {
+          _notificationRevision++;
+          final category = data['category']?.toString() ?? 'other';
+          _unreadByCategory[category] = (_unreadByCategory[category] ?? 0) + 1;
+          _publishUnreadCount();
+          if (_seenNotificationIds.length > 2048) {
+            _seenNotificationIds.remove(_seenNotificationIds.first);
+          }
+        }
+      } else if (type == 'notification.read-all') {
+        _notificationRevision++;
+        _unreadByCategory.updateAll((_, _) => 0);
+        _publishUnreadCount();
+      } else if (type == 'notification.read' || type == 'offers.changed') {
+        if (type == 'notification.read') {
+          final id =
+              data['notificationId']?.toString() ?? data['offerId']?.toString();
+          if (id != null && id.isNotEmpty) {
+            _receivedNotificationReadIds.add(id);
+            if (_receivedNotificationReadIds.length > 2048) {
+              _receivedNotificationReadIds.remove(
+                _receivedNotificationReadIds.first,
+              );
+            }
+          }
+        }
+        _notificationRevision++;
+        unawaited(_refreshSnapshot());
+      } else if (type == 'message.read') {
+        _notificationRevision++;
+        unawaited(_refreshSnapshot());
+      }
       _events.add(CourierRealtimeEvent(_eventType(type), data));
     } catch (_) {
       // Ignore malformed frames so the socket stays open.
@@ -139,6 +194,9 @@ class CourierRealtimeService {
 
   CourierRealtimeEventType _eventType(String type) => switch (type) {
     'notification.created' => CourierRealtimeEventType.notificationCreated,
+    'notification.read' => CourierRealtimeEventType.notificationRead,
+    'notification.read-all' => CourierRealtimeEventType.notificationReadAll,
+    'offers.changed' => CourierRealtimeEventType.offersChanged,
     'message.new' => CourierRealtimeEventType.messageNew,
     'message.read' => CourierRealtimeEventType.messageRead,
     'support.ticket.created' => CourierRealtimeEventType.supportTicketCreated,
@@ -149,6 +207,68 @@ class CourierRealtimeService {
     'order.status.changed' => CourierRealtimeEventType.orderStatusChanged,
     _ => CourierRealtimeEventType.other,
   };
+
+  Future<void> _refreshSnapshot() async {
+    if (_disposed || accessToken() == null) return;
+    if (_snapshotRefreshing) {
+      _snapshotRefreshQueued = true;
+      return;
+    }
+    _snapshotRefreshing = true;
+    try {
+      do {
+        _snapshotRefreshQueued = false;
+        final revision = _notificationRevision;
+        final snapshot = await fetchSnapshot();
+        if (_disposed) return;
+        final raw = snapshot['unreadNotificationsByCategory'];
+        if (raw is Map && revision == _notificationRevision) {
+          _unreadByCategory
+            ..clear()
+            ..addAll(
+              raw.map(
+                (key, value) =>
+                    MapEntry(key.toString(), (value as num?)?.toInt() ?? 0),
+              ),
+            );
+          _publishUnreadCount();
+        } else if (revision != _notificationRevision) {
+          _snapshotRefreshQueued = true;
+        }
+      } while (_snapshotRefreshQueued && !_disposed);
+    } catch (_) {
+      // Reconnect and the next notification event retry the authoritative count.
+    } finally {
+      _snapshotRefreshing = false;
+      if (_snapshotRefreshQueued && !_disposed) {
+        unawaited(_refreshSnapshot());
+      }
+    }
+  }
+
+  void _publishUnreadCount() {
+    unreadNotificationCount.value = _unreadByCategory.values.fold<int>(
+      0,
+      (sum, count) => sum + count,
+    );
+  }
+
+  void markNotificationRead(String category, {String? notificationId}) {
+    if (notificationId != null &&
+        _receivedNotificationReadIds.contains(notificationId)) {
+      return;
+    }
+    final count = _unreadByCategory[category] ?? 0;
+    _unreadByCategory[category] = count > 0 ? count - 1 : 0;
+    _notificationRevision++;
+    _publishUnreadCount();
+  }
+
+  void markAllNotificationsRead() {
+    _unreadByCategory.updateAll((_, _) => 0);
+    _notificationRevision++;
+    _publishUnreadCount();
+  }
 
   void _scheduleReconnect() {
     _socket = null;
@@ -164,6 +284,7 @@ class CourierRealtimeService {
   void dispose() {
     stop();
     connected.dispose();
+    unreadNotificationCount.dispose();
     _events.close();
   }
 }

@@ -40,9 +40,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
 
   async create(input: NotificationInput, client?: PoolClient): Promise<{ id: string }> {
     const executor = client ?? this.database.getPool();
-    const result = await executor.query<{ id: string }>(
+    const result = await executor.query<{ id: string; created_at: Date }>(
       `INSERT INTO notifications (user_id, notification_type, title, body, data)
-       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+       VALUES ($1, $2, $3, $4, $5) RETURNING id, created_at`,
       [input.userId, input.type, input.title, input.body, JSON.stringify(input.data ?? {})]
     );
     const notification = result.rows[0];
@@ -71,7 +71,17 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     void this.redis.publish("app:realtime", {
       userId: input.userId,
       type: "notification.created",
-      data: { id: notification.id, category, notificationType: input.type, ...(input.data ?? {}) }
+      data: {
+        id: notification.id,
+        category,
+        notificationType: input.type,
+        title: input.title,
+        body: input.body,
+        data: input.data ?? {},
+        readAt: null,
+        createdAt: notification.created_at?.toISOString() ?? new Date().toISOString(),
+        ...(input.data ?? {})
+      }
     });
     if (orderType) {
       const eventType = input.type.endsWith("created") ? "order.created" : "order.status.changed";
@@ -362,9 +372,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
                RETURNING offer_id`, [user.user_id, offer.id]
             );
             if (!claim.rowCount) return null;
-            const notification = await client.query<{ id: string }>(
+            const notification = await client.query<{ id: string; created_at: Date }>(
               `INSERT INTO notifications (user_id,notification_type,title,body,data)
-               VALUES ($1,'offer.push',$2,$3,$4::jsonb) RETURNING id`,
+               VALUES ($1,'offer.push',$2,$3,$4::jsonb) RETURNING id,created_at`,
               [user.user_id, offer.title, offer.body, JSON.stringify({ ...offer.data, category: "offers" })]
             );
             const id = notification.rows[0]?.id;
@@ -374,12 +384,26 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
                VALUES ($1,'in_app','SENT',now()),($1,'push','QUEUED',NULL)`, [id]
             );
             await client.query("UPDATE notification_preferences SET offer_push_last_sent_at=now() WHERE user_id=$1", [user.user_id]);
-            return id;
+            return { id, createdAt: notification.rows[0]?.created_at?.toISOString() ?? new Date().toISOString() };
           });
           if (!notificationId) continue;
           sentToday += 1;
           queued += 1;
-          void this.redis.publish("app:realtime", { userId: user.user_id, type: "notification.created", data: { id: notificationId, category: "offers", notificationType: "offer.push", offerId: offer.id } });
+          void this.redis.publish("app:realtime", {
+            userId: user.user_id,
+            type: "notification.created",
+            data: {
+              id: notificationId.id,
+              category: "offers",
+              notificationType: "offer.push",
+              title: offer.title,
+              body: offer.body,
+              data: { ...offer.data, offerId: offer.id },
+              readAt: null,
+              createdAt: notificationId.createdAt,
+              offerId: offer.id
+            }
+          });
         }
       }
     } catch {
@@ -403,7 +427,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
          dismissed_at=CASE WHEN $3::boolean THEN COALESCE(notification_offer_state.dismissed_at,now()) ELSE notification_offer_state.dismissed_at END,
          updated_at=now()`, [userId, offerId, dismissed]
     );
-    void this.redis.publish("app:realtime", { userId, type: "notification.read", data: { category: "offers" } });
+    void this.redis.publish("app:realtime", {
+      userId,
+      type: "notification.read",
+      data: { category: "offers", offerId, readAt: new Date().toISOString() }
+    });
   }
 
   async markRead(userId: string, notificationId: string): Promise<void> {
@@ -412,7 +440,15 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       [notificationId, userId]
     );
     if (result.rowCount === 0) throw new NotFoundException("Notification not found.");
-    void this.redis.publish("app:realtime", { userId, type: "notification.read", data: { category: notificationCategory(result.rows[0]?.notification_type ?? "", result.rows[0]?.data) } });
+    void this.redis.publish("app:realtime", {
+      userId,
+      type: "notification.read",
+      data: {
+        notificationId,
+        category: notificationCategory(result.rows[0]?.notification_type ?? "", result.rows[0]?.data),
+        readAt: new Date().toISOString()
+      }
+    });
   }
 
   async markAllRead(userId: string): Promise<void> {
@@ -424,7 +460,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
        ON CONFLICT (user_id,offer_id) DO UPDATE SET read_at=COALESCE(notification_offer_state.read_at,now()),updated_at=now()`,
       [userId, offers.map((offer) => offer.id)]
     );
-    void this.redis.publish("app:realtime", { userId, type: "notification.read-all", data: {} });
+    void this.redis.publish("app:realtime", {
+      userId,
+      type: "notification.read-all",
+      data: { readAt: new Date().toISOString() }
+    });
   }
 
   async getPreferences(userId: string) {

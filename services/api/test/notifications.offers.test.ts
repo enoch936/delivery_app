@@ -82,6 +82,7 @@ test("offer push dispatch rechecks opt-in and cap inside a per-user transaction"
 
 test("offer push opt-in gates push delivery creation", async () => {
   const queries: Array<{ sql: string; values: readonly unknown[] }> = [];
+  const published: Array<{ channel: string; payload: unknown }> = [];
   const database = {
     query: async (sql: string, values: readonly unknown[] = []) => {
       queries.push({ sql, values });
@@ -89,17 +90,39 @@ test("offer push opt-in gates push delivery creation", async () => {
     },
     getPool: () => ({ query: async (sql: string, values: readonly unknown[] = []) => {
       queries.push({ sql, values });
-      if (sql.includes("INSERT INTO notifications")) return { rows: [{ id: "notification-1" }], rowCount: 1 };
+      if (sql.includes("INSERT INTO notifications")) return { rows: [{ id: "notification-1", created_at: new Date("2026-12-30T12:00:00.000Z") }], rowCount: 1 };
       return { rows: [], rowCount: 1 };
     } })
   } as unknown as DatabaseService;
   const push = { flushPending: async () => undefined } as unknown as PushService;
-  const redis = { publish: async () => undefined } as unknown as RedisService;
+  const redis = { publish: async (channel: string, payload: unknown) => { published.push({ channel, payload }); } } as unknown as RedisService;
   const service = new NotificationsService(database, push, redis);
 
-  await service.create({ userId: "user-1", type: "offer.available", title: "Lunch deal", body: "Available today" });
+  await service.create({ userId: "user-1", type: "offer.available", title: "Lunch deal", body: "Available today", data: { offerId: "offer-1" } });
 
   const delivery = queries.find((query) => query.sql.includes("INSERT INTO notification_deliveries"));
   assert.match(delivery?.sql ?? "", /np\.promotions AND np\.offer_push_enabled/);
   assert.equal(delivery?.values[2], true);
+  assert.equal(published.length, 1);
+  assert.equal(published[0]?.channel, "app:realtime");
+  const event = published[0]?.payload as { userId?: string; type?: string; data?: Record<string, unknown> };
+  assert.equal(event.userId, "user-1");
+  assert.equal(event.type, "notification.created");
+  assert.deepEqual({
+    id: event.data?.id,
+    category: event.data?.category,
+    title: event.data?.title,
+    body: event.data?.body,
+    createdAt: event.data?.createdAt,
+    offerId: event.data?.offerId,
+    nestedOfferId: (event.data?.data as Record<string, unknown> | undefined)?.offerId
+  }, {
+    id: "notification-1",
+    category: "offers",
+    title: "Lunch deal",
+    body: "Available today",
+    createdAt: "2026-12-30T12:00:00.000Z",
+    offerId: "offer-1",
+    nestedOfferId: "offer-1"
+  });
 });

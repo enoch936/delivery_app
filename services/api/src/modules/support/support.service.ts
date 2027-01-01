@@ -339,6 +339,20 @@ export class SupportService {
     const last = msg.rows[0] as { id: string; created_at: Date } | undefined;
     const readAt = new Date().toISOString();
     await this.database.query(`UPDATE support_tickets SET ${column} = now(), ${idColumn} = COALESCE($2::uuid, ${idColumn}), updated_at = now() WHERE id = $1`, [ticketId, last?.id ?? null]);
+    const notifications = await this.database.query<{ id: string }>(
+      `UPDATE notifications SET read_at = COALESCE(read_at, now())
+       WHERE user_id = $1 AND notification_type LIKE 'support.%'
+         AND data->>'ticketId' = $2 AND read_at IS NULL
+       RETURNING id`,
+      [userId, ticketId]
+    );
+    for (const notification of notifications.rows) {
+      void this.redis.publish("app:realtime", {
+        userId,
+        type: "notification.read",
+        data: { notificationId: notification.id, category: "other", readAt }
+      });
+    }
     await this.audit.record({ actorUserId: userId, action: "support.ticket_read", entityType: "support_ticket", entityId: ticketId, requestId: null, metadata: { staff, lastMessageId: last?.id ?? null } });
     void this.publishSupportEvent("support.ticket.read", ticket, { staff, readAt, lastMessageId: last?.id ?? null, actorUserId: userId });
     return { ok: true, readAt, lastMessageId: last?.id ?? null };

@@ -37,6 +37,7 @@ import 'account/account_screen.dart';
 import 'account/address_map_picker.dart';
 import 'account/support_screen.dart';
 import 'account/notifications_screen.dart';
+import 'realtime/unread_notification_counts.dart';
 import 'app_localizations.dart';
 import 'app_storage.dart';
 export 'performance/cache_policy.dart';
@@ -2564,42 +2565,14 @@ class _CustomerHomeState extends State<CustomerHome> {
                                 IconButton(
                                   tooltip: 'Notifications',
                                   onPressed: openNotifications,
-                                  icon: ValueListenableBuilder<Map<String, int>>(
+                                  icon: RealtimeNotificationBadge(
                                     valueListenable: widget
                                         .client
                                         .realtime
                                         .unreadNotificationsByCategory,
-                                    builder: (context, counts, _) {
-                                      final total = counts.values.fold<int>(
-                                        0,
-                                        (sum, count) => sum + count,
-                                      );
-                                      return AnimatedSwitcher(
-                                        duration: const Duration(
-                                          milliseconds: 180,
-                                        ),
-                                        transitionBuilder: (child, animation) => FadeTransition(
-                                          opacity: animation,
-                                          child: ScaleTransition(
-                                            scale: Tween<double>(
-                                              begin: 0.82,
-                                              end: 1,
-                                            ).animate(animation),
-                                            child: child,
-                                          ),
-                                        ),
-                                        child: Badge(
-                                          key: ValueKey(total),
-                                          isLabelVisible: total > 0,
-                                          label: Text(
-                                            total > 99 ? '99+' : '$total',
-                                          ),
-                                          child: const Icon(
-                                            Icons.notifications_none_rounded,
-                                          ),
-                                        ),
-                                      );
-                                    },
+                                    child: const Icon(
+                                      Icons.notifications_none_rounded,
+                                    ),
                                   ),
                                 ),
                                 if (index != 0) ...[

@@ -33,6 +33,8 @@ import 'offer_alert.dart';
 import 'push_service.dart';
 import 'security/app_security.dart';
 
+part 'notifications_screen.dart';
+
 /// Visible connecting state with timeout and retry for courier loading screens.
 class CourierConnectingLoader extends StatefulWidget {
   const CourierConnectingLoader({
@@ -539,6 +541,7 @@ class ApiClient {
   late final CourierRealtimeService realtime = CourierRealtimeService(
     apiBaseUrl: () => apiBaseUrl,
     accessToken: () => accessToken,
+    fetchSnapshot: () async => asMap(await get('/v1/realtime/snapshot')),
   );
   Session? session;
   bool _flushing = false;
@@ -2325,6 +2328,22 @@ class _CourierHomeState extends State<CourierHome> with WidgetsBindingObserver {
       appBar: AppBar(
         title: Text([l10n.today, l10n.earnings, l10n.profile][index]),
         actions: [
+          ValueListenableBuilder<int>(
+            valueListenable: widget.client.realtime.unreadNotificationCount,
+            builder: (context, unread, _) => IconButton(
+              tooltip: unread == 0 ? 'Notifications' : '$unread notifications',
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => CourierNotificationsScreen(client: widget.client),
+                ),
+              ),
+              icon: Badge(
+                isLabelVisible: unread > 0,
+                label: Text(unread > 99 ? '99+' : '$unread'),
+                child: const Icon(Icons.notifications_none_rounded),
+              ),
+            ),
+          ),
           if (pendingCount > 0)
             Padding(
               padding: const EdgeInsets.only(right: 4),

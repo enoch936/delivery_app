@@ -23,6 +23,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
   static const _pageSize = 50;
   final ScrollController _scroll = ScrollController();
   List<Map<String, dynamic>> _items = [];
+  final Map<String, Map<String, dynamic>> _liveOverrides = {};
   _NotificationFilter _filter = _NotificationFilter.all;
   StreamSubscription<RealtimeEvent>? _realtime;
   Timer? _offerClock;
@@ -46,11 +47,15 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       if (mounted) setState(() {});
     });
     _realtime = widget.client.realtime.events.listen((event) {
-      if (event.type == RealtimeEventType.notificationCreated ||
-          event.type == RealtimeEventType.notificationRead ||
-          event.type == RealtimeEventType.notificationReadAll ||
-          event.type == RealtimeEventType.messageRead ||
-          event.type == RealtimeEventType.offersChanged ||
+      if (event.type == RealtimeEventType.notificationCreated) {
+        if (!_insertLiveNotification(event.data)) unawaited(_load());
+      } else if (event.type == RealtimeEventType.notificationRead) {
+        _applyReadEvent(event.data);
+      } else if (event.type == RealtimeEventType.notificationReadAll) {
+        _applyReadAllEvent();
+      } else if (event.type == RealtimeEventType.messageRead) {
+        _markConversationNotificationsRead(event.data);
+      } else if (event.type == RealtimeEventType.offersChanged ||
           event.type == RealtimeEventType.reconnected) {
         unawaited(_load());
       }
@@ -125,14 +130,15 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       final page = asList(result['items']);
       if (!mounted || requestEpoch != _filterEpoch) return;
       setState(() {
+        final loaded = page;
         if (append) {
           final existing = _items.map((item) => item['id']?.toString()).toSet();
-          _items = [
+          _items = _mergeLiveOverrides([
             ..._items,
             ...page.where((item) => !existing.contains(item['id']?.toString())),
-          ];
+          ]);
         } else {
-          _items = page;
+          _items = _mergeLiveOverrides(loaded).take(_pageSize).toList();
         }
         _hasMore = page.length == _pageSize;
       });
@@ -151,6 +157,126 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
         unawaited(_load());
       }
     }
+  }
+
+  List<Map<String, dynamic>> _mergeLiveOverrides(
+    List<Map<String, dynamic>> page,
+  ) {
+    final merged = <String, Map<String, dynamic>>{
+      for (final item in page)
+        if (item['id'] != null) item['id'].toString(): item,
+    };
+    for (final item in _liveOverrides.values) {
+      if (_filter == _NotificationFilter.all ||
+          item['category']?.toString() == _filter.name) {
+        final id = item['id'].toString();
+        merged[id] = {...item, ...?merged[id]};
+      }
+    }
+    final result = merged.values.toList()
+      ..sort(
+        (a, b) => (b['createdAt']?.toString() ?? '').compareTo(
+          a['createdAt']?.toString() ?? '',
+        ),
+      );
+    return result;
+  }
+
+  bool _insertLiveNotification(Map<String, dynamic> eventData) {
+    final notificationId = eventData['id']?.toString();
+    final category = eventData['category']?.toString() ?? 'other';
+    final id = category == 'offers' && eventData['offerId'] != null
+        ? eventData['offerId'].toString()
+        : notificationId;
+    final title = eventData['title']?.toString();
+    final body = eventData['body']?.toString();
+    final createdAt = eventData['createdAt']?.toString();
+    if (id == null || id.isEmpty || title == null || createdAt == null) {
+      return false;
+    }
+    final item = <String, dynamic>{
+      'id': id,
+      'type': eventData['notificationType']?.toString() ?? 'notification',
+      'category': category,
+      'title': title,
+      'body': body ?? '',
+      'data': asMap(eventData['data']),
+      'readAt': eventData['readAt'],
+      'createdAt': createdAt,
+    };
+    _liveOverrides[id] = item;
+    if (!mounted ||
+        (_filter != _NotificationFilter.all &&
+            item['category'] != _filter.name)) {
+      return true;
+    }
+    setState(
+      () => _items = _mergeLiveOverrides([
+        item,
+        ..._items.where((current) => current['id']?.toString() != id),
+      ]).take(_pageSize).toList(),
+    );
+    return true;
+  }
+
+  void _applyReadEvent(Map<String, dynamic> eventData) {
+    final category = eventData['category']?.toString() ?? 'other';
+    final id =
+        eventData['notificationId']?.toString() ??
+        (category == 'offers' ? eventData['offerId']?.toString() : null);
+    if (id == null || id.isEmpty) return;
+    final index = _items.indexWhere((item) => item['id']?.toString() == id);
+    if (index < 0) return;
+    final current = _items[index];
+    final updated = {
+      ...current,
+      'readAt':
+          eventData['readAt']?.toString() ?? DateTime.now().toIso8601String(),
+    };
+    _liveOverrides[id] = updated;
+    if (mounted) {
+      setState(() {
+        _items = [
+          for (var i = 0; i < _items.length; i++)
+            i == index ? updated : _items[i],
+        ];
+      });
+    }
+  }
+
+  void _applyReadAllEvent() {
+    final readAt = DateTime.now().toIso8601String();
+    final updated = _items
+        .map((item) => {...item, 'readAt': item['readAt'] ?? readAt})
+        .toList();
+    for (final item in updated) {
+      _liveOverrides[item['id'].toString()] = item;
+    }
+    if (mounted) setState(() => _items = updated);
+  }
+
+  void _markConversationNotificationsRead(Map<String, dynamic> eventData) {
+    final conversationId = eventData['conversationId']?.toString();
+    if (conversationId == null || conversationId.isEmpty) return;
+    final readerUserId = eventData['userId']?.toString();
+    final viewerUserId = asMap(widget.client.session?.user)['id']?.toString();
+    if (readerUserId != null && readerUserId != viewerUserId) return;
+    final readAt =
+        eventData['readAt']?.toString() ?? DateTime.now().toIso8601String();
+    var changed = false;
+    final updated = _items.map((item) {
+      final data = asMap(item['data']);
+      if (item['category']?.toString() != 'message' ||
+          data['conversationId']?.toString() != conversationId ||
+          item['readAt'] != null) {
+        return item;
+      }
+      changed = true;
+      final next = {...item, 'readAt': readAt};
+      _liveOverrides[item['id'].toString()] = next;
+      return next;
+    }).toList();
+    if (changed && mounted) setState(() => _items = updated);
   }
 
   Future<bool> _markRead(Map<String, dynamic> item) async {
@@ -179,7 +305,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
             )
             .toList();
       });
-      widget.client.realtime.markNotificationRead(category);
+      widget.client.realtime.markNotificationRead(category, notificationId: id);
       return true;
     } catch (cause) {
       if (mounted) {
@@ -197,7 +323,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       await widget.client.post(
         '/v1/notifications/offers/${Uri.encodeComponent(id)}/dismiss',
       );
-      widget.client.realtime.markNotificationRead('offers');
+      widget.client.realtime.markNotificationRead('offers', notificationId: id);
       return true;
     } catch (cause) {
       if (mounted) {
@@ -443,7 +569,10 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
           onTap: () => unawaited(_open(item)),
           dense: true,
           visualDensity: const VisualDensity(vertical: -1),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
+          ),
           leading: CircleAvatar(
             backgroundColor: color.surface,
             child: Icon(
@@ -626,7 +755,8 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
                   item['title']?.toString() ?? 'Special offer',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w800),
                 ),
                 if (merchantName != null && merchantName.isNotEmpty) ...[
                   const SizedBox(height: 3),
@@ -1051,7 +1181,12 @@ class _NotificationPreferencesScreenState
       ),
       body: Builder(
         builder: (context) {
-          if (loading) return AccountLoadingWithRetry(onRetry: _load, message: 'Loading notification settings…');
+          if (loading) {
+            return AccountLoadingWithRetry(
+              onRetry: _load,
+              message: 'Loading notification settings…',
+            );
+          }
           if (error != null) {
             return ListView(
               padding: const EdgeInsets.all(20),

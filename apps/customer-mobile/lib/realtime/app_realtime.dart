@@ -36,21 +36,17 @@ class AppRealtimeService {
 
   final ApiClient client;
   final unreadMessages = ValueNotifier<int>(0);
-  final unreadNotificationsByCategory = ValueNotifier<Map<String, int>>({
-    'order': 0,
-    'social': 0,
-    'message': 0,
-    'community': 0,
-    'offers': 0,
-    'other': 0,
-  });
+  final UnreadNotificationCounts _notificationCounts =
+      UnreadNotificationCounts();
+  ValueNotifier<Map<String, int>> get unreadNotificationsByCategory =>
+      _notificationCounts.value;
   final activeOrderStatuses = ValueNotifier<Map<String, String>>({});
   final postStats = ValueNotifier<Map<String, Map<String, dynamic>>>({});
   final StreamController<RealtimeEvent> _events = StreamController.broadcast();
   final Map<String, void Function(Map<String, dynamic>)> _trackingSubscribers =
       {};
   final Map<String, ({String? channelId, int sinceSeq})>
-      _communitySubscriptions = {};
+  _communitySubscriptions = {};
   final Map<String, int> _communityCursors = {};
   WebSocketChannel? _socket;
   Timer? _reconnect;
@@ -58,6 +54,9 @@ class AppRealtimeService {
   int _retry = 0;
   bool _connecting = false;
   bool _hasConnected = false;
+  bool _snapshotRefreshing = false;
+  bool _snapshotRefreshQueued = false;
+  final Set<String> _receivedNotificationReadIds = <String>{};
 
   Stream<RealtimeEvent> get events => _events.stream;
 
@@ -161,7 +160,10 @@ class AppRealtimeService {
       }
       if (type == 'community.typing') {
         _events.add(
-          RealtimeEvent(RealtimeEventType.communityTyping, _typingPayload(data)),
+          RealtimeEvent(
+            RealtimeEventType.communityTyping,
+            _typingPayload(data),
+          ),
         );
         return;
       }
@@ -194,12 +196,16 @@ class AppRealtimeService {
       if (type == 'community.event') {
         if (_isCommunityTyping(data)) {
           _events.add(
-            RealtimeEvent(RealtimeEventType.communityTyping, _typingPayload(data)),
+            RealtimeEvent(
+              RealtimeEventType.communityTyping,
+              _typingPayload(data),
+            ),
           );
           return;
         }
         final communityId = data['communityId']?.toString();
-        final seq = (envelope['seq'] as num?)?.toInt() ??
+        final seq =
+            (envelope['seq'] as num?)?.toInt() ??
             (data['seq'] as num?)?.toInt();
         if (communityId != null && seq != null) {
           final last = _communityCursors[communityId] ?? 0;
@@ -233,10 +239,12 @@ class AppRealtimeService {
             ? (data['category']?.toString() ?? 'other')
             : 'order';
         if (type == 'notification.created') {
-          unreadNotificationsByCategory.value = {
-            ...unreadNotificationsByCategory.value,
-            category: (unreadNotificationsByCategory.value[category] ?? 0) + 1,
-          };
+          if (category == 'offers' && data['offerId'] != null) {
+            _notificationCounts.noteEvent();
+            unawaited(_refreshSnapshot());
+          } else {
+            _notificationCounts.applyCreated(category, data['id']?.toString());
+          }
         }
         if (category == 'order') {
           _setOrderStatus(
@@ -254,6 +262,18 @@ class AppRealtimeService {
         }
       } else if (type == 'message.read' ||
           type.startsWith('notification.read')) {
+        if (type == 'notification.read') {
+          final id =
+              data['notificationId']?.toString() ?? data['offerId']?.toString();
+          if (id != null && id.isNotEmpty) {
+            _receivedNotificationReadIds.add(id);
+            if (_receivedNotificationReadIds.length > 2048) {
+              _receivedNotificationReadIds.remove(
+                _receivedNotificationReadIds.first,
+              );
+            }
+          }
+        }
         unawaited(_refreshSnapshot());
       } else if (type == 'offers.changed') {
         unawaited(_refreshSnapshot());
@@ -264,10 +284,12 @@ class AppRealtimeService {
 
   bool _isCommunityTyping(Map<String, dynamic> data) {
     final nested = asMap(data['payload']);
-    final eventType = (data['eventType'] ??
-        nested['eventType'] ??
-        data['type'] ??
-        nested['type'])?.toString();
+    final eventType =
+        (data['eventType'] ??
+                nested['eventType'] ??
+                data['type'] ??
+                nested['type'])
+            ?.toString();
     return eventType == 'community.typing';
   }
 
@@ -317,18 +339,16 @@ class AppRealtimeService {
     postStats.value = {...postStats.value, ...stats};
   }
 
-  void markNotificationRead(String category) {
-    final next = Map<String, int>.from(unreadNotificationsByCategory.value);
-    final count = next[category] ?? 0;
-    next[category] = count > 0 ? count - 1 : 0;
-    unreadNotificationsByCategory.value = next;
+  void markNotificationRead(String category, {String? notificationId}) {
+    if (notificationId != null &&
+        _receivedNotificationReadIds.contains(notificationId)) {
+      return;
+    }
+    _notificationCounts.markRead(category);
   }
 
   void markAllNotificationsRead() {
-    unreadNotificationsByCategory.value = {
-      for (final category in unreadNotificationsByCategory.value.keys)
-        category: 0,
-    };
+    _notificationCounts.markAllRead();
   }
 
   Future<void> refreshSnapshot() => _refreshSnapshot();
@@ -406,18 +426,50 @@ class AppRealtimeService {
 
   Future<void> _refreshSnapshot() async {
     if (client.session == null || _disposed) return;
+    if (_snapshotRefreshing) {
+      _snapshotRefreshQueued = true;
+      return;
+    }
+    _snapshotRefreshing = true;
     try {
-      final snapshot = asMap(await client.get('/v1/realtime/snapshot'));
-      final counts = asMap(snapshot['unreadNotificationsByCategory']);
-      unreadNotificationsByCategory.value = counts.map(
-        (key, value) => MapEntry(key, (value as num?)?.toInt() ?? 0),
-      );
-      unreadMessages.value = (snapshot['unreadMessages'] as num?)?.toInt() ?? 0;
-      activeOrderStatuses.value = asMap(snapshot['activeOrderStatuses'])
-          .map((key, value) => MapEntry(key, value.toString()));
-      postStats.value = asMap(snapshot['postStats'])
-          .map((key, value) => MapEntry(key, asMap(value)));
-    } catch (_) {}
+      do {
+        _snapshotRefreshQueued = false;
+        final notificationRevision = _notificationCounts.revision;
+        final snapshot = asMap(
+          await client.getWithOptions(
+            '/v1/realtime/snapshot',
+            cacheResponse: false,
+            conditional: false,
+          ),
+        );
+        if (_disposed) return;
+        if (notificationRevision == _notificationCounts.revision) {
+          final rawCounts = asMap(snapshot['unreadNotificationsByCategory']);
+          _notificationCounts.applySnapshot(
+            rawCounts.map(
+              (key, value) => MapEntry(key, (value as num?)?.toInt() ?? 0),
+            ),
+          );
+        } else {
+          // A notification or read event landed while this snapshot was in
+          // flight. Keep the live value and take one fresh server snapshot.
+          _snapshotRefreshQueued = true;
+        }
+        unreadMessages.value =
+            (snapshot['unreadMessages'] as num?)?.toInt() ?? 0;
+        activeOrderStatuses.value = asMap(snapshot['activeOrderStatuses'])
+            .map((key, value) => MapEntry(key, value.toString()));
+        postStats.value = asMap(snapshot['postStats'])
+            .map((key, value) => MapEntry(key, asMap(value)));
+      } while (_snapshotRefreshQueued && !_disposed);
+    } catch (_) {
+      // The next reconnect or read event retries the authoritative snapshot.
+    } finally {
+      _snapshotRefreshing = false;
+      if (_snapshotRefreshQueued && !_disposed) {
+        unawaited(_refreshSnapshot());
+      }
+    }
   }
 
   void _scheduleReconnect() {
@@ -433,7 +485,7 @@ class AppRealtimeService {
   void dispose() {
     stop();
     unreadMessages.dispose();
-    unreadNotificationsByCategory.dispose();
+    _notificationCounts.dispose();
     activeOrderStatuses.dispose();
     postStats.dispose();
     _events.close();
