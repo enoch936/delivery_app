@@ -8,6 +8,7 @@ export class RedisService implements OnModuleDestroy {
   private client: RedisClientType | null = null;
   private connecting: Promise<RedisClientType | null> | null = null;
   private warned = false;
+  private readonly localSubscribers = new Map<string, Set<(payload: unknown) => void>>();
 
   get configured(): boolean {
     return Boolean(readRuntimeConfig().redisUrl);
@@ -105,17 +106,22 @@ export class RedisService implements OnModuleDestroy {
 
   async publish(channel: string, payload: unknown): Promise<void> {
     const client = await this.getClient();
-    if (!client) return;
+    if (!client) {
+      this.publishLocally(channel, payload);
+      return;
+    }
     try {
       await client.publish(channel, JSON.stringify(payload));
     } catch (error) {
       this.warnOnce(`Redis publish failed: ${messageOf(error)}`);
+      this.publishLocally(channel, payload);
     }
   }
 
   async subscribe(channel: string, onMessage: (payload: unknown) => void): Promise<() => Promise<void>> {
+    const unsubscribeLocally = this.subscribeLocally(channel, onMessage);
     const url = readRuntimeConfig().redisUrl;
-    if (!url) return async () => undefined;
+    if (!url) return async () => unsubscribeLocally();
     try {
       const subscriber = createClient({
         url,
@@ -126,10 +132,34 @@ export class RedisService implements OnModuleDestroy {
       await subscriber.subscribe(channel, (message) => {
         try { onMessage(JSON.parse(message)); } catch { /* ignore malformed */ }
       });
-      return async () => { await subscriber.unsubscribe(channel).catch(() => undefined); await subscriber.quit().catch(() => undefined); };
+      return async () => {
+        unsubscribeLocally();
+        await subscriber.unsubscribe(channel).catch(() => undefined);
+        await subscriber.quit().catch(() => undefined);
+      };
     } catch (error) {
       this.warnOnce(`Redis subscribe unavailable: ${messageOf(error)}`);
-      return async () => undefined;
+      return async () => unsubscribeLocally();
+    }
+  }
+
+  private subscribeLocally(channel: string, onMessage: (payload: unknown) => void): () => void {
+    const subscribers = this.localSubscribers.get(channel) ?? new Set<(payload: unknown) => void>();
+    subscribers.add(onMessage);
+    this.localSubscribers.set(channel, subscribers);
+    return () => {
+      subscribers.delete(onMessage);
+      if (subscribers.size === 0) this.localSubscribers.delete(channel);
+    };
+  }
+
+  private publishLocally(channel: string, payload: unknown): void {
+    for (const onMessage of this.localSubscribers.get(channel) ?? []) {
+      try {
+        onMessage(payload);
+      } catch (error) {
+        this.warnOnce(`Local realtime delivery failed: ${messageOf(error)}`);
+      }
     }
   }
 
