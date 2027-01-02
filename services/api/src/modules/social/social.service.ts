@@ -780,13 +780,14 @@ export class SocialService {
     return created;
   }
 
-  async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false, authorUserId?: string, cursorValue?: string) {
+  async feed(userId: string, limit: number, offset: number, communityId?: string, entity?: Readonly<{ merchantId?: string; businessAccountId?: string }>, manageEntity = false, authorUserId?: string, cursorValue?: string, search?: string, trending = false) {
     const lim = Math.min(Math.max(limit, 1), 50);
-    const cursor = decodeKeysetCursor(cursorValue);
+    const cursor = trending ? null : decodeKeysetCursor(cursorValue);
     const off = cursor ? 0 : Math.max(offset, 0);
+    const q = clean(search)?.replace(/[%_\\]+/g, " ").trim().toLowerCase() || null;
     if (communityId) await this.requireCommunityReadable(userId, communityId);
     const version = await this.feedVersion();
-    const cacheKey = !communityId && !entity && !manageEntity && !authorUserId
+    const cacheKey = !communityId && !entity && !manageEntity && !authorUserId && !q && !trending
       ? `social:feed:v${version}:${cacheKeyPart({ userId, lim, off, cursor: cursorValue ?? null })}`
       : null;
     if (cacheKey && this.redis) {
@@ -801,6 +802,14 @@ export class SocialService {
       params.push(cursor.createdAt, cursor.id);
       cursorFilter = ` AND (p.created_at < $${timeParam}::timestamptz OR (p.created_at = $${timeParam}::timestamptz AND p.id < $${idParam}::uuid))`;
     }
+    let searchFilter = "";
+    if (q) {
+      const qParam = params.length + 1;
+      params.push(`%${q}%`);
+      searchFilter = ` AND (p.body ILIKE $${qParam} OR COALESCE(c.name,'') ILIKE $${qParam} OR COALESCE(pr.display_name,'') ILIKE $${qParam} OR COALESCE(m.display_name,ba.display_name,u.display_name) ILIKE $${qParam})`;
+    }
+    const trendingFilter = trending ? " AND p.created_at>=now()-interval '30 days'" : "";
+    const engagement = `((SELECT count(*) FROM social_post_likes l WHERE l.post_id=p.id)*3 + (SELECT count(*) FROM social_post_comments co WHERE co.post_id=p.id AND co.deleted_at IS NULL AND co.is_hidden=false)*2 + (SELECT count(DISTINCT sh.user_id) FROM social_post_shares sh WHERE sh.post_id=p.id) + (SELECT count(*) FROM social_posts rp WHERE rp.repost_of_post_id=p.id AND rp.is_hidden=false))`;
     const result = await this.database.query<Record<string, unknown>>(
       `SELECT p.id,p.author_user_id,
          ((p.author_merchant_id IS NULL AND p.author_business_account_id IS NULL AND p.author_user_id=$1)
@@ -878,9 +887,9 @@ export class SocialService {
            SELECT 1 FROM social_entity_follows f WHERE f.follower_user_id=$1 AND f.business_account_id=p.author_business_account_id AND f.status='accepted'))
          AND (p.community_id IS NULL OR c.visibility='public' OR EXISTS (
            SELECT 1 FROM social_community_members cm WHERE cm.community_id=p.community_id AND cm.user_id=$1 AND cm.status='active'))
-         AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id))
-                 ${cursorFilter}
-        ORDER BY p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, params
+          AND NOT EXISTS (SELECT 1 FROM social_blocks b WHERE (b.blocker_user_id=p.author_user_id AND b.blocked_user_id=$1) OR (b.blocker_user_id=$1 AND b.blocked_user_id=p.author_user_id))
+                  ${cursorFilter}${searchFilter}${trendingFilter}
+         ORDER BY ${trending ? `${engagement} DESC,` : ''}p.created_at DESC,p.id DESC LIMIT $3 OFFSET $4`, params
     );
     const lastRow = result.rows[result.rows.length - 1];
     const value: SocialFeedResult = {
@@ -1585,6 +1594,11 @@ export class SocialService {
     const value = { items: result.rows.map((row) => ({ id: row.id, name: row.display_name, merchantId: row.merchant_id, merchantName: row.merchant_name, priceMinor: Number(row.base_price_minor), currency: row.currency, categorySlug: row.category_slug, engagement: row.engagement })) };
     if (this.redis) void this.redis.setJson(cacheKey, value, READ_CACHE_TTL_SECONDS);
     return value;
+  }
+
+  async trendingPosts(userId: string, limit: number) {
+    const result = await this.feed(userId, limit, 0, undefined, undefined, false, undefined, undefined, undefined, true);
+    return { items: result.items };
   }
 
   private slugifyCommunityName(value: string) {

@@ -3,8 +3,6 @@ import 'dart:convert';
 
 import 'package:customer_mobile/app_storage.dart';
 import 'package:customer_mobile/main.dart';
-import 'package:customer_mobile/performance/feed_cache.dart';
-import 'package:customer_mobile/performance/read_cache_policy.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;

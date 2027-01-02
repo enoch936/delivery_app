@@ -546,31 +546,23 @@ class _CommunityManagementScreenState
   }
 
   Widget _chatTab() {
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView(
-        padding: const EdgeInsets.only(top: 8),
-        children: [
-          CommunityChatWidget(
-            key: const Key('community-management-chat'),
-            client: widget.client,
-            communityId: communityId,
-            channels: channels,
-            selectedChannelId: selectedChannelId,
-            onChannelChanged: (id) => setState(() => selectedChannelId = id),
-            isManager: _isManager,
-            canPost: isMember,
-            communityType: details['communityType']?.toString() ?? 'group',
-            realtime: widget.client.realtime,
-            memberNames: {
-              for (final m in members)
-                if (m['userId'] != null)
-                  m['userId'].toString():
-                      (m['displayName']?.toString() ?? 'Member'),
-            },
-          ),
-        ],
-      ),
+    return CommunityChatWidget(
+      key: const Key('community-management-chat'),
+      client: widget.client,
+      communityId: communityId,
+      channels: channels,
+      selectedChannelId: selectedChannelId,
+      onChannelChanged: (id) => setState(() => selectedChannelId = id),
+      isManager: _isManager,
+      canPost: isMember,
+      communityType: details['communityType']?.toString() ?? 'group',
+      realtime: widget.client.realtime,
+      memberNames: {
+        for (final m in members)
+          if (m['userId'] != null)
+            m['userId'].toString():
+                (m['displayName']?.toString() ?? 'Member'),
+      },
     );
   }
 

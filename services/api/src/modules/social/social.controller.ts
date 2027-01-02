@@ -321,7 +321,7 @@ export class SocialController {
   @Get("feed")
   @Header("Cache-Control", "private, max-age=15, stale-while-revalidate=60")
   feed(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
-    return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0,undefined,undefined,false,undefined,query.cursor);
+    return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0,undefined,undefined,false,undefined,query.cursor,query.q);
   }
 
   @Get("posts/:postId")
@@ -361,6 +361,12 @@ export class SocialController {
   @Get("communities/:communityId/posts")
   communityFeed(@Req() request: AuthenticatedRequest, @Param("communityId", ParseUUIDPipe) id: string, @Query() query: PageQuery) {
     return this.social.feed(requireUser(request).id,query.limit ?? 20,query.offset ?? 0,id);
+  }
+
+  @Get("trending/posts")
+  @Header("Cache-Control", "private, max-age=15, stale-while-revalidate=60")
+  trendingPosts(@Req() request: AuthenticatedRequest, @Query() query: PageQuery) {
+    return this.social.trendingPosts(requireUser(request).id,query.limit ?? 20);
   }
 
   @Get("trending")

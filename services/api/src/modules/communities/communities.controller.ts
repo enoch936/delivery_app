@@ -83,6 +83,7 @@ class InviteDto {
   @IsOptional() @IsDateString() expiresAt?: string | null;
 }
 class CommunityMediaDto {
+  @IsOptional() @IsString() @Length(1, 255) fileName?: string;
   @IsString() @Length(1, 128) contentType!: string;
   @IsString() @Length(16, 12_000_000) dataBase64!: string;
 }

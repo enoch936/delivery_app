@@ -84,6 +84,7 @@ part 'social/community_page.dart';
 part 'social/community_management_sheet.dart';
 part 'social/onboarding_screen.dart';
 part 'social/social_api_limits.dart';
+part 'social/social_search_screen.dart';
 part 'realtime/app_realtime.dart';
 
 /// Booking-first businesses (hotels, guest houses, pensions) use the booking
@@ -614,6 +615,34 @@ class _DeliveryAppState extends State<DeliveryApp> {
             borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
           ),
         ),
+        dialogTheme: DialogThemeData(
+          backgroundColor: const Color(0xFF171E19),
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        ),
+        popupMenuTheme: PopupMenuThemeData(
+          color: const Color(0xFF171E19),
+          surfaceTintColor: Colors.transparent,
+          elevation: 6,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          menuPadding: const EdgeInsets.symmetric(vertical: 8),
+        ),
+        dropdownMenuTheme: DropdownMenuThemeData(
+          menuStyle: MenuStyle(
+            backgroundColor: const WidgetStatePropertyAll(Color(0xFF171E19)),
+            surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+            shape: WidgetStatePropertyAll(
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+          ),
+        ),
+        chipTheme: ChipThemeData(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          side: const BorderSide(color: Color(0xFF33403A)),
+          labelPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+        ),
       ),
       theme: ThemeData(
         useMaterial3: true,
@@ -778,6 +807,41 @@ class _DeliveryAppState extends State<DeliveryApp> {
             borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
           ),
         ),
+        dialogTheme: DialogThemeData(
+          backgroundColor: const Color(0xFFFFFDF7),
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          titleTextStyle: const TextStyle(
+            color: Color(0xFF151816),
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+          ),
+          contentTextStyle: const TextStyle(
+            color: Color(0xFF5F6A64),
+            fontSize: 14,
+            height: 1.45,
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        ),
+        popupMenuTheme: PopupMenuThemeData(
+          color: const Color(0xFFFFFDF7),
+          surfaceTintColor: Colors.transparent,
+          elevation: 6,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          menuPadding: const EdgeInsets.symmetric(vertical: 8),
+        ),
+        dropdownMenuTheme: DropdownMenuThemeData(
+          menuStyle: MenuStyle(
+            backgroundColor: const WidgetStatePropertyAll(Color(0xFFFFFDF7)),
+            surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+            shape: WidgetStatePropertyAll(
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+            padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 8)),
+          ),
+        ),
+
         dividerTheme: const DividerThemeData(
           color: Color(0xFFD8DCD7),
           thickness: 1,
@@ -871,6 +935,22 @@ String? normalizePhoneE164(String raw) {
   return RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(cleaned) ? cleaned : null;
 }
 
+String _friendlyFieldName(String raw) {
+  final cleaned = raw.replaceAll(RegExp(r'[^A-Za-z0-9_ ]'), ' ').trim();
+  if (cleaned.isEmpty) return 'This field';
+  final words = cleaned
+      .replaceAllMapped(RegExp(r'([a-z0-9])([A-Z])'), (m) => '${m.group(1)} ${m.group(2)}')
+      .split(RegExp(r'[\s_]+'))
+      .where((word) => word.isNotEmpty)
+      .toList();
+  if (words.isEmpty) return 'This field';
+  return words.map((word) {
+    final lower = word.toLowerCase();
+    if (lower == 'id') return 'ID';
+    return '${lower[0].toUpperCase()}${lower.substring(1)}';
+  }).join(' ');
+}
+
 String _friendlyValidationMessage(String raw) {
   final value = raw.trim();
   if (value.isEmpty) return 'Please check the highlighted fields.';
@@ -891,9 +971,20 @@ String _friendlyValidationMessage(String raw) {
     return 'This item is unavailable. Please go back and try again.';
   }
   if (lower.contains('whitelistvalidation') || lower.contains('should not exist')) {
+    final unexpected = RegExp(r'^([A-Za-z0-9_.-]+)\s+should not exist')
+        .firstMatch(value);
+    if (unexpected != null) {
+      final name = _friendlyFieldName(unexpected.group(1)!);
+      return '$name is not accepted for this request. Please refresh and try again.';
+    }
     return 'Some information could not be submitted. Please refresh and try again.';
   }
   if (lower.contains('should not be empty') || lower.contains('must not be empty')) {
+    final empty = RegExp(r'^([A-Za-z0-9_.-]+)\s+(?:should|must) not be empty')
+        .firstMatch(value);
+    if (empty != null) {
+      return '${_friendlyFieldName(empty.group(1)!)} is required.';
+    }
     return 'Please fill in all required fields.';
   }
   if (lower.contains('must be an email')) return 'Please enter a valid email address.';
@@ -901,6 +992,16 @@ String _friendlyValidationMessage(String raw) {
       lower.contains('must be an integer') ||
       lower.contains('must be a positive')) {
     return 'Please enter a valid number.';
+  }
+  final lengthMatch = RegExp(
+    r'^([A-Za-z0-9_.-]+)\s+must be (longer|shorter) than or equal to (\d+)',
+  ).firstMatch(value);
+  if (lengthMatch != null) {
+    final name = _friendlyFieldName(lengthMatch.group(1)!);
+    final bound = lengthMatch.group(3)!;
+    return lengthMatch.group(2) == 'longer'
+        ? '$name must be at least $bound characters.'
+        : '$name must be at most $bound characters.';
   }
   if (lower.contains('must be longer than or equal to') ||
       lower.contains('must be shorter than or equal to') ||
@@ -1175,6 +1276,75 @@ class ApiClient {
       },
     );
     return asMap(result);
+  }
+
+  Future<Map<String, dynamic>> uploadSocialMediaBytes({
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final checksum = sha256.convert(bytes).toString();
+    final started = asMap(await _send('POST', '/v1/social/media/uploads', body: {
+      'fileName': fileName,
+      'contentType': contentType,
+      'sizeBytes': bytes.length,
+      'checksumSha256': checksum,
+    }));
+    final uploadId = started['uploadId']?.toString();
+    final chunkSize = (started['chunkSizeBytes'] as num?)?.toInt() ?? (512 * 1024);
+    if (uploadId == null || uploadId.isEmpty) {
+      throw ApiException('Upload could not be started.', 0);
+    }
+    final total = bytes.length;
+    var offset = 0;
+    var chunkIndex = 0;
+    while (offset < total) {
+      final end = (offset + chunkSize) > total ? total : (offset + chunkSize);
+      final chunk = bytes.sublist(offset, end);
+      await _putRawBytes(
+        '/v1/social/media/uploads/$uploadId/chunks/$chunkIndex',
+        chunk,
+        contentType: 'application/octet-stream',
+      );
+      offset = end;
+      chunkIndex += 1;
+      onProgress?.call(offset, total);
+    }
+    final completed = asMap(await _send('POST', '/v1/social/media/uploads/$uploadId/complete'));
+    return {
+      ...completed,
+      'uploadId': uploadId,
+      'contentType': contentType,
+      'fileName': fileName,
+      'sizeBytes': total,
+    };
+  }
+
+  Future<void> _putRawBytes(
+    String path,
+    List<int> bytes, {
+    required String contentType,
+  }) async {
+    await _verifyCertPinIfConfigured();
+    final uri = Uri.parse('$_requiredApiBaseUrl$path');
+    final request = http.Request('PUT', uri);
+    request.headers['content-type'] = contentType;
+    request.headers['x-device-id'] = storage.ensureDeviceId();
+    if (session != null) {
+      request.headers['authorization'] = 'Bearer ${session!.accessToken}';
+    }
+    request.bodyBytes = bytes;
+    final streamed = await _http.send(request).timeout(const Duration(seconds: 60));
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode >= 200 && response.statusCode < 300) return;
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(response.body);
+    } catch (_) {
+      decoded = response.body;
+    }
+    throw ApiException(_message(decoded, response.statusCode), response.statusCode);
   }
 
   Future<Uint8List> getBytes(String path) async {

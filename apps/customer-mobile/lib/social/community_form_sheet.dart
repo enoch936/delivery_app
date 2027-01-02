@@ -329,11 +329,13 @@ class _CommunityFormSheetState extends State<CommunityFormSheet> {
           _coverUrl.text = url;
         }
       });
-    } catch (_) {
+    } catch (cause) {
       if (!mounted) return;
-      setState(() => _error = l10n.communityUploadFailed);
+      final message =
+          _friendlyRequestError(cause, l10n.communityUploadFailed);
+      setState(() => _error = message);
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(l10n.communityUploadFailed)));
+          .showSnackBar(SnackBar(content: Text(message)));
     } finally {
       if (mounted) {
         setState(() {
@@ -411,12 +413,13 @@ class _CommunityFormSheetState extends State<CommunityFormSheet> {
           .pop(_isEdit ? {...?widget.initialCommunity, ...result} : result);
     } catch (cause) {
       if (!mounted) return;
+      final message = _friendlyRequestError(cause, 'Could not save this community');
       setState(() {
         _submitting = false;
-        _error = cause.toString();
+        _error = message;
       });
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(cause.toString())));
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
 

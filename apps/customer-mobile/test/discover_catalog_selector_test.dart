@@ -198,7 +198,7 @@ void main() {
     expect(retries, 1);
   });
 
-  testWidgets('Discover tab filters by catalog, combines search, and toggles back to All', (
+  testWidgets('Discover tab filters by catalog and toggles back to All', (
     tester,
   ) async {
     final client = await _client(
@@ -262,14 +262,6 @@ void main() {
     expect(merchantIndex, lessThan(organizationIndex));
     expect(client.storage.discoverCatalog, 'pharmacy');
 
-    await tester.enterText(find.byType(TextField), 'pharma');
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pumpAndSettle();
-    expect(
-      client.requests,
-      contains('/v1/social/discover?limit=20&q=pharma&catalog=pharmacy'),
-    );
-
     await tester.tap(
       find.byKey(const ValueKey('discover-catalog-chip-pharmacy')),
     );
@@ -277,7 +269,7 @@ void main() {
     expect(client.storage.discoverCatalog, isNull);
     expect(
       client.requests,
-      contains('/v1/social/discover?limit=20&q=pharma'),
+      contains('/v1/social/discover?limit=20&q='),
     );
   });
 

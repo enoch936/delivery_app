@@ -47,6 +47,7 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
 
   final TextEditingController _messageController = TextEditingController();
   final FocusNode _messageFocus = FocusNode();
+  final ScrollController _chatScrollController = ScrollController();
   StreamSubscription<RealtimeEvent>? _realtimeSub;
   Timer? _typingClearTimer;
   DateTime _lastTypingSent = DateTime.fromMillisecondsSinceEpoch(0);
@@ -93,6 +94,7 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
     _typingClearTimer?.cancel();
     _messageController.dispose();
     _messageFocus.dispose();
+    _chatScrollController.dispose();
     super.dispose();
   }
 
@@ -245,6 +247,7 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
         _unread = asMap(asMap(results[1])['unread'])
             .map((k, v) => MapEntry(k, (v as num?)?.toInt() ?? 0));
       });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
       final realtime = widget.realtime ?? widget.client.realtime;
       realtime.subscribeCommunity(
         widget.communityId,
@@ -258,6 +261,21 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
         _loading = false;
         _error = cause.toString();
       });
+    }
+  }
+
+  void _scrollToBottom({bool animated = false}) {
+    final controller = widget.embeddedScrollController ?? _chatScrollController;
+    if (!controller.hasClients) return;
+    final target = controller.position.maxScrollExtent;
+    if (animated) {
+      unawaited(controller.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ));
+    } else {
+      controller.jumpTo(target);
     }
   }
 
@@ -319,6 +337,7 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
         ),
       );
       if (result.isNotEmpty) _mergeMessage(result);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(animated: true));
       await _markRead();
     } catch (cause) {
       if (mounted) {
@@ -475,28 +494,33 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
         ? _t(context, en: 'Someone is typing…', am: 'አንድ ሰው እየጻፈ ነው…')
         : _t(context, en: 'Several people are typing…', am: 'ብዙ ሰዎች እየጻፉ ነው…');
 
-    final list = _loading
-        ? const Padding(padding: EdgeInsets.all(16), child: AppListLoading())
+    final scheme = Theme.of(context).colorScheme;
+    Widget listContent = _loading
+        ? const Center(child: Padding(padding: EdgeInsets.all(24), child: AppListLoading()))
         : _error != null
-        ? Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(_error!, style: Theme.of(context).textTheme.bodyMedium),
-                SizedBox(height: 12),
-                FilledButton.tonal(
-                  key: const Key('community-chat-retry'),
-                  onPressed: () => _load(initial: true),
-                  child: Text(_t(context, en: 'Retry', am: 'እንደገና ሞክር')),
-                ),
-              ],
+        ? Center(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.chat_bubble_outline_rounded, color: scheme.error),
+                  SizedBox(height: 10),
+                  Text(_error!, textAlign: TextAlign.center),
+                  SizedBox(height: 12),
+                  FilledButton.tonal(
+                    key: const Key('community-chat-retry'),
+                    onPressed: () => _load(initial: true),
+                    child: Text(_t(context, en: 'Retry', am: 'እንደገና ሞክር')),
+                  ),
+                ],
+              ),
             ),
           )
         : _messages.isEmpty
-        ? Padding(
-            padding: const EdgeInsets.all(24),
-            child: Center(
+        ? Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
               child: Text(
                 _t(
                   context,
@@ -507,20 +531,28 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
               ),
             ),
           )
-        : ListView.builder(
-            key: const Key('community-chat-list'),
-            controller: widget.embeddedScrollController,
-            shrinkWrap: widget.embeddedScrollController == null,
-            physics: widget.embeddedScrollController == null
-                ? const NeverScrollableScrollPhysics()
-                : const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            itemCount: _messages.length,
-            itemBuilder: (context, index) {
-              final message = _messages[index];
-              return _buildMessage(context, message);
-            },
+        : Align(
+            alignment: Alignment.topCenter,
+            child: ListView.builder(
+              key: const Key('community-chat-list'),
+              controller: widget.embeddedScrollController ?? _chatScrollController,
+              shrinkWrap: widget.embeddedScrollController != null,
+              primary: false,
+              physics: widget.embeddedScrollController == null
+                  ? const AlwaysScrollableScrollPhysics()
+                  : const NeverScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+              itemCount: _messages.length,
+              itemBuilder: (context, index) {
+                final message = _messages[index];
+                return _buildMessage(context, message);
+              },
+            ),
           );
+
+    if (widget.embeddedScrollController == null) {
+      listContent = Expanded(child: listContent);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -605,15 +637,7 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
-        if (widget.embeddedScrollController == null)
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: () => _load(initial: true),
-              child: ListView(children: [list]),
-            ),
-          )
-        else
-          list,
+        listContent,
         if (_replyToMessage != null)
           Container(
             key: const Key('community-reply-banner'),
@@ -691,7 +715,12 @@ class CommunityChatWidgetState extends State<CommunityChatWidget> {
                     onPressed: canPost && !_sending
                         ? () => unawaited(_sendMessage())
                         : null,
-                    style: FilledButton.styleFrom(padding: EdgeInsets.zero),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.all(12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
                     child: _sending
                         ? SizedBox(
                             width: 18,

@@ -107,7 +107,7 @@ class _FakeCommunityApiClient extends ApiClient {
     if (path == '/v1/communities/c1/read') {
       return {'unread': {'group': 0}};
     }
-    if (path.startsWith('/v1/social/feed?communityId=c1')) {
+    if (path.startsWith('/v1/social/communities/c1/posts')) {
       return {'items': <Map<String, dynamic>>[]};
     }
     return <String, dynamic>{};

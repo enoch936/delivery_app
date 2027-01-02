@@ -253,9 +253,19 @@ class _CourierOrderChatSheetState extends State<CourierOrderChatSheet> {
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(color: scheme.error, fontSize: 13),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: TextStyle(color: scheme.error, fontSize: 13),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _loading ? null : () => unawaited(_open()),
+                        child: const Text('Retry'),
+                      ),
+                    ],
                   ),
                 ),
               Expanded(

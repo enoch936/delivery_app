@@ -1,5 +1,38 @@
 part of '../main.dart';
 
+String _friendlyRequestError(Object cause, String fallback) {
+  if (cause is ApiException) {
+    final message = cause.message.trim();
+    if (cause.statusCode == 401) {
+      return 'Your session expired. Please sign in again.';
+    }
+    if (cause.statusCode == 403) {
+      return message.isEmpty
+          ? 'You do not have access to this community.'
+          : message;
+    }
+    if (cause.statusCode == 404) {
+      return message.isEmpty ? 'This community no longer exists.' : message;
+    }
+    if (message.isNotEmpty &&
+        message != 'Something went wrong. Please try again.' &&
+        message != 'Request failed. Please try again.') {
+      return message;
+    }
+    return '$fallback (${cause.statusCode > 0 ? cause.statusCode : 'network error'}). Please try again.';
+  }
+  final text = cause.toString().toLowerCase();
+  if (text.contains('socket') ||
+      text.contains('timeout') ||
+      text.contains('network') ||
+      text.contains('failed host lookup')) {
+    return 'No connection. Check your network and try again.';
+  }
+  final raw = cause.toString().trim();
+  if (raw.isNotEmpty && raw != 'Exception') return raw;
+  return fallback;
+}
+
 class CommunityPage extends StatefulWidget {
   const CommunityPage({
     super.key,
@@ -58,7 +91,7 @@ class _CommunityPageState extends State<CommunityPage>
 
   String get _detailPath => '/v1/communities/${widget.communityId}';
   String get _postsPath =>
-      '/v1/social/feed?communityId=${Uri.encodeQueryComponent(widget.communityId)}&limit=20&offset=0';
+      '/v1/social/communities/${Uri.encodeQueryComponent(widget.communityId)}/posts?limit=20&offset=0';
 
   @override
   void initState() {
@@ -179,7 +212,7 @@ class _CommunityPageState extends State<CommunityPage>
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = cause.toString();
+        _error = _friendlyRequestError(cause, 'Could not load community');
       });
     }
   }
@@ -193,11 +226,7 @@ class _CommunityPageState extends State<CommunityPage>
       });
     }
     try {
-      final result = asMap(
-        await widget.client.get(
-          '/v1/social/feed?communityId=${Uri.encodeQueryComponent(widget.communityId)}&limit=20&offset=0',
-        ),
-      );
+      final result = asMap(await widget.client.get(_postsPath));
       final items = asList(result['items'])
           .map((e) => Map<String, dynamic>.from(asMap(e)))
           .toList();
@@ -211,7 +240,7 @@ class _CommunityPageState extends State<CommunityPage>
       if (!mounted) return;
       setState(() {
         _postsLoading = false;
-        _postsError = cause.toString();
+        _postsError = _friendlyRequestError(cause, 'Could not load community posts');
       });
     }
   }
@@ -998,29 +1027,22 @@ class _CommunityPageState extends State<CommunityPage>
           padding: const EdgeInsets.all(24),
           child: Text(
             _ct(en: 'Join the community to chat.', am: 'ለመወያየት ማህበረሰቡን ይቀላቀሉ።'),
+            textAlign: TextAlign.center,
           ),
         ),
       );
     }
-    return RefreshIndicator(
-      onRefresh: _refreshFromPull,
-      child: ListView(
-        padding: const EdgeInsets.only(top: 8),
-        children: [
-          CommunityChatWidget(
-            key: const Key('community-page-chat'),
-            client: widget.client,
-            communityId: widget.communityId,
-            channels: _channels,
-            selectedChannelId: _selectedChannelId,
-            onChannelChanged: (id) => setState(() => _selectedChannelId = id),
-            isManager: _isManager,
-            canPost: _isActiveMember,
-            communityType: _community['communityType']?.toString() ?? 'group',
-            realtime: widget.realtime,
-          ),
-        ],
-      ),
+    return CommunityChatWidget(
+      key: const Key('community-page-chat'),
+      client: widget.client,
+      communityId: widget.communityId,
+      channels: _channels,
+      selectedChannelId: _selectedChannelId,
+      onChannelChanged: (id) => setState(() => _selectedChannelId = id),
+      isManager: _isManager,
+      canPost: _isActiveMember,
+      communityType: _community['communityType']?.toString() ?? 'group',
+      realtime: widget.realtime,
     );
   }
 
