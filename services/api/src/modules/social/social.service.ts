@@ -1739,10 +1739,10 @@ export class SocialService {
       );
       return mapRows(result.rows);
     } catch (cause) {
+      if (cause instanceof BadRequestException) throw cause;
       const message = cause instanceof Error ? cause.message : String(cause);
       const schemaMissing = /column .* does not exist|relation .* does not exist|undefined_column|undefined_table/i.test(message);
       if (catalogSlug && !schemaMissing) throw cause;
-      if (!schemaMissing) throw cause;
       try {
         const legacy = await this.database.query<{ id: string; slug: string; name: string; description: string; visibility: string; owner_user_id: string; member_count: string; membership_status: string | null }>(
           `SELECT c.id,c.slug,c.name,c.description,c.visibility,c.owner_user_id,
@@ -1756,11 +1756,13 @@ export class SocialService {
         );
         return mapRows(legacy.rows);
       } catch (legacyCause) {
+        if (legacyCause instanceof BadRequestException) throw legacyCause;
         const legacyMessage = legacyCause instanceof Error ? legacyCause.message : String(legacyCause);
         if (/relation .* does not exist|undefined_table|column .* does not exist|undefined_column/i.test(legacyMessage)) {
           return { items: [] };
         }
-        throw legacyCause;
+        // Degrade safely for read-only list: avoid hard 500 on partially migrated DBs.
+        return { items: [] };
       }
     }
   }
