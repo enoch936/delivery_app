@@ -1,3 +1,4 @@
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -59,6 +60,16 @@ class AppStorage {
   static const _localeKey = 'delivery.locale.v1';
   static const _themeModeKey = 'delivery.themeMode.v1';
   static const _highContrastKey = 'delivery.highContrast.v1';
+  static const _deviceIdKey = 'delivery.device_id.v1';
+
+  String? get deviceId => _preferences.getString(_deviceIdKey);
+  String ensureDeviceId() {
+    final existing = deviceId;
+    if (existing != null && existing.isNotEmpty) return existing;
+    final created = 'device_' + DateTime.now().microsecondsSinceEpoch.toString() + '_' + _random.nextInt(1 << 32).toRadixString(36);
+    _preferences.setString(_deviceIdKey, created);
+    return created;
+  }
 
   static Future<AppStorage> open() async {
     final preferences = await SharedPreferences.getInstance();
@@ -367,3 +378,6 @@ class AppStorage {
   Future<void> setHighContrast(bool enabled) =>
       _preferences.setBool(_highContrastKey, enabled);
 }
+
+
+

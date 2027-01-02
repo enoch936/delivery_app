@@ -1,4 +1,4 @@
-List<Map<String, dynamic>> mergeChatMessages(
+﻿List<Map<String, dynamic>> mergeChatMessages(
   Iterable<Map<String, dynamic>> current,
   Iterable<Map<String, dynamic>> updates,
 ) {
@@ -15,12 +15,10 @@ List<Map<String, dynamic>> mergeChatMessages(
       merged[index] = {...merged[index], ...incoming};
     }
   }
-  merged.sort((left, right) =>
-      (left['createdAt']?.toString() ?? '').compareTo(
-        right['createdAt']?.toString() ?? '',
-      ));
+  merged.sort((left, right) => (left['createdAt']?.toString() ?? '').compareTo(right['createdAt']?.toString() ?? ''));
   return merged;
 }
 
 bool isUnreadChatMessageForViewer(String? senderUserId, String? viewerUserId) =>
     senderUserId == null || senderUserId != viewerUserId;
+

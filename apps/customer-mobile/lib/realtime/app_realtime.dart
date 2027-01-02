@@ -1,4 +1,4 @@
-part of '../main.dart';
+﻿part of '../main.dart';
 
 enum RealtimeEventType {
   connected,
@@ -9,6 +9,7 @@ enum RealtimeEventType {
   notificationReadAll,
   messageNew,
   messageRead,
+  messageDelivered,
   supportTicketCreated,
   supportMessageNew,
   supportTicketUpdated,
@@ -260,7 +261,7 @@ class AppRealtimeService {
         )) {
           unreadMessages.value++;
         }
-      } else if (type == 'message.read' ||
+      } else if (type == 'message.read' || type == 'message.delivered' ||
           type.startsWith('notification.read')) {
         if (type == 'notification.read') {
           final id =
@@ -306,6 +307,7 @@ class AppRealtimeService {
     'notification.read-all' => RealtimeEventType.notificationReadAll,
     'message.new' => RealtimeEventType.messageNew,
     'message.read' => RealtimeEventType.messageRead,
+    'message.delivered' => RealtimeEventType.messageDelivered,
     'support.ticket.created' => RealtimeEventType.supportTicketCreated,
     'support.message.new' => RealtimeEventType.supportMessageNew,
     'support.ticket.updated' => RealtimeEventType.supportTicketUpdated,
@@ -491,3 +493,5 @@ class AppRealtimeService {
     _events.close();
   }
 }
+
+

@@ -1,4 +1,4 @@
-part of '../main.dart';
+﻿part of '../main.dart';
 
 const _oxActiveStatuses = {
   'PENDING_CONFIRMATION',
@@ -4041,6 +4041,9 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
               _conversationId != null) {
             unawaited(
               widget.client
+                  .post('/v1/conversations/$_conversationId/delivered').catchError((_) => null));
+            unawaited(
+              widget.client
                   .post('/v1/conversations/$_conversationId/read')
                   .catchError((_) => null),
             );
@@ -4107,7 +4110,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
         _error = null;
       });
       if (changed) _scrollToLatest();
-      if (!silent) unawaited(widget.client.post('/v1/conversations/$id/read'));
+      if (!silent) { unawaited(widget.client.post('/v1/conversations/$id/delivered').catchError((_) => null)); unawaited(widget.client.post('/v1/conversations/$id/read').catchError((_) => null)); }
     } catch (cause) {
       if (mounted && !silent) setState(() => _error = cause.toString());
     }
@@ -4124,44 +4127,50 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     });
   }
 
-  Future<void> _send() async {
+  Future<void> _send({List<Map<String, dynamic>> attachments = const []}) async {
     final id = _conversationId;
     final body = _input.text.trim();
-    if (id == null || body.isEmpty || _sending) return;
+    if (id == null || _sending) return;
+    if (body.isEmpty && attachments.isEmpty) return;
     setState(() => _sending = true);
-    _input.clear();
+    final tempId = 'local-${DateTime.now().microsecondsSinceEpoch}';
+    final optimistic = <String, dynamic>{
+      'id': tempId,'senderUserId': _currentUserId,'body': body.isEmpty && attachments.isNotEmpty ? 'Attachment' : body,
+      'attachments': attachments,'createdAt': DateTime.now().toIso8601String(),'status': 'sending',
+    };
+    if (body.isNotEmpty) _input.clear();
+    setState(() { _messages.add(optimistic); _error = null; });
+    _scrollToLatest();
     try {
-      final sent = asMap(await widget.client.post('/v1/conversations/$id/messages', {
-        'body': body,
-      }));
-      final messageId = sent['id']?.toString();
-      if (messageId == null || messageId.isEmpty) {
-        await _loadMessages(silent: true);
-      } else if (mounted) {
-        final next = mergeChatMessages(_messages, [
-          {
-            'id': messageId,
-            'senderUserId': _currentUserId,
-            'body': body,
-            'attachments': const [],
-            'createdAt': sent['createdAt']?.toString() ??
-                DateTime.now().toIso8601String(),
-          },
-        ]);
-        setState(() {
-          _messages
-            ..clear()
-            ..addAll(next);
-          _error = null;
-        });
-        _scrollToLatest();
-      }
+      final sent = asMap(await widget.client.post('/v1/conversations/$id/messages', {'body': body, 'attachments': attachments}));
+      final sentId = sent['id']?.toString();
+      if (!mounted) return;
+      final next = mergeChatMessages(_messages.where((m) => m['id'] != tempId), [
+        {'id': sentId ?? tempId, 'senderUserId': _currentUserId, 'body': body.isEmpty && attachments.isNotEmpty ? (sent['body']?.toString() ?? 'Attachment') : body,
+         'attachments': asList(sent['attachments']).isNotEmpty ? asList(sent['attachments']) : attachments,
+         'createdAt': sent['createdAt']?.toString() ?? DateTime.now().toIso8601String(), 'status': sent['status']?.toString() ?? 'sent'},
+      ]);
+      setState(() { _messages..clear()..addAll(next); _error = null; });
+      _scrollToLatest();
     } catch (cause) {
-      _input.text = body;
-      if (mounted) setState(() => _error = cause.toString());
+      if (mounted) setState(() { _messages.removeWhere((m) => m['id'] == tempId); _error = _friendlyChatError(cause); if (body.isNotEmpty && _input.text.trim().isEmpty) _input.text = body; });
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  String _friendlyChatError(Object error) {
+    if (error is ApiException) {
+      final msg = error.message.trim(); final lower = msg.toLowerCase();
+      if (error.statusCode == 401) return 'Your session expired. Please sign in again.';
+      if (error.statusCode == 403) return msg.isEmpty ? 'You do not have access to this chat.' : msg;
+      if (error.statusCode == 404) return msg.isEmpty ? 'Conversation not found.' : msg;
+      if (lower.contains('timed out')) return 'Connection timed out. Please try again.';
+      if (lower.contains('socket') || lower.contains('network') || lower.contains('connection')) return 'Network problem. Check your connection and try again.';
+      if (msg.isNotEmpty) return msg;
+      return 'Could not send message (${error.statusCode}).';
+    }
+    return error.toString().replaceFirst('Exception: ', '');
   }
 
   void _sendQuick(String message) {
@@ -4782,6 +4791,8 @@ class _OxChatBubble extends StatelessWidget {
     );
   }
 }
+
+
 
 
 

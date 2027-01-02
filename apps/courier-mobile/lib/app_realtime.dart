@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show min;
 
@@ -14,6 +14,7 @@ enum CourierRealtimeEventType {
   offersChanged,
   messageNew,
   messageRead,
+  messageDelivered,
   supportTicketCreated,
   supportMessageNew,
   supportTicketUpdated,
@@ -182,7 +183,7 @@ class CourierRealtimeService {
         }
         _notificationRevision++;
         unawaited(_refreshSnapshot());
-      } else if (type == 'message.read') {
+      } else if (type == 'message.read' || type == 'message.delivered') {
         _notificationRevision++;
         unawaited(_refreshSnapshot());
       }
@@ -199,6 +200,7 @@ class CourierRealtimeService {
     'offers.changed' => CourierRealtimeEventType.offersChanged,
     'message.new' => CourierRealtimeEventType.messageNew,
     'message.read' => CourierRealtimeEventType.messageRead,
+    'message.delivered' => CourierRealtimeEventType.messageDelivered,
     'support.ticket.created' => CourierRealtimeEventType.supportTicketCreated,
     'support.message.new' => CourierRealtimeEventType.supportMessageNew,
     'support.ticket.updated' => CourierRealtimeEventType.supportTicketUpdated,
@@ -288,3 +290,6 @@ class CourierRealtimeService {
     _events.close();
   }
 }
+
+
+

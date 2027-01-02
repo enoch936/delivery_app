@@ -1,4 +1,4 @@
-import { api, apiBaseUrl, loadSession } from "./api";
+﻿import { api, apiBaseUrl, loadSession } from "./api";
 
 export type RealtimeEvent = { type: string; data: Record<string, unknown> };
 export type RealtimeSnapshot = {
@@ -64,6 +64,7 @@ function connect(): void {
         parsed.type === "order.status.changed" ||
         parsed.type === "message.new" ||
         parsed.type === "message.read" ||
+        parsed.type === "message.delivered" ||
         parsed.type === "notification.created" && data.category === "offers" && data.offerId != null
       ) catchUp();
     } catch {
@@ -131,4 +132,5 @@ export function playNewOrderAlert(): void {
     // Sound is best effort; the in-app alert remains available.
   }
 }
+
 

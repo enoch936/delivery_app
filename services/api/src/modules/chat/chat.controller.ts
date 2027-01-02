@@ -1,20 +1,22 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from "@nestjs/common";
+﻿import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { IsIn, IsInt, IsOptional, IsString, Length, Max, Min } from "class-validator";
+import { IsArray, IsIn, IsInt, IsOptional, IsString, Length, Max, Min, ValidateNested } from "class-validator";
 import { requireUser } from "../../common/auth-context.js";
 import { SessionGuard, type AuthenticatedRequest } from "../auth/session.guard.js";
 import { ChatService, type OrderChatChannel } from "./chat.service.js";
 import { RateLimitGuard } from "../../common/rate-limit.guard.js";
 
-class MessageDto {
-  @IsString() @Length(1, 4000) body!: string;
-}
-
 class AttachmentDto {
   @IsString() @Length(3, 500) storageKey!: string;
   @IsString() @Length(3, 120) contentType!: string;
-  @Type(() => Number) @IsInt() @Min(1) @Max(10_485_760) sizeBytes!: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(25_000_000) sizeBytes!: number;
+  @IsOptional() @IsString() @Length(1, 255) fileName?: string;
+}
+
+class MessageDto {
+  @IsOptional() @IsString() @Length(0, 4000) body?: string;
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => AttachmentDto) attachments?: AttachmentDto[];
 }
 
 class MessageQuery {
@@ -55,12 +57,17 @@ export class ChatController {
 
   @Post(":conversationId/messages")
   send(@Req() request: AuthenticatedRequest, @Param("conversationId", ParseUUIDPipe) conversationId: string, @Body() body: MessageDto) {
-    return this.service.send(conversationId, requireUser(request).id, body.body);
+    return this.service.send(conversationId, requireUser(request).id, body.body ?? "", body.attachments ?? []);
   }
 
   @Post(":conversationId/read")
   read(@Req() request: AuthenticatedRequest, @Param("conversationId", ParseUUIDPipe) conversationId: string) {
     return this.service.markRead(conversationId, requireUser(request).id);
+  }
+
+  @Post(":conversationId/delivered")
+  delivered(@Req() request: AuthenticatedRequest, @Param("conversationId", ParseUUIDPipe) conversationId: string) {
+    return this.service.markDelivered(conversationId, requireUser(request).id);
   }
 
   @Post(":conversationId/messages/:messageId/attachments")

@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:crypto/crypto.dart';
@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:io';
+import 'package:http/http.dart' as http;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -120,10 +121,12 @@ class _CourierConnectingLoaderState extends State<CourierConnectingLoader> {
 }
 const String _apiBaseUrlEnv = String.fromEnvironment('API_BASE_URL');
 const String _apiCertPinsEnv = String.fromEnvironment('API_CERT_SHA256_PINS');
+const String _defaultApiBaseUrl =
+    'https://delivery-app-api-v2i0.onrender.com/api';
 String get apiBaseUrl {
   if (_apiBaseUrlEnv.isNotEmpty) return _apiBaseUrlEnv;
   if (kDebugMode) return 'http://localhost:3000/api';
-  return '';
+  return _defaultApiBaseUrl;
 }
 bool get hasApiBaseUrl => apiBaseUrl.trim().isNotEmpty;
 Set<String> get _configuredApiCertPins => _apiCertPinsEnv
@@ -594,6 +597,66 @@ class ApiClient {
       _send('PATCH', path, body: body);
 
   Future<dynamic> delete(String path) => _send('DELETE', path);
+  Map<String, String>? mediaHeadersForUrl(String? url) {
+    final value = url?.trim();
+    if (value == null || value.isEmpty) return null;
+    final base = apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final isApi = (base.isNotEmpty && value.startsWith('/')) || value.contains('/v1/social/media/');
+    if (!isApi) return null;
+    final headers = <String, String>{};
+    final device = storage.ensureDeviceId();
+    if (device.isNotEmpty) headers['x-device-id'] = device;
+    final token = session?.accessToken;
+    if (token != null && token.isNotEmpty) headers['authorization'] = 'Bearer $token';
+    return headers;
+  }
+
+  Future<Map<String, dynamic>> uploadSocialMediaBytes({
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final checksum = sha256.convert(bytes).toString();
+    final started = asMap(await _send('POST', '/v1/social/media/uploads', body: {
+      'fileName': fileName,
+      'contentType': contentType,
+      'sizeBytes': bytes.length,
+      'checksumSha256': checksum,
+    }));
+    final uploadId = started['uploadId']?.toString();
+    final chunkSize = (started['chunkSizeBytes'] as num?)?.toInt() ?? (512 * 1024);
+    if (uploadId == null || uploadId.isEmpty) throw ApiException('Upload could not be started.', 0);
+    final total = bytes.length;
+    var offset = 0;
+    var chunkIndex = 0;
+    while (offset < total) {
+      final end = (offset + chunkSize) > total ? total : (offset + chunkSize);
+      final chunk = bytes.sublist(offset, end);
+      await _putRawBytes('/v1/social/media/uploads/$uploadId/chunks/$chunkIndex', chunk, contentType: 'application/octet-stream');
+      offset = end;
+      chunkIndex += 1;
+      onProgress?.call(offset, total);
+    }
+    final completed = asMap(await _send('POST', '/v1/social/media/uploads//complete'));
+    return { ...completed, 'uploadId': uploadId, 'contentType': contentType, 'fileName': fileName, 'sizeBytes': total };
+  }
+
+  Future<void> _putRawBytes(String path, List<int> bytes, {required String contentType}) async {
+    await _verifyCertPinIfConfigured();
+    final uri = Uri.parse('');
+    final request = http.Request('PUT', uri);
+    request.headers['content-type'] = contentType;
+    final did = storage.ensureDeviceId(); if (did.isNotEmpty) request.headers['x-device-id'] = did;
+    if (session != null) request.headers['authorization'] = 'Bearer ';
+    request.bodyBytes = bytes;
+    final streamed = await request.send().timeout(const Duration(seconds: 60));
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode >= 200 && response.statusCode < 300) return;
+    dynamic decoded;
+    try { decoded = jsonDecode(response.body); } catch (_) { decoded = response.body; }
+    throw ApiException(_message(decoded, response.statusCode), response.statusCode);
+  }
 
   String? get accessToken => session?.accessToken;
 
@@ -6744,3 +6807,9 @@ class DeliveryDetailScreen extends StatelessWidget {
     );
   }
 }
+
+
+
+
+
+
