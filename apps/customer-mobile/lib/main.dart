@@ -10,9 +10,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as img;
 import 'dart:io';
+import 'package:path_provider/path_provider.dart';
 
 import 'package:video_player/video_player.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -1302,11 +1304,10 @@ class ApiClient {
     while (offset < total) {
       final end = (offset + chunkSize) > total ? total : (offset + chunkSize);
       final chunk = bytes.sublist(offset, end);
-      await _putRawBytes(
-        '/v1/social/media/uploads/$uploadId/chunks/$chunkIndex',
-        chunk,
-        contentType: 'application/octet-stream',
-      );
+      await _send('POST', '/v1/social/media/uploads/$uploadId/chunks/$chunkIndex', body: {
+        'dataBase64': base64Encode(chunk),
+        'checksumSha256': sha256.convert(chunk).toString(),
+      });
       offset = end;
       chunkIndex += 1;
       onProgress?.call(offset, total);
@@ -1321,30 +1322,54 @@ class ApiClient {
     };
   }
 
-  Future<void> _putRawBytes(
-    String path,
-    List<int> bytes, {
+  Future<Map<String, dynamic>> uploadChatAttachment({
+    required String fileName,
+    required List<int> bytes,
     required String contentType,
+    void Function(int sent, int total)? onProgress,
   }) async {
-    await _verifyCertPinIfConfigured();
-    final uri = Uri.parse('$_requiredApiBaseUrl$path');
-    final request = http.Request('PUT', uri);
-    request.headers['content-type'] = contentType;
-    request.headers['x-device-id'] = storage.ensureDeviceId();
-    if (session != null) {
-      request.headers['authorization'] = 'Bearer ${session!.accessToken}';
+    const maxBytes = 10 * 1024 * 1024;
+    if (bytes.isEmpty) {
+      throw ApiException('"$fileName" is empty. Choose a non-empty file.', 400);
     }
-    request.bodyBytes = bytes;
-    final streamed = await _http.send(request).timeout(const Duration(seconds: 60));
-    final response = await http.Response.fromStream(streamed);
-    if (response.statusCode >= 200 && response.statusCode < 300) return;
-    dynamic decoded;
-    try {
-      decoded = jsonDecode(response.body);
-    } catch (_) {
-      decoded = response.body;
+    if (bytes.length > maxBytes) {
+      final mb = (bytes.length / (1024 * 1024)).toStringAsFixed(1);
+      throw ApiException('"$fileName" is $mb MB. Chat attachments must be 10 MB or smaller.', 400);
     }
-    throw ApiException(_message(decoded, response.statusCode), response.statusCode);
+    final checksum = sha256.convert(bytes).toString();
+    final started = asMap(await _send('POST', '/v1/conversations/media/uploads', body: {
+      'fileName': fileName,
+      'contentType': contentType,
+      'sizeBytes': bytes.length,
+      'checksumSha256': checksum,
+    }));
+    final uploadId = started['uploadId']?.toString();
+    final chunkSize = (started['chunkSizeBytes'] as num?)?.toInt() ?? (512 * 1024);
+    if (uploadId == null || uploadId.isEmpty) {
+      throw ApiException('Upload could not be started. Please try again.', 0);
+    }
+    final total = bytes.length;
+    var offset = 0;
+    var chunkIndex = 0;
+    while (offset < total) {
+      final end = (offset + chunkSize) > total ? total : (offset + chunkSize);
+      final chunk = bytes.sublist(offset, end);
+      await _send('POST', '/v1/conversations/media/uploads/$uploadId/chunks/$chunkIndex', body: {
+        'dataBase64': base64Encode(chunk),
+        'checksumSha256': sha256.convert(chunk).toString(),
+      });
+      offset = end;
+      chunkIndex += 1;
+      onProgress?.call(offset, total);
+    }
+    final completed = asMap(await _send('POST', '/v1/conversations/media/uploads/$uploadId/complete'));
+    return {
+      ...completed,
+      'uploadId': uploadId,
+      'contentType': contentType,
+      'fileName': fileName,
+      'sizeBytes': total,
+    };
   }
 
   Future<Uint8List> getBytes(String path) async {

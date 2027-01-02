@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { api, loadSession, money } from "../lib/api";
+import { api, apiBaseUrl, loadSession, money } from "../lib/api";
+import { isAudioContentType, isImageContentType, isVideoContentType, uploadChatMedia } from "../lib/chat-upload";
 import { subscribeRealtime } from "../lib/realtime";
 import { OrderDeliveryMap } from "./order-delivery-map";
 import { ProfileAvatar, apiAssetUrl } from "./profile-ui";
@@ -893,25 +894,81 @@ function OrderReviewPanel({ orderId, notify }: { orderId: string; notify: (messa
   </section>;
 }
 
+function chatMediaUrl(storageKey: string) {
+  return `${apiBaseUrl()}/v1/conversations/media/${encodeURIComponent(storageKey)}`;
+}
+
+function useAuthedObjectUrl(storageKey: string | null | undefined, contentTypeHint?: string | null) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!storageKey) { setUrl(null); setError(null); return; }
+    let active = true;
+    let objectUrl: string | null = null;
+    const token = loadSession()?.accessToken;
+    fetch(chatMediaUrl(storageKey), { headers: token ? { authorization: `Bearer ${token}` } : {} })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text().catch(() => "") || `Could not load attachment (${response.status}).`);
+        const blob = await response.blob();
+        const typed = contentTypeHint && (!blob.type || blob.type === "application/octet-stream") ? new Blob([blob], { type: contentTypeHint }) : blob;
+        objectUrl = URL.createObjectURL(typed);
+        if (active) { setUrl(objectUrl); setError(null); } else { URL.revokeObjectURL(objectUrl); }
+      })
+      .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load attachment."); });
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [storageKey, contentTypeHint]);
+  return { url, error };
+}
+
+type ChatAttachmentLike = { id?: string; storageKey: string; contentType: string; sizeBytes?: number; fileName?: string | null };
+function ChatAttachmentView({ attachment }: { attachment: ChatAttachmentLike }) {
+  const key = attachment.storageKey;
+  const { url, error } = useAuthedObjectUrl(key, attachment.contentType);
+  const name = attachment.fileName || "Attachment";
+  if (error) return <div style={{ fontSize: 12, color: "#b91c1c" }}>{name}: {error}</div>;
+  if (!url) return <div style={{ fontSize: 12, opacity: 0.75 }}>Loading {name}…</div>;
+  if (isImageContentType(attachment.contentType)) {
+    return <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={name} style={{ maxWidth: 240, maxHeight: 240, borderRadius: 10, display: "block" }} /></a>;
+  }
+  if (isAudioContentType(attachment.contentType)) {
+    return <div style={{ display: "grid", gap: 4 }}><div style={{ fontSize: 12, fontWeight: 600 }}>{name}</div><audio controls preload="metadata" src={url} style={{ width: 240, maxWidth: "100%" }} /></div>;
+  }
+  if (isVideoContentType(attachment.contentType)) {
+    return <div style={{ display: "grid", gap: 4 }}><div style={{ fontSize: 12, fontWeight: 600 }}>{name}</div><video controls preload="metadata" src={url} style={{ width: 260, maxWidth: "100%", borderRadius: 10 }} /></div>;
+  }
+  return <a href={url} download={name} style={{ fontSize: 13, color: "#1d4ed8", textDecoration: "underline" }}>Download {name}</a>;
+}
+
 function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message: string) => void }) {
   const [open, setOpen] = useState(false);
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<{ storageKey: string; contentType: string; sizeBytes: number; fileName: string }[]>([]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
   const currentUserId = useMemo(() => loadSession()?.user.id ?? null, []);
 
-  const loadMessages = useCallback(async () => {
+  const loadMessages = useCallback(async (silent = false) => {
     const id = conversation?.id;
     if (!id) return;
     try {
       const result = await api<{ items: ChatMessage[] }>(`/v1/conversations/${id}/messages?limit=100`);
       setMessages(result.items);
+      setError(null);
+      void api(`/v1/conversations/${id}/delivered`, { method: "POST" }).catch(() => undefined);
       void api(`/v1/conversations/${id}/read`, { method: "POST" }).catch(() => undefined);
-    } catch {
-      // Keep the last messages when a poll fails.
+    } catch (cause) {
+      if (!silent) setError(cause instanceof Error ? cause.message : "Could not load messages.");
     }
   }, [conversation?.id]);
 
@@ -937,48 +994,135 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
     void loadMessages();
     return subscribeRealtime((event) => {
       if (event.type === "connection.open") {
-        void loadMessages();
+        void loadMessages(true);
         return;
       }
-      if (event.type === "message.new" && event.data.conversationId === conversation.id) {
+      if (event.data?.conversationId !== conversation.id) return;
+      if (event.type === "message.new") {
         const incoming = event.data.message as ChatMessage | undefined;
         if (incoming?.id) {
           setMessages((current) => current.some((item) => item.id === incoming.id) ? current : [...current, incoming]);
           if (incoming.senderUserId !== currentUserId) {
+            void api(`/v1/conversations/${conversation.id}/delivered`, { method: "POST" }).catch(() => undefined);
             void api(`/v1/conversations/${conversation.id}/read`, { method: "POST" }).catch(() => undefined);
           }
         } else {
-          void loadMessages();
+          void loadMessages(true);
+        }
+      } else if (event.type === "message.read" || event.type === "message.delivered") {
+        if (event.data.conversationId === conversation.id) {
+          const isRead = event.type === "message.read";
+          const actor = String(event.data.userId ?? "");
+          setMessages((current) => current.map((message) => {
+            if (actor && message.senderUserId === actor) return message;
+            if (isRead) return { ...message, status: "read" };
+            if (message.status === "read") return message;
+            return { ...message, status: "delivered" };
+          }));
         }
       }
     });
-  }, [conversation, currentUserId, loadMessages]);
+  }, [conversation?.id, currentUserId, loadMessages]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+  async function handlePickFiles(files: FileList | File[] | null) {
+    const list = Array.from(files ?? []);
+    if (list.length === 0) return;
+    setError(null);
+    setUploading(true);
+    setUploadProgress(0);
+    try {
+      const uploaded: { storageKey: string; contentType: string; sizeBytes: number; fileName: string }[] = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const file = list[i]!;
+        const result = await uploadChatMedia(file, (percent) => {
+          const overall = ((i + percent / 100) / list.length) * 100;
+          setUploadProgress(overall);
+        });
+        uploaded.push({ storageKey: result.storageKey, contentType: result.contentType, sizeBytes: result.sizeBytes, fileName: result.fileName });
+      }
+      setPendingAttachments((current) => [...current, ...uploaded]);
+      setUploadProgress(100);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not upload the file.");
+    } finally {
+      setUploading(false);
+      window.setTimeout(() => setUploadProgress(0), 800);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
+  async function startRecording() {
+    if (recording || uploading || busy) return;
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : (MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : (MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : ""));
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      recordChunksRef.current = [];
+      recorder.ondataavailable = (event) => { if (event.data.size > 0) recordChunksRef.current.push(event.data); };
+      recorder.onstop = async () => {
+        recorder.stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        recordChunksRef.current = [];
+        if (blob.size > 0) {
+          const ext = (recorder.mimeType || "").includes("mp4") ? "m4a" : "webm";
+          const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: recorder.mimeType || "audio/webm" });
+          await handlePickFiles([file]);
+        }
+      };
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecordSeconds(0);
+      setRecording(true);
+      recordTimerRef.current = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    } catch (cause) {
+      const msg = cause instanceof Error && cause.name === "NotAllowedError" ? "Microphone permission is required to record voice." : (cause instanceof Error ? cause.message : "Could not start recording.");
+      setError(msg);
+      notify(msg);
+    }
+  }
+  function stopRecording(cancel = false) {
+    if (recordTimerRef.current) { window.clearInterval(recordTimerRef.current); recordTimerRef.current = null; }
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    setRecording(false);
+    setRecordSeconds(0);
+    if (!recorder) return;
+    if (cancel) {
+      recorder.ondataavailable = null;
+      recorder.onstop = () => recorder.stream.getTracks().forEach((t) => t.stop());
+      recorder.stop();
+      recordChunksRef.current = [];
+      return;
+    }
+    recorder.stop();
+  }
 
   async function send() {
     const id = conversation?.id;
     const body = draft.trim();
-    if (!id || !body || busy) return;
+    const attachments = pendingAttachments;
+    if (!id || busy || uploading) return;
+    if (!body && attachments.length === 0) return;
     setBusy(true);
+    const tempId = `local-${Date.now()}`;
+    const optimistic: ChatMessage = { id: tempId, senderUserId: currentUserId ?? "", body: body || "Attachment", attachments, status: "sending", createdAt: new Date().toISOString() };
+    setMessages((current) => [...current, optimistic]);
+    setDraft("");
+    setPendingAttachments([]);
+    setError(null);
     try {
-      const sent = await api<{ id?: string; createdAt?: string }>(`/v1/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ body }) });
-      setDraft("");
-      if (sent.id && currentUserId) {
-        const next: ChatMessage = {
-          id: sent.id,
-          senderUserId: currentUserId,
-          body,
-          createdAt: sent.createdAt ?? new Date().toISOString()
-        };
-        setMessages((current) => current.some((item) => item.id === next.id) ? current : [...current, next]);
-      } else {
-        await loadMessages();
-      }
+      const sent = await api<{ id?: string; createdAt?: string; status?: "sent" | "delivered" | "read"; attachments?: ChatMessage["attachments"]; body?: string }>(`/v1/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ body, attachments }) });
+      const next: ChatMessage = { id: sent.id ?? tempId, senderUserId: currentUserId ?? "", body: body || sent.body || "Attachment", attachments: sent.attachments?.length ? sent.attachments : attachments, status: sent.status ?? "sent", createdAt: sent.createdAt ?? new Date().toISOString() };
+      setMessages((current) => { const base = current.filter((m) => m.id !== tempId); return base.some((m) => m.id === next.id) ? base : [...base, next]; });
+      if (!sent.id) await loadMessages(true);
     } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "Could not send the message.");
+      setMessages((current) => current.filter((m) => m.id !== tempId));
+      setDraft((prev) => prev || body);
+      setPendingAttachments((prev) => (prev.length === 0 ? attachments : prev));
+      const msg = (cause instanceof Error ? cause.message : "Could not send the message.");
+      setError(msg);
+      notify(msg);
     } finally {
       setBusy(false);
     }
@@ -989,17 +1133,28 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
   const memberName = (userId: string) => conversation?.members.find((member) => member.userId === userId)?.displayName ?? null;
   const memberAvatar = (userId: string) => conversation?.members.find((member) => member.userId === userId)?.avatarUrl ?? null;
 
+  function statusLabel(status?: ChatMessage["status"]) {
+    if (status === "read") return "✓✓ Read";
+    if (status === "delivered") return "✓✓ Delivered";
+    if (status === "sent") return "✓ Sent";
+    if (status === "sending") return "… Sending";
+    return "";
+  }
+
   return <section className="panel">
     <div className="panel-head">
       <div>
         <p className="eyebrow">MESSAGES</p>
-        <h2>Customer conversation</h2>
-        <p className="muted">Chat about substitutions, handoff and delivery updates.</p>
+        <h2>Order conversation</h2>
+        <p className="muted">Chat with customer and courier about this delivery. Messages update live.</p>
       </div>
-      <button className="ghost" onClick={() => setOpen((value) => !value)}>{open ? "Close chat" : "Open chat"}</button>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="ghost" onClick={() => void loadMessages()} disabled={!conversation || busy}>Refresh</button>
+        <button className="ghost" onClick={() => setOpen((value) => !value)}>{open ? "Close chat" : "Open chat"}</button>
+      </div>
     </div>
     {open ? <div className="stack">
-      {error ? <p className="form-error">{error}</p> : null}
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
       {customer || customerMember ? <div className="pending-card">
         <ProfileAvatar name={customer?.name ?? customerMember?.displayName ?? null} url={customer?.avatarUrl ?? customerMember?.avatarUrl ?? null} />
         <div>
@@ -1013,27 +1168,43 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
       </div> : null}
       {!conversation ? <p className="muted">{busy ? "Connecting…" : "Chat is unavailable right now."}</p> : <>
         <div className="stack" style={{ maxHeight: 360, overflowY: "auto", paddingRight: 4 }}>
-          {messages.length === 0 ? <p className="muted">No messages yet. Say hello to the customer.</p> : messages.map((message) => {
+          {messages.length === 0 ? <p className="muted">No messages yet. Start the conversation.</p> : messages.map((message) => {
             const mine = message.senderUserId === currentUserId;
+            const attachments = message.attachments ?? [];
             return <div key={message.id} style={{ display: "flex", gap: ".5rem", alignItems: "flex-start", justifyContent: mine ? "flex-end" : "flex-start" }}>
               {!mine ? <ProfileAvatar name={memberName(message.senderUserId)} url={memberAvatar(message.senderUserId)} size={30} /> : null}
-              <div style={{ maxWidth: "70%" }}>
-                {!mine ? <small className="block" style={{ marginBottom: 2 }}>{memberName(message.senderUserId) ?? "Customer"}</small> : null}
-                <div style={{
-                  background: mine ? "#2F6B4F" : "#eef1ea",
-                  color: mine ? "#fff" : "#20261F",
-                  padding: ".55rem .8rem",
-                  borderRadius: 12,
-                  whiteSpace: "pre-wrap"
-                }}>{message.body}</div>
-                <small className="block" style={{ marginTop: 2, textAlign: mine ? "right" : "left" }}>{new Date(message.createdAt).toLocaleTimeString()}</small>
+              <div style={{ maxWidth: "72%" }}>
+                {!mine ? <small className="block" style={{ marginBottom: 2 }}>{memberName(message.senderUserId) ?? "Participant"}</small> : null}
+                <div style={{ background: mine ? "#2F6B4F" : "#eef1ea", color: mine ? "#fff" : "#20261F", padding: ".55rem .8rem", borderRadius: 12, whiteSpace: "pre-wrap" }}>
+                  {attachments.length > 0 ? <div className="stack" style={{ marginBottom: message.body && message.body !== "Attachment" && !String(message.body || "").startsWith("Sent ") ? 6 : 0 }}>
+                    {attachments.map((att) => <div key={att.id}><ChatAttachmentView attachment={att} /></div>)}
+                  </div> : null}
+                  {(() => {
+                    const body = message.body ?? "";
+                    const hide = attachments.length > 0 && (body === "Attachment" || body.startsWith("Sent "));
+                    if (!hide && body) return <div>{body}</div>;
+                    if (!body && attachments.length === 0) return <div>Attachment</div>;
+                    return null;
+                  })()}
+                </div>
+                <small className="block" style={{ marginTop: 2, textAlign: mine ? "right" : "left", opacity: 0.8 }}>
+                  {new Date(message.createdAt).toLocaleTimeString()} {mine && statusLabel(message.status) ? `· ${statusLabel(message.status)}` : ""}
+                </small>
               </div>
               {mine ? <ProfileAvatar name={memberName(message.senderUserId)} url={memberAvatar(message.senderUserId)} size={30} /> : null}
             </div>;
           })}
           <div ref={bottomRef} />
         </div>
+        {pendingAttachments.length > 0 ? <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {pendingAttachments.map((a, i) => <span key={`${a.storageKey}-${i}`} className="badge">{a.fileName || "Attachment"} <button className="ghost" style={{ marginLeft: 6, padding: "0 4px" }} onClick={() => setPendingAttachments((cur) => cur.filter((_, idx) => idx !== i))}>x</button></span>)}
+        </div> : null}
+        {uploading ? <p className="muted">Uploading… {Math.round(uploadProgress * 100)}%</p> : null}
+        {recording ? <div style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ color: "#b91c1c" }}>● Recording {recordSeconds}s</span><button className="ghost" onClick={() => stopRecording(false)}>Stop & send</button><button className="ghost" onClick={() => stopRecording(true)}>Cancel</button></div> : null}
         <div style={{ display: "flex", gap: ".5rem", alignItems: "flex-end" }}>
+          <input ref={fileRef} type="file" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" style={{ display: "none" }} onChange={(e) => void handlePickFiles(e.target.files)} />
+          <button className="ghost" disabled={busy || uploading || recording} onClick={() => fileRef.current?.click()} title="Attach photo/file">Attach</button>
+          <button className="ghost" disabled={busy || uploading} onClick={() => recording ? stopRecording(true) : void startRecording()} title={recording ? "Cancel recording" : "Record voice"}>{recording ? "Stop" : "Voice"}</button>
           <textarea
             rows={2}
             placeholder="Write a message…"
@@ -1047,7 +1218,7 @@ function OrderChatPanel({ orderId, notify }: { orderId: string; notify: (message
             }}
             style={{ flex: 1 }}
           />
-          <button disabled={busy || draft.trim().length === 0} onClick={() => void send()}>{busy ? "Sending…" : "Send"}</button>
+          <button disabled={busy || uploading || recording || (draft.trim().length === 0 && pendingAttachments.length === 0)} onClick={() => void send()}>{busy ? "Sending…" : "Send"}</button>
         </div>
       </>}
     </div> : null}

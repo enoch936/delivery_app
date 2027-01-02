@@ -201,10 +201,20 @@ export type Conversation = {
   context: ChatContext | null;
 };
 
+export type ChatAttachment = {
+  id?: string;
+  storageKey: string;
+  contentType: string;
+  sizeBytes: number;
+  fileName?: string | null;
+};
+
 export type ChatMessage = {
   id: string;
   senderUserId: string;
   body: string;
+  attachments?: ChatAttachment[];
+  status?: "sending" | "sent" | "delivered" | "read";
   createdAt: string;
 };
 

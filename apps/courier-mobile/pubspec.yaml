@@ -1,4 +1,4 @@
-﻿name: courier_mobile
+name: courier_mobile
 description: "A new Flutter project."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
@@ -56,6 +56,7 @@ dependencies:
   cached_network_image: ^3.4.1
   flutter_cache_manager: ^3.4.1
   path_provider: ^2.1.5
+  file_picker: ^13.6.3
 
 dev_dependencies:
   flutter_test:

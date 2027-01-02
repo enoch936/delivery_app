@@ -11,7 +11,7 @@ type Conversation = {
 
 type Message = { body: string };
 
-test("order chat: merchant and courier threads stay separate", { skip: !databaseUrl }, async (t) => {
+test("order chat: customer, merchant, and courier share one delivery-session conversation", { skip: !databaseUrl }, async (t) => {
   const { app } = await createTestApp();
   t.after(async () => {
     await app.close();
@@ -42,11 +42,17 @@ test("order chat: merchant and courier threads stay separate", { skip: !database
     return response.json() as Conversation;
   };
 
-  const merchantThread = await openThread(customer.accessToken, "merchant");
-  const courierThread = await openThread(customer.accessToken, "courier");
-  assert.notEqual(merchantThread.id, courierThread.id, "Each party should get its own conversation");
-  assert.equal(merchantThread.channel, "merchant");
-  assert.equal(courierThread.channel, "courier");
+  const customerView = await openThread(customer.accessToken, "courier");
+  const merchantView = await openThread(merchant.accessToken, "merchant");
+  const courierView = await openThread(courier.accessToken, "courier");
+  assert.equal(customerView.id, merchantView.id, "Customer and merchant open the same order chat");
+  assert.equal(merchantView.id, courierView.id, "Merchant and courier open the same order chat");
+
+  for (const view of [merchantView, courierView]) {
+    assert.ok(view.members.some((member) => member.userId === customer.user.id && member.role === "customer"));
+    assert.ok(view.members.some((member) => member.userId === merchant.user.id && member.role === "merchant"));
+    assert.ok(view.members.some((member) => member.userId === courier.user.id && member.role === "courier"));
+  }
 
   const send = async (conversationId: string, token: string, body: string) => {
     const response = await api(app, "POST", `/api/v1/conversations/${conversationId}/messages`, {
@@ -55,38 +61,23 @@ test("order chat: merchant and courier threads stay separate", { skip: !database
     });
     assert.equal(response.statusCode, 201, response.body);
   };
-  await send(merchantThread.id, customer.accessToken, "Merchant hello");
-  await send(courierThread.id, customer.accessToken, "Courier hello");
+  await send(customerView.id, customer.accessToken, "Customer hello");
+  await send(customerView.id, merchant.accessToken, "Merchant hello");
+  await send(customerView.id, courier.accessToken, "Courier hello");
 
-  const merchantView = await openThread(merchant.accessToken, "merchant");
-  assert.equal(merchantView.id, merchantThread.id);
-  assert.ok(merchantView.members.some((member) => member.userId === merchant.user.id && member.role === "merchant"));
-  assert.ok(!merchantView.members.some((member) => member.userId === courier.user.id));
-
-  const merchantMessages = await api(app, "GET", `/api/v1/conversations/${merchantThread.id}/messages`, { token: merchant.accessToken });
-  assert.equal(merchantMessages.statusCode, 200, merchantMessages.body);
-  const merchantBodies = (merchantMessages.json().items as Message[]).map((message) => message.body);
-  assert.ok(merchantBodies.includes("Merchant hello"));
-  assert.ok(!merchantBodies.includes("Courier hello"));
-
-  const courierView = await openThread(courier.accessToken, "courier");
-  assert.equal(courierView.id, courierThread.id);
-  assert.ok(courierView.members.some((member) => member.userId === courier.user.id && member.role === "courier"));
-  assert.ok(!courierView.members.some((member) => member.userId === merchant.user.id));
-
-  const courierMessages = await api(app, "GET", `/api/v1/conversations/${courierThread.id}/messages`, { token: courier.accessToken });
+  const courierMessages = await api(app, "GET", `/api/v1/conversations/${customerView.id}/messages`, { token: courier.accessToken });
   assert.equal(courierMessages.statusCode, 200, courierMessages.body);
-  const courierBodies = (courierMessages.json().items as Message[]).map((message) => message.body);
-  assert.ok(courierBodies.includes("Courier hello"));
-  assert.ok(!courierBodies.includes("Merchant hello"));
+  const bodies = (courierMessages.json().items as Message[]).map((message) => message.body);
+  assert.ok(bodies.includes("Customer hello"));
+  assert.ok(bodies.includes("Merchant hello"));
+  assert.ok(bodies.includes("Courier hello"));
 
-  const merchantCrossRead = await api(app, "GET", `/api/v1/conversations/${courierThread.id}/messages`, { token: merchant.accessToken });
-  assert.equal(merchantCrossRead.statusCode, 403, merchantCrossRead.body);
-  const courierCrossRead = await api(app, "GET", `/api/v1/conversations/${merchantThread.id}/messages`, { token: courier.accessToken });
-  assert.equal(courierCrossRead.statusCode, 403, courierCrossRead.body);
+  const merchantCrossOpen = await openThread(merchant.accessToken, "courier");
+  assert.equal(merchantCrossOpen.id, customerView.id);
 
-  const merchantCrossOpen = await api(app, "POST", `/api/v1/conversations/orders/${placed.orderId}?channel=courier`, { token: merchant.accessToken });
-  assert.equal(merchantCrossOpen.statusCode, 403, merchantCrossOpen.body);
-  const courierCrossOpen = await api(app, "POST", `/api/v1/conversations/orders/${placed.orderId}?channel=merchant`, { token: courier.accessToken });
-  assert.equal(courierCrossOpen.statusCode, 403, courierCrossOpen.body);
+  const stranger = await createSession(app, randomPhone());
+  const strangerOpen = await api(app, "POST", `/api/v1/conversations/orders/${placed.orderId}?channel=merchant`, { token: stranger.accessToken });
+  assert.equal(strangerOpen.statusCode, 403, strangerOpen.body);
+  const strangerRead = await api(app, "GET", `/api/v1/conversations/${customerView.id}/messages`, { token: stranger.accessToken });
+  assert.equal(strangerRead.statusCode, 403, strangerRead.body);
 });

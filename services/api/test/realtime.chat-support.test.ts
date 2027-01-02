@@ -142,14 +142,26 @@ test("order chat and support chat events arrive on second client within 1s with 
 
   // 1) Order chat message published by customer arrives on courier within 1s with full message payload.
   const chatDb = {
-    query: async (sql: string) => {
+    async query(sql: string, _params: unknown[] = []) {
+      if (sql.startsWith("CREATE TABLE") || sql.startsWith("CREATE INDEX") || sql.startsWith("ALTER TABLE") || sql.includes("last_delivered_at = COALESCE") || sql.startsWith("DELETE FROM chat_media_uploads")) return { rows: [], rowCount: 0 };
+      if (sql.includes("INSERT INTO support_ticket_messages")) return { rows: [{ id: "sup-msg-1", created_at: new Date("2026-12-29T13:00:01Z") }], rowCount: 1 };
+      if (sql.includes("UPDATE support_tickets SET")) return { rows: [], rowCount: 1 };
+      if (sql.includes("SELECT requester_user_id")) return { rows: [{ requester_user_id: "user-customer", assigned_to_user_id: "user-support", status: "open", read_by_requester_at: null, read_by_support_at: null }], rowCount: 1 };
+      if (sql.includes("FROM support_tickets t") && sql.includes("WHERE t.id = $1")) return { rows: [{ id: "ticket-1", requester_user_id: "user-customer", assigned_to_user_id: "user-support", category: "support", subject: "Help", status: "open", priority: "normal", related_type: null, related_id: null, created_at: new Date("2026-12-29T13:00:00Z"), updated_at: new Date("2026-12-29T13:00:01Z"), last_message_at: new Date("2026-12-29T13:00:01Z"), read_by_requester_at: null, read_by_support_at: new Date("2026-12-29T13:00:01Z"), requester_name: "Customer", requester_phone: "+251900000001", requester_avatar_url: null, assigned_name: "Support", assigned_phone: "+251900000002" }], rowCount: 1 };
+      if (sql.includes("FROM support_ticket_messages m")) return { rows: [{ id: "sup-msg-1", ticket_id: "ticket-1", sender_user_id: "user-customer", sender_role: "customer", body: "Need help", created_at: new Date("2026-12-29T13:00:01Z"), sender_name: "Customer", sender_avatar_url: null }], rowCount: 1 };
       if (sql.includes("SELECT 1 FROM conversation_members")) return { rows: [{ ok: 1 }], rowCount: 1 };
       if (sql.includes("INSERT INTO messages")) return { rows: [{ id: "msg-1", created_at: new Date("2026-12-29T13:00:00Z") }], rowCount: 1 };
       if (sql.includes("SELECT user_id FROM conversation_members")) return { rows: [{ user_id: "user-customer" }, { user_id: "user-courier" }], rowCount: 2 };
       if (sql.includes("SELECT order_id, channel FROM conversations")) return { rows: [{ order_id: "order-1", channel: "courier" }], rowCount: 1 };
+      if (sql.includes("UPDATE conversation_members SET last_read_at = now(), last_delivered_at = now()")) return { rows: [], rowCount: 1 };
+      if (sql.includes("FROM chat_media_uploads")) return { rows: [], rowCount: 0 };
       return { rows: [], rowCount: 1 };
-    }
+    },
+    async withTransaction<T>(fn: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<T>): Promise<T> {
+      return fn(this as never);
+    },
   } as unknown as DatabaseService;
+
   const chatService = new ChatService(chatDb, redis as unknown as RedisService);
 
   const startedAt = Date.now();

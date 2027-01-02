@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 const _oxActiveStatuses = {
   'PENDING_CONFIRMATION',
@@ -4007,6 +4007,20 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   String? _error;
   bool _loading = true;
   bool _sending = false;
+  bool _uploading = false;
+  double _uploadProgress = 0;
+  bool _recording = false;
+  Duration _recordDuration = Duration.zero;
+  Timer? _recordTimer;
+  final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  String? _playingUrl;
+  bool _audioPlaying = false;
+  Duration _audioPosition = Duration.zero;
+  Duration _audioDuration = Duration.zero;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<Duration>? _durSub;
+  StreamSubscription<PlayerState>? _stateSub;
   StreamSubscription<RealtimeEvent>? _realtime;
 
   String? get _currentUserId =>
@@ -4015,6 +4029,9 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   @override
   void initState() {
     super.initState();
+    _posSub = _audioPlayer.onPositionChanged.listen((p) { if (mounted) setState(() => _audioPosition = p); });
+    _durSub = _audioPlayer.onDurationChanged.listen((d) { if (mounted) setState(() => _audioDuration = d); });
+    _stateSub = _audioPlayer.onPlayerStateChanged.listen((s) { if (mounted) setState(() => _audioPlaying = s == PlayerState.playing); });
     _realtime = widget.client.realtime.events.listen((event) {
       if (event.type == RealtimeEventType.reconnected &&
           _conversationId != null) {
@@ -4052,13 +4069,43 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
           unawaited(_loadMessages(silent: true));
         }
       }
+      if ((event.type == RealtimeEventType.messageRead || event.type == RealtimeEventType.messageDelivered) &&
+          event.data['conversationId']?.toString() == _conversationId) {
+        final isRead = event.type == RealtimeEventType.messageRead;
+        final actor = event.data['userId']?.toString();
+        final atRaw = event.data[isRead ? 'readAt' : 'deliveredAt']?.toString();
+        final at = DateTime.tryParse(atRaw ?? '');
+        if (mounted) {
+          setState(() {
+            for (var i = 0; i < _messages.length; i++) {
+              final msg = _messages[i];
+              if (msg['senderUserId']?.toString() != _currentUserId) continue;
+              if (actor != null && actor == msg['senderUserId']?.toString()) continue;
+              final created = DateTime.tryParse(msg['createdAt']?.toString() ?? '');
+              if (at != null && created != null && created.isAfter(at)) continue;
+              final current = msg['status']?.toString();
+              if (isRead) {
+                if (current != 'read') _messages[i] = {...msg, 'status': 'read'};
+              } else {
+                if (current != 'read' && current != 'delivered') _messages[i] = {...msg, 'status': 'delivered'};
+              }
+            }
+          });
+        }
+      }
     });
     _open();
   }
 
   @override
   void dispose() {
+    _recordTimer?.cancel();
     _realtime?.cancel();
+    _posSub?.cancel();
+    _durSub?.cancel();
+    _stateSub?.cancel();
+    _audioPlayer.dispose();
+    _recorder.dispose();
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -4082,7 +4129,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       _conversationId = id;
       await _loadMessages();
     } catch (cause) {
-      if (mounted) setState(() => _error = cause.toString());
+      if (mounted) setState(() => _error = _friendlyChatError(cause));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -4112,7 +4159,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       if (changed) _scrollToLatest();
       if (!silent) { unawaited(widget.client.post('/v1/conversations/$id/delivered').catchError((_) => null)); unawaited(widget.client.post('/v1/conversations/$id/read').catchError((_) => null)); }
     } catch (cause) {
-      if (mounted && !silent) setState(() => _error = cause.toString());
+      if (mounted && !silent) setState(() => _error = _friendlyChatError(cause));
     }
   }
 
@@ -4171,6 +4218,135 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       return 'Could not send message (${error.statusCode}).';
     }
     return error.toString().replaceFirst('Exception: ', '');
+  }
+
+  String _guessContentType(String name, {required String fallback}) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.mp4')) return 'video/mp4';
+    if (lower.endsWith('.m4a')) return 'audio/mp4';
+    if (lower.endsWith('.mp3')) return 'audio/mpeg';
+    if (lower.endsWith('.wav')) return 'audio/wav';
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    return fallback;
+  }
+
+  Future<void> _pickAndSendImage() async {
+    if (_uploading || _sending || _recording) return;
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
+    if (picked == null) return;
+    await _uploadAndSend(fileName: picked.name, bytes: await picked.readAsBytes(), contentType: _guessContentType(picked.name, fallback: 'image/jpeg'));
+  }
+
+  Future<void> _pickAndSendFile() async {
+    if (_uploading || _sending || _recording) return;
+    final file = await FilePicker.pickFile();
+    if (file == null) return;
+    late final List<int> bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not read the selected file. Please choose another file.');
+      return;
+    }
+    await _uploadAndSend(fileName: file.name, bytes: bytes, contentType: _guessContentType(file.name, fallback: 'application/octet-stream'));
+  }
+
+  Future<void> _uploadAndSend({required String fileName, required List<int> bytes, required String contentType}) async {
+    setState(() { _uploading = true; _uploadProgress = 0; _error = null; });
+    try {
+      final completed = await widget.client.uploadChatAttachment(fileName: fileName, bytes: bytes, contentType: contentType, onProgress: (s, t) { if (mounted && t > 0) setState(() => _uploadProgress = s / t); });
+      final storageKey = completed['uploadId']?.toString();
+      if (storageKey == null || storageKey.isEmpty) throw ApiException('Upload failed. Please try again.', 0);
+      await _send(attachments: [{'storageKey': storageKey, 'contentType': contentType, 'sizeBytes': bytes.length, 'fileName': fileName}]);
+    } catch (cause) {
+      if (!mounted) return;
+      final msg = _friendlyChatError(cause);
+      setState(() => _error = msg);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), action: SnackBarAction(label: 'Retry', onPressed: () => unawaited(_uploadAndSend(fileName: fileName, bytes: bytes, contentType: contentType)))));
+    } finally {
+      if (mounted) setState(() { _uploading = false; _uploadProgress = 0; });
+    }
+  }
+
+  Future<void> _toggleRecord() async { if (_recording) { await _stopAndSendVoice(); } else { await _startRecord(); } }
+  Future<void> _startRecord() async {
+    if (_uploading || _sending) return;
+    try {
+      final ok = await _recorder.hasPermission();
+      if (!ok) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Microphone permission is required to record voice.'))); return; }
+      final dir = Directory.systemTemp;
+      final path = '${dir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 128000, sampleRate: 44100), path: path);
+      _recordTimer?.cancel();
+      setState(() { _recording = true; _recordDuration = Duration.zero; });
+      _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() => _recordDuration += const Duration(seconds: 1)); });
+    } catch (cause) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not start recording: $cause')));
+    }
+  }
+  Future<void> _cancelRecord() async {
+    _recordTimer?.cancel();
+    try { final p = await _recorder.stop(); if (p != null) { final f = File(p); if (await f.exists()) await f.delete(); } } catch (_) {}
+    if (mounted) setState(() { _recording = false; _recordDuration = Duration.zero; });
+  }
+  Future<void> _stopAndSendVoice() async {
+    _recordTimer?.cancel();
+    final path = await _recorder.stop();
+    if (mounted) setState(() => _recording = false);
+    if (path == null) return;
+    final file = File(path); if (!await file.exists()) return;
+    final bytes = await file.readAsBytes();
+    await _uploadAndSend(fileName: 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a', bytes: bytes, contentType: 'audio/mp4');
+    try { await file.delete(); } catch (_) {}
+    if (mounted) setState(() => _recordDuration = Duration.zero);
+  }
+  String _fmtDuration(Duration d) { final m = d.inMinutes.remainder(60).toString().padLeft(2, '0'); final s = d.inSeconds.remainder(60).toString().padLeft(2, '0'); return '$m:$s'; }
+  final Map<String, Uint8List> _audioBytesCache = {};
+  Future<void> _openAttachment(String url, String fileName) async {
+    try {
+      final uri = Uri.parse(url);
+      final path = uri.hasScheme ? (uri.path + (uri.hasQuery ? '?${uri.query}' : '')) : url;
+      final normalized = path.startsWith('/api/') ? path.substring(4) : (path.startsWith('/') ? path : '/$path');
+      final bytes = await widget.client.getBytes(normalized);
+      final dir = await getTemporaryDirectory();
+      final safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final file = File('${dir.path}/${safeName.isEmpty ? 'attachment' : safeName}');
+      await file.writeAsBytes(bytes, flush: true);
+      final opened = await launchUrl(Uri.file(file.path), mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Saved ${file.uri.pathSegments.last}. Open it from your files.')));
+      }
+    } catch (cause) {
+      if (!mounted) return;
+      final msg = _friendlyChatError(cause);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), action: SnackBarAction(label: 'Retry', onPressed: () => unawaited(_openAttachment(url, fileName)))));
+    }
+  }
+
+  Future<void> _toggleAudio(String url) async {
+    if (_playingUrl == url && _audioPlaying) { await _audioPlayer.pause(); return; }
+    if (_playingUrl == url) { await _audioPlayer.resume(); return; }
+    try {
+      await _audioPlayer.stop();
+      setState(() { _playingUrl = url; _audioPosition = Duration.zero; _audioDuration = Duration.zero; _error = null; });
+      var bytes = _audioBytesCache[url];
+      if (bytes == null) {
+        final uri = Uri.parse(url);
+        final path = uri.hasScheme ? (uri.path + (uri.hasQuery ? '?${uri.query}' : '')) : url;
+        final normalized = path.startsWith('/api/') ? path.substring(4) : (path.startsWith('/') ? path : '/$path');
+        bytes = await widget.client.getBytes(normalized);
+        _audioBytesCache[url] = bytes;
+      }
+      await _audioPlayer.play(BytesSource(bytes));
+    } catch (cause) {
+      if (!mounted) return;
+      final msg = _friendlyChatError(cause);
+      setState(() => _error = msg);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
   }
 
   void _sendQuick(String message) {
@@ -4357,6 +4533,80 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
     return parts.isEmpty ? 'Order conversation' : parts.join(' · ');
   }
 
+  Widget _attachmentWidget(Map<String, dynamic> attachment, bool mine, ThemeData theme) {
+    final key = attachment['storageKey']?.toString() ?? '';
+    final name = (attachment['fileName']?.toString().trim().isNotEmpty == true)
+        ? attachment['fileName'].toString()
+        : 'Attachment';
+    final type = attachment['contentType']?.toString() ?? '';
+    final url = key.isEmpty
+        ? ''
+        : (key.startsWith('http') ? key : '$apiBaseUrl/v1/conversations/media/$key');
+    final textColor = mine
+        ? theme.colorScheme.onPrimaryContainer
+        : theme.colorScheme.onSurface;
+    if (type.startsWith('image/')) {
+      final headers = widget.client.mediaHeadersForUrl(url);
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Image.network(
+            url,
+            headers: headers,
+            width: 220,
+            height: 180,
+            fit: BoxFit.cover,
+            errorBuilder: (context, error, stackTrace) => Container(
+              width: 220,
+              height: 120,
+              color: theme.colorScheme.surfaceContainerHighest,
+              alignment: Alignment.center,
+              child: Icon(Icons.broken_image_outlined, color: textColor),
+            ),
+          ),
+        ),
+      );
+    }
+    if (type.startsWith('audio/')) {
+      final isThis = _playingUrl == url;
+      final playing = isThis && _audioPlaying;
+      final pos = isThis ? _audioPosition : Duration.zero;
+      final d = (isThis && _audioDuration > Duration.zero)
+          ? _audioDuration
+          : const Duration(seconds: 1);
+      final progress = (pos.inMilliseconds / d.inMilliseconds).clamp(0.0, 1.0);
+      return Row(mainAxisSize: MainAxisSize.min, children: [
+        IconButton(
+          icon: Icon(
+            playing ? Icons.pause_circle_filled : Icons.play_circle_fill,
+            color: textColor,
+          ),
+          onPressed: url.isEmpty ? null : () => unawaited(_toggleAudio(url)),
+        ),
+        SizedBox(
+          width: 120,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            LinearProgressIndicator(value: progress, minHeight: 3),
+            const SizedBox(height: 2),
+            Text(_fmtDuration(pos), style: TextStyle(fontSize: 10, color: textColor.withValues(alpha: 0.8))),
+          ]),
+        ),
+      ]);
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: InkWell(
+        onTap: url.isEmpty ? null : () => unawaited(_openAttachment(url, name)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(type.startsWith('video/') ? Icons.videocam_outlined : Icons.attach_file, size: 18, color: textColor),
+          const SizedBox(width: 6),
+          Flexible(child: Text(name, style: TextStyle(color: textColor, decoration: TextDecoration.underline), overflow: TextOverflow.ellipsis)),
+        ]),
+      ),
+    );
+  }
+
   Widget _quickReplyChip(IconData icon, String label, String message) {
     return ActionChip(
       avatar: Icon(icon, size: 16),
@@ -4404,10 +4654,19 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
+              if (_uploading)
+                Padding(padding: const EdgeInsets.only(bottom: 6), child: LinearProgressIndicator(value: _uploadProgress > 0 ? _uploadProgress : null)),
+              if (_recording)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(children: [const Icon(Icons.fiber_manual_record, color: Colors.red, size: 16), const SizedBox(width: 8), Expanded(child: Text('Recording ${_fmtDuration(_recordDuration)}')), TextButton(onPressed: _cancelRecord, child: const Text('Cancel'))]),
+                ),
+              const SizedBox(height: 4),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
+                  IconButton(tooltip: 'Photo', onPressed: (_sending || _uploading || _recording) ? null : _pickAndSendImage, icon: const Icon(Icons.photo_outlined)),
+                  IconButton(tooltip: 'Video/file', onPressed: (_sending || _uploading || _recording) ? null : _pickAndSendFile, icon: const Icon(Icons.attach_file)),
                   Expanded(
                     child: TextField(
                       controller: _input,
@@ -4419,61 +4678,29 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                       decoration: InputDecoration(
                         hintText: 'Write a message…',
                         filled: true,
-                        fillColor: theme.colorScheme.surfaceContainerHighest
-                            .withValues(alpha: 0.55),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 12,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide(
-                            color: theme.colorScheme.primary,
-                            width: 1.4,
-                          ),
-                        ),
+                        fillColor: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide(color: theme.colorScheme.primary, width: 1.4)),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  IconButton(tooltip: _recording ? 'Send voice' : 'Record voice', onPressed: (_sending || _uploading) ? null : _toggleRecord, icon: Icon(_recording ? Icons.stop_circle_outlined : Icons.mic_none)),
+                  const SizedBox(width: 4),
                   ValueListenableBuilder<TextEditingValue>(
                     valueListenable: _input,
                     builder: (context, value, _) {
-                      final canSend = value.text.trim().isNotEmpty && !_sending;
+                      final canSend = value.text.trim().isNotEmpty && !_sending && !_uploading && !_recording;
                       return AnimatedContainer(
                         duration: const Duration(milliseconds: 180),
-                        decoration: BoxDecoration(
-                          color: canSend
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.surfaceContainerHighest,
-                          shape: BoxShape.circle,
-                        ),
+                        decoration: BoxDecoration(color: canSend ? theme.colorScheme.primary : theme.colorScheme.surfaceContainerHighest, shape: BoxShape.circle),
                         child: IconButton(
                           tooltip: 'Send message',
                           onPressed: canSend ? _send : null,
                           icon: _sending
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: theme.colorScheme.primary,
-                                  ),
-                                )
-                              : Icon(
-                                  Icons.arrow_upward_rounded,
-                                  color: canSend
-                                      ? theme.colorScheme.onPrimary
-                                      : theme.colorScheme.onSurfaceVariant,
-                                ),
+                              ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: theme.colorScheme.primary))
+                              : Icon(Icons.arrow_upward_rounded, color: canSend ? theme.colorScheme.onPrimary : theme.colorScheme.onSurfaceVariant),
                         ),
                       );
                     },
@@ -4661,6 +4888,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                             avatarLabel: mine ? null : _senderName(message),
                             avatarUrl: mine ? null : _senderAvatarUrl(message),
                             showAvatar: showSender,
+                            attachmentBuilder: (att) => _attachmentWidget(att, mine, theme),
                           ),
                         ],
                       );
@@ -4683,6 +4911,7 @@ class _OxChatBubble extends StatelessWidget {
     this.avatarLabel,
     this.avatarUrl,
     this.showAvatar = false,
+    this.attachmentBuilder,
   });
 
   final Map<String, dynamic> message;
@@ -4692,6 +4921,7 @@ class _OxChatBubble extends StatelessWidget {
   final String? avatarLabel;
   final String? avatarUrl;
   final bool showAvatar;
+  final Widget Function(Map<String, dynamic> attachment)? attachmentBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -4716,13 +4946,16 @@ class _OxChatBubble extends StatelessWidget {
           BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 6, offset: const Offset(0, 1)),
         ],
       ),
-      child: Text(
-        body,
-        style: theme.textTheme.bodyMedium?.copyWith(
-          color: mine ? Colors.white : const Color(0xFF1F2937),
-          height: 1.35,
-        ),
-      ),
+      child: Builder(builder: (context) {
+        final attachments = asList(message['attachments']).map((e) => asMap(e)).where((e) => e.isNotEmpty).toList();
+        final showBody = body.trim().isNotEmpty && !(body == 'Attachment' && attachments.isNotEmpty);
+        return Column(crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start, children: [
+          if (attachmentBuilder != null)
+            for (final att in attachments) attachmentBuilder!(att),
+          if (showBody || attachments.isEmpty)
+            Text(body.isEmpty && attachments.isNotEmpty ? 'Attachment' : body, style: theme.textTheme.bodyMedium?.copyWith(color: mine ? Colors.white : const Color(0xFF1F2937), height: 1.35)),
+        ]);
+      }),
     );
     final meta = Padding(
       padding: const EdgeInsets.only(top: 3, left: 4, right: 4),
@@ -4739,9 +4972,14 @@ class _OxChatBubble extends StatelessWidget {
           if (mine) ...[
             const SizedBox(width: 4),
             Icon(
-              Icons.done_rounded,
+              switch (message['status']?.toString()) {
+                'sending' => Icons.schedule_rounded,
+                'delivered' => Icons.done_all_rounded,
+                'read' => Icons.done_all_rounded,
+                _ => Icons.done_rounded,
+              },
               size: 13,
-              color: theme.colorScheme.onSurfaceVariant,
+              color: message['status']?.toString() == 'read' ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
             ),
           ],
         ],

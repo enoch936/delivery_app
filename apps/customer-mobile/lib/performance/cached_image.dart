@@ -224,7 +224,8 @@ Map<String, String>? defaultApiImageHeaders(
   if (resolvedUrl == null || resolvedUrl.isEmpty) return null;
   final base = apiBase.replaceAll(RegExp(r'/+$'), '');
   final isApi = (base.isNotEmpty && resolvedUrl.startsWith('$base/')) ||
-      resolvedUrl.contains('/v1/social/media/');
+      resolvedUrl.contains('/v1/social/media/') ||
+      resolvedUrl.contains('/v1/conversations/media/');
   if (!isApi) return null;
   final device = deviceId();
   final token = accessToken();

@@ -1,6 +1,7 @@
 ﻿import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
 import { RedisService } from "../../redis/redis.service.js";
+import { ensureChatMediaTables, sanitizeChatAttachmentsForSend } from "./chat-media.service.js";
 
 export type OrderChatChannel = "merchant" | "courier";
 export type ChatAttachmentInput = Readonly<{ storageKey: string; contentType: string; sizeBytes: number; fileName?: string | null }>;
@@ -16,6 +17,7 @@ export class ChatService {
       await this.database.query("ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS last_delivered_at timestamptz");
       await this.database.query("ALTER TABLE attachments ADD COLUMN IF NOT EXISTS file_name text");
       await this.database.query("UPDATE conversation_members SET last_delivered_at = COALESCE(last_delivered_at, last_read_at, now()) WHERE last_delivered_at IS NULL");
+      await ensureChatMediaTables(this.database);
     })().catch((error) => {
       this.schemaReady = null;
       throw error;
@@ -39,9 +41,10 @@ export class ChatService {
     const allowed = isCustomer || isAdmin || isMerchant || isCourier;
     if (!allowed) throw new ForbiddenException("You do not have access to this order conversation.");
     const conversationId = await this.database.withTransaction(async (client) => {
+      // One shared delivery-session order chat: customer, merchant, and assigned courier all participate.
       const existing = await client.query<{ id: string }>(
-        "SELECT id FROM conversations WHERE order_id = $1 ORDER BY (CASE WHEN channel = $2 THEN 0 ELSE 1 END), created_at ASC LIMIT 1",
-        [row.id, channel]
+        "SELECT id FROM conversations WHERE order_id = $1 ORDER BY created_at ASC LIMIT 1",
+        [row.id]
       );
       let id = existing.rows[0]?.id;
       if (!id) {
@@ -283,15 +286,7 @@ export class ChatService {
     await this.ensureSchema();
     await this.requireMember(conversationId, userId);
     const trimmed = body.trim();
-    const cleanAttachments = attachments
-      .filter((a) => a && typeof a.storageKey === "string" && a.storageKey.trim().length > 0)
-      .slice(0, 10)
-      .map((a) => ({
-        storageKey: a.storageKey.trim().slice(0, 500),
-        contentType: (a.contentType || "application/octet-stream").trim().slice(0, 120),
-        sizeBytes: Math.max(1, Math.min(25 * 1024 * 1024, Number(a.sizeBytes) || 1)),
-        fileName: (a.fileName ?? null)?.toString().trim().slice(0, 255) || null,
-      }));
+    const cleanAttachments = await sanitizeChatAttachmentsForSend(this.database, userId, attachments);
     if (trimmed.length === 0 && cleanAttachments.length === 0) throw new BadRequestException("Message cannot be empty.");
     const messageBody = trimmed.length > 0 ? trimmed : (cleanAttachments[0]?.fileName ? `Sent ${cleanAttachments[0].fileName}` : "Sent an attachment");
     const created = await this.database.withTransaction(async (client) => {
@@ -403,9 +398,11 @@ export class ChatService {
     await this.requireMember(conversationId, userId);
     const message = await this.database.query("SELECT 1 FROM messages WHERE id = $1 AND conversation_id = $2 AND sender_user_id = $3", [messageId, conversationId, userId]);
     if ((message.rowCount ?? 0) === 0) throw new NotFoundException("Message not found.");
+    const [clean] = await sanitizeChatAttachmentsForSend(this.database, userId, [input]);
+    if (!clean) throw new BadRequestException("Attachment metadata is invalid.");
     const result = await this.database.query<{ id: string }>(
       "INSERT INTO attachments (message_id, storage_key, content_type, size_bytes, file_name) VALUES ($1,$2,$3,$4,$5) RETURNING id",
-      [messageId, input.storageKey, input.contentType, input.sizeBytes, input.fileName ?? null]
+      [messageId, clean.storageKey, clean.contentType, clean.sizeBytes, clean.fileName]
     );
     return { id: result.rows[0]?.id };
   }

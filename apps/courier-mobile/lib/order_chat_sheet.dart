@@ -1,8 +1,10 @@
 ﻿import 'dart:async';
+import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -76,7 +78,25 @@ class _CourierOrderChatSheetState extends State<CourierOrderChatSheet> {
           unawaited(_loadMessages(silent: true));
         }
       } else if (event.type == CourierRealtimeEventType.messageRead || event.type == CourierRealtimeEventType.messageDelivered) {
-        unawaited(_loadMessages(silent: true));
+        final isRead = event.type == CourierRealtimeEventType.messageRead;
+        final actor = event.data['userId']?.toString();
+        final atRaw = event.data[isRead ? 'readAt' : 'deliveredAt']?.toString();
+        final at = DateTime.tryParse(atRaw ?? '');
+        setState(() {
+          for (var i = 0; i < _messages.length; i++) {
+            final msg = _messages[i];
+            if (msg['senderUserId']?.toString() != _currentUserId) continue;
+            if (actor != null && actor == msg['senderUserId']?.toString()) continue;
+            final created = DateTime.tryParse(msg['createdAt']?.toString() ?? '');
+            if (at != null && created != null && created.isAfter(at)) continue;
+            final current = msg['status']?.toString();
+            if (isRead) {
+              if (current != 'read') _messages[i] = {...msg, 'status': 'read'};
+            } else {
+              if (current != 'read' && current != 'delivered') _messages[i] = {...msg, 'status': 'delivered'};
+            }
+          }
+        });
       }
     });
     unawaited(_open());
@@ -217,16 +237,22 @@ class _CourierOrderChatSheetState extends State<CourierOrderChatSheet> {
 
   Future<void> _pickAndSendFile() async {
     if (_uploading || _sending) return;
-    // Use image picker for video as generic fallback (file_picker not in deps) and also allow camera-less pick.
-    final picked = await ImagePicker().pickVideo(source: ImageSource.gallery);
-    if (picked == null) return;
-    await _uploadAndSend(fileName: picked.name, bytes: await picked.readAsBytes(), contentType: _guessContentType(picked.name, fallback: 'video/mp4'));
+    final file = await FilePicker.pickFile();
+    if (file == null) return;
+    late final List<int> bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not read the selected file. Please choose another file.');
+      return;
+    }
+    await _uploadAndSend(fileName: file.name, bytes: bytes, contentType: _guessContentType(file.name, fallback: 'application/octet-stream'));
   }
 
   Future<void> _uploadAndSend({required String fileName, required List<int> bytes, required String contentType}) async {
     setState(() { _uploading = true; _uploadProgress = 0; _error = null; });
     try {
-      final completed = await widget.client.uploadSocialMediaBytes(fileName: fileName, bytes: bytes, contentType: contentType, onProgress: (s, t) { if (mounted && t > 0) setState(() => _uploadProgress = s / t); });
+      final completed = await widget.client.uploadChatAttachment(fileName: fileName, bytes: bytes, contentType: contentType, onProgress: (s, t) { if (mounted && t > 0) setState(() => _uploadProgress = s / t); });
       final storageKey = completed['uploadId']?.toString();
       if (storageKey == null || storageKey.isEmpty) throw ApiException('Upload failed. Please try again.', 0);
       await _send(text: '', attachments: [{'storageKey': storageKey, 'contentType': contentType, 'sizeBytes': bytes.length, 'fileName': fileName}]);
@@ -291,12 +317,48 @@ class _CourierOrderChatSheetState extends State<CourierOrderChatSheet> {
     return '$h:$m $ampm';
   }
 
+  final Map<String, Uint8List> _audioBytesCache = {};
+
+  Future<void> _openAttachment(String url, String fileName) async {
+    try {
+      final uri = Uri.parse(url);
+      final path = uri.hasScheme ? uri.path + (uri.hasQuery ? '?${uri.query}' : '') : url;
+      final bytes = await widget.client.getBytes(path.startsWith('/api/') ? path.substring(4) : (path.startsWith('/') ? path : '/$path'));
+      final dir = await getTemporaryDirectory();
+      final safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final file = File('${dir.path}/$safeName');
+      await file.writeAsBytes(bytes, flush: true);
+      final opened = await launchUrl(Uri.file(file.path), mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Downloaded $safeName. Open it from your files.')));
+      }
+    } catch (cause) {
+      if (!mounted) return;
+      final msg = _friendlyError(cause);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), action: SnackBarAction(label: 'Retry', onPressed: () => unawaited(_openAttachment(url, fileName)))));
+    }
+  }
+
   Future<void> _toggleAudio(String url) async {
     if (_playingUrl == url && _playing) { await _player.pause(); return; }
     if (_playingUrl == url) { await _player.resume(); return; }
-    await _player.stop();
-    setState(() { _playingUrl = url; _pos = Duration.zero; _dur = Duration.zero; });
-    await _player.play(UrlSource(url));
+    try {
+      await _player.stop();
+      setState(() { _playingUrl = url; _pos = Duration.zero; _dur = Duration.zero; _error = null; });
+      var bytes = _audioBytesCache[url];
+      if (bytes == null) {
+        final uri = Uri.parse(url);
+        final path = uri.hasScheme ? uri.path + (uri.hasQuery ? '?${uri.query}' : '') : url;
+        bytes = await widget.client.getBytes(path.startsWith('/api/') ? path.substring(4) : (path.startsWith('/') ? path : '/$path'));
+        _audioBytesCache[url] = bytes;
+      }
+      await _player.play(BytesSource(bytes));
+    } catch (cause) {
+      if (!mounted) return;
+      final msg = _friendlyError(cause);
+      setState(() => _error = msg);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
   }
 
   String _senderName(Map<String, dynamic> message) {
@@ -328,7 +390,7 @@ class _CourierOrderChatSheetState extends State<CourierOrderChatSheet> {
     final key = attachment['storageKey']?.toString() ?? '';
     final name = (attachment['fileName']?.toString().trim().isNotEmpty == true) ? attachment['fileName'].toString() : 'Attachment';
     final type = attachment['contentType']?.toString() ?? '';
-    final url = key.isEmpty ? '' : (key.startsWith('http') ? key : '$apiBaseUrl/v1/social/media/$key');
+    final url = key.isEmpty ? '' : (key.startsWith('http') ? key : '$apiBaseUrl/v1/conversations/media/$key');
     final textColor = mine ? scheme.onPrimaryContainer : scheme.onSurface;
     if (type.startsWith('image/')) {
       final headers = widget.client.mediaHeadersForUrl(url);
@@ -346,7 +408,7 @@ class _CourierOrderChatSheetState extends State<CourierOrderChatSheet> {
       ]);
     }
     return InkWell(
-      onTap: url.isEmpty ? null : () => unawaited(launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)),
+      onTap: url.isEmpty ? null : () => unawaited(_openAttachment(url, name)),
       child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.attach_file, color: textColor), const SizedBox(width: 8), Flexible(child: Text(name, style: TextStyle(color: textColor, decoration: TextDecoration.underline)))]),
     );
   }

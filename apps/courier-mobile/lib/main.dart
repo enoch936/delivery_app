@@ -1,4 +1,5 @@
 ﻿import 'dart:async';
+import 'dart:typed_data';
 import 'dart:convert';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:crypto/crypto.dart';
@@ -601,7 +602,7 @@ class ApiClient {
     final value = url?.trim();
     if (value == null || value.isEmpty) return null;
     final base = apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final isApi = (base.isNotEmpty && value.startsWith('/')) || value.contains('/v1/social/media/');
+    final isApi = (base.isNotEmpty && value.startsWith('/')) || value.contains('/v1/social/media/') || value.contains('/v1/conversations/media/');
     if (!isApi) return null;
     final headers = <String, String>{};
     final device = storage.ensureDeviceId();
@@ -633,29 +634,79 @@ class ApiClient {
     while (offset < total) {
       final end = (offset + chunkSize) > total ? total : (offset + chunkSize);
       final chunk = bytes.sublist(offset, end);
-      await _putRawBytes('/v1/social/media/uploads/$uploadId/chunks/$chunkIndex', chunk, contentType: 'application/octet-stream');
+      await _send('POST', '/v1/social/media/uploads/$uploadId/chunks/$chunkIndex', body: {
+        'dataBase64': base64Encode(chunk),
+        'checksumSha256': sha256.convert(chunk).toString(),
+      });
       offset = end;
       chunkIndex += 1;
       onProgress?.call(offset, total);
     }
-    final completed = asMap(await _send('POST', '/v1/social/media/uploads//complete'));
+    final completed = asMap(await _send('POST', '/v1/social/media/uploads/$uploadId/complete'));
     return { ...completed, 'uploadId': uploadId, 'contentType': contentType, 'fileName': fileName, 'sizeBytes': total };
   }
 
-  Future<void> _putRawBytes(String path, List<int> bytes, {required String contentType}) async {
+  Future<Map<String, dynamic>> uploadChatAttachment({
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    const maxBytes = 10 * 1024 * 1024;
+    if (bytes.isEmpty) throw ApiException('"$fileName" is empty. Choose a non-empty file.', 400);
+    if (bytes.length > maxBytes) {
+      final mb = (bytes.length / (1024 * 1024)).toStringAsFixed(1);
+      throw ApiException('"$fileName" is $mb MB. Chat attachments must be 10 MB or smaller.', 400);
+    }
+    final checksum = sha256.convert(bytes).toString();
+    final started = asMap(await _send('POST', '/v1/conversations/media/uploads', body: {
+      'fileName': fileName,
+      'contentType': contentType,
+      'sizeBytes': bytes.length,
+      'checksumSha256': checksum,
+    }));
+    final uploadId = started['uploadId']?.toString();
+    final chunkSize = (started['chunkSizeBytes'] as num?)?.toInt() ?? (512 * 1024);
+    if (uploadId == null || uploadId.isEmpty) throw ApiException('Upload could not be started. Please try again.', 0);
+    final total = bytes.length;
+    var offset = 0;
+    var chunkIndex = 0;
+    while (offset < total) {
+      final end = (offset + chunkSize) > total ? total : (offset + chunkSize);
+      final chunk = bytes.sublist(offset, end);
+      await _send('POST', '/v1/conversations/media/uploads/$uploadId/chunks/$chunkIndex', body: {
+        'dataBase64': base64Encode(chunk),
+        'checksumSha256': sha256.convert(chunk).toString(),
+      });
+      offset = end;
+      chunkIndex += 1;
+      onProgress?.call(offset, total);
+    }
+    final completed = asMap(await _send('POST', '/v1/conversations/media/uploads/$uploadId/complete'));
+    return { ...completed, 'uploadId': uploadId, 'contentType': contentType, 'fileName': fileName, 'sizeBytes': total };
+  }
+
+  Future<Uint8List> getBytes(String path, {Duration timeout = const Duration(seconds: 30)}) async {
     await _verifyCertPinIfConfigured();
-    final uri = Uri.parse('');
-    final request = http.Request('PUT', uri);
-    request.headers['content-type'] = contentType;
-    final did = storage.ensureDeviceId(); if (did.isNotEmpty) request.headers['x-device-id'] = did;
-    if (session != null) request.headers['authorization'] = 'Bearer ';
-    request.bodyBytes = bytes;
-    final streamed = await request.send().timeout(const Duration(seconds: 60));
-    final response = await http.Response.fromStream(streamed);
-    if (response.statusCode >= 200 && response.statusCode < 300) return;
-    dynamic decoded;
-    try { decoded = jsonDecode(response.body); } catch (_) { decoded = response.body; }
-    throw ApiException(_message(decoded, response.statusCode), response.statusCode);
+    final uri = Uri.parse('$_requiredApiBaseUrl$path');
+    final request = await _http.getUrl(uri);
+    final token = session?.accessToken;
+    if (token != null && token.isNotEmpty) request.headers.set('authorization', 'Bearer $token');
+    final device = storage.ensureDeviceId();
+    if (device.isNotEmpty) request.headers.set('x-device-id', device);
+    final response = await request.close().timeout(timeout);
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      builder.add(chunk);
+    }
+    final bytes = builder.takeBytes();
+    if (response.statusCode >= 200 && response.statusCode < 300) return Uint8List.fromList(bytes);
+    String message = 'Request failed.';
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes));
+      message = _message(decoded, response.statusCode);
+    } catch (_) {}
+    throw ApiException(message, response.statusCode);
   }
 
   String? get accessToken => session?.accessToken;
