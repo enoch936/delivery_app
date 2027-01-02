@@ -1862,9 +1862,12 @@ class _SocialScreenState extends State<SocialScreen> {
       if (!mounted) return;
       setState(() {
         inboxLoading = false;
-        inboxError = cause is ApiException && cause.message.trim().isNotEmpty
-            ? cause.message
-            : 'Could not load inbox. Please try again.';
+        final message = cause is ApiException ? cause.message.trim() : '';
+        final generic = message.isEmpty ||
+            message.toLowerCase() == 'internal server error' ||
+            message == 'Something went wrong. Please try again.' ||
+            message == 'Request failed. Please try again.';
+        inboxError = generic ? 'Could not load inbox. Please try again.' : message;
       });
     }
   }

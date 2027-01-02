@@ -1697,41 +1697,63 @@ export class SocialService {
     const search = clean(q);
     const catalogSlug = this.validateCommunityCatalogSlug(catalog);
     if (catalog && !catalogSlug) throw new BadRequestException("Choose a valid catalog.");
-    const result = await this.database.query<{ id: string; slug: string; name: string; description: string; visibility: string; community_type: string; catalog_slug: string | null; avatar_url: string | null; cover_url: string | null; rules: string | null; join_requires_approval: boolean; owner_user_id: string; owner_merchant_id: string | null; owner_business_account_id: string | null; member_count: string; membership_status: string | null }>(
-      `SELECT c.id,c.slug,c.name,c.description,c.visibility,c.community_type,c.catalog_slug,c.avatar_url,c.cover_url,c.rules,c.join_requires_approval,c.owner_user_id,c.owner_merchant_id,c.owner_business_account_id,
-         (SELECT count(*)::text FROM social_community_members cm WHERE cm.community_id=c.id AND cm.status='active') AS member_count,
-         mine.status AS membership_status FROM social_communities c
-       LEFT JOIN social_community_members mine ON mine.community_id=c.id AND mine.user_id=$1
-       WHERE ($2::boolean=false OR (mine.status='active' OR c.owner_user_id=$1))
-         AND ($3::text IS NULL OR c.name ILIKE '%'||$3||'%' OR c.description ILIKE '%'||$3||'%')
-         AND ($6::text IS NULL OR c.catalog_slug=$6)
-       ORDER BY CASE WHEN mine.status='active' OR c.owner_user_id=$1 THEN 0 ELSE 1 END,c.created_at DESC LIMIT $4 OFFSET $5`,
-      [userId,mine,search,Math.min(Math.max(limit,1),50),Math.max(offset,0),catalogSlug]
-    );
-    return { items: result.rows.map((row) => {
-      const membershipStatus = row.membership_status;
-      const isMember = membershipStatus === "active" || row.owner_user_id === userId;
-      const masked = !mine && row.visibility === "private" && !isMember;
-      return {
-        id: row.id,
-        slug: row.slug,
-        name: row.name,
-        description: masked ? "" : row.description,
-        visibility: row.visibility,
-        communityType: row.community_type,
-        catalog: masked ? null : row.catalog_slug,
-        avatarUrl: masked ? null : row.avatar_url,
-        coverUrl: masked ? null : row.cover_url,
-        rules: masked ? null : row.rules,
-        joinRequiresApproval: masked ? null : row.join_requires_approval,
-        ownerUserId: masked ? null : row.owner_user_id,
-        ownerMerchantId: masked ? null : row.owner_merchant_id,
-        ownerBusinessAccountId: masked ? null : row.owner_business_account_id,
-        memberCount: masked ? null : Number(row.member_count),
-        membershipStatus,
-        privateMasked: masked
-      };
-    }) };
+    const limitValue = Math.min(Math.max(limit, 1), 50);
+    const offsetValue = Math.max(offset, 0);
+    const mapRows = (rows: Array<{ id: string; slug: string; name: string; description: string; visibility: string; community_type?: string | null; catalog_slug?: string | null; avatar_url?: string | null; cover_url?: string | null; rules?: string | null; join_requires_approval?: boolean | null; owner_user_id: string; owner_merchant_id?: string | null; owner_business_account_id?: string | null; member_count: string; membership_status: string | null }>) => ({
+      items: rows.map((row) => {
+        const membershipStatus = row.membership_status;
+        const isMember = membershipStatus === "active" || row.owner_user_id === userId;
+        const masked = !mine && row.visibility === "private" && !isMember;
+        return {
+          id: row.id,
+          slug: row.slug,
+          name: row.name,
+          description: masked ? "" : row.description,
+          visibility: row.visibility,
+          communityType: row.community_type ?? "group",
+          catalog: masked ? null : (row.catalog_slug ?? null),
+          avatarUrl: masked ? null : (row.avatar_url ?? null),
+          coverUrl: masked ? null : (row.cover_url ?? null),
+          rules: masked ? null : (row.rules ?? null),
+          joinRequiresApproval: masked ? null : (row.join_requires_approval ?? row.visibility === "private"),
+          ownerUserId: masked ? null : row.owner_user_id,
+          ownerMerchantId: masked ? null : (row.owner_merchant_id ?? null),
+          ownerBusinessAccountId: masked ? null : (row.owner_business_account_id ?? null),
+          memberCount: masked ? null : Number(row.member_count),
+          membershipStatus,
+          privateMasked: masked
+        };
+      })
+    });
+    try {
+      const result = await this.database.query<{ id: string; slug: string; name: string; description: string; visibility: string; community_type: string; catalog_slug: string | null; avatar_url: string | null; cover_url: string | null; rules: string | null; join_requires_approval: boolean; owner_user_id: string; owner_merchant_id: string | null; owner_business_account_id: string | null; member_count: string; membership_status: string | null }>(
+        `SELECT c.id,c.slug,c.name,c.description,c.visibility,c.community_type,c.catalog_slug,c.avatar_url,c.cover_url,c.rules,c.join_requires_approval,c.owner_user_id,c.owner_merchant_id,c.owner_business_account_id,
+           (SELECT count(*)::text FROM social_community_members cm WHERE cm.community_id=c.id AND cm.status='active') AS member_count,
+           mine.status AS membership_status FROM social_communities c
+         LEFT JOIN social_community_members mine ON mine.community_id=c.id AND mine.user_id=$1
+         WHERE ($2::boolean=false OR (mine.status='active' OR c.owner_user_id=$1))
+           AND ($3::text IS NULL OR c.name ILIKE '%'||$3||'%' OR c.description ILIKE '%'||$3||'%')
+           AND ($6::text IS NULL OR c.catalog_slug=$6)
+         ORDER BY CASE WHEN mine.status='active' OR c.owner_user_id=$1 THEN 0 ELSE 1 END,c.created_at DESC LIMIT $4 OFFSET $5`,
+        [userId, mine, search, limitValue, offsetValue, catalogSlug]
+      );
+      return mapRows(result.rows);
+    } catch (cause) {
+      if (catalogSlug) throw cause;
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (!/column .* does not exist|undefined_column/i.test(message)) throw cause;
+      const legacy = await this.database.query<{ id: string; slug: string; name: string; description: string; visibility: string; owner_user_id: string; member_count: string; membership_status: string | null }>(
+        `SELECT c.id,c.slug,c.name,c.description,c.visibility,c.owner_user_id,
+           (SELECT count(*)::text FROM social_community_members cm WHERE cm.community_id=c.id AND cm.status='active') AS member_count,
+           mine.status AS membership_status FROM social_communities c
+         LEFT JOIN social_community_members mine ON mine.community_id=c.id AND mine.user_id=$1
+         WHERE ($2::boolean=false OR (mine.status='active' OR c.owner_user_id=$1))
+           AND ($3::text IS NULL OR c.name ILIKE '%'||$3||'%' OR c.description ILIKE '%'||$3||'%')
+         ORDER BY CASE WHEN mine.status='active' OR c.owner_user_id=$1 THEN 0 ELSE 1 END,c.created_at DESC LIMIT $4 OFFSET $5`,
+        [userId, mine, search, limitValue, offsetValue]
+      );
+      return mapRows(legacy.rows);
+    }
   }
 
   async joinCommunity(userId: string, communityId: string) {
@@ -1953,20 +1975,28 @@ export class SocialService {
     await this.assertActor(actor, userId);
     const where = actor.userId ? "cp.user_id=$1" : actor.merchantId ? "cp.merchant_id=$1" : "cp.business_account_id=$1";
     const actorId = actor.userId ?? actor.merchantId ?? actor.businessAccountId!;
-    const result = await this.database.query<{ id: string; status: string; last_message_at: Date | null; created_at: Date; created_by_user_id: string; latest_body: string | null; counterpart_name: string | null; counterpart_type: string }>(
-      `SELECT c.id,c.status,c.last_message_at,c.created_at,c.created_by_user_id,
-         (SELECT body FROM social_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS latest_body,
-         COALESCE(other_m.display_name,other_b.display_name,other_u.display_name) AS counterpart_name,
-         CASE WHEN other_cp.merchant_id IS NOT NULL THEN 'merchant' WHEN other_cp.business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS counterpart_type
-       FROM social_conversation_participants cp JOIN social_conversations c ON c.id=cp.conversation_id
-       JOIN social_conversation_participants other_cp ON other_cp.conversation_id=c.id AND other_cp.id<>cp.id
-       LEFT JOIN merchants other_m ON other_m.id=other_cp.merchant_id
-       LEFT JOIN business_accounts other_b ON other_b.id=other_cp.business_account_id
-       LEFT JOIN users other_u ON other_u.id=other_cp.user_id
-       WHERE ${where} AND c.status<>'blocked' ORDER BY c.last_message_at DESC NULLS LAST,c.created_at DESC LIMIT $2 OFFSET $3`,
-      [actorId,Math.min(Math.max(limit,1),50),Math.max(offset,0)]
-    );
-    return { items: result.rows.map((row) => ({ id: row.id, status: row.status, createdByMe: actor.userId === userId && row.created_by_user_id === userId, lastMessageAt: row.last_message_at?.toISOString() ?? null, createdAt: row.created_at.toISOString(), latestMessage: row.latest_body, counterpartName: row.counterpart_name, counterpartType: row.counterpart_type })) };
+    try {
+      const result = await this.database.query<{ id: string; status: string; last_message_at: Date | null; created_at: Date; created_by_user_id: string; latest_body: string | null; counterpart_name: string | null; counterpart_type: string }>(
+        `SELECT c.id,c.status,c.last_message_at,c.created_at,c.created_by_user_id,
+           (SELECT body FROM social_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS latest_body,
+           COALESCE(other_m.display_name,other_b.display_name,other_u.display_name) AS counterpart_name,
+           CASE WHEN other_cp.merchant_id IS NOT NULL THEN 'merchant' WHEN other_cp.business_account_id IS NOT NULL THEN 'business' ELSE 'user' END AS counterpart_type
+         FROM social_conversation_participants cp JOIN social_conversations c ON c.id=cp.conversation_id
+         JOIN social_conversation_participants other_cp ON other_cp.conversation_id=c.id AND other_cp.id<>cp.id
+         LEFT JOIN merchants other_m ON other_m.id=other_cp.merchant_id
+         LEFT JOIN business_accounts other_b ON other_b.id=other_cp.business_account_id
+         LEFT JOIN users other_u ON other_u.id=other_cp.user_id
+         WHERE ${where} AND c.status<>'blocked' ORDER BY c.last_message_at DESC NULLS LAST,c.created_at DESC LIMIT $2 OFFSET $3`,
+        [actorId,Math.min(Math.max(limit,1),50),Math.max(offset,0)]
+      );
+      return { items: result.rows.map((row) => ({ id: row.id, status: row.status, createdByMe: actor.userId === userId && row.created_by_user_id === userId, lastMessageAt: row.last_message_at?.toISOString() ?? null, createdAt: row.created_at.toISOString(), latestMessage: row.latest_body, counterpartName: row.counterpart_name, counterpartType: row.counterpart_type })) };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (/relation .* does not exist|undefined_table|undefined_column/i.test(message)) {
+        return { items: [] };
+      }
+      throw cause;
+    }
   }
 
   async messages(userId: string, conversationId: string, actor: Actor, limit: number, offset: number, cursorValue?: string) {
@@ -2157,14 +2187,19 @@ export class SocialService {
   }
 
   private async markConversationRead(userId: string, conversationId: string, actor: Actor) {
+    const actorId = actor.userId ?? actor.merchantId ?? actor.businessAccountId;
     const clause = actor.userId ? "user_id=$3" : actor.merchantId ? "merchant_id=$3" : "business_account_id=$3";
-    await this.database.query(`UPDATE social_conversation_participants SET last_read_at=now() WHERE conversation_id=$1 AND ${clause}`, [conversationId,userId,actor.userId ?? actor.merchantId ?? actor.businessAccountId]);
-    await this.database.query(
-      `UPDATE notifications SET read_at=COALESCE(read_at,now())
-       WHERE user_id=$1 AND notification_type LIKE 'social.message%'
-         AND data->>'conversationId'=$2 AND read_at IS NULL`,
-      [userId,conversationId]
-    );
+    try {
+      await this.database.query(`UPDATE social_conversation_participants SET last_read_at=now() WHERE conversation_id=$1 AND ${clause}`, [conversationId,userId,actorId]);
+      await this.database.query(
+        `UPDATE notifications SET read_at=COALESCE(read_at,now())
+         WHERE user_id=$1 AND notification_type LIKE 'social.message%'
+           AND data->>'conversationId'=$2 AND read_at IS NULL`,
+        [userId,conversationId]
+      );
+    } catch {
+      // Message loading should not fail because a read-receipt side effect failed.
+    }
     if (this.redis) void this.redis.publish("app:realtime", { userId, type: "message.read", data: { conversationId } });
   }
 
