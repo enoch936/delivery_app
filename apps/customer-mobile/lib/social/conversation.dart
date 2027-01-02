@@ -107,6 +107,7 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
   String _friendlyError(Object cause) {
     if (cause is ApiException) {
       final message = cause.message.trim();
+      final lower = message.toLowerCase();
       if (cause.statusCode == 401) {
         return 'Your session expired. Please sign in again.';
       }
@@ -118,12 +119,12 @@ class _SocialConversationScreenState extends State<_SocialConversationScreen> {
       if (cause.statusCode == 404) {
         return message.isEmpty ? 'Conversation not found.' : message;
       }
-      if (message.isNotEmpty &&
-          message != 'Something went wrong. Please try again.' &&
-          message != 'Request failed. Please try again.') {
-        return message;
-      }
-      return 'Could not load messages (${cause.statusCode > 0 ? cause.statusCode : 'network error'}). Please try again.';
+      final generic = message.isEmpty ||
+          lower == 'internal server error' ||
+          message == 'Something went wrong. Please try again.' ||
+          message == 'Request failed. Please try again.';
+      if (!generic) return message;
+      return 'Could not load messages. Please try again.';
     }
     final text = cause.toString().toLowerCase();
     if (text.contains('socket') ||

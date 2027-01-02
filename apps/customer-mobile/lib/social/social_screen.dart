@@ -1429,10 +1429,13 @@ class _SocialScreenState extends State<SocialScreen> {
             unawaited(_listCache.saveValue('conversations', conversations));
           } catch (cause) {
             if (!mounted) return;
+            final message = cause is ApiException ? cause.message.trim() : '';
+            final generic = message.isEmpty ||
+                message.toLowerCase() == 'internal server error' ||
+                message == 'Something went wrong. Please try again.' ||
+                message == 'Request failed. Please try again.';
             setState(() {
-              inboxError = cause is ApiException && cause.message.trim().isNotEmpty
-                  ? cause.message
-                  : inboxError;
+              inboxError = generic ? 'Could not load inbox. Please try again.' : message;
             });
           }
         }(),
@@ -2205,10 +2208,15 @@ class _SocialScreenState extends State<SocialScreen> {
       );
     } catch (cause) {
       if (!mounted) return;
+      final message = cause is ApiException ? cause.message.trim() : '';
+      final generic = message.isEmpty ||
+          message.toLowerCase() == 'internal server error' ||
+          message == 'Something went wrong. Please try again.' ||
+          message == 'Request failed. Please try again.';
       _communityListState.value = _CommunityListState(
         items: append ? previous.items : const [],
         loading: false,
-        error: cause.toString(),
+        error: generic ? 'Could not load communities. Pull to refresh or try again.' : message,
         offset: start,
         hasMore: append ? previous.hasMore : false,
       );
