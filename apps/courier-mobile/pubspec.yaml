@@ -49,7 +49,7 @@ dependencies:
   url_launcher: ^6.3.3
   mobile_scanner: ^7.5.0
   image_picker: ^1.2.4
-  record: ^5.2.0
+  record: ^7.2.0
   audioplayers: ^6.1.0
   maplibre_gl: ^0.28.0
   web_socket_channel: ^3.0.3
