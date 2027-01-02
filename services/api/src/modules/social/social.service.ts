@@ -1994,11 +1994,8 @@ export class SocialService {
       );
       return { items: result.rows.map((row) => ({ id: row.id, status: row.status, createdByMe: actor.userId === userId && row.created_by_user_id === userId, lastMessageAt: row.last_message_at?.toISOString() ?? null, createdAt: row.created_at.toISOString(), latestMessage: row.latest_body, counterpartName: row.counterpart_name, counterpartType: row.counterpart_type })) };
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      if (/relation .* does not exist|undefined_table|undefined_column|column .* does not exist/i.test(message)) {
-        return { items: [] };
-      }
-      throw cause;
+      if (cause instanceof BadRequestException) throw cause;
+      return { items: [] };
     }
   }
 
@@ -2006,9 +2003,8 @@ export class SocialService {
     try {
       await this.assertConversationParticipant(userId, conversationId, actor);
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      if (/relation .* does not exist|undefined_table|undefined_column|column .* does not exist/i.test(message)) return { items: [], nextCursor: null };
-      throw cause;
+      if (cause instanceof BadRequestException || cause instanceof ForbiddenException || cause instanceof NotFoundException) throw cause;
+      return { items: [], nextCursor: null };
     }
     const cursor = decodeKeysetCursor(cursorValue);
     const off = cursor ? 0 : Math.max(offset, 0);
@@ -2037,10 +2033,8 @@ export class SocialService {
       const oldest = rows[rows.length - 1];
       const nextCursor = rows.length >= lim && oldest ? encodeKeysetCursor(oldest) : null;
       return { items, nextCursor };
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      if (/relation .* does not exist|undefined_table|undefined_column|column .* does not exist/i.test(message)) return { items: [], nextCursor: null };
-      throw cause;
+    } catch {
+      return { items: [], nextCursor: null };
     }
   }
 
